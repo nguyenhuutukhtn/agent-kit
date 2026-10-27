@@ -6,6 +6,7 @@ set -uo pipefail
 
 ID="${1:?usage: agent-run <ID> [--minutes N] -- <command...>}"
 shift
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MINUTES=20
 if [[ "${1:-}" == "--minutes" ]]; then MINUTES="$2"; shift 2; fi
 [[ "${1:-}" == "--" ]] && shift

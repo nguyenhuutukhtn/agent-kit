@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # agent-kit init: add the callback-channel block to ./AGENTS.md (idempotent) and build/logs/ to .gitignore.
 set -uo pipefail
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init"; exit 2; }
+HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
+if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$HERE/hooks/install_hooks.py" "$@"; fi
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then

@@ -28,3 +28,8 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 node --test test/*.test.js && bash test/run.sh
 ```
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
+
+## Claude subagent tabs (read-only)
+`agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges two hooks
+into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`.
+Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.

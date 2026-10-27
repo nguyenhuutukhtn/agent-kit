@@ -27,4 +27,30 @@ ok "one AGENTS.md block" "$(grep -c '<!-- agent-kit -->' AGENTS.md)" "1"
 ok "one gitignore line" "$(grep -cx 'build/logs/' .gitignore)" "1"
 agent-tell X hello >/dev/null
 ok "inbox read once" "$(agent-ask X --inbox)|$(agent-ask X --inbox)" "hello|(no new notes)"
+
+# ---- agent-stop (Python 3.9-style env: other TZ, PYTHONOPTIMIZE) ----
+STOP() { env TZ=America/New_York PYTHONOPTIMIZE=1 PATH="/usr/bin:/bin:$PATH" "$HERE/bin/agent-stop" "$@"; }
+alive() { kill -0 "$1" 2>/dev/null && echo alive || echo dead; }
+rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
+agent-run SB -- bash -c 'sleep 60' >/dev/null 2>&1 &
+agent-run SP -- python3 -c 'import time; time.sleep(60)' >/dev/null 2>&1 &
+sleep 2
+PB="$(field SB pid)"; PP="$(field SP pid)"
+sleep 60 & REUSED=$!
+printf '{"id":"RU","pid":%s,"started":"2000-01-01T00:00:00+0000","status":"running"}\n' "$REUSED" >"$AGENT_RUNS_DIR/RU.run.json"
+printf '{"id":"NEG","pid":-1,"started":"2000-01-01T00:00:00+0000","status":"running"}\n' >"$AGENT_RUNS_DIR/NEG.run.json"
+echo 'junk' >"$AGENT_RUNS_DIR/JUNK.run.json"
+OUT="$(STOP 2>&1)"
+sleep 1
+ok "stop: bash worker dead" "$(alive "$PB")" "dead"
+ok "stop: python3 worker dead" "$(alive "$PP")" "dead"
+ok "stop: reused pid untouched" "$(alive "$REUSED")" "alive"
+ok "stop: reused skip reason" "$(grep -c 'skip RU.run.json: pid reused' <<<"$OUT")" "1"
+ok "stop: pid -1 skip reason" "$(grep -c 'skip NEG.run.json: bad pid' <<<"$OUT")" "1"
+ok "stop: junk skip reason" "$(grep -c 'skip JUNK.run.json: unreadable' <<<"$OUT")" "1"
+STOP RU >/dev/null 2>&1; ok "stop ID skipped -> exit 1" "$?" "1"
+STOP NOPE >/dev/null 2>&1; ok "stop ID missing -> exit 1" "$?" "1"
+STOP ../x >/dev/null 2>&1; ok "stop bad ID -> exit 2" "$?" "2"
+agent-run ../x -- true >/dev/null 2>&1; ok "run bad ID -> exit 2" "$?" "2"
+kill "$REUSED" 2>/dev/null; wait 2>/dev/null
 exit $FAIL

@@ -4,9 +4,9 @@ set -uo pipefail
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 ID="${1:-}"
 [[ -z "$ID" || "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-n=0
+n=0; rc=0
 for f in "$RUNS"/${ID:-*}.run.json; do  # ID is regex-checked above, so the unquoted glob is safe
-    [[ -f "$f" ]] || { [[ -n "$ID" ]] && echo "no run file for $ID" >&2; continue; }
+    [[ -f "$f" ]] || { [[ -n "$ID" ]] && { echo "no run file for $ID" >&2; rc=1; }; continue; }
     # Prints "id pid" only for a live running run whose process started within 5 s of run.started (guards PID reuse, pid <= 1).
     out=$(python3 - "$f" <<'PY'
 import json, os, sys, subprocess, datetime as dt
@@ -24,8 +24,9 @@ print(d["id"], pid)
 PY
     )
     read -r id pid <<<"$out"
-    [[ -n "${pid:-}" ]] || continue
+    [[ -n "${pid:-}" ]] || { [[ -n "$ID" ]] && rc=1; continue; }
     pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null && { echo "stopped $id (pid $pid)"; n=$((n+1)); }
     pid=""
 done
 echo "stopped $n run(s)"
+exit $rc

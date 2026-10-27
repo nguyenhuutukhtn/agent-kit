@@ -24,7 +24,7 @@ Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: 
 ## Watch
 Arm one `Monitor` per run on **only** the message files, never the worker log:
 ```
-tail -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
+tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 ```
 - A line in `.pm` is the user speaking to you through the tab: act on it (relay with `agent-tell`).
 - A line in `.ask` is a worker question: reply with `agent-answer <ID> "<answer>"`; `agent-asking <ID>` shows what is pending.
@@ -47,3 +47,8 @@ tail -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 - Worker runs in the git toplevel of the directory you launched from; that path is `cwd` in the registry and decides which window shows the tab.
 - Codex only shows 💭 thinking because the wrapper passes `-c model_reasoning_summary=detailed`.
 - deepcode prints only its final answer to stdout; the tab reads its session file instead.
+
+## Claude subagents (read-only mirror)
+After the user runs `agent-kit install-hooks` once, each Claude subagent (Agent tool) opens a read-only tab (`claude <short id>`)
+via hooks/claude-subagent.sh. No input box: intervene by typing in the Claude chat. Remove the temporary payload dump with
+`agent-kit install-hooks --remove-sample`.

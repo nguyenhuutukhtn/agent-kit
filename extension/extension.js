@@ -7,6 +7,7 @@ const path = require('path');
 const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
+const { formatClaude } = require('./format_claude.js');
 
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
@@ -72,6 +73,7 @@ function sourcesFor(run) {
     return [new Tail(() => found || (found = deepcodeFile(run)), formatRow), new Tail(log, one(formatLine))];
   }
   if (run.agent === 'qwen') return [new Tail(log, formatQwen)];
+  if (run.agent === 'claude') return [new Tail(log, formatClaude)];
   return [new Tail(log, one(formatLine))];
 }
 
@@ -110,11 +112,11 @@ function activate(context) {
     const existing = panels.get(run.id);
     if (existing) { existing.panel.reveal(undefined, preserveFocus); existing.setRun(run); return; }
     const panel = vscode.window.createWebviewPanel(
-      'agentMonitor', `agent ${run.id} · ${run.agent}`,
+      'agentMonitor', panelTitle(run),
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus },
       { enableScripts: true, retainContextWhenHidden: true });
     const nonce = require('crypto').randomBytes(16).toString('hex');
-    panel.webview.html = html(nonce, panel.webview.cspSource);
+    panel.webview.html = html(nonce, panel.webview.cspSource, !!run.readonly);
 
     let current = run;
     let ready = false;
@@ -187,7 +189,11 @@ function activate(context) {
   }));
 }
 
-function html(nonce, cspSource) {
+function panelTitle(run) {
+  return run.readonly ? `claude ${String(run.id).replace(/^claude-/, '')}` : `agent ${run.id} · ${run.agent}`;
+}
+
+function html(nonce, cspSource, readonly) {
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
@@ -213,7 +219,7 @@ function html(nonce, cspSource) {
 <body>
 <div id="head"><span id="rid"></span><span id="agent"></span><span id="elapsed"></span><span id="status" class="running"></span></div>
 <div id="log"></div>
-<div id="tell"><input id="msg" placeholder="Nhắn PM" autocomplete="off"></div>
+${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autocomplete="off"></div>'}
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const log = document.getElementById('log');
@@ -231,7 +237,7 @@ function html(nonce, cspSource) {
     run = r;
     $('rid').textContent = r.id; $('agent').textContent = r.agent;
     const st = $('status'); st.textContent = r.status;
-    st.className = r.status === 'running' ? 'running' : r.status === 'exit 0' ? 'ok' : 'bad';
+    st.className = r.status === 'running' ? 'running' : (r.status === 'exit 0' || r.status === 'done') ? 'ok' : 'bad';
     tick();
   }
   window.addEventListener('message', (e) => {
@@ -247,7 +253,7 @@ function html(nonce, cspSource) {
       if (stick) log.scrollTop = log.scrollHeight;
     }
   });
-  $('msg').addEventListener('keydown', (e) => {
+  if ($('msg')) $('msg').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target.value.trim()) { vscode.postMessage({ type: 'tell', text: e.target.value }); e.target.value = ''; }
   });
   vscode.postMessage({ type: 'ready' });
@@ -256,4 +262,4 @@ function html(nonce, cspSource) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, html, panelTitle };

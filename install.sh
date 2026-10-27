@@ -20,4 +20,5 @@ done
 mkdir -p "$HOME/.claude/skills"
 ln -sfn "$HERE/skill/agent-orchestration" "$HOME/.claude/skills/agent-orchestration"
 echo "skill linked: ~/.claude/skills/agent-orchestration"
+echo "run (yourself, once): agent-kit install-hooks   # mirrors Claude subagents into the monitor"
 echo "reload the window (Developer: Reload Window)"

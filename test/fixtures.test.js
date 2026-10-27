@@ -51,3 +51,23 @@ test('qwen: tolerant stream-json', () => {
   ].flatMap(formatQwen);
   assert.deepStrictEqual(out.map((x) => x.kind), ['think', 'cmd', 'say', 'info', 'info', 'raw', 'raw']);
 });
+
+const TR = path.join(__dirname, 'fixtures', 'claude-subagent.jsonl');
+test('claude transcript fixture (real subagent)', { skip: !fs.existsSync(TR) && 'fixtures/claude-subagent.jsonl missing: copy it (see README)' }, () => {
+  const { formatClaude } = require('../extension/format_claude.js');
+  const out = fx('claude-subagent.jsonl').flatMap(formatClaude);
+  assert.ok(out.some((x) => x.kind === 'think' || x.kind === 'say'));
+  assert.ok(out.some((x) => x.kind === 'cmd'));
+  assert.strictEqual(out[out.length - 1].kind, 'say'); // final report
+});
+
+test('claude formatter: synthetic rows, tolerant', () => {
+  const { formatClaude } = require('../extension/format_claude.js');
+  const j = (type, content) => JSON.stringify({ type, message: { content } });
+  const out = [
+    j('assistant', [{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', name: 'Edit', input: { file_path: '/a.kt' } }, { type: 'text', text: 'ok' }]),
+    j('user', [{ type: 'tool_result', content: 'boom\nmore', is_error: true }]),
+    j('assistant', [{ type: 'thinking', thinking: '' }]), '{"type":"attachment"}', '{bad', '',
+  ].flatMap(formatClaude);
+  assert.deepStrictEqual(out.map((x) => x.kind), ['think', 'edit', 'say', 'error']);
+});
