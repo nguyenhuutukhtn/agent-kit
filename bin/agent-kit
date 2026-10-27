@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# agent-kit init: add the callback-channel block to ./AGENTS.md (idempotent) and build/logs/ to .gitignore.
+set -uo pipefail
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init"; exit 2; }
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$ROOT" || exit 1
+if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then
+    [[ -f AGENTS.md ]] && [[ -n "$(tail -c1 AGENTS.md)" ]] && echo >>AGENTS.md
+    [[ -f AGENTS.md ]] || echo "# AGENTS.md" >AGENTS.md
+    cat >>AGENTS.md <<'B'
+
+<!-- agent-kit -->
+## Worker callback channel (agent-kit)
+
+If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
+- Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
+- Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
+<!-- /agent-kit -->
+B
+    echo "AGENTS.md: block added"
+else
+    echo "AGENTS.md: already has the block"
+fi
+if ! grep -qxF 'build/logs/' .gitignore 2>/dev/null; then
+    [[ -f .gitignore ]] && [[ -n "$(tail -c1 .gitignore)" ]] && echo >>.gitignore
+    echo 'build/logs/' >>.gitignore
+    echo ".gitignore: build/logs/ added"
+fi

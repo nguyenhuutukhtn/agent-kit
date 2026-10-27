@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# agent-codex <ID> [--model M] [--effort E] [--minutes N] "<prompt>"  (defaults gpt-5.6-luna, low)
+set -uo pipefail
+ID="${1:?usage: agent-codex <ID> [--model M] [--effort E] [--minutes N] \"<prompt>\"}"; shift
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; *) echo "unknown flag $1"; exit 2;; esac
+    shift 2
+done
+[[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+mkdir -p "$ROOT/build/logs"
+
+footer() { # ID -> callback-channel text appended to every worker prompt
+    printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+}
+exec agent-run "$ID" --minutes "$MIN" -- codex exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
+    -c model_reasoning_summary=detailed -s workspace-write -o "$ROOT/build/logs/$ID.out" "$1$(footer "$ID")"

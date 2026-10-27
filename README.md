@@ -1,0 +1,30 @@
+# agent-kit
+
+Launch worker agents (codex, deepcode/DeepSeek, qwen) from any repo and watch them live in VSCode/Cursor.
+A PM session starts a worker in the background, a tab opens by itself, the user can message the PM from the tab,
+and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
+
+## Install
+```
+bash install.sh      # bin/* -> ~/.local/bin, extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills
+```
+Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
+In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore).
+
+## Commands
+- `agent-codex|agent-deepseek|agent-qwen <ID> [opts] "<prompt>"`: launch via `agent-run` with the callback footer.
+- `agent-run <ID> [--minutes N] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
+- `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
+- `agent-watch <ID>`, `agent-stop`, `agent-fake <ID>` (quota-free test run), `agent-kit init`.
+
+## Layout
+- Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`.
+- `extension/`: plain-JS VSCode extension; the panel opens only in the window containing the run's repo.
+  `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).
+- `skill/agent-orchestration/SKILL.md`: how a Claude PM session uses all this.
+
+## Tests
+```
+node --test test/*.test.js && bash test/run.sh
+```
+Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).

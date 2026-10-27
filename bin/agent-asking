@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+LOGS="$ROOT/build/logs"
+# agent-asking <ID>: what is the worker waiting for, if anything?
+ID="${1:?usage: agent-asking <ID>}"
+cat "$LOGS/$ID.ask" 2>/dev/null || echo "(not waiting)"

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+LOGS="$ROOT/build/logs"
+# agent-fake <ID>: fake worker run (~15 s, no quota) to check the monitor panel
+ID="${1:?usage: agent-fake <ID>}"
+HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
+exec "$HERE/bin/agent-run" "$ID" --minutes 2 -- bash "$HERE/test/fake_agent.sh"

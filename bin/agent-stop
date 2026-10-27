@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -uo pipefail
+# agent-stop [ID]: stop running workers started by agent-run (all, or one ID). Never touches other processes.
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+ID="${1:-}"
+[[ -z "$ID" || "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+n=0
+for f in "$RUNS"/${ID:-*}.run.json; do  # ID is regex-checked above, so the unquoted glob is safe
+    [[ -f "$f" ]] || { [[ -n "$ID" ]] && echo "no run file for $ID" >&2; continue; }
+    # Prints "id pid" only for a live running run whose process started within 5 s of run.started (guards PID reuse, pid <= 1).
+    out=$(python3 - "$f" <<'PY'
+import json, os, sys, subprocess, datetime as dt
+def skip(why): sys.stderr.write(f"skip {os.path.basename(sys.argv[1])}: {why}\n"); sys.exit(1)
+try:
+    d = json.load(open(sys.argv[1])); pid = int(d["pid"]); started = dt.datetime.strptime(d["started"], "%Y-%m-%dT%H:%M:%S%z")
+except Exception as e: skip(f"unreadable ({e})")
+if d.get("status") != "running": skip("not running")
+if pid <= 1: skip(f"bad pid {pid}")
+ls = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C")).stdout.strip()
+if not ls: skip("process gone")
+proc = dt.datetime.strptime(ls, "%a %b %d %H:%M:%S %Y").astimezone()
+if abs((proc - started).total_seconds()) > 5: skip("pid reused by another process")
+print(d["id"], pid)
+PY
+    )
+    read -r id pid <<<"$out"
+    [[ -n "${pid:-}" ]] || continue
+    pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null && { echo "stopped $id (pid $pid)"; n=$((n+1)); }
+    pid=""
+done
+echo "stopped $n run(s)"

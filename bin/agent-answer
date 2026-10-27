@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+LOGS="$ROOT/build/logs"
+# agent-answer <ID> <msg...>: answer the question a worker is blocked on
+ID="${1:?usage: agent-answer <ID> <msg...>}"; shift
+[[ $# -gt 0 ]] || { echo "no message"; exit 2; }
+mkdir -p "$LOGS" && printf "%s\n" "$*" > "$LOGS/$ID.answer" && echo answered

@@ -1,0 +1,49 @@
+---
+name: agent-orchestration
+description: Launch external worker agents (codex, deepcode/DeepSeek, qwen) in any repo with agent-kit, watch them live in VSCode/Cursor, answer their questions and correct them mid-run. Use when delegating a task to a worker agent or monitoring/steering one.
+---
+
+# Agent orchestration (agent-kit)
+
+You are the PM/orchestrator. Workers run in the background; you watch, answer and correct them.
+Setup once per repo: `agent-kit init` (adds the callback-channel block to AGENTS.md and `build/logs/` to .gitignore).
+Install the tools once: `bash <agent-kit>/install.sh`, then reload the editor window.
+
+## Launch (run in the background; the exit notification is your "done" signal)
+```
+agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
+agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p
+agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
+```
+Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
+`agent-ask <ID> "<question>"` when information is missing. Default cap 20 min; a loop watchdog also kills stuck runs.
+A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
+Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
+`.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
+
+## Watch
+Arm one `Monitor` per run on **only** the message files, never the worker log:
+```
+tail -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
+```
+- A line in `.pm` is the user speaking to you through the tab: act on it (relay with `agent-tell`).
+- A line in `.ask` is a worker question: reply with `agent-answer <ID> "<answer>"`; `agent-asking <ID>` shows what is pending.
+- Do not grep the worker log for `ASK-PM:`: a worker that merely reads a file containing that string fires a false alarm.
+- Monitors expire: re-arm while the run is alive. Also rely on the background launch's own exit notification.
+- Read `<ID>.out` / the final message when it ends; read the log tail only on failure. `agent-watch <ID>` follows the log.
+
+## Intervene (lightest first)
+1. `agent-tell <ID> "<correction>"`: lands in the inbox; the worker reads it at its next checkpoint.
+2. `agent-stop`, then resume the same session with a correction: codex `codex exec … resume <session> "<msg>"`
+   (flags before `exec`'s subcommand; `resume` accepts only `-c`), deepcode `deepcode -x -r <session-id> -p "<msg>"`.
+   Session ids: codex `thread_id` in the first log line; deepcode = file name in `~/.deepcode/projects/<cwd with / → ->/`.
+3. `agent-stop` and write a `-fix` brief for a fresh run when the worker went off the rails.
+`agent-stop` kills every codex/deepcode/qwen worker, not just one, so use it when you are the only launcher.
+
+## Test the plumbing without quota
+`agent-fake <ID>` runs a 15-second scripted fake worker; the tab should open and fill.
+
+## Gotchas
+- Worker runs in the git toplevel of the directory you launched from; that path is `cwd` in the registry and decides which window shows the tab.
+- Codex only shows 💭 thinking because the wrapper passes `-c model_reasoning_summary=detailed`.
+- deepcode prints only its final answer to stdout; the tab reads its session file instead.

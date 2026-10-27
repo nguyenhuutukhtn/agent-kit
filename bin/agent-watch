@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+LOGS="$ROOT/build/logs"
+# agent-watch <ID>: follow a worker live log (Ctrl-C only stops the tail)
+ID="${1:?usage: agent-watch <ID>}"
+tail -f "$LOGS/$ID.log"

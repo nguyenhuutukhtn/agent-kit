@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# agent-qwen <ID> [--minutes N] "<prompt>"
+set -uo pipefail
+ID="${1:?usage: agent-qwen <ID> [--minutes N] \"<prompt>\"}"; shift
+MIN=20
+if [[ "${1:-}" == "--minutes" ]]; then MIN="$2"; shift 2; fi
+[[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
+
+footer() { # ID -> callback-channel text appended to every worker prompt
+    printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+}
+# Untested: qwen (Qwen Code) was not installed when written; flags taken from its docs.
+exec agent-run "$ID" --minutes "$MIN" -- qwen -p "$1$(footer "$ID")" --output-format stream-json
