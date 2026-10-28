@@ -6,7 +6,7 @@ and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
 
 ## Install
 ```
-bash install.sh      # bin/* -> ~/.local/bin, extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills
+bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills
 ```
 Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
 In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore).
@@ -19,6 +19,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 
 ## Layout
 - Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`.
+- The tab shows the brief (`docs/tasks/<ID>.md`, snapshot in `build/logs/<ID>.brief.md`).
 - `extension/`: plain-JS VSCode extension; the panel opens only in the window containing the run's repo.
   `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).
 - `skill/agent-orchestration/SKILL.md`: how a Claude PM session uses all this.
