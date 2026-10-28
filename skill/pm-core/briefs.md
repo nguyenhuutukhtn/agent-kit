@@ -1,0 +1,31 @@
+# Writing Acceptance and Verify
+
+- Check content, not only counts: name concrete expected values. Coverage can be high while the data is wrong.
+- Treat acceptance tests as deliverables and write them before presentation details. A structural test cannot prove
+  visual layout, so leave appearance to a user check.
+- Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
+  intended test ran.
+- For data work, sample at least five named records spread across the dataset. First-entry samples hide drift.
+- For generated data consumed elsewhere, parse a real generated artifact, include awkward real entries, copy new
+  fields into contract fixtures from a real run, keep distinct shapes as distinct types, and make optional-feature
+  failures isolate that feature rather than destroy unrelated state.
+- For an API used by another client, list the real consumer call sites and every field and iteration they use. A
+  facade can pass isolated tests while failing its first consumer.
+- For browser events, name the real event target and dispatch there. Test helpers often accept events on elements
+  that could never receive them in production.
+- Make negative probes depend on the real failure. A hard-coded diagnostic containing the expected keyword can
+  produce a false pass.
+- Run real command paths over real inputs, using fakes only at paid or external boundaries. Function tests do not
+  prove the CLI and its wiring work.
+- When new content shapes pass through shared parsers, run the real files through every downstream parser and name
+  near-miss cases that must remain unchanged.
+- Before relying on existing behavior, search the current revision for it. If absent, specify its key and scope or
+  remove the assumption.
+- When acceptance requires a real fixture, Verify checks both the fixture path and named values so an inline
+  substitute cannot pass.
+- Tests near secrets must use temporary environment files and clear every asserted key. A full suite can otherwise
+  load a developer's real environment and leak it.
+- For delete or rename briefs, grep every affected basename across all file types and directories, including tests,
+  fixtures, scripts, and docs. Extension-limited searches miss stale references.
+- Put prerequisite availability checks before downstream diagnosis. Confirm the input or service exists before
+  blaming its consumer.

@@ -9,10 +9,13 @@ and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
 bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills
 ```
 Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
+Run `agent-kit install-user` once to include the installed `USER.md` preferences in `~/.claude/CLAUDE.md`;
+it creates a `.bak-agent-kit` backup and is safe to repeat. Use `--claude-md P` to target another file.
 In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore).
 
 ## Commands
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
+- `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
 - `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR, or clean up after merge.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
 - `agent-codex|agent-deepseek|agent-qwen <ID> [opts] "<prompt>"`: launch via `agent-run` with the callback footer.

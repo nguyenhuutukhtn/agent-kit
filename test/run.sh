@@ -37,6 +37,13 @@ ok "one gitignore line" "$(grep -cx 'build/logs/' .gitignore)" "1"
 agent-tell X hello >/dev/null
 ok "inbox read once" "$(agent-ask X --inbox)|$(agent-ask X --inbox)" "hello|(no new notes)"
 
+# ---- install-user: creates, backs up and includes USER.md exactly once ----
+CLAUDE_MD="$T/claude config/CLAUDE.md"
+agent-kit install-user --claude-md "$CLAUDE_MD" >/dev/null
+agent-kit install-user --claude-md "$CLAUDE_MD" >/dev/null
+ok "install-user one include" "$(grep -cFx "@$HERE/USER.md" "$CLAUDE_MD")" "1"
+ok "install-user backup exists" "$([[ -f "$CLAUDE_MD.bak-agent-kit" ]] && echo yes || echo no)" "yes"
+
 # ---- agent-stop (Python 3.9-style env: other TZ, PYTHONOPTIMIZE) ----
 STOP() { env TZ=America/New_York PYTHONOPTIMIZE=1 PATH="/usr/bin:/bin:$PATH" "$HERE/bin/agent-stop" "$@"; }
 alive() { kill -0 "$1" 2>/dev/null && echo alive || echo dead; }
@@ -69,5 +76,7 @@ env HOME="$INST" bash "$HERE/install.sh" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
 ok "install leaves no ~/.local/test" "$([[ -e "$INST/.local/test" ]] && echo yes || echo no)" "no"
 ok "install puts fake_agent in share/test" "$([[ -f "$INST/.local/share/agent-kit/test/fake_agent.sh" ]] && echo yes || echo no)" "yes"
+ok "install puts USER.md in share" "$([[ -f "$INST/.local/share/agent-kit/USER.md" ]] && echo yes || echo no)" "yes"
+ok "install links pm-core skill" "$([[ -L "$INST/.claude/skills/pm-core" ]] && echo yes || echo no)" "yes"
 
 exit $FAIL
