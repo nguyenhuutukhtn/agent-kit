@@ -5,8 +5,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VER="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/extension/package.json" | head -1)"
 
 mkdir -p "$HOME/.local/bin"
-for f in "$HERE"/bin/agent-*; do ln -sf "$f" "$HOME/.local/bin/$(basename "$f")"; done
-echo "linked $(ls "$HERE"/bin | wc -l | tr -d ' ') commands into ~/.local/bin"
+# Copies, not symlinks: a worker editing bin/agent-run during an agent-kit task must not change the
+# script that is running it (a symlinked agent-run died mid-run with a syntax error). Re-run after changes.
+for f in "$HERE"/bin/agent-*; do
+    dest="$HOME/.local/bin/$(basename "$f")"
+    [[ -L "$dest" ]] && rm -f "$dest"  # cp onto an old symlink would write through into the repo
+    case "$(basename "$f")" in
+        agent-kit|agent-fake) ln -s "$f" "$dest" ;;  # they find the repo via readlink and exec at once
+        *) cp "$f" "$dest" && chmod +x "$dest" ;;
+    esac
+done
+echo "copied $(ls "$HERE"/bin | wc -l | tr -d ' ') commands into ~/.local/bin (re-run install.sh after changes)"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "WARNING: add to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
 for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions"; do

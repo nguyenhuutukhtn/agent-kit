@@ -4,19 +4,6 @@
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <git toplevel>/build/logs/<ID>.{log,killed,...}
 set -uo pipefail
 
-# Run from a private copy: bin/agent-run is symlinked into PATH, and a worker editing it mid-run
-# (agent-kit's own tasks) made bash read the changed file and die with a syntax error at exit.
-# The copy is marked by a sentinel first argument (never an env var: a worker would inherit it),
-# and only a file named like mktemp's output is ever removed, so the real script can't be deleted.
-if [[ "${1:-}" != "__agent_run_copy__" ]]; then
-    copy="$(mktemp "${TMPDIR:-/tmp}/agent-run.XXXXXX")" || { echo "agent-run: cannot create a temp copy" >&2; exit 2; }
-    cp "$0" "$copy" || { rm -f "$copy"; echo "agent-run: cannot copy itself to a temp file" >&2; exit 2; }
-    exec bash "$copy" __agent_run_copy__ "$@"
-fi
-shift
-SELF_COPY="$0"
-[[ "$(basename "$SELF_COPY")" == agent-run.?????? ]] && trap 'rm -f "$SELF_COPY"' EXIT
-
 USAGE="usage: agent-run <ID> [--minutes N] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
