@@ -4,11 +4,20 @@
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <git toplevel>/build/logs/<ID>.{log,killed,...}
 set -uo pipefail
 
+# Run from a private copy: bin/agent-run is symlinked into PATH, and a worker editing it mid-run
+# (agent-kit's own tasks) made bash read the changed file and die with a syntax error at exit.
+if [[ -z "${AGENT_RUN_COPY:-}" ]]; then
+    copy="$(mktemp "${TMPDIR:-/tmp}/agent-run.XXXXXX")" && cp "$0" "$copy" && AGENT_RUN_COPY="$copy" exec bash "$copy" "$@"
+fi
+trap 'rm -f "$AGENT_RUN_COPY"' EXIT
+
 ID="${1:?usage: agent-run <ID> [--minutes N] -- <command...>}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MINUTES=20
 if [[ "${1:-}" == "--minutes" ]]; then MINUTES="$2"; shift 2; fi
+BRIEF_ARG=""
+if [[ "${1:-}" == "--brief" ]]; then BRIEF_ARG="$2"; shift 2; fi
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || { echo "no command given"; exit 2; }
 
@@ -21,6 +30,16 @@ KILLED="$LOGS/$ID.killed"
 RUNFILE="$RUNS/$ID.run.json"
 rm -f "$KILLED"
 
+BRIEF=""
+if [[ -n "$BRIEF_ARG" && -f "$BRIEF_ARG" ]]; then BRIEF="$BRIEF_ARG"
+elif [[ -f "$CWD/docs/tasks/$ID.md" ]]; then BRIEF="$CWD/docs/tasks/$ID.md"
+else
+    BASE_ID="$(printf '%s' "$ID" | sed -E 's/(-R[0-9]+|-R|-fix)$//')"
+    [[ "$BASE_ID" != "$ID" && -f "$CWD/docs/tasks/$BASE_ID.md" ]] && BRIEF="$CWD/docs/tasks/$BASE_ID.md"
+fi
+BRIEF_COPY=""
+[[ -n "$BRIEF" ]] && BRIEF_COPY="$LOGS/$ID.brief.md" && cp "$BRIEF" "$BRIEF_COPY"
+
 "$@" >"$LOG" 2>&1 &
 PID=$!
 
@@ -30,8 +49,9 @@ json_esc() { local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; }
 write_run() { # status [ended]  (atomic: tmp + mv)
     local tmp="$RUNFILE.tmp.$$" ended=""
     [[ -n "${2:-}" ]] && ended=",\"ended\":\"$2\""
-    printf '{"id":"%s","agent":"%s","pid":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" >"$tmp" \
+    local brief=""; [[ -n "$BRIEF_COPY" ]] && brief=",\"brief\":\"$(json_esc "$BRIEF_COPY")\""
+    printf '{"id":"%s","agent":"%s","pid":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

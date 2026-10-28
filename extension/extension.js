@@ -8,6 +8,7 @@ const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
+const { parseBrief } = require('./brief.js');
 
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
@@ -122,6 +123,7 @@ function activate(context) {
     let ready = false;
     const queue = [];
     const post = (m) => { if (ready) panel.webview.postMessage(m); else queue.push(m); };
+    if (run.brief) try { post({ type: 'brief', brief: parseBrief(fs.readFileSync(run.brief, 'utf8')) }); } catch (e) { /* unavailable */ }
     const sources = sourcesFor(run);
     const emit = (lines) => post({ type: 'lines', lines });
     const readNew = (flush) => { for (const s of sources) s.poll(emit, flush); };
@@ -205,6 +207,10 @@ function html(nonce, cspSource, readonly) {
   #status.ok { color:var(--vscode-charts-green, #388a34); }
   #status.bad { color:var(--vscode-charts-red, #f14c4c); }
   #log { flex:1; overflow-y:auto; padding:6px 10px; font-family:var(--vscode-editor-font-family); font-size:var(--vscode-editor-font-size); }
+  #brief { margin:8px 10px 0; max-height:40vh; overflow-y:auto; flex-shrink:0; }
+  #brief .meta { opacity:.65; font-size:.9em; white-space:pre-wrap; }
+  #brief h4 { margin:8px 0 2px; }
+  #brief pre { margin:0; white-space:pre-wrap; font:inherit; }
   .l { white-space:pre-wrap; word-break:break-word; margin:1px 0; }
   .think { opacity:.6; font-style:italic; }
   .say { color:var(--vscode-charts-blue, #3794ff); font-weight:bold; }
@@ -218,6 +224,7 @@ function html(nonce, cspSource, readonly) {
 </style></head>
 <body>
 <div id="head"><span id="rid"></span><span id="agent"></span><span id="elapsed"></span><span id="status" class="running"></span></div>
+<div id="brief"></div>
 <div id="log"></div>
 ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autocomplete="off"></div>'}
 <script nonce="${nonce}">
@@ -240,9 +247,11 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
     st.className = r.status === 'running' ? 'running' : (r.status === 'exit 0' || r.status === 'done') ? 'ok' : 'bad';
     tick();
   }
+  function setBrief(b) { const box = $('brief'); box.textContent = ''; const details = document.createElement('details'); details.open = true; const summary = document.createElement('summary'); summary.textContent = b.title; details.appendChild(summary); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = (b.meta || []).join('\n'); details.appendChild(meta); for (const pair of [['Goal', b.goal], ['Acceptance', b.acceptance], ['Out of scope', b.outOfScope]]) { const h = document.createElement('h4'); h.textContent = pair[0]; details.appendChild(h); const pre = document.createElement('pre'); pre.textContent = pair[1] || ''; details.appendChild(pre); } box.appendChild(details); }
   window.addEventListener('message', (e) => {
     const m = e.data;
     if (m.type === 'run') setRun(m.run);
+    else if (m.type === 'brief') setBrief(m.brief);
     else if (m.type === 'lines') {
       for (const l of m.lines) {
         const d = document.createElement('div');

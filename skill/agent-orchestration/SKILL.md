@@ -21,6 +21,8 @@ A tab opens by itself in the editor window whose workspace contains the repo (ex
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
 
+The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.md).
+
 ## Watch
 Arm one `Monitor` per run on **only** the message files, never the worker log:
 ```

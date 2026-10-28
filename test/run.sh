@@ -11,11 +11,20 @@ field() { python3 -c "import json,sys;print(json.load(open('$AGENT_RUNS_DIR/$1.r
 
 REPO="$(cd "$T" && mkdir repo && cd repo && git init -q && pwd -P)"
 mkdir "$REPO/sub"
+mkdir -p "$REPO/docs/tasks"
+printf '# T9\n\n## Goal\nTest brief\n' > "$REPO/docs/tasks/T9.md"
 cd "$REPO/sub" || exit 1
 agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+agent-run T9 -- bash -c 'true' >/dev/null
+ok "brief registry" "$(field T9 brief)" "$REPO/build/logs/T9.brief.md"
+ok "brief copy" "$(test -f "$REPO/build/logs/T9.brief.md" && echo yes)" "yes"
+agent-run T9-R -- bash -c 'true' >/dev/null
+ok "review brief registry" "$(field T9-R brief)" "$REPO/build/logs/T9-R.brief.md"
+agent-run NO-BRIEF -- bash -c 'true' >/dev/null
+ok "no brief key" "$(python3 -c "import json;print('brief' in json.load(open('$AGENT_RUNS_DIR/NO-BRIEF.run.json')))" )" "False"
 agent-run T3 -- bash -c 'exit 3' >/dev/null
 ok "exit 3 status" "$(field T3 status)" "exit 3"
 agent-run TK --minutes 0 -- bash -c 'sleep 30' >/dev/null
