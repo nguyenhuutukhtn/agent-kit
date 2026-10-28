@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# agent-codex <ID> [--model M] [--effort E] [--minutes N] [--sandbox S] "<prompt>"  (defaults gpt-5.6-luna, low, workspace-write)
+# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] "<prompt>"  (defaults gpt-5.6-luna, low, workspace-write)
 # Reviews: --sandbox read-only (findings only, verdict goes in the final message → build/logs/<ID>.out).
 set -uo pipefail
-ID="${1:?usage: agent-codex <ID> [--model M] [--effort E] [--minutes N] \"<prompt>\"}"; shift
+RESUME=""
+ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] \"<prompt>\"}"; shift
 MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write
 while [[ "${1:-}" == --* ]]; do
-    case "$1" in --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; *) echo "unknown flag $1"; exit 2;; esac
+    case "$1" in --resume) RESUME="$2";; --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; *) echo "unknown flag $1"; exit 2;; esac
     shift 2
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 mkdir -p "$ROOT/build/logs"
+if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: not in agents.allowed for $ROOT" >&2; exit 3; fi
 
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
 }
-exec agent-run "$ID" --minutes "$MIN" -- codex exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
-    -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$ROOT/build/logs/$ID.out" "$1$(footer "$ID")"
+CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
+    -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$ROOT/build/logs/$ID.out")
+[[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
+CODEX_ARGS+=("$1$(footer "$ID")")
+exec agent-run "$ID" --minutes "$MIN" -- codex "${CODEX_ARGS[@]}"

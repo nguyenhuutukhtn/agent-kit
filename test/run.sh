@@ -70,13 +70,54 @@ STOP ../x >/dev/null 2>&1; ok "stop bad ID -> exit 2" "$?" "2"
 agent-run ../x -- true >/dev/null 2>&1; ok "run bad ID -> exit 2" "$?" "2"
 kill "$REUSED" 2>/dev/null; wait 2>/dev/null
 
-# ---- install.sh: fake_agent goes under the share dir, never ~/.local/test ----
-INST="$T/install-home"; mkdir -p "$INST"
+# ---- install.sh: share layout and Remote-SSH extension destination ----
+INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0"
+EXT_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/extension/package.json")"
 env HOME="$INST" bash "$HERE/install.sh" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
 ok "install leaves no ~/.local/test" "$([[ -e "$INST/.local/test" ]] && echo yes || echo no)" "no"
 ok "install puts fake_agent in share/test" "$([[ -f "$INST/.local/share/agent-kit/test/fake_agent.sh" ]] && echo yes || echo no)" "yes"
 ok "install puts USER.md in share" "$([[ -f "$INST/.local/share/agent-kit/USER.md" ]] && echo yes || echo no)" "yes"
 ok "install links pm-core skill" "$([[ -L "$INST/.claude/skills/pm-core" ]] && echo yes || echo no)" "yes"
+ok "install puts extension in vscode-server" "$([[ -f "$INST/.vscode-server/extensions/local.agent-monitor-$EXT_VER/package.json" ]] && echo yes || echo no)" "yes"
+ok "install removes old vscode-server extension" "$([[ -e "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0" ]] && echo yes || echo no)" "no"
+
+# ---- doctor: probes allowed CLIs, reports a missing one, and treats claude as optional ----
+DOCTOR_HOME="$T/doctor-home"; DOCTOR_BIN="$T/doctor-bin"
+mkdir -p "$DOCTOR_HOME/.local/bin" "$DOCTOR_HOME/.vscode/extensions/local.agent-monitor-test" \
+    "$DOCTOR_HOME/.claude/skills" "$DOCTOR_BIN"
+ln -s "$HERE/skill/agent-orchestration" "$DOCTOR_HOME/.claude/skills/agent-orchestration"
+printf '[agents]\nallowed = ["codex", "deepseek", "qwen", "claude"]\n' >"$REPO/.agent-kit.toml"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$DOCTOR_LOG"\n' >"$DOCTOR_BIN/codex"
+printf '#!/usr/bin/env bash\nexit 7\n' >"$DOCTOR_BIN/qwen"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_BIN/gh"
+chmod +x "$DOCTOR_BIN/codex" "$DOCTOR_BIN/qwen" "$DOCTOR_BIN/gh"
+DOCTOR_LOG="$T/doctor.log"; export DOCTOR_LOG
+(cd "$REPO" && env HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor.out" 2>&1); doctor_status=$?
+ok "doctor missing CLI exits 1" "$doctor_status" "1"
+ok "doctor deepseek MISSING line" "$(grep -Ec '^MISSING agent deepseek ' "$T/doctor.out")" "1"
+ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doctor.out")" "1"
+ok "doctor claude is WARN, never MISSING" "$(grep -Ec '^WARN agent claude ' "$T/doctor.out")|$(grep -Ec '^MISSING agent claude ' "$T/doctor.out")" "1|0"
+ok "doctor runs --version probe" "$(cat "$DOCTOR_LOG")" "--version"
+
+# ---- launchers: agents.allowed enforcement and Codex fresh/resume registry ----
+printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
+rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" DISALLOWED "prompt" >"$T/disallowed.out" 2>&1); disallowed_status=$?
+ok "agents.allowed rejects deepseek" "$disallowed_status" "3"
+ok "agents.allowed rejection creates no registry" "$([[ -e "$AGENT_RUNS_DIR/DISALLOWED.run.json" ]] && echo yes || echo no)" "no"
+
+CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$CODEX_ARGV_LOG"\n' >"$CODEX_BIN/codex"
+chmod +x "$CODEX_BIN/codex"
+CODEX_ARGV_LOG="$T/codex-argv.log"; export CODEX_ARGV_LOG
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" FRESH --model test-model --effort medium --sandbox read-only "fresh prompt" >/dev/null)
+ok "fresh Codex launcher exits 0 under /bin/bash" "$?" "0"
+ok "fresh Codex registry written" "$([[ -f "$AGENT_RUNS_DIR/FRESH.run.json" ]] && echo yes || echo no)" "yes"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" AK-remote-fix --resume session-123 --model test-model --effort high --sandbox read-only "resume prompt" >/dev/null)
+ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
+ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.json" && ! -e "$AGENT_RUNS_DIR/session-123.run.json" ]] && echo yes || echo no)" "yes"
+resume_argv="$(grep ' resume session-123 ' "$CODEX_ARGV_LOG")"
+ok "resume argv has -s before resume session id" "$([[ "$resume_argv" == *" -s read-only "*" resume session-123 "* ]] && echo yes || echo no)" "yes"
 
 exit $FAIL

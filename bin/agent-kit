@@ -27,6 +27,33 @@ if [[ "${1:-}" == "config" ]]; then
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
     exec python3 "$LIB/config.py" "$1"
 fi
+if [[ "${1:-}" == "doctor" ]]; then
+    ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; cd "$ROOT" || exit 1; missing=0
+    check() { printf '%s %s %s\n' "$1" "$2" "$3"; [[ "$1" == MISSING ]] && missing=1; return 0; }
+    probe() { perl -e 'alarm shift; exec @ARGV or exit 127' 5 "$@"; }
+    case ":$PATH:" in *":$HOME/.local/bin:"*) check ok '~/.local/bin on PATH' present;; *) check MISSING '~/.local/bin on PATH' 'add it to PATH';; esac
+    src=$(cat "$SHARE/source" 2>/dev/null || echo "$HERE"); bins_ok=1; for f in "$src"/bin/agent-*; do b=$(basename "$f"); [[ -f "$HOME/.local/bin/$b" ]] && cmp -s "$f" "$HOME/.local/bin/$b" || bins_ok=0; done
+    ((bins_ok)) && check ok 'installed bin copies' match || check WARN 'installed bin copies' 're-run install.sh'
+    ext=0; for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions" "$HOME/.vscode-server/extensions" "$HOME/.cursor-server/extensions"; do [[ -d "$d" ]] && compgen -G "$d/local.agent-monitor-*" >/dev/null && ext=1; done
+    ((ext)) && check ok extension installed || check MISSING extension 'install.sh'
+    [[ -L "$HOME/.claude/skills/agent-orchestration" ]] && check ok agent-orchestration linked || check MISSING agent-orchestration 'run install.sh'
+    [[ -L "$HOME/.claude/skills/pm-core" ]] && check ok pm-core linked || check WARN pm-core 'run install.sh'
+    [[ -f "$HOME/.claude/settings.json" ]] && grep -q claude-subagent.sh "$HOME/.claude/settings.json" && check ok hooks installed || check WARN hooks 'run agent-kit install-hooks'
+    allowed=(); while IFS= read -r a; do allowed+=("$a"); done < <(python3 "$LIB/config.py" agents.allowed 2>/dev/null) || { check MISSING config 'does not parse'; exit 1; }
+    for a in ${allowed[@]+"${allowed[@]}"}; do
+        cli=$a; [[ "$a" == deepseek ]] && cli=deepcode
+        if command -v "$cli" >/dev/null 2>&1 && probe "$cli" --version >/dev/null 2>&1; then
+            check ok "agent $a" "$cli --version"
+        elif [[ "$a" == claude ]]; then
+            check WARN "agent $a" "$cli --version"
+        else
+            check MISSING "agent $a" "$cli --version"
+        fi
+    done
+    forge=$(python3 "$LIB/config.py" repo.forge 2>/dev/null); cli=gh; [[ "$forge" == gitlab ]] && cli=glab; command -v "$cli" >/dev/null 2>&1 && probe "$cli" auth status >/dev/null 2>&1 && check ok forge "$cli auth status" || check MISSING forge "$cli auth status"
+    python3 -c 'import sys; raise SystemExit(sys.version_info < (3,10))' >/dev/null 2>&1 && check ok python3 '>= 3.10' || check MISSING python3 '>= 3.10'
+    python3 "$LIB/config.py" --dump >/dev/null 2>&1 && check ok config parses || check MISSING config 'agent-kit config --dump'; exit "$missing"
+fi
 if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$SHARE/hooks/install_hooks.py" "$@"; fi
 if [[ "${1:-}" == "install-user" ]]; then
     shift
