@@ -25,9 +25,10 @@ mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/share/agent-kit/test
 cp "$HERE"/hooks/*.py "$HERE"/hooks/*.sh "$HOME/.local/share/agent-kit/hooks/"
 cp "$HERE"/test/fake_agent.sh "$HOME/.local/share/agent-kit/test/"
 cp "$HERE/USER.md" "$HOME/.local/share/agent-kit/USER.md"
+echo "$HERE" > "$HOME/.local/share/agent-kit/source"   # doctor compares installed bin/ with this checkout
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "WARNING: add to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
-for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions"; do
+for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions" "$HOME/.vscode-server/extensions" "$HOME/.cursor-server/extensions"; do
     [[ -d "$d" ]] || continue
     rm -rf "$d"/local.agent-monitor-0.1.0 "$d/local.agent-monitor-$VER"
     mkdir -p "$d/local.agent-monitor-$VER"
