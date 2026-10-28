@@ -24,6 +24,7 @@ echo "copied agent-kit libraries into ~/.local/share/agent-kit/lib"
 mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/share/agent-kit/test"
 cp "$HERE"/hooks/*.py "$HERE"/hooks/*.sh "$HOME/.local/share/agent-kit/hooks/"
 cp "$HERE"/test/fake_agent.sh "$HOME/.local/share/agent-kit/test/"
+cp "$HERE/USER.md" "$HOME/.local/share/agent-kit/USER.md"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "WARNING: add to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
 for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions"; do
@@ -37,5 +38,8 @@ done
 mkdir -p "$HOME/.claude/skills"
 ln -sfn "$HERE/skill/agent-orchestration" "$HOME/.claude/skills/agent-orchestration"
 echo "skill linked: ~/.claude/skills/agent-orchestration"
+ln -sfn "$HERE/skill/pm-core" "$HOME/.claude/skills/pm-core"
+echo "skill linked: ~/.claude/skills/pm-core"
+echo "run (yourself, once): agent-kit install-user   # includes USER.md in ~/.claude/CLAUDE.md"
 echo "run (yourself, once): agent-kit install-hooks   # mirrors Claude subagents into the monitor"
 echo "reload the window (Developer: Reload Window)"

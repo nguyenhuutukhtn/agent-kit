@@ -28,7 +28,34 @@ if [[ "${1:-}" == "config" ]]; then
     exec python3 "$LIB/config.py" "$1"
 fi
 if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$SHARE/hooks/install_hooks.py" "$@"; fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+if [[ "${1:-}" == "install-user" ]]; then
+    shift
+    claude_md="$HOME/.claude/CLAUDE.md"
+    if [[ "${1:-}" == "--claude-md" ]]; then
+        [[ $# -eq 2 && -n "${2:-}" ]] || { echo "usage: agent-kit install-user [--claude-md P]" >&2; exit 2; }
+        claude_md=$2
+        shift 2
+    fi
+    [[ $# -eq 0 ]] || { echo "usage: agent-kit install-user [--claude-md P]" >&2; exit 2; }
+    user_md="$SHARE/USER.md"
+    [[ -f "$user_md" ]] || { echo "error: USER.md not found at $user_md" >&2; exit 2; }
+    mkdir -p "$(dirname "$claude_md")"
+    backup="$claude_md.bak-agent-kit"
+    if [[ ! -e "$backup" ]]; then
+        if [[ -f "$claude_md" ]]; then cp "$claude_md" "$backup"; else : >"$backup"; fi
+    fi
+    touch "$claude_md"
+    include="@$user_md"
+    if grep -qxF "$include" "$claude_md"; then
+        echo "CLAUDE.md: USER.md already included"
+    else
+        [[ ! -s "$claude_md" || -z "$(tail -c1 "$claude_md")" ]] || echo >>"$claude_md"
+        echo "$include" >>"$claude_md"
+        echo "CLAUDE.md: USER.md included"
+    fi
+    exit 0
+fi
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then

@@ -1,0 +1,25 @@
+# User preferences
+
+- The user is the product owner/customer and prefers decisions framed around outcomes, cost, and risk.
+- Reply in Vietnamese. Keep code, documentation, task briefs, commit text, and technical artifacts in English.
+- The user is a former iOS developer whose knowledge is out of date; do not turn implementation briefs into tutorials.
+- Prefer runtime performance and a credible commercial path over familiar technology; AI workers write the code.
+
+## Agent routing
+
+- Optimize for quota first: Claude and ChatGPT are monthly subscriptions, DeepSeek is pay-per-use, and Qwen uses a monthly token plan.
+- Use expiring subscription quota when it fits; use DeepSeek for economical overflow and cross-model verification.
+- Reserve Qwen quota for content work, not code review or tool testing.
+- The PM chooses models/reviewers, launches workers, and performs reviews autonomously; summarize each launch in one line.
+- Cheap tiers may be launched without approval.
+- Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
+- Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
+- After a `-fix`, escalate one tier instead of retrying the same route; also repair the brief guidance that failed.
+- Run one worker at a time. Plan waves and review at dependency/contract checkpoints and wave end.
+
+## Working style
+
+- The PM defines features, writes self-contained briefs, launches workers, and reviews evidence before verdicts.
+- Never launch the next task while the current task is still running or awaiting review.
+- Stage exact owned paths only; never use `git add -A`, `git commit -a`, or broad path staging.
+- The user handles subjective visual/device checks and reviews/merges the final PR or MR unless a brief says otherwise.
