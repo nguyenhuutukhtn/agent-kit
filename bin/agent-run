@@ -6,10 +6,13 @@ set -uo pipefail
 
 # Run from a private copy: bin/agent-run is symlinked into PATH, and a worker editing it mid-run
 # (agent-kit's own tasks) made bash read the changed file and die with a syntax error at exit.
-if [[ -z "${AGENT_RUN_COPY:-}" ]]; then
-    copy="$(mktemp "${TMPDIR:-/tmp}/agent-run.XXXXXX")" && cp "$0" "$copy" && AGENT_RUN_COPY="$copy" exec bash "$copy" "$@"
+if [[ "${AGENT_RUN_COPY:-}" != "$0" ]]; then
+    copy="$(mktemp "${TMPDIR:-/tmp}/agent-run.XXXXXX")" && cp "$0" "$copy" \
+        || { echo "agent-run: cannot copy itself to a temp file" >&2; exit 2; }
+    AGENT_RUN_COPY="$copy" exec bash "$copy" "$@"
 fi
-trap 'rm -f "$AGENT_RUN_COPY"' EXIT
+SELF_COPY="$AGENT_RUN_COPY"; unset AGENT_RUN_COPY  # not inherited: a nested agent-run makes its own copy
+trap 'rm -f "$SELF_COPY"' EXIT
 
 ID="${1:?usage: agent-run <ID> [--minutes N] -- <command...>}"
 shift
@@ -31,7 +34,9 @@ RUNFILE="$RUNS/$ID.run.json"
 rm -f "$KILLED"
 
 BRIEF=""
-if [[ -n "$BRIEF_ARG" && -f "$BRIEF_ARG" ]]; then BRIEF="$BRIEF_ARG"
+if [[ -n "$BRIEF_ARG" ]]; then
+    [[ -f "$BRIEF_ARG" ]] || { echo "agent-run: --brief file not found: $BRIEF_ARG" >&2; exit 2; }
+    BRIEF="$BRIEF_ARG"
 elif [[ -f "$CWD/docs/tasks/$ID.md" ]]; then BRIEF="$CWD/docs/tasks/$ID.md"
 else
     BASE_ID="$(printf '%s' "$ID" | sed -E 's/(-R[0-9]+|-R|-fix)$//')"
