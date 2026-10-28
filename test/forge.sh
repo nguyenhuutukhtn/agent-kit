@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+# Offline acceptance tests for configuration, task/PR lifecycle, review posting and brief lookup.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HERE/bin:$PATH"
+T="$(mktemp -d)"
+T="$(cd "$T" && pwd -P)"
+trap 'rm -rf "$T"' EXIT
+FAIL=0
+
+result() {
+    local label=$1
+    shift
+    if "$@"; then echo "ok   $label"; else echo "FAIL $label"; FAIL=1; fi
+}
+
+# Succeed only when the command exits non-zero before the wall-clock cap.
+bounded_nonzero() {
+    python3 - "$@" <<'PY'
+import subprocess, sys
+try:
+    r = subprocess.run(sys.argv[2:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    sys.exit(1)
+sys.exit(0 if r.returncode != 0 else 1)
+PY
+}
+
+new_repo() {
+    local name=$1 base=${2:-main} repo bare
+    repo="$T/$name"
+    bare="$T/$name.git"
+    git init -q --bare "$bare"
+    git init -q -b "$base" "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf 'initial\n' >"$repo/file.txt"
+    printf 'build/\n' >"$repo/.gitignore"
+    git -C "$repo" add file.txt .gitignore
+    git -C "$repo" commit -qm initial
+    git -C "$repo" remote add origin "$bare"
+    git -C "$repo" push -q -u origin "$base"
+    printf '%s\n' "$repo"
+}
+
+FAKEBIN="$T/fakebin"; mkdir -p "$FAKEBIN"
+export GH_LOG="$T/gh.log" GH_BODY_LOG="$T/gh-body.log" GH_INPUT_LOG="$T/gh-input.log"
+touch "$GH_LOG" "$GH_BODY_LOG" "$GH_INPUT_LOG"
+export PATH="$FAKEBIN:$PATH"
+cat >"$FAKEBIN/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    if [[ ${args[i]} == --body-file ]]; then
+        cat "${args[i+1]}" >>"$GH_BODY_LOG"
+    fi
+done
+if [[ $1 == pr && $2 == view ]]; then
+    if [[ "$*" == *"headRefOid"* ]]; then
+        [[ -n ${GH_STATE:-} ]] || exit 1
+        echo "${GH_STATE} ${GH_HEAD:-}"
+    elif [[ "$*" == *"state"* ]]; then
+        [[ -n ${GH_STATE:-} ]] || exit 1
+        echo "$GH_STATE"
+    elif [[ "$*" == *"url"* ]]; then
+        [[ -n ${GH_URL:-} ]] || exit 1
+        echo "$GH_URL"
+    fi
+elif [[ $1 == pr && $2 == create ]]; then
+    echo "https://example.test/pr/1"
+elif [[ $1 == pr && $2 == edit ]]; then
+    :
+elif [[ $1 == pr && $2 == comment ]]; then
+    echo "https://example.test/comment/1"
+elif [[ $1 == repo && $2 == view ]]; then
+    echo "owner/repo"
+elif [[ $1 == api ]]; then
+    cat >>"$GH_INPUT_LOG"
+    echo '{"html_url":"https://example.test/review/1"}'
+fi
+GH
+chmod +x "$FAKEBIN/gh"
+
+# 1. Defaults.
+R1=$(new_repo defaults)
+defaults=$(cd "$R1" && {
+    agent-kit config repo.base_branch
+    agent-kit config repo.branch_prefix
+    agent-kit config pm.briefs_dir
+    agent-kit config agents.allowed
+})
+expected=$(printf 'main\ntask/\n%s/docs/tasks\ncodex\ndeepseek\nqwen\nclaude' "$R1")
+result "config defaults and four allowed agents" test "$defaults" = "$expected"
+
+# 2. Invalid enum and unknown key.
+R2=$(new_repo invalid)
+printf '[review]\npost = "loud"\n' >"$R2/.agent-kit.toml"
+(cd "$R2" && agent-kit config review.post >"$T/invalid.out" 2>"$T/invalid.err"); invalid_status=$?
+rm "$R2/.agent-kit.toml"
+(cd "$R2" && agent-kit config repo.foo >"$T/unknown.out" 2>"$T/unknown.err"); unknown_status=$?
+invalid_ok() { [[ $invalid_status == 2 && $unknown_status == 2 ]] && grep -q review.post "$T/invalid.err" && grep -q repo.foo "$T/unknown.err"; }
+result "invalid value and unknown key exit 2 with key" invalid_ok
+
+# 3. Configured base branch and prefix.
+R3=$(new_repo branch develop)
+printf '[repo]\nbase_branch = "develop"\nbranch_prefix = "feat/"\n' >"$R3/.agent-kit.toml"
+mkdir -p "$R3/docs/tasks"; printf '# X1 — Branch\n\n## Goal\nG\n' >"$R3/docs/tasks/X1.md"
+git -C "$R3" add .agent-kit.toml; git -C "$R3" commit -qm config; git -C "$R3" push -q
+git -C "$R3" branch main; git -C "$R3" switch -q main
+(cd "$R3" && agent-task start X1 >"$T/start-main.out" 2>"$T/start-main.err"); main_status=$?
+git -C "$R3" switch -q develop
+(cd "$R3" && agent-task start X1 >"$T/start-dev.out" 2>"$T/start-dev.err"); dev_status=$?
+branch_ok() { [[ $main_status == 1 && $dev_status == 0 && $(git -C "$R3" branch --show-current) == feat/X1 ]]; }
+result "start honors base branch and branch prefix" branch_ok
+
+# 4/5. External brief, check output and attribution none.
+R4=$(new_repo external)
+PM="$T/external-pm"; mkdir -p "$PM/tasks"
+printf '# E1 — External\n\n## Goal\nOutside goal text\n\n## Acceptance\nWorks\n' >"$PM/tasks/E1.md"
+printf '[repo]\ncheck = "echo CHECK-OK"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$PM" >"$R4/.agent-kit.toml"
+git -C "$R4" add .agent-kit.toml; git -C "$R4" commit -qm config; git -C "$R4" push -q
+before=$(git -C "$R4" rev-parse HEAD)
+(cd "$R4" && agent-task start E1 >/dev/null); start_external=$?
+after=$(git -C "$R4" rev-parse HEAD)
+: >"$GH_BODY_LOG"; unset GH_STATE GH_URL
+(cd "$R4" && agent-task pr E1 >"$T/external-pr.out"); pr_external=$?
+external_ok() { [[ $start_external == 0 && $before == "$after" && $pr_external == 0 && -f "$PM/tasks/E1.md" ]] && grep -q 'Outside goal text' "$GH_BODY_LOG"; }
+body_ok() { grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG"; }
+result "outside brief is neither committed nor removed and supplies Goal" external_ok
+result "PR body includes check output and honors attribution none" body_ok
+
+# 6. Done refuses before merge and removes branch after merge.
+R6=$(new_repo done)
+mkdir -p "$R6/docs/tasks"; printf '# D1 — Done\n\n## Goal\nG\n' >"$R6/docs/tasks/D1.md"
+(cd "$R6" && agent-task start D1 >/dev/null)
+unset GH_STATE GH_HEAD
+(cd "$R6" && agent-task done D1 >"$T/done-no.out" 2>"$T/done-no.err"); done_no=$?
+git -C "$R6" merge -q --no-ff task/D1 -m merge
+git -C "$R6" push -q origin main
+(cd "$R6" && agent-task done D1 >"$T/done-yes.out" 2>"$T/done-yes.err"); done_yes=$?
+done_ok() { [[ $done_no == 1 && $done_yes == 0 ]] && grep -q 'not merged' "$T/done-no.err" && ! git -C "$R6" show-ref --verify --quiet refs/heads/task/D1; }
+result "done refuses unmerged branch and deletes it after merge" done_ok
+
+# 7. Inline review demotion and post=none.
+R7=$(new_repo review)
+printf '[review]\npost = "inline"\nlabel = "AI review"\n' >"$R7/.agent-kit.toml"
+git -C "$R7" add .agent-kit.toml; git -C "$R7" commit -qm config; git -C "$R7" switch -qc review
+printf 'initial\nadded\n' >"$R7/file.txt"; git -C "$R7" add file.txt; git -C "$R7" commit -qm change
+printf 'file.txt:2 — in diff\nfile.txt:99 — out of diff\n' >"$T/findings.txt"
+: >"$GH_LOG"; : >"$GH_INPUT_LOG"
+(cd "$R7" && agent-review 12 "$T/findings.txt" --reviewer codex >/dev/null); review_status=$?
+review_ok() {
+    [[ $review_status == 0 ]] &&
+    python3 - "$GH_INPUT_LOG" <<'PY'
+import json, sys
+p=json.load(open(sys.argv[1]))
+assert len(p["comments"]) == 1
+assert p["comments"][0]["body"].startswith("[AI review · codex]")
+assert p["body"].startswith("[AI review · codex]")
+assert "out of diff" in p["body"]
+PY
+}
+result "review posts one prefixed inline and one prefixed body finding" review_ok
+printf '[review]\npost = "none"\nlabel = "AI review"\n' >"$R7/.agent-kit.toml"
+: >"$GH_LOG"
+(cd "$R7" && agent-review 12 "$T/findings.txt" --reviewer codex >"$T/review-none.out"); none_status=$?
+none_ok() { [[ $none_status == 0 && ! -s "$GH_LOG" ]] && grep -q '\[AI review · codex\]' "$T/review-none.out"; }
+result "review post none prints locally without calling gh" none_ok
+
+# 8. agent-run finds a configured briefs directory.
+R8=$(new_repo runbrief)
+mkdir -p "$R8/pm/tasks"; printf '# T9\n\n## Goal\nConfigured\n' >"$R8/pm/tasks/T9.md"
+printf '[pm]\nbriefs_dir = "pm/tasks"\n' >"$R8/.agent-kit.toml"
+export AGENT_RUNS_DIR="$T/runs"; mkdir -p "$AGENT_RUNS_DIR"
+(cd "$R8" && agent-run T9 -- true >/dev/null)
+brief=$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/T9.run.json'))['brief'])")
+result "agent-run registry uses configured briefs_dir" test "$brief" = "$R8/build/logs/T9.brief.md"
+
+# 10. A second `pr` still works after the first one removed the brief from the branch.
+R10=$(new_repo prtwice)
+mkdir -p "$R10/docs/tasks"; printf '# P1 — Twice\n\n## Goal\nG1\n' >"$R10/docs/tasks/P1.md"
+(cd "$R10" && agent-task start P1 >/dev/null 2>"$T/prtwice-start.err"); start10=$?
+unset GH_STATE GH_URL
+: >"$GH_LOG"
+(cd "$R10" && agent-task pr P1 >"$T/prtwice-1.out" 2>"$T/prtwice-1.err"); first10=$?
+export GH_STATE=OPEN GH_URL=https://example.test/pr/1
+(cd "$R10" && agent-task pr P1 >"$T/prtwice-2.out" 2>"$T/prtwice-2.err"); second10=$?
+prtwice_ok() { [[ $start10 == 0 && $first10 == 0 && $second10 == 0 ]] && grep -q '^pr create' "$GH_LOG" && grep -q '^pr edit' "$GH_LOG"; }
+result "pr twice updates PR" prtwice_ok
+
+# 11. A transient push failure can be retried (brief comes from history).
+R11=$(new_repo pushretry)
+mkdir -p "$R11/docs/tasks"; printf '# P2 — Retry\n\n## Goal\nG2\n' >"$R11/docs/tasks/P2.md"
+(cd "$R11" && agent-task start P2 >/dev/null 2>"$T/pushretry-start.err"); start11=$?
+unset GH_STATE GH_URL
+git -C "$R11" remote set-url origin "$T/no-such-origin.git"
+(cd "$R11" && agent-task pr P2 >"$T/pushretry-1.out" 2>"$T/pushretry-1.err"); first11=$?
+git -C "$R11" remote set-url origin "$T/pushretry.git"
+(cd "$R11" && agent-task pr P2 >"$T/pushretry-2.out" 2>"$T/pushretry-2.err"); second11=$?
+pushretry_ok() { [[ $start11 == 0 && $first11 != 0 && $second11 == 0 ]] && git -C "$T/pushretry.git" show-ref --verify --quiet refs/heads/task/P2; }
+result "pr retry after push failure" pushretry_ok
+
+# 12. The PR body lives under build/logs (never leaves an untracked build/pr).
+R12=$(new_repo prbody)
+PM12="$T/prbody-pm"; mkdir -p "$PM12/tasks"; printf '# B1 — Body\n\n## Goal\nOutside body\n' >"$PM12/tasks/B1.md"
+printf '[pm]\npm_dir = "%s"\n' "$PM12" >"$R12/.agent-kit.toml"
+git -C "$R12" add .agent-kit.toml; git -C "$R12" commit -qm config; git -C "$R12" push -q
+(cd "$R12" && agent-task start B1 >/dev/null 2>"$T/prbody-start.err"); start12=$?
+export GH_STATE=OPEN GH_URL=https://example.test/pr/9
+(cd "$R12" && agent-task pr B1 >/dev/null 2>"$T/prbody-1.err"); first12=$?
+(cd "$R12" && agent-task pr B1 >/dev/null 2>"$T/prbody-2.err"); second12=$?
+prbody_ok() { [[ $start12 == 0 && $first12 == 0 && $second12 == 0 && -f "$R12/build/logs/B1.pr.md" && ! -e "$R12/build/pr" ]]; }
+result "pr body file under build/logs" prbody_ok
+
+# 13. `start` with the brief already committed on the base branch: no commit, no error.
+R13=$(new_repo committedbrief)
+mkdir -p "$R13/docs/tasks"; printf '# C1 — Committed\n\n## Goal\nG\n' >"$R13/docs/tasks/C1.md"
+git -C "$R13" add docs/tasks/C1.md; git -C "$R13" commit -qm brief; git -C "$R13" push -q
+before13=$(git -C "$R13" rev-parse HEAD)
+(cd "$R13" && agent-task start C1 >/dev/null 2>"$T/committedbrief.err"); start13=$?
+after13=$(git -C "$R13" rev-parse HEAD)
+committed_ok() { [[ $start13 == 0 && $before13 == "$after13" && $(git -C "$R13" branch --show-current) == task/C1 ]]; }
+result "start with brief already committed" committed_ok
+
+# 14. Non-ASCII (and space-containing) regenerated paths pass through --porcelain -z.
+R14=$(new_repo cafe)
+mkdir -p "$R14/docs/tasks"; printf '# R1 — Cafe\n\n## Goal\nG\n' >"$R14/docs/tasks/R1.md"
+printf '[repo]\ncheck = "printf x > café.txt"\nregen_paths = ["café.txt"]\n' >"$R14/.agent-kit.toml"
+git -C "$R14" add .agent-kit.toml; git -C "$R14" commit -qm config; git -C "$R14" push -q
+(cd "$R14" && agent-task start R1 >/dev/null 2>"$T/cafe-start.err"); start14=$?
+unset GH_STATE GH_URL
+(cd "$R14" && agent-task pr R1 >/dev/null 2>"$T/cafe-pr.err"); pr14=$?
+cafe_ok() { [[ $start14 == 0 && $pr14 == 0 ]] && git -C "$R14" cat-file -e HEAD:café.txt 2>/dev/null; }
+result "café.txt regen path" cafe_ok
+
+# 15. A wholly untracked directory must expand to its files for regen matching.
+R15=$(new_repo regendir)
+mkdir -p "$R15/docs/tasks"; printf '# R2 — Dir\n\n## Goal\nG\n' >"$R15/docs/tasks/R2.md"
+printf '[repo]\ncheck = "mkdir -p gen && echo x > gen/a.txt"\nregen_paths = ["gen/a.txt"]\n' >"$R15/.agent-kit.toml"
+git -C "$R15" add .agent-kit.toml; git -C "$R15" commit -qm config; git -C "$R15" push -q
+(cd "$R15" && agent-task start R2 >/dev/null 2>"$T/regendir-start.err"); start15=$?
+unset GH_STATE GH_URL
+(cd "$R15" && agent-task pr R2 >/dev/null 2>"$T/regendir-pr.err"); pr15=$?
+regendir_ok() { [[ $start15 == 0 && $pr15 == 0 ]] && git -C "$R15" cat-file -e HEAD:gen/a.txt 2>/dev/null; }
+result "untracked dir regen path" regendir_ok
+
+# 16. A failing code_delta is captured in the body before push and does not abort.
+R16=$(new_repo deltadelta)
+mkdir -p "$R16/docs/tasks"; printf '# D2 — Delta\n\n## Goal\nG\n' >"$R16/docs/tasks/D2.md"
+printf '[repo]\ncheck = "echo CHECK"\ncode_delta = "echo DELTA; exit 3"\n\n[pm]\nattribution = "none"\n' >"$R16/.agent-kit.toml"
+git -C "$R16" add .agent-kit.toml; git -C "$R16" commit -qm config; git -C "$R16" push -q
+(cd "$R16" && agent-task start D2 >/dev/null 2>"$T/deltadelta-start.err"); start16=$?
+unset GH_STATE GH_URL
+: >"$GH_BODY_LOG"; : >"$GH_LOG"
+(cd "$R16" && agent-task pr D2 >/dev/null 2>"$T/deltadelta-pr.err"); pr16=$?
+deltadelta_ok() { [[ $start16 == 0 && $pr16 == 0 ]] && grep -q DELTA "$GH_BODY_LOG" && grep -q 'code_delta failed' "$GH_BODY_LOG" && grep -q '^pr create' "$GH_LOG"; }
+result "code_delta failure before push" deltadelta_ok
+
+# 17. Unescaped interior quotes are rejected (strings and arrays).
+R17=$(new_repo quotes)
+printf '[repo]\nbase_branch = "main" "develop"\n' >"$R17/.agent-kit.toml"
+(cd "$R17" && agent-kit config repo.base_branch >/dev/null 2>"$T/quote-string.err"); quote_string=$?
+printf '[agents]\nallowed = ["codex" "claude"]\n' >"$R17/.agent-kit.toml"
+(cd "$R17" && agent-kit config agents.allowed >/dev/null 2>"$T/quote-array.err"); quote_array=$?
+quote_ok() { [[ $quote_string == 2 && $quote_array == 2 ]] && grep -q base_branch "$T/quote-string.err" && grep -q allowed "$T/quote-array.err"; }
+result "interior quote rejected" quote_ok
+
+# 18. A relative findings path given from a subdirectory is resolved before cd.
+R18=$(new_repo reviewrel)
+printf '[review]\npost = "none"\nlabel = "AI review"\n' >"$R18/.agent-kit.toml"
+git -C "$R18" add .agent-kit.toml; git -C "$R18" commit -qm config
+mkdir -p "$R18/sub"; printf 'file.txt:1 — relative finding\n' >"$R18/sub/findings.txt"
+(cd "$R18/sub" && agent-review 12 findings.txt --reviewer codex >"$T/reviewrel.out" 2>"$T/reviewrel.err"); reviewrel=$?
+reviewrel_ok() { [[ $reviewrel == 0 ]] && grep -q '^\[AI review · codex\] file.txt:1' "$T/reviewrel.out"; }
+result "review relative findings path from subdir" reviewrel_ok
+
+# 19. Empty findings in summary mode still get the contract prefix.
+: >"$T/empty-findings.txt"
+python3 "$HERE/lib/review.py" "$T/empty-findings.txt" "$T/empty-review.out" --base main --label "AI review" --reviewer codex --mode summary
+empty_ok() { [[ "$(cat "$T/empty-review.out")" == '[AI review · codex] No findings.' ]]; }
+result "empty summary findings body" empty_ok
+
+# 20/21. Copied/absolute-symlink and relative-symlink installs both find lib/.
+make_links() { # HOME absolute|relative prefix-for-message
+    local home=$1 mode=$2
+    mkdir -p "$home/.local/bin"
+    local f rel
+    for f in agent-kit agent-task agent-review agent-run; do
+        if [[ $mode == absolute ]]; then
+            ln -s "$HERE/bin/$f" "$home/.local/bin/$f"
+        else
+            rel=$(python3 - "$HERE/bin/$f" "$home/.local/bin" <<'PY'
+import os, sys
+print(os.path.relpath(sys.argv[1], sys.argv[2]))
+PY
+)
+            ln -s "$rel" "$home/.local/bin/$f"
+        fi
+    done
+}
+
+H20="$T/home-abs"; make_links "$H20" absolute
+R20=$(new_repo symlinkabs)
+printf '[review]\npost = "none"\n' >"$R20/.agent-kit.toml"
+mkdir -p "$R20/docs/tasks" "$R20/sub"
+printf '# S1 — Abs\n\n## Goal\nG\n' >"$R20/docs/tasks/S1.md"
+printf 'file.txt:1 — symlink review\n' >"$R20/sub/findings.txt"
+git -C "$R20" add .agent-kit.toml; git -C "$R20" commit -qm config; git -C "$R20" push -q
+(cd "$R20" && env HOME="$H20" "$H20/.local/bin/agent-kit" config repo.base_branch >"$T/symabs-config.out" 2>"$T/symabs-config.err"); symabs_config=$?
+(cd "$R20" && env HOME="$H20" "$H20/.local/bin/agent-task" start S1 >/dev/null 2>"$T/symabs-start.err"); symabs_start=$?
+(cd "$R20/sub" && env HOME="$H20" "$H20/.local/bin/agent-review" 1 findings.txt --reviewer codex >/dev/null 2>"$T/symabs-review.err"); symabs_review=$?
+symabs_ok() { [[ $symabs_config == 0 && $symabs_start == 0 && "$(cat "$T/symabs-config.out")" == main ]]; }
+result "absolute symlink install finds lib" symabs_ok
+symabs_review_ok() { [[ $symabs_review == 0 ]]; }
+result "agent-review absolute symlink finds lib" symabs_review_ok
+
+H21="$T/home-rel"; make_links "$H21" relative
+R21=$(new_repo symlinkrel)
+printf '[review]\npost = "none"\n' >"$R21/.agent-kit.toml"
+mkdir -p "$R21/docs/tasks" "$R21/sub"
+printf '# S2 — Rel\n\n## Goal\nG\n' >"$R21/docs/tasks/S2.md"
+printf 'file.txt:1 — relative symlink review\n' >"$R21/sub/findings.txt"
+git -C "$R21" add .agent-kit.toml; git -C "$R21" commit -qm config; git -C "$R21" push -q
+(cd "$R21" && env HOME="$H21" "$H21/.local/bin/agent-kit" config repo.base_branch >"$T/symrel-config.out" 2>"$T/symrel-config.err"); symrel_config=$?
+(cd "$R21" && env HOME="$H21" "$H21/.local/bin/agent-task" start S2 >/dev/null 2>"$T/symrel-start.err"); symrel_start=$?
+(cd "$R21/sub" && env HOME="$H21" "$H21/.local/bin/agent-review" 1 findings.txt --reviewer codex >/dev/null 2>"$T/symrel-review.err"); symrel_review=$?
+(cd "$R21" && env HOME="$H21" AGENT_RUNS_DIR="$T/symrel-runs" "$H21/.local/bin/agent-run" S2R -- true >/dev/null 2>"$T/symrel-run.err"); symrel_run=$?
+symrel_ok() { [[ $symrel_config == 0 && $symrel_start == 0 && $symrel_review == 0 && $symrel_run == 0 && "$(cat "$T/symrel-config.out")" == main ]]; }
+result "relative symlink install finds lib" symrel_ok
+
+# 22. Outside Git, agent-run keeps the old $CWD/docs/tasks brief fallback.
+NG="$T/nogit"; mkdir -p "$NG/docs/tasks"; printf '# N1\n\n## Goal\nOutside\n' >"$NG/docs/tasks/N1.md"
+rm -rf "$T/outside-runs"; mkdir -p "$T/outside-runs"
+(cd "$NG" && env AGENT_RUNS_DIR="$T/outside-runs" agent-run N1 -- true >"$T/outside.out" 2>"$T/outside.err"); outside=$?
+outside_brief=$(python3 -c "import json; print(json.load(open('$T/outside-runs/N1.run.json'))['brief'])" 2>/dev/null || true)
+outside_ok() { [[ $outside == 0 && $outside_brief == "$NG/build/logs/N1.brief.md" && -f "$outside_brief" ]]; }
+result "agent-run outside git" outside_ok
+
+# 23. Without a build/ ignore, an untracked build/ and a future brief must not
+# block a second `pr` (the old pre-check said "working tree is dirty").
+R23=$(new_repo unignored)
+printf '# deliberately does not ignore build/\n' >"$R23/.gitignore"
+git -C "$R23" add .gitignore; git -C "$R23" commit -qm 'no build ignore'; git -C "$R23" push -q
+mkdir -p "$R23/docs/tasks"; printf '# U1 — Unignored\n\n## Goal\nG\n' >"$R23/docs/tasks/U1.md"
+(cd "$R23" && agent-task start U1 >/dev/null 2>"$T/unignored-start.err"); start23=$?
+unset GH_STATE GH_URL
+: >"$GH_LOG"
+(cd "$R23" && agent-task pr U1 >"$T/unignored-1.out" 2>"$T/unignored-1.err"); first23=$?
+mkdir -p "$R23/docs/tasks"
+printf '# U2 — Future\n\n## Goal\nFuture\n' >"$R23/docs/tasks/U2.md"
+export GH_STATE=OPEN GH_URL=https://example.test/pr/23
+(cd "$R23" && agent-task pr U1 >"$T/unignored-2.out" 2>"$T/unignored-2.err"); second23=$?
+unignored_ok() {
+    [[ $start23 == 0 && $first23 == 0 && $second23 == 0 ]] &&
+    [[ -f "$R23/build/logs/U1.pr.md" ]] &&
+    grep -q '^?? build/logs/U1.pr.md' <(git -C "$R23" status --porcelain -uall) &&
+    grep -q '^?? docs/tasks/U2.md' <(git -C "$R23" status --porcelain -uall) &&
+    grep -q '^pr edit' "$GH_LOG"
+}
+result "untracked build and future brief do not block second pr" unignored_ok
+
+# 24. The resolver idiom is identical in all five bin scripts and a cyclic
+# symlink must fail fast instead of looping forever.
+CY="$T/cycle-a"; ln -s "$T/cycle-b" "$CY"; ln -s "$CY" "$T/cycle-b"
+resolver_block() { sed -n '/^src=\${BASH_SOURCE\[0\]}$/,/^done$/p' "$1"; }
+cycle_ok() {
+    local f base block
+    base=$(resolver_block "$HERE/bin/agent-kit")
+    [[ -n $base ]] || return 1
+    for f in agent-task agent-review agent-run agent-kit agent-fake; do
+        block=$(resolver_block "$HERE/bin/$f")
+        [[ $block == "$base" ]] || return 1
+    done
+    { printf 'src=%q\n' "$CY"; printf '%s\n' "$base" | sed '1d'; } >"$T/cycle-resolver.sh"
+    bounded_nonzero 5 bash "$T/cycle-resolver.sh"
+}
+result "cyclic symlink hop limit" cycle_ok
+
+exit "$FAIL"

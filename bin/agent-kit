@@ -1,9 +1,34 @@
 #!/usr/bin/env bash
-# agent-kit init: add the callback-channel block to ./AGENTS.md (idempotent) and build/logs/ to .gitignore.
+# agent-kit init/config entry point.
 set -uo pipefail
-HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
-if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$HERE/hooks/install_hooks.py" "$@"; fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+# Resolve this script through any symlink chain (relative targets against the link's
+# directory), so a copied, absolute-symlink or relative-symlink install finds lib.
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "error: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
+HERE=$(cd -P "$(dirname "$src")/.." && pwd)
+LIB="$HERE/lib"
+[[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+SHARE="$HERE"
+[[ -d "$SHARE/hooks" ]] || SHARE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}"
+if [[ "${1:-}" == "config" ]]; then
+    shift
+    [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
+    exec python3 "$LIB/config.py" "$1"
+fi
+if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$SHARE/hooks/install_hooks.py" "$@"; fi
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then

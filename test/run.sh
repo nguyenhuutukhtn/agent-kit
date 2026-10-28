@@ -62,4 +62,12 @@ STOP NOPE >/dev/null 2>&1; ok "stop ID missing -> exit 1" "$?" "1"
 STOP ../x >/dev/null 2>&1; ok "stop bad ID -> exit 2" "$?" "2"
 agent-run ../x -- true >/dev/null 2>&1; ok "run bad ID -> exit 2" "$?" "2"
 kill "$REUSED" 2>/dev/null; wait 2>/dev/null
+
+# ---- install.sh: fake_agent goes under the share dir, never ~/.local/test ----
+INST="$T/install-home"; mkdir -p "$INST"
+env HOME="$INST" bash "$HERE/install.sh" >/dev/null 2>&1
+ok "install.sh exits 0" "$?" "0"
+ok "install leaves no ~/.local/test" "$([[ -e "$INST/.local/test" ]] && echo yes || echo no)" "no"
+ok "install puts fake_agent in share/test" "$([[ -f "$INST/.local/share/agent-kit/test/fake_agent.sh" ]] && echo yes || echo no)" "yes"
+
 exit $FAIL

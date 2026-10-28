@@ -4,20 +4,26 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VER="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/extension/package.json" | head -1)"
 
-mkdir -p "$HOME/.local/bin"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/agent-kit/lib"
 # Copies, not symlinks: a worker editing bin/agent-run during an agent-kit task must not change the
 # script that is running it (a symlinked agent-run died mid-run with a syntax error). Re-run after changes.
 for f in "$HERE"/bin/agent-*; do
     dest="$HOME/.local/bin/$(basename "$f")"
     [[ -L "$dest" ]] && rm -f "$dest"  # cp onto an old symlink would write through into the repo
-    case "$(basename "$f")" in
-        agent-kit|agent-fake) ln -s "$f" "$dest" ;;  # they find the repo via readlink and exec at once
-        # temp + mv: a run of the old script keeps its inode instead of reading a half-written file
-        *) { cp "$f" "$dest.tmp.$$" && chmod +x "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
-               || { echo "install failed: $f -> $dest" >&2; exit 1; } ;;
-    esac
+    # temp + mv: a run of the old script keeps its inode instead of reading a half-written file
+    { cp "$f" "$dest.tmp.$$" && chmod +x "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
+        || { echo "install failed: $f -> $dest" >&2; exit 1; }
 done
 echo "copied $(ls "$HERE"/bin | wc -l | tr -d ' ') commands into ~/.local/bin (re-run install.sh after changes)"
+for f in "$HERE"/lib/*.py "$HERE"/lib/*.sh; do
+    dest="$HOME/.local/share/agent-kit/lib/$(basename "$f")"
+    { cp "$f" "$dest.tmp.$$" && chmod +x "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
+        || { echo "install failed: $f -> $dest" >&2; exit 1; }
+done
+echo "copied agent-kit libraries into ~/.local/share/agent-kit/lib"
+mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/share/agent-kit/test"
+cp "$HERE"/hooks/*.py "$HERE"/hooks/*.sh "$HOME/.local/share/agent-kit/hooks/"
+cp "$HERE"/test/fake_agent.sh "$HOME/.local/share/agent-kit/test/"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "WARNING: add to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
 for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions"; do
