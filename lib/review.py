@@ -57,10 +57,13 @@ def main() -> int:
     parser.add_argument("--mode", choices=("inline", "summary", "none"), required=True)
     args = parser.parse_args()
     prefix = f"[{args.label} · {args.reviewer}]"
-    rows = args.findings.read_text(encoding="utf-8").splitlines()
+    rows = [row for row in args.findings.read_text(encoding="utf-8").splitlines() if row.strip()]
 
     if args.mode in ("summary", "none"):
-        text = "\n".join(prefixed(prefix, row) for row in rows) + "\n"
+        if rows:
+            text = "\n".join(prefixed(prefix, row) for row in rows) + "\n"
+        else:
+            text = f"{prefix} No findings.\n"
         args.output.write_text(text, encoding="utf-8")
         if args.mode == "none":
             print(text, end="")

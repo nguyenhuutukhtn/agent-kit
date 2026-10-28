@@ -15,8 +15,29 @@ if [[ "${1:-}" == "--brief" ]]; then BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] |
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || { echo "no command given"; exit 2; }
 
-CWD="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if CWD="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    IN_GIT=1
+else
+    CWD="$(pwd)"
+    IN_GIT=0
+fi
+# Resolve this script through any symlink chain (relative targets against the link's
+# directory), so a copied, absolute-symlink or relative-symlink install finds lib.
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "error: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
+SCRIPT_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
 CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
@@ -32,8 +53,11 @@ BRIEFS_DIR=""
 if [[ -n "$BRIEF_ARG" ]]; then
     [[ -f "$BRIEF_ARG" ]] || { echo "agent-run: --brief file not found: $BRIEF_ARG" >&2; exit 2; }
     BRIEF="$BRIEF_ARG"
-else
+elif ((IN_GIT)); then
     BRIEFS_DIR="$(cd "$CWD" && python3 "$CONFIG" pm.briefs_dir)" || exit $?
+else
+    # Outside Git there is no config; keep the original working-directory fallback.
+    BRIEFS_DIR="$CWD/docs/tasks"
 fi
 if [[ -z "$BRIEF" ]]; then
     if [[ -f "$BRIEFS_DIR/$ID.md" ]]; then BRIEF="$BRIEFS_DIR/$ID.md"; fi

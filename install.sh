@@ -21,9 +21,9 @@ for f in "$HERE"/lib/*.py "$HERE"/lib/*.sh; do
         || { echo "install failed: $f -> $dest" >&2; exit 1; }
 done
 echo "copied agent-kit libraries into ~/.local/share/agent-kit/lib"
-mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/test"
+mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/share/agent-kit/test"
 cp "$HERE"/hooks/*.py "$HERE"/hooks/*.sh "$HOME/.local/share/agent-kit/hooks/"
-cp "$HERE"/test/fake_agent.sh "$HOME/.local/test/"
+cp "$HERE"/test/fake_agent.sh "$HOME/.local/share/agent-kit/test/"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "WARNING: add to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
 for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions"; do

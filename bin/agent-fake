@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
 set -uo pipefail
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-LOGS="$ROOT/build/logs"
+LOGS="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/build/logs"
 # agent-fake <ID>: fake worker run (~15 s, no quota) to check the monitor panel
 ID="${1:?usage: agent-fake <ID>}"
-HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
-exec "$HERE/bin/agent-run" "$ID" --minutes 2 -- bash "$HERE/test/fake_agent.sh"
+# Resolve this script through any symlink chain (relative targets against the link's
+# directory), so a copied, absolute-symlink or relative-symlink install finds lib.
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "error: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
+HERE=$(cd -P "$(dirname "$src")/.." && pwd)
+FAKE="$HERE/test/fake_agent.sh"
+[[ -f $FAKE ]] || FAKE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}/test/fake_agent.sh"
+[[ -f $FAKE ]] || { echo "agent-fake: fake agent not found: $FAKE" >&2; exit 2; }
+exec "$HERE/bin/agent-run" "$ID" --minutes 2 -- bash "$FAKE"

@@ -1,7 +1,23 @@
 #!/usr/bin/env bash
 # agent-kit init/config entry point.
 set -uo pipefail
-HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
+# Resolve this script through any symlink chain (relative targets against the link's
+# directory), so a copied, absolute-symlink or relative-symlink install finds lib.
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "error: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
+HERE=$(cd -P "$(dirname "$src")/.." && pwd)
 LIB="$HERE/lib"
 [[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 SHARE="$HERE"

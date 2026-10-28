@@ -82,6 +82,8 @@ def parse_string(raw: str) -> str:
             escaped = False
         elif char == "\\":
             escaped = True
+        elif char == '"':
+            raise ConfigError("unescaped quote in string")
         else:
             value.append(char)
     if escaped:
