@@ -12,7 +12,9 @@ for f in "$HERE"/bin/agent-*; do
     [[ -L "$dest" ]] && rm -f "$dest"  # cp onto an old symlink would write through into the repo
     case "$(basename "$f")" in
         agent-kit|agent-fake) ln -s "$f" "$dest" ;;  # they find the repo via readlink and exec at once
-        *) cp "$f" "$dest" && chmod +x "$dest" ;;
+        # temp + mv: a run of the old script keeps its inode instead of reading a half-written file
+        *) { cp "$f" "$dest.tmp.$$" && chmod +x "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
+               || { echo "install failed: $f -> $dest" >&2; exit 1; } ;;
     esac
 done
 echo "copied $(ls "$HERE"/bin | wc -l | tr -d ' ') commands into ~/.local/bin (re-run install.sh after changes)"
