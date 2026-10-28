@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
-# agent-kit init: add the callback-channel block to ./AGENTS.md (idempotent) and build/logs/ to .gitignore.
+# agent-kit init/config entry point.
 set -uo pipefail
 HERE="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
-if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$HERE/hooks/install_hooks.py" "$@"; fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+LIB="$HERE/lib"
+[[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+SHARE="$HERE"
+[[ -d "$SHARE/hooks" ]] || SHARE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}"
+if [[ "${1:-}" == "config" ]]; then
+    shift
+    [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
+    exec python3 "$LIB/config.py" "$1"
+fi
+if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$SHARE/hooks/install_hooks.py" "$@"; fi
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then

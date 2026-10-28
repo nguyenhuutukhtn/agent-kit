@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# -ge 2 ]] || { echo "usage: agent-review <PR> <findings-file> [--reviewer NAME]" >&2; exit 2; }
+pr=$1 findings=$2 reviewer=Codex; shift 2
+if [[ ${1:-} == --reviewer && $# -eq 2 ]]; then reviewer=$2; shift 2; fi
+[[ $# -eq 0 ]] || { echo "usage: agent-review <PR> <findings-file> [--reviewer NAME]" >&2; exit 2; }
+[[ -f $findings ]] || { echo "missing findings file: $findings" >&2; exit 1; }
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "agent-review: not inside a git repository" >&2; exit 2; }
+cd "$root"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+lib="$script_root/lib"; [[ -f "$lib/config.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+config() { python3 "$lib/config.py" "$1"; }
+forge=$(config repo.forge)
+[[ $forge == github ]] || { echo "agent-review: unsupported forge: $forge" >&2; exit 2; }
+mode=$(config review.post); label=$(config review.label); base=$(config repo.base_branch)
+output=$(mktemp); trap 'rm -f "$output"' EXIT
+python3 "$lib/review.py" "$findings" "$output" --base "$base" --label "$label" --reviewer "$reviewer" --mode "$mode"
+[[ $mode != none ]] || exit 0
+source "$lib/forge-github.sh"
+forge_post_review "$mode" "$pr" "$output"

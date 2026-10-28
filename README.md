@@ -12,6 +12,9 @@ Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installe
 In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore).
 
 ## Commands
+- `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
+- `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR, or clean up after merge.
+- `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
 - `agent-codex|agent-deepseek|agent-qwen <ID> [opts] "<prompt>"`: launch via `agent-run` with the callback footer.
 - `agent-run <ID> [--minutes N] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.

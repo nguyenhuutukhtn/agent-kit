@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() { echo "usage: agent-task start|pr|done <ID>" >&2; exit 2; }
+[[ $# -eq 2 ]] || usage
+action=$1 id=$2
+[[ $id =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $id" >&2; exit 2; }
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "agent-task: not inside a git repository" >&2; exit 2; }
+cd "$root"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+lib="$script_root/lib"
+[[ -f "$lib/config.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+config() { python3 "$lib/config.py" "$1"; }
+
+forge=$(config repo.forge)
+case $forge in
+    github) source "$lib/forge-github.sh" ;;
+    *) echo "agent-task: unsupported forge: $forge" >&2; exit 2 ;;
+esac
+base=$(config repo.base_branch)
+prefix=$(config repo.branch_prefix)
+branch="$prefix$id"
+briefs=$(config pm.briefs_dir)
+brief_path="$briefs/$id.md"
+attribution=$(config pm.attribution)
+
+inside_repo() {
+    python3 - "$root" "$1" <<'PY'
+import os, sys
+try:
+    print("yes" if os.path.commonpath((os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]))) == os.path.realpath(sys.argv[1]) else "no")
+except ValueError:
+    print("no")
+PY
+}
+
+commit_with_attribution() {
+    local message=$1; shift
+    if [[ $attribution == default ]]; then
+        git commit --quiet -m "$message" -m "Co-Authored-By: Claude <noreply@anthropic.com>" "$@"
+    else
+        git commit --quiet -m "$message" "$@"
+    fi
+}
+
+start_task() {
+    [[ $(git branch --show-current) == "$base" ]] || { echo "refusing: agent-task start must run on $base" >&2; exit 1; }
+    git diff --quiet && git diff --cached --quiet || { echo "refusing: tracked working tree is dirty" >&2; exit 1; }
+    [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
+    if ! git pull --ff-only; then echo "warning: git pull skipped (no network or remote)" >&2; fi
+    git switch -c "$branch"
+    if [[ $(inside_repo "$brief_path") == yes ]]; then
+        rel=${brief_path#"$root"/}
+        git add -- "$rel"
+        commit_with_attribution "$id: brief" -- "$rel"
+    fi
+}
+
+section() {
+    local name=$1
+    printf '%s\n' "$brief" | awk -v heading="## $name" '
+        index($0, heading) == 1 { inside=1; next }
+        inside && /^## / { exit }
+        inside { print }
+    '
+}
+
+pr_task() {
+    [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
+    [[ -z $(git status --porcelain) ]] || { echo "refusing: working tree is dirty" >&2; exit 1; }
+    [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
+
+    local in_repo rel brief_commit pr_state check_cmd check_file code_delta body_file report title_text title url
+    in_repo=$(inside_repo "$brief_path")
+    if [[ $in_repo == yes ]]; then
+        rel=${brief_path#"$root"/}
+        brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
+        [[ -n $brief_commit ]] || { echo "missing brief history: $rel" >&2; exit 1; }
+        brief=$(git show "$brief_commit:$rel")
+    else
+        brief=$(cat "$brief_path")
+    fi
+
+    pr_state=$(forge_pr_state "$branch" || true)
+    [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
+
+    check_cmd=$(config repo.check)
+    check_file=$(mktemp); trap "rm -f '$check_file'" EXIT
+    if [[ -n $check_cmd ]]; then bash -c "$check_cmd" >"$check_file" 2>&1 || true; fi
+
+    regen_paths=(); while IFS= read -r path; do [[ -n $path ]] && regen_paths+=("$path"); done < <(config repo.regen_paths)
+    changed=(); while IFS= read -r path; do [[ -n $path ]] && changed+=("$path"); done < <(git status --porcelain | sed -E 's/^...//')
+    if ((${#changed[@]})); then
+        ((${#regen_paths[@]})) || { echo "refusing: check changed paths but repo.regen_paths is empty" >&2; exit 1; }
+        for path in "${changed[@]}"; do
+            found=false
+            for allowed in "${regen_paths[@]}"; do [[ $path == "$allowed" ]] && found=true; done
+            [[ $found == true ]] || { echo "refusing: check changed non-regen path: $path" >&2; exit 1; }
+        done
+        git add -- "${regen_paths[@]}"
+        commit_with_attribution "$id: regenerate configured paths" -- "${regen_paths[@]}"
+    fi
+
+    if [[ $in_repo == yes ]]; then
+        removed=()
+        while IFS= read -r path; do
+            [[ -n $path ]] || continue
+            if git cat-file -e "HEAD:$path" 2>/dev/null; then git rm --quiet -- "$path"; removed+=("$path"); fi
+        done < <(printf '%s\n' "$rel"; git ls-files "${rel%/*}/${id}-fix*.md")
+        if ((${#removed[@]})); then commit_with_attribution "$id: remove brief"; fi
+    fi
+
+    if ! push_output=$(git push --quiet -u origin "$branch" 2>&1); then printf '%s\n' "$push_output" >&2; exit 1; fi
+
+    mkdir -p build/pr
+    body_file="build/pr/$id.md"
+    {
+        echo "## Goal"; section Goal
+        echo "## Acceptance"; section Acceptance
+        echo "## Worker report"; echo
+        report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
+        if [[ -n $report ]]; then echo "From \`$report\` (latest run):"; echo; cat "$report"; echo; else echo "(no report file)"; fi
+        code_delta=$(config repo.code_delta)
+        if [[ -n $code_delta ]]; then echo; echo "## Code map delta"; echo; bash -c "$code_delta"; fi
+        if [[ -n $check_cmd ]]; then echo; echo "## Check"; echo; echo '```'; cat "$check_file"; echo '```'; fi
+        if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
+    } >"$body_file"
+
+    heading=${brief%%$'\n'*}
+    title_text=${heading#* — }; [[ $title_text != "$heading" ]] || title_text=${heading#* - }
+    title="$id — $title_text"
+    if forge_pr_url "$branch" >/dev/null 2>&1; then
+        url=$(forge_pr_edit "$branch" "$title" "$body_file")
+    else
+        url=$(forge_pr_create "$base" "$branch" "$title" "$body_file")
+    fi
+    printf '%s\n' "$url"
+}
+
+done_task() {
+    git show-ref --verify --quiet "refs/heads/$branch" || { echo "missing branch: $branch" >&2; exit 1; }
+    local tip merged=false
+    tip=$(git rev-parse "$branch")
+    git switch "$base"
+    git pull --ff-only
+    git fetch --prune
+    if git merge-base --is-ancestor "$branch" "origin/$base" 2>/dev/null; then
+        merged=true
+    elif [[ $(forge_pr_merged_head "$branch" || true) == "MERGED $tip" ]]; then
+        merged=true
+    fi
+    [[ $merged == true ]] || { echo "refusing: $branch is not merged into $base" >&2; exit 1; }
+    git branch --unset-upstream "$branch" 2>/dev/null || true
+    git branch -D "$branch"
+}
+
+case $action in
+    start) start_task ;;
+    pr) pr_task ;;
+    done) done_task ;;
+    *) usage ;;
+esac

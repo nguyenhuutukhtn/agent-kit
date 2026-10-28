@@ -16,6 +16,9 @@ if [[ "${1:-}" == "--brief" ]]; then BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] |
 [[ $# -gt 0 ]] || { echo "no command given"; exit 2; }
 
 CWD="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG="$SCRIPT_ROOT/lib/config.py"
+[[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$LOGS" "$RUNS"
@@ -25,13 +28,17 @@ RUNFILE="$RUNS/$ID.run.json"
 rm -f "$KILLED"
 
 BRIEF=""
+BRIEFS_DIR=""
 if [[ -n "$BRIEF_ARG" ]]; then
     [[ -f "$BRIEF_ARG" ]] || { echo "agent-run: --brief file not found: $BRIEF_ARG" >&2; exit 2; }
     BRIEF="$BRIEF_ARG"
-elif [[ -f "$CWD/docs/tasks/$ID.md" ]]; then BRIEF="$CWD/docs/tasks/$ID.md"
 else
+    BRIEFS_DIR="$(cd "$CWD" && python3 "$CONFIG" pm.briefs_dir)" || exit $?
+fi
+if [[ -z "$BRIEF" ]]; then
+    if [[ -f "$BRIEFS_DIR/$ID.md" ]]; then BRIEF="$BRIEFS_DIR/$ID.md"; fi
     BASE_ID="$(printf '%s' "$ID" | sed -E 's/(-R[0-9]+|-R|-fix)$//')"
-    [[ "$BASE_ID" != "$ID" && -f "$CWD/docs/tasks/$BASE_ID.md" ]] && BRIEF="$CWD/docs/tasks/$BASE_ID.md"
+    [[ -z "$BRIEF" && "$BASE_ID" != "$ID" && -f "$BRIEFS_DIR/$BASE_ID.md" ]] && BRIEF="$BRIEFS_DIR/$BASE_ID.md"
 fi
 BRIEF_COPY=""
 [[ -n "$BRIEF" ]] && BRIEF_COPY="$LOGS/$ID.brief.md" && cp "$BRIEF" "$BRIEF_COPY"
