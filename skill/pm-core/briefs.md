@@ -3,6 +3,8 @@
 - Check content, not only counts: name concrete expected values. Coverage can be high while the data is wrong.
 - Treat acceptance tests as deliverables and write them before presentation details. A structural test cannot prove
   visual layout, so leave appearance to a user check.
+- Every Acceptance bullet maps to an automated test or Verify line; a manual check by the worker never replaces
+  it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
 - Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
   intended test ran.
 - For data work, sample at least five named records spread across the dataset. First-entry samples hide drift.
