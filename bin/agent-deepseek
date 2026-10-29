@@ -24,9 +24,10 @@ if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-
 footer() { printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"; }
 cd "$ROOT" || exit 2  # deepcode keys its session dir on cwd; lookup and the monitor use the toplevel
 STARTED_EPOCH="$(date +%s)"
-unset REASONING_EFFORT MODEL
-[[ -n "$EFFORT" ]] && export REASONING_EFFORT="$EFFORT"
-[[ -n "$MODEL_ARG" ]] && export MODEL="$MODEL_ARG"
+# deepcode reads only DEEPCODE_* from the environment (prefix stripped); bare names are cleared for clarity
+unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
+[[ -n "$EFFORT" ]] && export DEEPCODE_REASONING_EFFORT="$EFFORT"
+[[ -n "$MODEL_ARG" ]] && export DEEPCODE_MODEL="$MODEL_ARG"
 if [[ -n "$RESUME" ]]; then
     agent-run "$ID" --minutes "$MIN" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"
 else
