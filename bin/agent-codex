@@ -217,4 +217,11 @@ python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" |
     echo "agent-codex: refusing to publish $ID.out" >&2
     exit 3
 }
+if [[ "$STATUS" == 124 ]]; then
+    killed_message="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.killed")" || killed_message=""
+    killed_message="${killed_message%%$'\n'*}"
+    if [[ -n "$killed_message" ]]; then
+        printf 'KILLED: %s\n' "$killed_message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+    fi
+fi
 exit "$STATUS"

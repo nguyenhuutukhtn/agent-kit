@@ -116,6 +116,16 @@ agent-run NO-BRIEF -- bash -c 'true' >/dev/null
 ok "no brief key" "$(python3 -c "import json;print('brief' in json.load(open('$AGENT_RUNS_DIR/NO-BRIEF.run.json')))" )" "False"
 agent-run T3 -- bash -c 'exit 3' >/dev/null
 ok "exit 3 status" "$(field T3 status)" "exit 3"
+CONTROL_BRIEF="$T/brief$(printf '\n')with$(printf '\t')tab$(printf '\001').md"
+printf 'control brief\n' >"$CONTROL_BRIEF"
+CONTROL_AGENT=$'agent\nwith\ttab\001'
+AGENT_RUN_AGENT="$CONTROL_AGENT" agent-run CONTROL-JSON --brief "$CONTROL_BRIEF" --role qc -- true >/dev/null
+ok "control characters keep registry JSON valid" "$(python3 - "$AGENT_RUNS_DIR/CONTROL-JSON.run.json" <<'PY'
+import json, sys
+record = json.load(open(sys.argv[1]))
+print(record['agent'] == 'agent\nwith\ttab\x01' and record['role'] == 'qc')
+PY
+)" "True"
 printf 'killed sentinel\n' >"$T/killed-target"
 ln -s "$T/killed-target" "$REPO/build/logs/TK.killed"
 agent-run TK --minutes 0 -- bash -c 'sleep 30' >/dev/null
@@ -225,7 +235,7 @@ ok "agents.allowed rejects deepseek" "$disallowed_status" "3"
 ok "agents.allowed rejection creates no registry" "$([[ -e "$AGENT_RUNS_DIR/DISALLOWED.run.json" ]] && echo yes || echo no)" "no"
 
 CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$CODEX_ARGV_LOG"\n' >"$CODEX_BIN/codex"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$CODEX_ARGV_LOG"\n[[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true\n' >"$CODEX_BIN/codex"
 chmod +x "$CODEX_BIN/codex"
 CODEX_ARGV_LOG="$T/codex-argv.log"; export CODEX_ARGV_LOG
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" FRESH --model test-model --effort medium --sandbox read-only "fresh prompt" >/dev/null)
@@ -238,6 +248,11 @@ ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
 ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.json" && ! -e "$AGENT_RUNS_DIR/session-123.run.json" ]] && echo yes || echo no)" "yes"
 resume_argv="$(grep ' resume session-123 ' "$CODEX_ARGV_LOG")"
 ok "resume argv has -s before resume session id" "$([[ "$resume_argv" == *" -s read-only "*" resume session-123 "* ]] && echo yes || echo no)" "yes"
+(cd "$REPO" && env CODEX_KILLED=1 PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" CX-KILLED --minutes 0 "killed prompt" >/dev/null); codex_killed_status=$?
+ok "codex killed status" "$codex_killed_status" "124"
+ok "codex killed marker" "$(tail -1 "$REPO/build/logs/CX-KILLED.out")" "KILLED: wall-clock cap 0m reached"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" CX-KILLED "normal prompt" >/dev/null)
+ok "codex stale marker ignored" "$(grep -c '^KILLED: ' "$REPO/build/logs/CX-KILLED.out")" "0"
 GRADLE_TEST_HOME="$T/gradle-home"
 mkdir -p "$GRADLE_TEST_HOME/.gradle/wrapper/dists/gradle-9.0-bin/hash" "$REPO/gradle/wrapper"
 printf 'cached distribution\n' >"$GRADLE_TEST_HOME/.gradle/wrapper/dists/gradle-9.0-bin/hash/dist.txt"
@@ -375,7 +390,8 @@ cat >"$DEEP_BIN/deepcode" <<'EOF'
 ARG_LOG="${*//$'\n'/ }"
 printf 'argv=%s\nDEEPCODE_REASONING_EFFORT=%s\nDEEPCODE_MODEL=%s\n' "$ARG_LOG" "${DEEPCODE_REASONING_EFFORT:-}" "${DEEPCODE_MODEL:-}" >>"$DEEP_LOG"
 if [[ "${FAKE_LEGACY:-}" == 1 ]]; then DIR="$HOME/.deepcode/projects/${PWD//\//-}"; else DIR="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.getcwd().encode()).hexdigest()[:16])')"; fi
-mkdir -p "$DIR"; printf 'fake\n' >"$DIR/fake-session.jsonl"
+mkdir -p "$DIR"
+if [[ -n "${DEEP_SESSION_SETUP:-}" ]]; then eval "$DEEP_SESSION_SETUP"; else printf 'fake\n' >"$DIR/fake-session.jsonl"; fi
 printf 'agent-run=%s\nagent-deepseek=%s\n' "${AGENT_RUN_AGENT:-}" "${AGENT_DEEPSEEK_AGENT:-}" >>"$DEEP_LOG"
 printf 'answer %s\n' "$ARG_LOG"
 exit "${DEEP_EXIT:-0}"
@@ -416,6 +432,15 @@ cp "$REPO/build/logs/DS-EXIT.out" "$T/first.out"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EXIT "second" >/dev/null)
 ok "deepseek out overwritten" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-EXIT.out")|$(grep -c 'second' "$REPO/build/logs/DS-EXIT.out")" "1|1"
 unset DEEP_EXIT
+DEEP_SESSION_SETUP='printf "other newer\\n" >"$DIR/other-session.jsonl"; sleep 0.05; printf "agent-ask DS-PICK --inbox\\n" >"$DIR/own-session.jsonl"'
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_SESSION_SETUP="$DEEP_SESSION_SETUP" /bin/bash "$HERE/bin/agent-deepseek" DS-PICK "prompt" >/dev/null)
+unset DEEP_SESSION_SETUP
+ok "deepseek picks footer-matching session" "$(grep '^session:' "$REPO/build/logs/DS-PICK.out")" "session: own-session"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=124 DEEP_SESSION_SETUP='printf "deep\\n"; sleep 30' /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED --minutes 0 "prompt" >/dev/null); deep_killed_status=$?
+ok "deepseek killed status" "$deep_killed_status" "124"
+ok "deepseek killed marker" "$(tail -1 "$REPO/build/logs/DS-KILLED.out")" "KILLED: wall-clock cap 0m reached"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED "normal" >/dev/null)
+ok "deepseek stale marker ignored" "$(grep -c '^KILLED: ' "$REPO/build/logs/DS-KILLED.out")" "0"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" BAD --effort medium prompt >/dev/null 2>&1); ok "medium rejected" "$?" "2"
 mkdir -p "$REPO/sub"
 (cd "$REPO/sub" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-SUB "prompt" >/dev/null)

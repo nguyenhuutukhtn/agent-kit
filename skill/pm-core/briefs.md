@@ -38,3 +38,5 @@
 - Security-boundary briefs must list everything an approved command loads and executes (dependencies, wrappers,
   build files, caches in HOME), not just its entry script; execute approved content from a copy, never in place.
 - New side effects (notifications, sound, network, or desktop UI) must be disabled for the whole test suite by default, not inside one test.
+- State cost limits as measured numbers in Verify (for example, `test/run.sh` wall time ≤ baseline + N s, measured
+  on the base branch), not as "keep it cheap". Vague budgets are silently traded away.

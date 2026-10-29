@@ -17,6 +17,9 @@ agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -
 ```
 Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
 `agent-ask <ID> "<question>"` when information is missing. Default cap 20 min; a loop watchdog also kills stuck runs.
+When the PM session lives in an editor panel, detach the launch so a window reload does not kill the worker:
+`setsid nohup agent-codex … </dev/null >build/logs/<ID>.launch 2>&1 &` (macOS has no `setsid`: `nohup … &` then
+`disown`). A detached run sends no exit notification; wait on the registry status leaving `running` instead.
 A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
