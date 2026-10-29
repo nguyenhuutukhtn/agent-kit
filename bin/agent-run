@@ -365,7 +365,10 @@ do
     sleep 0.01
 done
 STARTED="$(date +%Y-%m-%dT%H:%M:%S%z)"
-json_esc() { local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; }
+json_esc() { # bash fast path; python3 only when the value holds control characters
+    if [[ "$1" != *[[:cntrl:]]* ]]; then local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; return; fi
+    python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$1"
+}
 write_run() { # status [ended]  (atomic: tmp + mv)
     local tmp="$RUNFILE.tmp.$$" ended=""
     [[ -n "${2:-}" ]] && ended=",\"ended\":\"$2\""
