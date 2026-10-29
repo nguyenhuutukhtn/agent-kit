@@ -67,10 +67,10 @@ fi
 BRIEF_COPY=""
 [[ -n "$BRIEF" ]] && BRIEF_COPY="$LOGS/$ID.brief.md" && cp "$BRIEF" "$BRIEF_COPY"
 
+AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
+unset AGENT_RUN_AGENT
 "$@" >"$LOG" 2>&1 &
 PID=$!
-
-AGENT="$(basename "$1")"
 STARTED="$(date +%Y-%m-%dT%H:%M:%S%z)"
 json_esc() { local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; }
 write_run() { # status [ended]  (atomic: tmp + mv)

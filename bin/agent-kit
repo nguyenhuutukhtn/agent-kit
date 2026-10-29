@@ -41,7 +41,7 @@ if [[ "${1:-}" == "doctor" ]]; then
     [[ -f "$HOME/.claude/settings.json" ]] && grep -q claude-subagent.sh "$HOME/.claude/settings.json" && check ok hooks installed || check WARN hooks 'run agent-kit install-hooks'
     allowed=(); while IFS= read -r a; do allowed+=("$a"); done < <(python3 "$LIB/config.py" agents.allowed 2>/dev/null) || { check MISSING config 'does not parse'; exit 1; }
     for a in ${allowed[@]+"${allowed[@]}"}; do
-        cli=$a; [[ "$a" == deepseek ]] && cli=deepcode
+        cli=$a; [[ "$a" == deepseek || "$a" == glm ]] && cli=deepcode
         if command -v "$cli" >/dev/null 2>&1 && probe "$cli" --version >/dev/null 2>&1; then
             check ok "agent $a" "$cli --version"
         elif [[ "$a" == claude ]]; then

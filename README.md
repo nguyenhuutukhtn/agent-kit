@@ -18,7 +18,9 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
 - `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR, or clean up after merge.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
-- `agent-codex|agent-deepseek|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
+- `agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`.
+- `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
+- `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
 - `agent-codex <ID> --resume <session-id> [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap.
 - `agent-run <ID> [--minutes N] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
