@@ -20,6 +20,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed launchers (enforcement is planned later). |
+| sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 
@@ -46,6 +47,53 @@ allowed = ["codex", "deepseek", "qwen", "claude"]
 post = "inline"
 label = "AI review"
 ~~~
+
+## Sandboxed worker network checks
+
+Codex worker sessions never get network access. `sandbox.net_checks` defines commands that the
+unsandboxed `agent-run` parent may execute when a worker requests one:
+
+~~~toml
+[sandbox]
+net_checks = [
+  "follow|node web/scripts/follow-check.mjs|web/scripts/follow-check.mjs web/package.json",
+  "gradle-warm|./gradlew --version|gradlew gradle/wrapper/gradle-wrapper.jar|600"
+]
+~~~
+
+Each entry is `name|command|space-separated pinned paths|timeout_seconds`. The timeout is optional,
+defaults to 300 seconds, and must be an integer from 1 through 3600. Names use letters, digits,
+`.`, `_`, and `-`. At least one pinned path is required. Pins may be files or directories and must be
+normalized relative paths without spaces. The command is
+split into arguments using shell-style quoting, but shell operators and expansions are not evaluated;
+put complex logic in a pinned script. Invalid entries make configuration parsing exit 2 and name the
+bad entry.
+
+The PM reviews the command and all files it can execute, then runs:
+
+~~~console
+agent-kit approve-check follow
+~~~
+
+Approval prints a file/byte summary. It makes real, mode-preserving copies beneath
+`${AGENT_RUNS_DIR:-~/.agent-runs}/net-approvals/<repo-key>/<name>/tree/` and records a sorted recursive
+manifest plus the full entry hash in that repository key's `approvals.json`. Every source file is read
+through one no-follow, nonblocking descriptor; symlinks, special files, and hardlinked files are refused.
+Approval warns when pinned text or the configured command contains the repository's absolute path. After approval,
+launch the worker; `agent-run` snapshots approvals before the worker starts. The worker requests the
+check with `agent-netcheck <run-ID> follow`. The result uses the check's exit code; refusal uses 126
+and timeout uses 124. Requests and verdicts are appended to `build/logs/<run-ID>.pm` without following
+a worker-created symlink or hardlink.
+
+Any pinned-file, pinned-directory, or entry change requires `approve-check` again and a new worker run.
+Checks execute from the external snapshot tree, never the worker repository, with output limited to
+the last 200 lines. The exact environment is `PATH`, `HOME`, `LANG`, `TERM`, `AGENT_NETCHECK=1`, and
+`AGENT_NETCHECK_REPO`. See README for filesystem reach and residual risks.
+
+With `agent-codex --gradle`, the worker uses `GRADLE_USER_HOME=<repo>/build/gradle-home` and reads shared
+dependencies from `GRADLE_RO_DEP_CACHE=$HOME/.gradle/caches`; the user cache is not writable in the
+workspace sandbox. Before launch, agent-codex copies the configured wrapper distribution from the user
+cache into the repository-local Gradle home on first use. Gradle commands still use `--offline`.
 
 ## Company GitLab repository with PM files outside the repo
 

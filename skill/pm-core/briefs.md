@@ -33,3 +33,5 @@
   invocation or its derived fields (registry labels, parsers keyed on them) and require a test on that field.
 - Prove an env or config override with a negative probe (a bogus value must fail) before writing it into a brief as
   fact; a run that merely succeeds may have ignored the override.
+- Security-boundary briefs must list everything an approved command loads and executes (dependencies, wrappers,
+  build files, caches in HOME), not just its entry script; execute approved content from a copy, never in place.

@@ -5,8 +5,14 @@ from __future__ import annotations
 
 import os
 import re
+import hashlib
+import json
+import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 
 
 DEFAULTS = {
@@ -20,10 +26,11 @@ DEFAULTS = {
     "pm.briefs_dir": "",
     "pm.attribution": "default",
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
+    "sandbox.net_checks": [],
     "review.post": "inline",
     "review.label": "AI review",
 }
-ARRAY_KEYS = {"repo.regen_paths", "agents.allowed"}
+ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks"}
 ENUMS = {
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},
@@ -31,6 +38,7 @@ ENUMS = {
 }
 SECTION = re.compile(r"^\[([A-Za-z0-9_-]+)\]$")
 ASSIGN = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$")
+CHECK_NAME = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 
 
 class ConfigError(Exception):
@@ -123,14 +131,51 @@ def parse_value(raw: str):
     return parse_string(raw)
 
 
+def validate_net_check(entry: str) -> None:
+    """Validate name|command|paths[|timeout] without interpreting the command."""
+    label = entry or "<empty>"
+    if any(char in entry for char in "\r\n\t"):
+        raise ConfigError(f"bad sandbox.net_checks entry {label!r}: control character")
+    fields = entry.split("|")
+    if len(fields) not in (3, 4):
+        raise ConfigError(
+            f"bad sandbox.net_checks entry {label!r}: expected name|command|pinned paths[|timeout]"
+        )
+    name, command, paths = fields[:3]
+    timeout = fields[3] if len(fields) == 4 else ""
+    if not CHECK_NAME.fullmatch(name):
+        raise ConfigError(f"bad sandbox.net_checks entry {label!r}: invalid name")
+    if not command.strip():
+        raise ConfigError(f"bad sandbox.net_checks entry {label!r}: empty command")
+    try:
+        if not shlex.split(command):
+            raise ValueError
+    except ValueError:
+        raise ConfigError(f"bad sandbox.net_checks entry {label!r}: invalid command quoting")
+    seen_paths = set()
+    for path in paths.split():
+        if os.path.isabs(path) or os.path.normpath(path) != path or path in ("", "."):
+            raise ConfigError(f"bad sandbox.net_checks entry {label!r}: invalid pinned path {path!r}")
+        if path in seen_paths:
+            raise ConfigError(f"bad sandbox.net_checks entry {label!r}: duplicate pinned path {path!r}")
+        seen_paths.add(path)
+    if not seen_paths:
+        raise ConfigError(f"bad sandbox.net_checks entry {label!r}: at least one pinned path is required")
+    if timeout:
+        if not timeout.isdigit() or not 1 <= int(timeout) <= 3600:
+            raise ConfigError(f"bad sandbox.net_checks entry {label!r}: timeout must be 1..3600")
+
+
 def load(root: str) -> dict:
     values = {key: value[:] if isinstance(value, list) else value for key, value in DEFAULTS.items()}
     path = os.path.join(root, ".agent-kit.toml")
-    if not os.path.exists(path):
+    try:
+        descriptor = open_regular_path(path, ".agent-kit.toml")
+    except FileNotFoundError:
         return effective_paths(values, root)
     section = ""
     seen = set()
-    with open(path, encoding="utf-8") as handle:
+    with os.fdopen(descriptor, encoding="utf-8") as handle:
         for number, original in enumerate(handle, 1):
             try:
                 line = strip_comment(original)
@@ -162,6 +207,19 @@ def load(root: str) -> dict:
             if key in ENUMS and value not in ENUMS[key]:
                 choices = ", ".join(sorted(ENUMS[key]))
                 raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
+            if key == "sandbox.net_checks":
+                names = set()
+                for entry in value:
+                    try:
+                        validate_net_check(entry)
+                    except ConfigError as exc:
+                        raise ConfigError(f"{path}:{number}: {exc}") from exc
+                    name = entry.split("|", 1)[0]
+                    if name in names:
+                        raise ConfigError(
+                            f"{path}:{number}: bad sandbox.net_checks entry {entry!r}: duplicate name {name}"
+                        )
+                    names.add(name)
             values[key] = value
             seen.add(key)
     return effective_paths(values, root)
@@ -189,13 +247,331 @@ def emit(value) -> None:
         print(value)
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: config.py <section.key> | --dump", file=sys.stderr)
-        return 2
-    requested = sys.argv[1]
+def check_parts(entry: str) -> tuple[str, str, list[str], int]:
+    fields = entry.split("|")
+    return fields[0], fields[1], fields[2].split(), int(fields[3] or "300") if len(fields) == 4 else 300
+
+
+def open_regular_path(path: str, label: str) -> int:
+    """Open one file without following its final component and validate the descriptor."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        values = load(git_root())
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError):
+            raise
+        raise ConfigError(f"{label}: refused unsafe file: {exc.strerror or exc}") from exc
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode):
+        os.close(descriptor)
+        raise ConfigError(f"{label}: refused non-regular file")
+    if metadata.st_nlink != 1:
+        os.close(descriptor)
+        raise ConfigError(f"{label}: refused hardlinked file (link count {metadata.st_nlink})")
+    return descriptor
+
+
+def authority_dir(root: str) -> str:
+    runs = os.environ.get("AGENT_RUNS_DIR", os.path.expanduser("~/.agent-runs"))
+    real_root = os.path.realpath(root)
+    real_runs = os.path.realpath(runs)
+    if os.path.commonpath([real_root, real_runs]) == real_root:
+        raise ConfigError("AGENT_RUNS_DIR must be outside the repository for network approvals")
+    key = hashlib.sha256(os.path.realpath(root).encode()).hexdigest()[:16]
+    return os.path.join(runs, "net-approvals", key)
+
+
+def authority_path(root: str) -> str:
+    return os.path.join(authority_dir(root), "approvals.json")
+
+
+def read_json(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path: str, value: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = f"{path}.tmp.{os.getpid()}"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(value, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+DIR_HASH = hashlib.sha256(b"agent-kit snapshot directory\0").hexdigest()
+
+
+def snapshot_manifest(
+    root: str, paths: list[str], tree: str | None = None
+) -> tuple[dict, int, int, list[str]]:
+    """Scan pins through directory descriptors; optionally copy from the same file descriptors."""
+    manifest: dict[str, str] = {}
+    files = 0
+    total_bytes = 0
+    copied_directories: list[tuple[str, int]] = []
+    absolute_paths: list[str] = []
+    root_bytes = os.fsencode(os.path.abspath(root))
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+    def refusal(relative: str, reason: str) -> ConfigError:
+        return ConfigError(f"pinned path refused: {relative}: {reason}")
+
+    def open_directory(parent_fd: int, name: str, relative: str) -> int:
+        try:
+            descriptor = os.open(name, directory_flags, dir_fd=parent_fd)
+        except OSError as exc:
+            raise refusal(relative, f"unsafe directory ({exc.strerror or exc})") from exc
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISDIR(metadata.st_mode):
+            os.close(descriptor)
+            raise refusal(relative, "not a directory")
+        return descriptor
+
+    def open_regular(parent_fd: int, name: str, relative: str) -> tuple[int, os.stat_result]:
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(name, flags, dir_fd=parent_fd)
+        except OSError as exc:
+            raise refusal(relative, f"unsafe file ({exc.strerror or exc})") from exc
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            os.close(descriptor)
+            raise refusal(relative, "special file is not allowed")
+        if metadata.st_nlink != 1:
+            os.close(descriptor)
+            raise refusal(relative, f"hardlinked file has link count {metadata.st_nlink}")
+        return descriptor, metadata
+
+    def visit(parent_fd: int, name: str, relative: str) -> None:
+        nonlocal files, total_bytes
+        try:
+            entry_metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise ConfigError(f"pinned path does not exist: {relative}") from exc
+        if stat.S_ISLNK(entry_metadata.st_mode):
+            raise refusal(relative, "symlink is not allowed")
+        if stat.S_ISDIR(entry_metadata.st_mode):
+            directory_fd = open_directory(parent_fd, name, relative)
+            key = relative.rstrip("/") + "/"
+            manifest[key] = DIR_HASH
+            destination = os.path.join(tree, relative) if tree else ""
+            if tree:
+                os.makedirs(destination, exist_ok=True)
+                copied_directories.append((destination, stat.S_IMODE(os.fstat(directory_fd).st_mode)))
+            try:
+                with os.scandir(directory_fd) as entries:
+                    names = sorted(entry.name for entry in entries)
+                for child in names:
+                    visit(directory_fd, child, os.path.join(relative, child))
+            finally:
+                os.close(directory_fd)
+            return
+        descriptor, metadata = open_regular(parent_fd, name, relative)
+        digest = hashlib.sha256()
+        destination_handle = None
+        contains_root = False
+        overlap = b""
+        try:
+            if tree:
+                destination = os.path.join(tree, relative)
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                destination_handle = open(destination, "wb")
+            while True:
+                chunk = os.read(descriptor, 1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                if root_bytes and root_bytes in overlap + chunk:
+                    contains_root = True
+                if root_bytes:
+                    overlap = (overlap + chunk)[-(len(root_bytes) - 1):]
+                if destination_handle:
+                    destination_handle.write(chunk)
+        finally:
+            os.close(descriptor)
+            if destination_handle:
+                destination_handle.close()
+        manifest[relative] = digest.hexdigest()
+        files += 1
+        total_bytes += metadata.st_size
+        if contains_root:
+            absolute_paths.append(relative)
+        if tree:
+            os.chmod(destination, stat.S_IMODE(metadata.st_mode))
+
+    root_flags = directory_flags
+    try:
+        root_fd = os.open(root, root_flags)
+    except OSError as exc:
+        raise ConfigError(f"repository root refused: {exc.strerror or exc}") from exc
+    try:
+        for relative in paths:
+            parts = relative.split(os.sep)
+            parent_fd = os.dup(root_fd)
+            try:
+                traversed: list[str] = []
+                for component in parts[:-1]:
+                    traversed.append(component)
+                    next_fd = open_directory(parent_fd, component, os.path.join(*traversed))
+                    os.close(parent_fd)
+                    parent_fd = next_fd
+                visit(parent_fd, parts[-1], relative)
+            finally:
+                os.close(parent_fd)
+    finally:
+        os.close(root_fd)
+    for destination, mode in sorted(copied_directories, key=lambda item: item[0].count(os.sep), reverse=True):
+        os.chmod(destination, mode)
+    return dict(sorted(manifest.items())), files, total_bytes, sorted(set(absolute_paths))
+
+
+def remove_tree(path: str) -> None:
+    def make_writable(function, target, _error):
+        os.chmod(target, 0o700)
+        function(target)
+    shutil.rmtree(path, onerror=make_writable)
+
+
+def approve_check(root: str, name: str) -> None:
+    values = load(root)
+    entries = [entry for entry in values["sandbox.net_checks"] if entry.split("|", 1)[0] == name]
+    matches = [check_parts(entry) for entry in entries]
+    if not matches:
+        raise ConfigError(f"unknown net check {name}")
+    _, command, paths, timeout = matches[0]
+    base = authority_dir(root)
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    os.chmod(base, 0o700)
+    temporary = tempfile.mkdtemp(prefix=f".{name}.", dir=base)
+    tree = os.path.join(temporary, "tree")
+    os.makedirs(tree)
+    try:
+        manifest, files, total_bytes, absolute_paths = snapshot_manifest(root, paths, tree)
+    except (ConfigError, OSError) as exc:
+        remove_tree(temporary)
+        if isinstance(exc, ConfigError):
+            raise
+        raise ConfigError(f"net check {name}: could not snapshot pinned paths: {exc}") from exc
+    authority = authority_path(root)
+    approvals = read_json(authority)
+    if approvals.get("version") != 2 or not isinstance(approvals.get("checks"), dict):
+        approvals = {"version": 2, "checks": {}}
+    approvals["checks"][name] = {
+        "entry": entries[0],
+        "entry_sha256": hashlib.sha256(entries[0].encode()).hexdigest(),
+        "command": command,
+        "paths": paths,
+        "timeout": timeout,
+        "manifest": manifest,
+    }
+    target = os.path.join(base, name)
+    backup = os.path.join(base, f".{name}.old.{os.getpid()}")
+    try:
+        if os.path.lexists(target):
+            os.replace(target, backup)
+        os.replace(temporary, target)
+        write_json(authority, approvals)
+    except Exception:
+        if os.path.isdir(target):
+            remove_tree(target)
+        elif os.path.lexists(target):
+            os.unlink(target)
+        if os.path.lexists(backup):
+            os.replace(backup, target)
+        if os.path.isdir(temporary):
+            remove_tree(temporary)
+        raise
+    finally:
+        if os.path.lexists(backup):
+            remove_tree(backup)
+    if os.path.abspath(root) in command:
+        print(f"warning: check command contains repository absolute path {os.path.abspath(root)}", file=sys.stderr)
+    for relative in absolute_paths:
+        print(f"warning: pinned file {relative} contains repository absolute path {os.path.abspath(root)}", file=sys.stderr)
+    print(f"approved {name}: {files} files, {total_bytes} bytes")
+
+
+def net_snapshot(root: str) -> None:
+    """Emit a startup-only, pipe-separated snapshot for agent-run."""
+    values = load(root)
+    authority = read_json(authority_path(root))
+    approvals = authority.get("checks", {})
+    if not isinstance(approvals, dict):
+        approvals = {}
+    for entry in values["sandbox.net_checks"]:
+        name, command, paths, timeout = check_parts(entry)
+        approval = approvals.get(name, {})
+        approved = (
+            isinstance(approval, dict)
+            and approval.get("entry") == entry
+            and approval.get("entry_sha256") == hashlib.sha256(entry.encode()).hexdigest()
+            and approval.get("command") == command
+            and approval.get("paths") == paths
+            and approval.get("timeout") == timeout
+            and isinstance(approval.get("manifest"), dict)
+        )
+        tree = os.path.join(authority_dir(root), name, "tree")
+        if approved:
+            try:
+                tree_manifest, _, _, _ = snapshot_manifest(tree, paths)
+                if tree_manifest != approval["manifest"]:
+                    approved = False
+            except (ConfigError, OSError):
+                approved = False
+        state = "1" if approved else ("2" if isinstance(approval, dict) and approval else "0")
+        print("|".join([name, command, " ".join(paths), str(timeout), state, tree, authority_path(root)]))
+
+
+def verify_approval(snapshot: str, name: str, root: str) -> int:
+    approvals = read_json(snapshot).get("checks", {})
+    approval = approvals.get(name, {}) if isinstance(approvals, dict) else {}
+    paths = approval.get("paths", []) if isinstance(approval, dict) else []
+    expected = approval.get("manifest", {}) if isinstance(approval, dict) else {}
+    if not isinstance(paths, list) or not isinstance(expected, dict):
+        print(paths[0] if paths else name)
+        return 1
+    try:
+        actual, _, _, _ = snapshot_manifest(root, paths)
+    except (ConfigError, OSError):
+        print(paths[0] if paths else name)
+        return 1
+    if actual == expected:
+        return 0
+    differing = sorted(set(actual) | set(expected))
+    differing = [path for path in differing if actual.get(path) != expected.get(path)]
+    changed = differing[0].rstrip("/") if differing else ""
+    for pinned in paths:
+        if changed == pinned or changed.startswith(pinned.rstrip("/") + "/"):
+            print(pinned)
+            return 1
+    print(paths[0] if paths else name)
+    return 1
+
+
+def main() -> int:
+    if len(sys.argv) == 5 and sys.argv[1] == "--verify-approval":
+        return verify_approval(sys.argv[2], sys.argv[3], sys.argv[4])
+    if len(sys.argv) not in (2, 3):
+        print("usage: config.py <section.key> | --dump | --approve-check NAME | --net-snapshot", file=sys.stderr)
+        return 2
+    try:
+        root = git_root()
+        requested = sys.argv[1]
+        if requested == "--approve-check" and len(sys.argv) == 3:
+            approve_check(root, sys.argv[2])
+            return 0
+        if len(sys.argv) != 2:
+            raise ConfigError("invalid arguments")
+        if requested == "--net-snapshot":
+            net_snapshot(root)
+            return 0
+        values = load(root)
         if requested == "--dump":
             for key in DEFAULTS:
                 value = values[key]

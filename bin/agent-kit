@@ -27,6 +27,11 @@ if [[ "${1:-}" == "config" ]]; then
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
     exec python3 "$LIB/config.py" "$1"
 fi
+if [[ "${1:-}" == "approve-check" ]]; then
+    shift
+    [[ $# -eq 1 ]] || { echo "usage: agent-kit approve-check <name>" >&2; exit 2; }
+    exec python3 "$LIB/config.py" --approve-check "$1"
+fi
 if [[ "${1:-}" == "doctor" ]]; then
     ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; cd "$ROOT" || exit 1; missing=0
     check() { printf '%s %s %s\n' "$1" "$2" "$3"; [[ "$1" == MISSING ]] && missing=1; return 0; }
@@ -82,7 +87,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | approve-check <name> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then

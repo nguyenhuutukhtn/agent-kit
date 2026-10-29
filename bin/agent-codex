@@ -1,24 +1,202 @@
 #!/usr/bin/env bash
-# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] "<prompt>"  (defaults gpt-5.6-luna, low, workspace-write)
+# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] "<prompt>"
 # Reviews: --sandbox read-only (findings only, verdict goes in the final message → build/logs/<ID>.out).
 set -uo pipefail
 RESUME=""
-ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write
+ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--gradle] \"<prompt>\"}"; shift
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0
 while [[ "${1:-}" == --* ]]; do
-    case "$1" in --resume) RESUME="$2";; --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; *) echo "unknown flag $1"; exit 2;; esac
+    case "$1" in
+        --gradle) GRADLE=1; shift; continue ;;
+        --resume|--model|--effort|--minutes|--sandbox)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
+            case "$1" in --resume) RESUME="$2";; --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; esac ;;
+        *) echo "unknown flag $1"; exit 2 ;;
+    esac
     shift 2
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-mkdir -p "$ROOT/build/logs"
 if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: not in agents.allowed for $ROOT" >&2; exit 3; fi
 
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+    ((GRADLE)) && printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
     -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$ROOT/build/logs/$ID.out")
+if ((GRADLE)); then
+    [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: --gradle requires --sandbox workspace-write" >&2; exit 2; }
+    gradle_user_home="$ROOT/build/gradle-home"
+    gradle_ro_cache="$HOME/.gradle/caches"
+    python3 - "$ROOT" "$HOME" <<'PY' || exit 2
+import os, stat, sys
+
+root, home = sys.argv[1:]
+directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+read_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+def refuse(label, reason):
+    raise SystemExit(f"agent-codex: refusing {label}: {reason}")
+
+def open_directory(parent, name, label, create=False):
+    try:
+        metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        if not create:
+            return None
+        os.mkdir(name, 0o755, dir_fd=parent)
+        metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+        refuse(label, "symlink or non-directory component")
+    try:
+        descriptor = os.open(name, directory_flags, dir_fd=parent)
+    except OSError as exc:
+        refuse(label, exc.strerror or str(exc))
+    if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        refuse(label, "not a directory")
+    return descriptor
+
+def open_regular(parent, name, label):
+    try:
+        descriptor = os.open(name, read_flags, dir_fd=parent)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        refuse(label, exc.strerror or str(exc))
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        os.close(descriptor)
+        refuse(label, "special, symlinked, or hardlinked file")
+    return descriptor
+
+def copy_directory(source, destination, label):
+    with os.scandir(source) as entries:
+        names = sorted(entry.name for entry in entries)
+    for name in names:
+        child_label = f"{label}/{name}"
+        metadata = os.stat(name, dir_fd=source, follow_symlinks=False)
+        if stat.S_ISLNK(metadata.st_mode):
+            refuse(child_label, "symlink")
+        if stat.S_ISDIR(metadata.st_mode):
+            source_child = open_directory(source, name, child_label)
+            destination_child = open_directory(destination, name, child_label, create=True)
+            try:
+                copy_directory(source_child, destination_child, child_label)
+                os.fchmod(destination_child, stat.S_IMODE(os.fstat(source_child).st_mode))
+            finally:
+                os.close(source_child)
+                os.close(destination_child)
+            continue
+        source_file = open_regular(source, name, child_label)
+        if source_file is None:
+            refuse(child_label, "missing source")
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            destination_file = os.open(name, flags, 0o600, dir_fd=destination)
+            destination_metadata = os.fstat(destination_file)
+            if not stat.S_ISREG(destination_metadata.st_mode) or destination_metadata.st_nlink != 1:
+                os.close(destination_file)
+                refuse(child_label, "unsafe destination")
+            try:
+                while True:
+                    chunk = os.read(source_file, 1024 * 1024)
+                    if not chunk:
+                        break
+                    os.write(destination_file, chunk)
+                os.fchmod(destination_file, stat.S_IMODE(os.fstat(source_file).st_mode))
+            finally:
+                os.close(destination_file)
+        finally:
+            os.close(source_file)
+
+root_fd = os.open(root, directory_flags)
+try:
+    build_fd = open_directory(root_fd, "build", "build", create=True)
+    try:
+        gradle_home_fd = open_directory(build_fd, "gradle-home", "build/gradle-home", create=True)
+        try:
+            target_wrapper_fd = open_directory(gradle_home_fd, "wrapper", "build/gradle-home/wrapper", create=True)
+            try:
+                target_dists_fd = open_directory(target_wrapper_fd, "dists", "build/gradle-home/wrapper/dists", create=True)
+            finally:
+                os.close(target_wrapper_fd)
+        finally:
+            os.close(gradle_home_fd)
+
+        gradle_fd = open_directory(root_fd, "gradle", "gradle")
+        if gradle_fd is None:
+            raise SystemExit(0)
+        try:
+            wrapper_fd = open_directory(gradle_fd, "wrapper", "gradle/wrapper")
+            if wrapper_fd is None:
+                raise SystemExit(0)
+            try:
+                properties_fd = open_regular(wrapper_fd, "gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.properties")
+                if properties_fd is None:
+                    raise SystemExit(0)
+                with os.fdopen(properties_fd, "r", encoding="utf-8") as properties:
+                    values = [line.split("=", 1)[1].strip() for line in properties if line.startswith("distributionUrl=")]
+            finally:
+                os.close(wrapper_fd)
+        finally:
+            os.close(gradle_fd)
+        if not values:
+            raise SystemExit(0)
+        distribution_zip = values[-1].rsplit("/", 1)[-1].split("?", 1)[0]
+        distribution_name = distribution_zip[:-4] if distribution_zip.endswith(".zip") else distribution_zip
+        if not distribution_name or distribution_name in (".", "..") or "/" in distribution_name:
+            refuse("Gradle distribution", "invalid name")
+
+        home_fd = os.open(home, directory_flags)
+        try:
+            source_gradle_fd = open_directory(home_fd, ".gradle", "~/.gradle")
+            if source_gradle_fd is None:
+                raise SystemExit(0)
+            try:
+                source_wrapper_fd = open_directory(source_gradle_fd, "wrapper", "~/.gradle/wrapper")
+                if source_wrapper_fd is None:
+                    raise SystemExit(0)
+                try:
+                    source_dists_fd = open_directory(source_wrapper_fd, "dists", "~/.gradle/wrapper/dists")
+                    if source_dists_fd is None:
+                        raise SystemExit(0)
+                    try:
+                        source_distribution_fd = open_directory(source_dists_fd, distribution_name, f"~/.gradle/wrapper/dists/{distribution_name}")
+                        if source_distribution_fd is None:
+                            raise SystemExit(0)
+                        try:
+                            existing = open_directory(target_dists_fd, distribution_name, f"build/gradle-home/wrapper/dists/{distribution_name}")
+                            if existing is not None:
+                                os.close(existing)
+                            else:
+                                target_distribution_fd = open_directory(target_dists_fd, distribution_name, f"build/gradle-home/wrapper/dists/{distribution_name}", create=True)
+                                try:
+                                    copy_directory(source_distribution_fd, target_distribution_fd, distribution_name)
+                                finally:
+                                    os.close(target_distribution_fd)
+                        finally:
+                            os.close(source_distribution_fd)
+                    finally:
+                        os.close(source_dists_fd)
+                finally:
+                    os.close(source_wrapper_fd)
+            finally:
+                os.close(source_gradle_fd)
+        finally:
+            os.close(home_fd)
+            os.close(target_dists_fd)
+    finally:
+        os.close(build_fd)
+finally:
+    os.close(root_fd)
+PY
+    gradle_user_home="${gradle_user_home//\\/\\\\}"; gradle_user_home="${gradle_user_home//\"/\\\"}"
+    gradle_ro_cache="${gradle_ro_cache//\\/\\\\}"; gradle_ro_cache="${gradle_ro_cache//\"/\\\"}"
+    CODEX_ARGS+=(-c "shell_environment_policy.set.GRADLE_USER_HOME=\"$gradle_user_home\"" \
+        -c "shell_environment_policy.set.GRADLE_RO_DEP_CACHE=\"$gradle_ro_cache\"")
+fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
 exec agent-run "$ID" --minutes "$MIN" -- codex "${CODEX_ARGS[@]}"

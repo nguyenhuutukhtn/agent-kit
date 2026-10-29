@@ -18,6 +18,33 @@ agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+printf 'log target sentinel\n' >"$T/log-target"
+ln -s "$T/log-target" "$REPO/build/logs/T-LIVE.log"
+(cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; sleep 2' >/dev/null) &
+live_parent=$!
+live_seen=no
+live_tries=0
+while ((live_tries < 100)); do
+    if [[ -f "$AGENT_RUNS_DIR/T-LIVE.run.json" ]] && \
+       [[ "$(field T-LIVE status 2>/dev/null)" == running ]] && \
+       grep -q '^first line$' "$REPO/build/logs/T-LIVE.log" 2>/dev/null; then
+        live_seen=yes
+        break
+    fi
+    live_tries=$((live_tries + 1))
+    sleep 0.02
+done
+ok "live log exists with first line while worker runs" "$live_seen" "yes"
+ok "pre-planted log symlink target untouched" "$(cat "$T/log-target")" "log target sentinel"
+wait "$live_parent"
+
+LOG_SYM_REPO="$T/log-sym-repo"; LOG_SYM_OUT="$T/log-sym-out"
+mkdir -p "$LOG_SYM_REPO/build" "$LOG_SYM_OUT"
+(cd "$LOG_SYM_REPO" && git init -q)
+ln -s "$LOG_SYM_OUT" "$LOG_SYM_REPO/build/logs"
+(cd "$LOG_SYM_REPO" && "$HERE/bin/agent-run" LOG-SYM -- true >"$T/log-sym.stdout" 2>"$T/log-sym.stderr"); log_sym_status=$?
+ok "build/logs symlink refused before outside creation" "$log_sym_status|$(find "$LOG_SYM_OUT" -mindepth 1 -print -quit)|$(grep -c 'refusing unsafe directory' "$T/log-sym.stderr")" "2||1"
+
 agent-run T9 -- bash -c 'true' >/dev/null
 ok "brief registry" "$(field T9 brief)" "$REPO/build/logs/T9.brief.md"
 ok "brief copy" "$(test -f "$REPO/build/logs/T9.brief.md" && echo yes)" "yes"
@@ -27,8 +54,11 @@ agent-run NO-BRIEF -- bash -c 'true' >/dev/null
 ok "no brief key" "$(python3 -c "import json;print('brief' in json.load(open('$AGENT_RUNS_DIR/NO-BRIEF.run.json')))" )" "False"
 agent-run T3 -- bash -c 'exit 3' >/dev/null
 ok "exit 3 status" "$(field T3 status)" "exit 3"
+printf 'killed sentinel\n' >"$T/killed-target"
+ln -s "$T/killed-target" "$REPO/build/logs/TK.killed"
 agent-run TK --minutes 0 -- bash -c 'sleep 30' >/dev/null
 ok "cap kills" "$(field TK status | cut -c1-7)" "killed:"
+ok "killed symlink not followed" "$(cat "$T/killed-target")" "killed sentinel"
 
 cd "$REPO" || exit 1
 agent-kit init >/dev/null; agent-kit init >/dev/null
@@ -119,6 +149,134 @@ ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
 ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.json" && ! -e "$AGENT_RUNS_DIR/session-123.run.json" ]] && echo yes || echo no)" "yes"
 resume_argv="$(grep ' resume session-123 ' "$CODEX_ARGV_LOG")"
 ok "resume argv has -s before resume session id" "$([[ "$resume_argv" == *" -s read-only "*" resume session-123 "* ]] && echo yes || echo no)" "yes"
+GRADLE_TEST_HOME="$T/gradle-home"
+mkdir -p "$GRADLE_TEST_HOME/.gradle/wrapper/dists/gradle-9.0-bin/hash" "$REPO/gradle/wrapper"
+printf 'cached distribution\n' >"$GRADLE_TEST_HOME/.gradle/wrapper/dists/gradle-9.0-bin/hash/dist.txt"
+printf 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.0-bin.zip\n' >"$REPO/gradle/wrapper/gradle-wrapper.properties"
+(cd "$REPO" && HOME="$GRADLE_TEST_HOME" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" GRADLE --model test-model --gradle "gradle prompt" >/dev/null)
+gradle_argv="$(grep 'gradle prompt' "$CODEX_ARGV_LOG")"
+ok "gradle argv has no home writable root" "$([[ "$gradle_argv" != *sandbox_workspace_write.writable_roots* ]] && echo yes || echo no)" "yes"
+ok "gradle argv sets local user home" "$([[ "$gradle_argv" == *"shell_environment_policy.set.GRADLE_USER_HOME=\"$REPO/build/gradle-home\""* ]] && echo yes || echo no)" "yes"
+ok "gradle argv sets read-only dependency cache" "$([[ "$gradle_argv" == *"shell_environment_policy.set.GRADLE_RO_DEP_CACHE=\"$GRADLE_TEST_HOME/.gradle/caches\""* ]] && echo yes || echo no)" "yes"
+ok "gradle seeds wrapper distribution" "$([[ -f "$REPO/build/gradle-home/wrapper/dists/gradle-9.0-bin/hash/dist.txt" ]] && echo yes || echo no)" "yes"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" GRADLE-RO --sandbox read-only --gradle prompt >/dev/null 2>&1)
+ok "gradle with read-only refused" "$?" "2"
+rm -rf "$REPO/build/gradle-home"
+mkdir -p "$T/gradle-home-target"
+ln -s "$T/gradle-home-target" "$REPO/build/gradle-home"
+(cd "$REPO" && HOME="$GRADLE_TEST_HOME" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" GRADLE-SYM --gradle prompt >"$T/gradle-sym.out" 2>"$T/gradle-sym.err"); gradle_sym=$?
+ok "build/gradle-home symlink refused" "$gradle_sym|$(find "$T/gradle-home-target" -mindepth 1 -print -quit)|$(grep -c 'refusing build/gradle-home' "$T/gradle-sym.err")" "2||1"
+
+# ---- PM-approved netcheck requests: success, refusals, scrubbed env, timeout ----
+mkdir -p "$REPO/test"
+cat >"$REPO/test/net-live.py" <<'PY'
+#!/usr/bin/env python3
+import os
+print("live output")
+print("env=" + ",".join(sorted(os.environ)))
+print("home=" + os.environ["HOME"])
+raise SystemExit(7)
+PY
+cat >"$REPO/test/net-slow.py" <<'PY'
+#!/usr/bin/env python3
+import time
+time.sleep(20)
+PY
+chmod +x "$REPO/test/net-live.py" "$REPO/test/net-slow.py"
+printf '[sandbox]\nnet_checks = ["bad|test/net-live.py|test/net-live.py|0"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit config sandbox.net_checks >"$T/bad-net.out" 2>"$T/bad-net.err"); bad_net=$?
+ok "bad netcheck config exits 2 naming entry" "$bad_net|$(grep -c 'bad sandbox.net_checks entry.*bad|' "$T/bad-net.err")" "2|1"
+printf '[sandbox]\nnet_checks = ["empty|test/net-live.py||5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit config sandbox.net_checks >"$T/empty-pin.out" 2>"$T/empty-pin.err"); empty_pin=$?
+ok "empty pin set config error" "$empty_pin|$(grep -c 'at least one pinned path is required' "$T/empty-pin.err")" "2|1"
+printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5", "unapproved|test/net-live.py|test/net-live.py", "slow|test/net-slow.py|test/net-slow.py|1"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check live >"$T/approve.out")
+ok "approve-check prints snapshot summary" "$(grep -Ec '^approved live: 1 files, [0-9]+ bytes$' "$T/approve.out")" "1"
+mkdir -p "$REPO/repo-bin"
+(cd "$REPO" && env PATH="$REPO/repo-bin:$PATH" agent-run NET-PATH -- agent-netcheck NET-PATH live >/dev/null 2>&1); net_path=$?
+ok "repository directory in PATH refused" "$net_path|$(tail -1 "$REPO/build/logs/NET-PATH.log")" "126|refused: PATH contains a repository directory"
+(cd "$REPO" && agent-run NET-LIVE -- agent-netcheck NET-LIVE live >"$T/net-live.parent" 2>&1); net_live=$?
+ok "approved netcheck returns check exit code" "$net_live" "7"
+ok "approved netcheck returns output" "$(grep -c '^live output$' "$REPO/build/logs/NET-LIVE.log")" "1"
+ok "netcheck environment scrubbed" "$(grep '^env=' "$REPO/build/logs/NET-LIVE.log")" "env=AGENT_NETCHECK,AGENT_NETCHECK_REPO,HOME,LANG,PATH,TERM"
+ok "netcheck HOME is private" "$(grep '^home=' "$REPO/build/logs/NET-LIVE.log")" "home=$AGENT_RUNS_DIR/netcheck-home"
+ok "netcheck request and verdict logged" "$(grep -c 'netcheck request 1: live' "$REPO/build/logs/NET-LIVE.pm")|$(grep -c 'netcheck verdict 1: ran exit 7' "$REPO/build/logs/NET-LIVE.pm")" "1|1"
+(cd "$REPO" && agent-run NET-UNKNOWN -- agent-netcheck NET-UNKNOWN missing >/dev/null 2>&1); net_unknown=$?
+ok "unknown netcheck refused" "$net_unknown|$(tail -1 "$REPO/build/logs/NET-UNKNOWN.log")" "126|refused: unknown name"
+(cd "$REPO" && agent-run NET-UNAPPROVED -- agent-netcheck NET-UNAPPROVED unapproved >/dev/null 2>&1); net_unapproved=$?
+ok "unapproved netcheck refused" "$net_unapproved|$(tail -1 "$REPO/build/logs/NET-UNAPPROVED.log")" "126|refused: unapproved"
+printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|4"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-run NET-ENTRY -- agent-netcheck NET-ENTRY live >/dev/null 2>&1); net_entry=$?
+ok "entry changed since approval refused" "$net_entry|$(tail -1 "$REPO/build/logs/NET-ENTRY.log")" "126|refused: entry changed since approval"
+printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5", "unapproved|test/net-live.py|test/net-live.py", "slow|test/net-slow.py|test/net-slow.py|1"]\n' >"$REPO/.agent-kit.toml"
+printf '\n# edited\n' >>"$REPO/test/net-live.py"
+(cd "$REPO" && agent-run NET-CHANGED -- agent-netcheck NET-CHANGED live >/dev/null 2>&1); net_changed=$?
+ok "changed since approval refused" "$net_changed|$(tail -1 "$REPO/build/logs/NET-CHANGED.log")" "126|refused: test/net-live.py changed since approval"
+(cd "$REPO" && agent-kit approve-check live >/dev/null && agent-run NET-REAPPROVED -- agent-netcheck NET-REAPPROVED live >/dev/null 2>&1); net_reapproved=$?
+ok "re-approved changed check runs" "$net_reapproved" "7"
+(cd "$REPO" && agent-kit approve-check slow >/dev/null && agent-run NET-TIMEOUT -- agent-netcheck NET-TIMEOUT slow >/dev/null 2>&1); net_timeout=$?
+ok "netcheck timeout returns 124" "$net_timeout|$(tail -1 "$REPO/build/logs/NET-TIMEOUT.log")" "124|timeout after 1 s"
+
+# Directory manifests include dependency-style trees and reject any edited member.
+mkdir -p "$REPO/test/node_modules/pkg"
+printf 'approved dependency\n' >"$REPO/test/node_modules/pkg/value.txt"
+printf '[sandbox]\nnet_checks = ["deps|test/net-live.py|test/net-live.py test/node_modules|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check deps >/dev/null)
+printf 'poisoned dependency\n' >"$REPO/test/node_modules/pkg/value.txt"
+(cd "$REPO" && agent-run NET-DEPS -- agent-netcheck NET-DEPS deps >/dev/null 2>&1); net_deps=$?
+ok "edited pinned node_modules directory refused" "$net_deps|$(tail -1 "$REPO/build/logs/NET-DEPS.log")" "126|refused: test/node_modules changed since approval"
+
+# Edit after manifest verification, while the check sleeps; snapshot content must still run.
+mkdir -p "$REPO/test/snapshot"
+cat >"$REPO/test/snapshot/check.py" <<'PY'
+#!/usr/bin/env python3
+import os, time
+marker = os.path.join(os.environ["AGENT_NETCHECK_REPO"], "build", "logs", "snapshot-started")
+open(marker, "w", encoding="utf-8").close()
+time.sleep(0.4)
+print(open("test/snapshot/data.txt", encoding="utf-8").read().strip())
+PY
+chmod +x "$REPO/test/snapshot/check.py"
+printf 'approved snapshot\n' >"$REPO/test/snapshot/data.txt"
+printf '[sandbox]\nnet_checks = ["snapshot|test/snapshot/check.py|test/snapshot|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check snapshot >/dev/null)
+(cd "$REPO" && agent-run NET-SNAPSHOT -- bash -c 'agent-netcheck NET-SNAPSHOT snapshot & request=$!; while [[ ! -f build/logs/snapshot-started ]]; do sleep 0.02; done; printf "worker edit\n" >test/snapshot/data.txt; wait "$request"' >/dev/null 2>&1); net_snapshot=$?
+ok "check executes only from approval snapshot" "$net_snapshot|$(tail -1 "$REPO/build/logs/NET-SNAPSHOT.log")" "0|approved snapshot"
+
+# Approval rejects a symlink in a pinned directory when it escapes the repository.
+mkdir -p "$REPO/test/pindir"; printf 'outside\n' >"$T/outside-pin"
+ln -s "$T/outside-pin" "$REPO/test/pindir/escape"
+printf '[sandbox]\nnet_checks = ["escape|test/net-live.py|test/pindir|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check escape >"$T/escape.out" 2>"$T/escape.err"); escape_status=$?
+ok "outside symlink in pinned dir refused" "$escape_status|$(grep -c 'pinned path refused: test/pindir/escape: symlink' "$T/escape.err")" "2|1"
+
+# Approval reads each pinned entry from one no-follow, nonblocking regular-file descriptor.
+mkdir -p "$REPO/test/hardpin" "$REPO/test/fifopin"
+printf 'external hardlink source\n' >"$T/hard-source"
+ln "$T/hard-source" "$REPO/test/hardpin/value.txt"
+printf '[sandbox]\nnet_checks = ["hardpin|test/net-live.py|test/hardpin|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check hardpin >"$T/hardpin.out" 2>"$T/hardpin.err"); hardpin_status=$?
+ok "hardlinked pinned file refused" "$hardpin_status|$(grep -c 'hardlinked file' "$T/hardpin.err")" "2|1"
+mkfifo "$REPO/test/fifopin/pipe"
+printf '[sandbox]\nnet_checks = ["fifopin|test/net-live.py|test/fifopin|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check fifopin >"$T/fifopin.out" 2>"$T/fifopin.err"); fifopin_status=$?
+ok "FIFO pinned file refused without hanging" "$fifopin_status|$(grep -c 'special file' "$T/fifopin.err")" "2|1"
+printf 'repo=%s\n' "$REPO" >"$REPO/test/absolute-path.txt"
+printf '[sandbox]\nnet_checks = ["absolute|test/net-live.py|test/absolute-path.txt|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit approve-check absolute >"$T/absolute.out" 2>"$T/absolute.err"); absolute_status=$?
+ok "absolute repository path warning printed" "$absolute_status|$(grep -c 'warning: pinned file test/absolute-path.txt contains repository absolute path' "$T/absolute.err")" "0|1"
+
+# PM log appends use O_NOFOLLOW and cannot write through a worker-created symlink.
+printf 'sentinel\n' >"$T/pm-target"
+ln -s "$T/pm-target" "$REPO/build/logs/NET-PMSYM.pm"
+printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-run NET-PMSYM -- agent-netcheck NET-PMSYM missing >"$T/pm-sym.out" 2>"$T/pm-sym.err"); pm_sym=$?
+ok "pm symlink not followed" "$pm_sym|$(cat "$T/pm-target")|$(grep -c 'refusing append' "$T/pm-sym.err")" "126|sentinel|2"
+printf 'hardlink sentinel\n' >"$T/pm-hard-target"
+ln "$T/pm-hard-target" "$REPO/build/logs/NET-PMHARD.pm"
+printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-run NET-PMHARD -- agent-netcheck NET-PMHARD missing >"$T/pm-hard.out" 2>"$T/pm-hard.err"); pm_hard=$?
+ok "pm hardlink not written" "$pm_hard|$(cat "$T/pm-hard-target")|$(grep -c 'refusing append' "$T/pm-hard.err")" "126|hardlink sentinel|2"
 
 # ---- DeepSeek flags, session footer, GLM preset, and allowlist ----
 DEEP_HOME="$T/deep-home"; DEEP_BIN="$T/deep-bin"; mkdir -p "$DEEP_HOME" "$DEEP_BIN"
