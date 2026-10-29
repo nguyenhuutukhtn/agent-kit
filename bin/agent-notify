@@ -11,6 +11,41 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ $level == ok || $level == warn ]] || level=ok
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+cwd=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+python3 - "$RUNS" "$title" "$body" "$url" "$level" "$cwd" <<'PY' >/dev/null 2>&1 || true
+import fcntl, json, os, sys, tempfile, time
+directory, title, body, url, level, cwd = sys.argv[1:]
+try:
+    os.makedirs(directory)
+    # Existing directories are fine; this exception is intentionally ignored below.
+except OSError:
+    pass
+try:
+    path = os.path.join(directory, 'user-turn.json')
+    lock = open(os.path.join(directory, 'user-turn.lock'), 'a+')
+    deadline = time.time() + 2
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+        except BlockingIOError:
+            if time.time() >= deadline: sys.exit(0)
+            time.sleep(.02)
+    try:
+        with open(path) as f: items = json.load(f)
+    except Exception: items = []
+    if not isinstance(items, list): items = []
+    items.append({'title': title, 'body': body, 'url': url, 'level': level, 'cwd': cwd, 'time': int(time.time() * 1000)})
+    items = items[-20:]
+    fd, tmp = tempfile.mkstemp(prefix='.user-turn.', dir=directory)
+    with os.fdopen(fd, 'w') as f: json.dump(items, f); f.write('\n')
+    os.replace(tmp, path)
+except Exception:
+    pass
+finally:
+    try: lock.close()
+    except Exception: pass
+PY
 [[ ${AGENT_NOTIFY:-1} == 0 ]] && exit 0
 src=${BASH_SOURCE[0]}; case $src in /*) ;; *) src=$PWD/$src ;; esac
 root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd) || exit 0

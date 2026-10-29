@@ -11,6 +11,7 @@ const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
 const { parseBrief } = require('./brief.js');
 const runstate = require('./runstate.js');
+const office = require('./office.js');
 
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
@@ -330,6 +331,73 @@ function activate(context) {
     const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Open agent run' });
     if (pick) openPanel(pick.run, false);
   }));
+
+  // The office uses one model/cache for its editor panel and sidebar view.
+  const officeViews = new Set();
+  let officePanel = null;
+  let officeModel = [];
+  const prCache = new Map();
+  let officeRefreshing = false;
+  function officeVisible() { return !!(officePanel && officePanel.visible) || Array.from(officeViews).some((v) => v.visible); }
+  function officePost(message) {
+    if (officePanel && officePanel.visible) officePanel.webview.postMessage(message);
+    for (const view of officeViews) if (view.visible) view.webview.postMessage(message);
+  }
+  function getPr(repo, done) {
+    const old = prCache.get(repo); if (old && Date.now() - old.time < 60000) return done(old.value);
+    const child = childProcess.execFile('gh', ['pr', 'list', '--author', '@me', '--state', 'open', '--json', 'number,title,url'], { cwd: repo, timeout: 10000 }, (error, stdout) => {
+      let value; try { value = error ? [{ title: 'PRs unavailable (' + path.basename(repo) + ')' }] : JSON.parse(stdout); } catch (e) { value = [{ title: 'PRs unavailable (' + path.basename(repo) + ')' }]; }
+      prCache.set(repo, { time: Date.now(), value }); done(value);
+    });
+    if (child && child.stdin) child.stdin.end();
+  }
+  function refreshOffice() {
+    if (!officeVisible() || officeRefreshing) return;
+    officeRefreshing = true;
+    let runs; let pmStates; let userTurn; let repos;
+    let syncReady = false;
+    try {
+      runs = runstate.readRuns(); pmStates = office.readPmStates(); userTurn = office.readUserTurn();
+      repos = office.prRepos((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), runs, pmStates, userTurn);
+      const cachedPrs = [];
+      for (const repo of repos) { const cached = prCache.get(repo); if (cached) cached.value.forEach((x) => cachedPrs.push(Object.assign({}, x, { cwd: repo, repo: path.basename(repo) }))); }
+      officeModel = office.buildOffice({ runs, pmStates, userTurn, prs: cachedPrs, now: Date.now() });
+      officePost({ type: 'office', desks: officeModel });
+      syncReady = true;
+    } catch (e) { return; }
+    finally { if (!syncReady) officeRefreshing = false; }
+    let i = 0; const prs = [];
+    const finish = () => { try { officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now: Date.now() }); officePost({ type: 'office', desks: officeModel }); } finally { officeRefreshing = false; } };
+    const next = () => {
+      if (i >= repos.length) { finish(); return; }
+      const repo = repos[i++];
+      try { getPr(repo, (rows) => { try { rows.forEach((x) => prs.push(Object.assign({}, x, { cwd: repo, repo: path.basename(repo) }))); next(); } catch (e) { officeRefreshing = false; } }); } catch (e) { officeRefreshing = false; }
+    };
+    next();
+  }
+  function officePanelOpen() {
+    if (officePanel) { officePanel.reveal(undefined, false); return; }
+    officePanel = vscode.window.createWebviewPanel('agentMonitor.office', 'Agent Office', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
+    officePanel.webview.html = officeHtml(require('crypto').randomBytes(16).toString('hex'), officePanel.webview.cspSource);
+    officePanel.onDidDispose(() => { officePanel = null; });
+    officePanel.webview.onDidReceiveMessage((m) => officeMessage(m, officePanel));
+    officePanel.onDidChangeViewState(() => refreshOffice()); refreshOffice();
+  }
+  function officeMessage(message, target) {
+    if (!message || typeof message !== 'object') return;
+    if (message.type === 'ready') { target.webview.postMessage({ type: 'office', desks: officeModel }); return; }
+    if (message.type === 'run') { const run = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.id === message.id); if (run) openStatusRun(run); }
+    if (message.type === 'url') { const item = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.url === message.url); if (item) { const uri = vscode.Uri.parse(item.url); if (uri.scheme === 'http' || uri.scheme === 'https') vscode.env.openExternal(uri); } }
+  }
+  context.subscriptions.push(vscode.commands.registerCommand('agentMonitor.openOffice', officePanelOpen));
+  const officeStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 40); officeStatus.text = '🏢 Office'; officeStatus.command = 'agentMonitor.openOffice'; officeStatus.tooltip = 'Agent Office'; officeStatus.show(); context.subscriptions.push(officeStatus);
+  const provider = { resolveWebviewView(view) { officeViews.add(view); view.webview.options = { enableScripts: true }; view.webview.html = officeHtml(require('crypto').randomBytes(16).toString('hex'), view.webview.cspSource); view.webview.onDidReceiveMessage((m) => officeMessage(m, view)); view.onDidDispose(() => officeViews.delete(view)); view.onDidChangeVisibility(() => refreshOffice()); refreshOffice(); } };
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider('agentMonitor.office', provider));
+  const officePoll = setInterval(refreshOffice, 2000); context.subscriptions.push({ dispose() { clearInterval(officePoll); } });
+}
+
+function officeHtml(nonce, cspSource) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><style nonce="${nonce}">body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:8px}.desk{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:8px;margin:0 0 8px}.title{font-weight:bold}.state{float:right;border-radius:4px;padding:1px 5px}.working{color:#3794ff}.asking,.waiting-user{color:#cca700}.failed{color:#f14c4c}.idle{color:var(--vscode-descriptionForeground)}button{display:block;border:0;background:none;color:inherit;text-align:left;padding:2px 0;cursor:pointer;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style></head><body><main id="office"></main><script nonce="${nonce}">const api=acquireVsCodeApi(),box=document.getElementById('office');let model=[];function draw(ds){model=ds||[];box.textContent='';for(const d of model){const el=document.createElement('section');el.className='desk';const h=document.createElement('div');h.className='title';h.textContent=d.icon+' '+d.title;const s=document.createElement('span');s.className='state '+d.state;s.textContent=d.state;h.appendChild(s);el.appendChild(h);for(const x of (d.items||[]).slice(0,5)){const b=document.createElement('button');b.textContent=x.id?(x.id+' · '+(x.repo||'')+' · '+Math.floor((x.elapsedMs||0)/60000)+'m · '+(x.pendingAsk||x.lastStep||x.status||'')):(x.number?'#'+x.number+' '+x.title:(x.title||x.body||''));if(x.id)b.onclick=()=>api.postMessage({type:'run',id:x.id});else if(x.url)b.onclick=()=>api.postMessage({type:'url',url:x.url});el.appendChild(b)}box.appendChild(el)}}window.addEventListener('message',e=>{if(e.data&&e.data.type==='office')draw(e.data.desks)});api.postMessage({type:'ready'});</script></body></html>`;
 }
 
 function panelTitle(run) {
@@ -423,4 +491,4 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, html, panelTitle, isSafeRepoLogPath };
+module.exports = { activate, deactivate, html, officeHtml, panelTitle, isSafeRepoLogPath };

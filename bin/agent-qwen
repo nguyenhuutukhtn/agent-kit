@@ -2,9 +2,10 @@
 # agent-qwen <ID> [--model M] [--minutes N] "<prompt>"   (Qwen Code CLI; models from the Qwen Cloud plan, e.g. qwen3.8-max, deepseek-v4-pro-0813)
 set -uo pipefail
 ID="${1:?usage: agent-qwen <ID> [--model M] [--minutes N] \"<prompt>\"}"; shift
-MIN=20; MODEL=()
+MIN=20; MODEL=(); ROLE=""
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
+        --role) [[ $# -ge 2 ]] || { echo "usage: agent-qwen <ID> [--role coding|qc|research] [--model M] [--minutes N] \"<prompt>\"" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role" >&2; exit 2; }; shift 2 ;;
         --minutes) MIN="$2"; shift 2 ;;
         --model) MODEL=(-m "$2"); shift 2 ;;
         *) echo "unknown option $1"; exit 2 ;;
@@ -19,4 +20,4 @@ footer() { # ID -> callback-channel text appended to every worker prompt
 }
 # Headless Qwen hides shell/write tools unless yolo (`auto` still hides them: AM-T6). The macOS seatbelt sandbox keeps
 # writes inside the project + tmp, like codex workspace-write.
-exec agent-run "$ID" --minutes "$MIN" -- qwen "$1$(footer "$ID")" ${MODEL[@]+"${MODEL[@]}"} --yolo --sandbox sandbox-exec -o stream-json
+RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" -- qwen); exec agent-run "${RUN_ARGS[@]}" "$1$(footer "$ID")" ${MODEL[@]+"${MODEL[@]}"} --yolo --sandbox sandbox-exec -o stream-json

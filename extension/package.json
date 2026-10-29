@@ -9,8 +9,11 @@
   "activationEvents": ["onStartupFinished"],
   "contributes": {
     "commands": [
-      { "command": "agentMonitor.openRun", "title": "Agent Monitor: Open run…" }
+      { "command": "agentMonitor.openRun", "title": "Agent Monitor: Open run…" },
+      { "command": "agentMonitor.openOffice", "title": "Agent Monitor: Open office" }
     ],
+    "viewsContainers": { "activitybar": [{ "id": "agentMonitor.office", "title": "Agent Office", "icon": "office.svg" }] },
+    "views": { "agentMonitor.office": [{ "id": "agentMonitor.office", "name": "Office", "type": "webview" }] },
     "configuration": {
       "title": "Agent Monitor",
       "properties": {

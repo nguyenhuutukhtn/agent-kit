@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Mirror-only Claude PM state hook. It never prints, blocks, or returns a decision.
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+mkdir -p "$RUNS" 2>/dev/null
+{ python3 -c '
+import fcntl, json, os, re, subprocess, sys, time, tempfile
+directory = sys.argv[1]
+def write(path, value):
+    fd, tmp = tempfile.mkstemp(prefix=".pm-state.", dir=directory)
+    with os.fdopen(fd, "w") as f: json.dump(value, f); f.write("\n")
+    os.replace(tmp, path)
+try:
+    p = json.load(sys.stdin)
+    event = p.get("hook_event_name")
+    if event not in ("UserPromptSubmit", "Stop"): sys.exit(0)
+    if event == "Stop" and p.get("stop_hook_active") is True: sys.exit(0)
+    sid = str(p.get("session_id") or "")[:8]
+    if not re.match(r"^[A-Za-z0-9_-]{1,8}$", sid): sys.exit(0)
+    cwd = p.get("cwd") or os.getcwd()
+    try:
+        cwd = subprocess.check_output(["git", "-C", cwd, "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception: pass
+    state = "working" if event == "UserPromptSubmit" else "waiting-user"
+    write(os.path.join(directory, "pm-%s.state.json" % sid), {"session": p.get("session_id"), "cwd": cwd, "state": state, "updated": int(time.time() * 1000)})
+    if event == "UserPromptSubmit":
+        path = os.path.join(directory, "user-turn.json")
+        lock = open(os.path.join(directory, "user-turn.lock"), "a+")
+        try:
+            deadline = time.time() + 2
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+                except BlockingIOError:
+                    if time.time() >= deadline: sys.exit(0)
+                    time.sleep(.02)
+            with open(path) as f: items = json.load(f)
+            if isinstance(items, list):
+                items = [x for x in items if not isinstance(x, dict) or x.get("cwd") != cwd]
+                write(path, items)
+        except Exception: pass
+        finally: lock.close()
+except Exception as e:
+    try:
+        with open(os.path.join(directory, "hook-errors.log"), "a") as f: f.write("claude-pm: %s: %s\n" % (type(e).__name__, e))
+    except Exception: pass
+ ' "$RUNS"
+} >/dev/null 2>&1
+exit 0

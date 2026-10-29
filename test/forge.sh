@@ -7,6 +7,16 @@ export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"
 T="$(cd "$T" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
+export AGENT_RUNS_DIR="$T/runs"
+real_user_turn_temp_leaks() { python3 - "$HOME/.agent-runs/user-turn.json" "$T" <<'PY'
+import json, os, sys
+try:
+    items = json.load(open(sys.argv[1]))
+except Exception: items = []
+root = os.path.realpath(sys.argv[2])
+print(sum(1 for x in items if isinstance(x, dict) and isinstance(x.get("cwd"), str) and (os.path.realpath(x["cwd"]) == root or os.path.realpath(x["cwd"]).startswith(root + os.sep))))
+PY
+}
 FAIL=0
 
 result() {
@@ -377,5 +387,6 @@ cycle_ok() {
     bounded_nonzero 5 bash "$T/cycle-resolver.sh"
 }
 result "cyclic symlink hop limit" cycle_ok
+result "forge suite does not leak temp user turns" test "$(real_user_turn_temp_leaks)" = "0"
 
 exit "$FAIL"
