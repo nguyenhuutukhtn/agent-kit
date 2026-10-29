@@ -29,3 +29,5 @@
   fixtures, scripts, and docs. Extension-limited searches miss stale references.
 - Put prerequisite availability checks before downstream diagnosis. Confirm the input or service exists before
   blaming its consumer.
+- When a brief changes how a command is invoked (wrappers, `env`, argv shape), name every consumer that reads the
+  invocation or its derived fields (registry labels, parsers keyed on them) and require a test on that field.

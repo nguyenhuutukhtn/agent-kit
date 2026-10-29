@@ -1,0 +1,15 @@
+# Worker notes (agent-kit)
+
+- Tests: `node --test test/*.test.js && bash test/run.sh && bash test/forge.sh`. Each must finish within 60 s.
+- Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
+- Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
+- Never edit `~/.claude`, `~/.codex`, `~/.deepcode`, or other files outside this repo.
+- Leave changes uncommitted; update `docs/STATUS.md` and `docs/token_log.md` at task end.
+
+<!-- agent-kit -->
+## Worker callback channel (agent-kit)
+
+If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
+- Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
+- Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
+<!-- /agent-kit -->

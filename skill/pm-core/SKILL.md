@@ -97,6 +97,10 @@ accounting for rework risk.
 | Review | fresh different tier, then an allowed cross-model reviewer |
 | Mechanical application of precise findings | script or cheap tier |
 
+DeepSeek review uses `--effort high`; ask first before using `--effort max`. Review prompts forbid experiments
+and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first. Use GLM Flash
+(`--model zai-org/glm-5.3-flash`) for mechanical checks and Chinese-text review only.
+
 Use a cheap tier only when verification fails loudly, no state/timing/contract/new-interface risk exists, and a
 known pattern can be copied. Otherwise start higher. Every brief records worker, model, effort, and session choice.
 

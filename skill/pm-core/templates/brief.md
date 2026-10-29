@@ -1,6 +1,6 @@
 # <ID> — <title>
 Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Device check: <user (default) or agent (one scripted command)>
-Wave: <name or none> · Owns: <exact files/directories> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
+Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.md, token_log.md) are always implied — say so> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
 
 ## Goal
 

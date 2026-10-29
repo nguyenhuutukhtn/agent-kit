@@ -50,12 +50,15 @@ class Tail {
 
 const one = (fn) => (l) => { const f = fn(l); return f ? [f] : []; };
 
-// Newest deepcode session file started at/after the run (folder = cwd with "/" -> "-").
+// Newest deepcode session file started at/after the run (legacy and hashed folders).
 function deepcodeFile(run) {
-  const dir = path.join(os.homedir(), '.deepcode', 'projects', String(run.cwd).replace(/\//g, '-'));
+  const cwd = String(run.cwd);
+  const hash = require('crypto').createHash('sha256').update(cwd).digest('hex').slice(0, 16);
+  const dirs = [path.join(os.homedir(), '.deepcode', 'projects', cwd.replace(/\//g, '-')),
+    path.join(os.homedir(), '.deepcode', 'projects', path.basename(cwd) + '-' + hash)];
   const since = new Date(run.started).getTime() - 5000;
   let best = null;
-  try {
+  for (const dir of dirs) try {
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith('.jsonl')) continue;
       const p = path.join(dir, f);
@@ -69,7 +72,7 @@ function deepcodeFile(run) {
 
 function sourcesFor(run) {
   const log = () => run.log;
-  if (run.agent === 'deepcode') {
+  if (run.agent === 'deepcode' || run.agent === 'glm') {
     let found = null;
     return [new Tail(() => found || (found = deepcodeFile(run)), formatRow), new Tail(log, one(formatLine))];
   }
@@ -247,7 +250,7 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
     st.className = r.status === 'running' ? 'running' : (r.status === 'exit 0' || r.status === 'done') ? 'ok' : 'bad';
     tick();
   }
-  function setBrief(b) { const box = $('brief'); box.textContent = ''; const details = document.createElement('details'); details.open = true; const summary = document.createElement('summary'); summary.textContent = b.title; details.appendChild(summary); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = (b.meta || []).join('\n'); details.appendChild(meta); for (const pair of [['Goal', b.goal], ['Acceptance', b.acceptance], ['Out of scope', b.outOfScope]]) { const h = document.createElement('h4'); h.textContent = pair[0]; details.appendChild(h); const pre = document.createElement('pre'); pre.textContent = pair[1] || ''; details.appendChild(pre); } box.appendChild(details); }
+  function setBrief(b) { const box = $('brief'); box.textContent = ''; const details = document.createElement('details'); details.open = true; const summary = document.createElement('summary'); summary.textContent = b.title; details.appendChild(summary); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = (b.meta || []).join('\\n'); details.appendChild(meta); for (const pair of [['Goal', b.goal], ['Acceptance', b.acceptance], ['Out of scope', b.outOfScope]]) { const h = document.createElement('h4'); h.textContent = pair[0]; details.appendChild(h); const pre = document.createElement('pre'); pre.textContent = pair[1] || ''; details.appendChild(pre); } box.appendChild(details); }
   window.addEventListener('message', (e) => {
     const m = e.data;
     if (m.type === 'run') setRun(m.run);

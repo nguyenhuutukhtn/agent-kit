@@ -1,0 +1,12 @@
+[repo]
+forge = "github"
+base_branch = "main"
+branch_prefix = "task/"
+check = "node --test test/*.test.js && bash test/run.sh && bash test/forge.sh"
+
+[pm]
+pm_dir = "docs"
+briefs_dir = "docs/tasks"
+
+[agents]
+allowed = ["codex", "deepseek", "glm", "qwen", "claude"]

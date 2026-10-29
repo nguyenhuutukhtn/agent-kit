@@ -67,6 +67,14 @@ test('readonly run: title "claude <id>" and no input box; normal run keeps both'
   assert.ok(html('n', 'csp', false).includes('id="msg"'));
 });
 
+test('webview script parses (a syntax error leaves every tab blank)', () => {
+  const { html } = require('../extension/extension.js');
+  for (const ro of [true, false]) {
+    const script = html('n', 'csp', ro).match(/<script[^>]*>([\s\S]*)<\/script>/)[1];
+    assert.doesNotThrow(() => new Function(script));
+  }
+});
+
 test('malformed stdin: exit 0, silent, no run file, one error line', () => {
   const dir = tmp();
   const r = run(dir, '{not json');

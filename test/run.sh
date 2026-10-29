@@ -120,4 +120,66 @@ ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.j
 resume_argv="$(grep ' resume session-123 ' "$CODEX_ARGV_LOG")"
 ok "resume argv has -s before resume session id" "$([[ "$resume_argv" == *" -s read-only "*" resume session-123 "* ]] && echo yes || echo no)" "yes"
 
+# ---- DeepSeek flags, session footer, GLM preset, and allowlist ----
+DEEP_HOME="$T/deep-home"; DEEP_BIN="$T/deep-bin"; mkdir -p "$DEEP_HOME" "$DEEP_BIN"
+printf '[agents]\nallowed = ["deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
+cat >"$DEEP_BIN/deepcode" <<'EOF'
+#!/usr/bin/env bash
+ARG_LOG="${*//$'\n'/ }"
+printf 'argv=%s\nREASONING_EFFORT=%s\nMODEL=%s\n' "$ARG_LOG" "${REASONING_EFFORT:-}" "${MODEL:-}" >>"$DEEP_LOG"
+if [[ "${FAKE_LEGACY:-}" == 1 ]]; then DIR="$HOME/.deepcode/projects/${PWD//\//-}"; else DIR="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.getcwd().encode()).hexdigest()[:16])')"; fi
+mkdir -p "$DIR"; printf 'fake\n' >"$DIR/fake-session.jsonl"
+printf 'agent-run=%s\nagent-deepseek=%s\n' "${AGENT_RUN_AGENT:-}" "${AGENT_DEEPSEEK_AGENT:-}" >>"$DEEP_LOG"
+printf 'answer %s\n' "$ARG_LOG"
+exit "${DEEP_EXIT:-0}"
+EOF
+chmod +x "$DEEP_BIN/deepcode"
+DEEP_LOG="$T/deep.log"; export DEEP_LOG
+(cd "$REPO" && env HOME="$DEEP_HOME" REASONING_EFFORT=high MODEL=x PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-NONE "prompt" >/dev/null)
+ok "deepseek no-flags argv and footer" "$(grep -c '^argv=-x -p prompt' "$DEEP_LOG")|$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-NONE.out")" "1|1"
+ok "deepseek no-flags effort env" "$(sed -n '2p' "$DEEP_LOG")" "REASONING_EFFORT="
+ok "deepseek no-flags model env" "$(sed -n '3p' "$DEEP_LOG")" "MODEL="
+ok "deepseek ambient env cleared" "$(grep -c '^REASONING_EFFORT=$' "$DEEP_LOG")|$(grep -c '^MODEL=$' "$DEEP_LOG")" "1|1"
+ok "deepseek registry agent" "$(field DS-NONE agent)" "deepcode"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS --effort high --model review-model "prompt" >/dev/null)
+ok "deepseek argv" "$(grep -c '^argv=-x -p prompt' "$DEEP_LOG")" "2"
+ok "deepseek effort env" "$(grep -c '^REASONING_EFFORT=high$' "$DEEP_LOG")" "1"
+ok "deepseek model env" "$(grep -c '^MODEL=review-model$' "$DEEP_LOG")" "1"
+ok "deepseek new footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS.log")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-RESUME --resume resume-only "prompt" >/dev/null)
+ok "deepseek resume-only argv" "$(grep -c 'argv=-x -r resume-only -p prompt' "$DEEP_LOG")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EFFORT --effort low "prompt" >/dev/null)
+ok "deepseek effort-only env" "$(grep -c '^REASONING_EFFORT=low$' "$DEEP_LOG")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-MODEL --model model-only "prompt" >/dev/null)
+ok "deepseek model-only env" "$(grep -c '^MODEL=model-only$' "$DEEP_LOG")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-R --resume resume-id --effort low "prompt" >/dev/null)
+ok "deepseek resume argv" "$(grep -c 'argv=-x -r resume-id -p prompt' "$DEEP_LOG")" "1"
+ok "deepseek resume footer" "$(grep -c '^session: resume-id$' "$REPO/build/logs/DS-R.log")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-glm" GLM "prompt" >/dev/null)
+ok "GLM preset" "$(grep -c '^MODEL=zai-org/glm-5.3-flash$' "$DEEP_LOG")" "1"
+ok "GLM worker env cleared" "$(tail -2 "$DEEP_LOG" | tr '\n' '|')" "agent-run=|agent-deepseek=|"
+ok "GLM registry agent" "$(field GLM agent)" "glm"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-glm" GLM-OVERRIDE --model other "prompt" >/dev/null)
+ok "GLM model override" "$(grep -c '^MODEL=other$' "$DEEP_LOG")" "1"
+DEEP_EXIT=7; export DEEP_EXIT
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EXIT "prompt" >/dev/null); exit_status=$?
+ok "deepseek preserves exit" "$exit_status" "7"
+ok "deepseek exit still footers" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-EXIT.out")" "1"
+cp "$REPO/build/logs/DS-EXIT.out" "$T/first.out"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EXIT "second" >/dev/null)
+ok "deepseek out overwritten" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-EXIT.out")|$(grep -c 'second' "$REPO/build/logs/DS-EXIT.out")" "1|1"
+unset DEEP_EXIT
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" BAD --effort medium prompt >/dev/null 2>&1); ok "medium rejected" "$?" "2"
+mkdir -p "$REPO/sub"
+(cd "$REPO/sub" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-SUB "prompt" >/dev/null)
+ok "deepseek from subdir footers" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-SUB.out")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" FAKE_LEGACY=1 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-LEGACY "prompt" >/dev/null)
+ok "deepseek legacy session footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-LEGACY.out")" "1"
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" DANGLING --resume >/dev/null 2>&1); ok "dangling flag rejected" "$?" "2"
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" EMPTY --resume "" prompt >/dev/null 2>&1); ok "empty flag rejected" "$?" "2"
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" 'bad/id' prompt >/dev/null 2>&1); ok "bad ID rejected" "$?" "2"
+printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
+ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
+
 exit $FAIL
