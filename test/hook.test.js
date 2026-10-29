@@ -4,58 +4,73 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync: rawSpawnSync } = require('child_process');
 const vm = require('vm');
 
 const HOOK = path.join(__dirname, '..', 'hooks', 'claude-subagent.sh');
+const spawnSync = (command, args, options) => {
+  const result = rawSpawnSync(command, args, Object.assign({}, options, { timeout: 5000 }));
+  assert.notStrictEqual(result.error && result.error.code, 'ETIMEDOUT', command + ' exceeded 5 s');
+  return result;
+};
 const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
-const run = (dir, input) => spawnSync('bash', [HOOK], { input, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }), encoding: 'utf8' });
+const guardedSpawn = (script, dir, input) => new Promise((resolve, reject) => {
+  const child = spawn('bash', [script], { env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  let stdout = ''; let stderr = ''; let fired = false;
+  const timer = setTimeout(() => { fired = true; child.kill('SIGKILL'); }, 5000);
+  child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
+  child.on('error', reject); child.on('close', (code) => { clearTimeout(timer); if (fired) reject(new Error(path.basename(script) + ' exceeded 5 s')); else resolve({ status: code, stdout, stderr }); });
+  child.stdin.end(input);
+});
+const run = (dir, input) => guardedSpawn(HOOK, dir, input);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hook-'));
+const realUserTurn = path.join(os.homedir(), '.agent-runs', 'user-turn.json');
+const runPm = (dir, input) => guardedSpawn(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), dir, input);
 
-test('PostToolUse then SubagentStop with real payloads', () => {
+test('PostToolUse then SubagentStop with real payloads', async () => {
   const dir = tmp();
   const post = JSON.parse(fx('hook-PostToolUse.json'));
-  const r = run(dir, fx('hook-PostToolUse.json'));
+  const r = await run(dir, fx('hook-PostToolUse.json'));
   assert.strictEqual(r.status, 0); assert.strictEqual(r.stdout + r.stderr, '');
   const file = path.join(dir, 'claude-' + post.tool_response.agentId.slice(0, 8) + '.run.json');
   let d = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepStrictEqual([d.agent, d.readonly, d.status, d.cwd, d.log], ['claude', true, 'running', post.cwd, post.tool_response.outputFile]);
   const stop = JSON.parse(fx('hook-SubagentStop.json'));
-  assert.strictEqual(run(dir, fx('hook-SubagentStop.json')).status, 0);
+  assert.strictEqual((await run(dir, fx('hook-SubagentStop.json'))).status, 0);
   d = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.strictEqual(d.status, 'done'); assert.ok(d.ended); assert.strictEqual(d.log, stop.agent_transcript_path);
 });
 
-test('other tools are ignored', () => {
+test('other tools are ignored', async () => {
   const dir = tmp();
   const bash = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: '/x', tool_response: {} });
-  assert.strictEqual(run(dir, bash).status, 0);
+  assert.strictEqual((await run(dir, bash)).status, 0);
   assert.deepStrictEqual(fs.readdirSync(dir), []);
 });
 
-test('sync Agent call: PostToolUse without agentId is skipped, SubagentStop creates a finished run', () => {
+test('sync Agent call: PostToolUse without agentId is skipped, SubagentStop creates a finished run', async () => {
   const dir = tmp();
   const post = JSON.parse(fx('hook-PostToolUse.json'));
   post.tool_response = { status: 'completed', content: [{ type: 'text', text: 'done' }] };
-  const r1 = run(dir, JSON.stringify(post));
+  const r1 = await run(dir, JSON.stringify(post));
   assert.strictEqual(r1.status, 0); assert.strictEqual(r1.stdout + r1.stderr, '');
   assert.deepStrictEqual(fs.readdirSync(dir), []);
   const stop = JSON.parse(fx('hook-SubagentStop.json'));
-  assert.strictEqual(run(dir, fx('hook-SubagentStop.json')).status, 0);
+  assert.strictEqual((await run(dir, fx('hook-SubagentStop.json'))).status, 0);
   const d = JSON.parse(fs.readFileSync(path.join(dir, 'claude-' + stop.agent_id.slice(0, 8) + '.run.json'), 'utf8'));
   assert.deepStrictEqual([d.status, d.readonly, d.cwd, d.log], ['done', true, stop.cwd, stop.agent_transcript_path]);
   assert.ok(d.ended);
 });
 
-test('missing cwd falls back to the hook process cwd (tab is not lost)', () => {
+test('missing cwd falls back to the hook process cwd (tab is not lost)', async () => {
   const dir = tmp();
   const post = JSON.parse(fx('hook-PostToolUse.json')); delete post.cwd;
-  assert.strictEqual(run(dir, JSON.stringify(post)).status, 0);
+  assert.strictEqual((await run(dir, JSON.stringify(post))).status, 0);
   const f = fs.readdirSync(dir).find((n) => n.endsWith('.run.json'));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).cwd, process.cwd());
   const stop = JSON.parse(fx('hook-SubagentStop.json')); delete stop.cwd;
   const dir2 = tmp();
-  run(dir2, JSON.stringify(stop));
+  await run(dir2, JSON.stringify(stop));
   assert.ok(fs.readdirSync(dir2).some((n) => n.endsWith('.run.json')));
   assert.strictEqual(fs.existsSync(path.join(dir2, 'hook-errors.log')), false);
 });
@@ -87,9 +102,9 @@ test('webview script runs and posts ready', () => {
   assert.strictEqual(JSON.stringify(posted), JSON.stringify([{ type: 'ready' }])); // vm objects come from another realm
 });
 
-test('malformed stdin: exit 0, silent, no run file, one error line', () => {
+test('malformed stdin: exit 0, silent, no run file, one error line', async () => {
   const dir = tmp();
-  const r = run(dir, '{not json');
+  const r = await run(dir, '{not json');
   assert.strictEqual(r.status, 0); assert.strictEqual(r.stdout + r.stderr, '');
   assert.deepStrictEqual(fs.readdirSync(dir), ['hook-errors.log']);
   assert.strictEqual(fs.readFileSync(path.join(dir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
@@ -124,4 +139,57 @@ test('install-hooks: quoted path, --settings without value, backup message only 
   assert.ok(cmd.startsWith("bash '" + kit)); assert.ok(cmd.endsWith("dump-sample.sh' SubagentStop"));
   const e = py('--settings');
   assert.strictEqual(e.status, 2); assert.doesNotMatch(e.stderr, /Traceback/);
+});
+
+test('claude-pm mirrors prompt/stop state, ignores active stop, and clears matching turns', async () => {
+  const dir = tmp(); const cwd = '/repo/one'; const state = path.join(dir, 'pm-abcdef12.state.json');
+  fs.writeFileSync(path.join(dir, 'user-turn.json'), JSON.stringify([{ cwd, title: 'remove' }, { cwd: '/repo/two', title: 'keep' }]));
+  let r = await runPm(dir, JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'abcdef123456', cwd }));
+  assert.strictEqual(r.status, 0); assert.strictEqual(r.stdout + r.stderr, ''); assert.strictEqual(JSON.parse(fs.readFileSync(state)).state, 'working');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'user-turn.json'))).map((x) => x.title), ['keep']);
+  r = await runPm(dir, JSON.stringify({ hook_event_name: 'Stop', session_id: 'abcdef123456', cwd }));
+  assert.strictEqual(r.status, 0); assert.strictEqual(JSON.parse(fs.readFileSync(state)).state, 'waiting-user');
+  const before = fs.readFileSync(state, 'utf8');
+  await runPm(dir, JSON.stringify({ hook_event_name: 'Stop', session_id: 'abcdef123456', cwd, stop_hook_active: true }));
+  assert.strictEqual(fs.readFileSync(state, 'utf8'), before);
+});
+
+test('claude-pm normalizes a subdirectory cwd before state and queue matching', async () => {
+  const dir = tmp(); const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-repo-')); const sub = path.join(repo, 'sub'); fs.mkdirSync(sub);
+  assert.strictEqual(spawnSync('git', ['init', '-q', repo], { encoding: 'utf8' }).status, 0);
+  fs.writeFileSync(path.join(dir, 'user-turn.json'), JSON.stringify([{ cwd: repo, title: 'remove' }]));
+  await runPm(dir, JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'normal12more', cwd: sub }));
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'pm-normal12.state.json'))).cwd, repo);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'user-turn.json'))), []);
+});
+
+test('claude-pm rejects unsafe truncated session ids', async () => {
+  const dir = tmp(); const outside = path.join(path.dirname(dir), 'x.state.json');
+  await runPm(dir, JSON.stringify({ hook_event_name: 'Stop', session_id: '../../x', cwd: '/repo' }));
+  assert.deepStrictEqual(fs.readdirSync(dir), []); assert.strictEqual(fs.existsSync(outside), false);
+});
+
+test('claude-pm malformed stdin is silent and exits zero', async () => {
+  const r = await runPm(tmp(), '{bad');
+  assert.strictEqual(r.status, 0); assert.strictEqual(r.stdout + r.stderr, '');
+});
+
+test('install-hooks adds one claude-pm entry for each PM event', () => {
+  const dir = tmp(); const settings = path.join(dir, 'settings.json'); const installer = path.join(__dirname, '..', 'hooks', 'install_hooks.py');
+  for (let i = 0; i < 2; i++) assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
+  const hooks = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  for (const event of ['UserPromptSubmit', 'Stop']) assert.strictEqual(hooks[event].flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
+});
+
+test('install-hooks refuses a real install when claude-pm is missing', () => {
+  const kit = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-no-pm-')); const hooks = path.join(kit, 'hooks');
+  fs.cpSync(path.join(__dirname, '..', 'hooks'), hooks, { recursive: true }); fs.unlinkSync(path.join(hooks, 'claude-pm.sh'));
+  const result = spawnSync('python3', [path.join(hooks, 'install_hooks.py'), '--settings', path.join(kit, 'settings.json')], { encoding: 'utf8' });
+  assert.notStrictEqual(result.status, 0); assert.match(result.stderr, /claude-pm\.sh does not exist/);
+});
+
+test('hook tests do not leak temp-directory items into the real user-turn registry', () => {
+  let items = []; try { items = JSON.parse(fs.readFileSync(realUserTurn, 'utf8')); } catch (e) {}
+  const suitePrefix = path.join(os.tmpdir(), 'hook-');
+  assert.ok(!items.some((x) => x && typeof x.cwd === 'string' && x.cwd.startsWith(suitePrefix)));
 });

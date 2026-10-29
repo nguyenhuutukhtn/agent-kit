@@ -44,14 +44,21 @@ os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
 
-USAGE="usage: agent-run <ID> [--minutes N] [--brief FILE] -- <command...>"
+USAGE="usage: agent-run <ID> [--role coding|qc|research] [--minutes N] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MINUTES=20
-if [[ "${1:-}" == "--minutes" ]]; then MINUTES="${2:-}"; [[ -n "$MINUTES" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2; fi
+ROLE=""
 BRIEF_ARG=""
-if [[ "${1:-}" == "--brief" ]]; then BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2; fi
+while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
+    case "$1" in
+        --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --minutes) MINUTES="${2:-}"; [[ -n "$MINUTES" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --brief) BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        *) echo "$USAGE" >&2; exit 2 ;;
+    esac
+done
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || { echo "no command given"; exit 2; }
 
@@ -363,8 +370,9 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local tmp="$RUNFILE.tmp.$$" ended=""
     [[ -n "${2:-}" ]] && ended=",\"ended\":\"$2\""
     local brief=""; [[ -n "$BRIEF_COPY" ]] && brief=",\"brief\":\"$(json_esc "$BRIEF_COPY")\""
-    printf '{"id":"%s","agent":"%s","pid":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" >"$tmp" \
+    local role=""; [[ -n "$ROLE" ]] && role=",\"role\":\"$(json_esc "$ROLE")\""
+    printf '{"id":"%s","agent":"%s","pid":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

@@ -6,6 +6,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export AGENT_RUNS_DIR="$T/runs"
+real_user_turn_temp_leaks() { python3 - "$HOME/.agent-runs/user-turn.json" "$T" <<'PY'
+import json, os, sys
+try:
+    items = json.load(open(sys.argv[1]))
+except Exception: items = []
+root = os.path.realpath(sys.argv[2])
+print(sum(1 for x in items if isinstance(x, dict) and isinstance(x.get("cwd"), str) and (os.path.realpath(x["cwd"]) == root or os.path.realpath(x["cwd"]).startswith(root + os.sep))))
+PY
+}
 FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
 field() { python3 -c "import json,sys;print(json.load(open('$AGENT_RUNS_DIR/$1.run.json'))['$2'])"; }
@@ -19,6 +28,16 @@ agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+agent-run ROLE-QC --role qc -- true >/dev/null
+ok "agent-run role qc registry" "$(field ROLE-QC role)" "qc"
+agent-run ROLE-QC-AFTER --minutes 1 --role qc -- true >/dev/null
+ok "agent-run role after minutes" "$(field ROLE-QC-AFTER role)" "qc"
+agent-run ROLE-BAD --role boss -- true >/dev/null 2>&1
+ok "agent-run invalid role exits 2" "$?" "2"
+agent-run ROLE-BAD-AFTER --minutes 1 --role boss -- true >/dev/null 2>&1
+ok "agent-run invalid role after minutes exits 2" "$?" "2"
+/bin/bash "$HERE/bin/agent-qwen" QWEN-MISSING --role >/dev/null 2>&1
+ok "agent-qwen role needs a value" "$?" "2"
 # ---- OS notifier: best effort, config/env gates, and fake notify-send argv ----
 NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
@@ -30,6 +49,11 @@ rm -f "$NOTIFY_LOG"
 (cd "$REPO" && AGENT_NOTIFY=0 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
 sleep 0.1
 ok "AGENT_NOTIFY disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "none"
+rm -f "$AGENT_RUNS_DIR/user-turn.json"
+(cd "$REPO/sub" && AGENT_NOTIFY=0 agent-notify "one" "body" >/dev/null)
+ok "agent-notify records repo toplevel" "$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))[0]['cwd'])")" "$REPO"
+for notify_i in {1..25}; do (cd "$REPO" && AGENT_NOTIFY=0 agent-notify "item $notify_i" body >/dev/null); done
+ok "agent-notify caps user turns at 20" "$(python3 -c "import json; print(len(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))))")" "20"
 printf '[notify]\nos = false\nsound = true\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && AGENT_NOTIFY=1 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
 sleep 0.1
@@ -206,6 +230,8 @@ chmod +x "$CODEX_BIN/codex"
 CODEX_ARGV_LOG="$T/codex-argv.log"; export CODEX_ARGV_LOG
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" FRESH --model test-model --effort medium --sandbox read-only "fresh prompt" >/dev/null)
 ok "fresh Codex launcher exits 0 under /bin/bash" "$?" "0"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" ROLE-RESEARCH --role research --model test-model "role prompt" >/dev/null)
+ok "agent-codex role reaches registry" "$(field ROLE-RESEARCH role)" "research"
 ok "fresh Codex registry written" "$([[ -f "$AGENT_RUNS_DIR/FRESH.run.json" ]] && echo yes || echo no)" "yes"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" AK-remote-fix --resume session-123 --model test-model --effort high --sandbox read-only "resume prompt" >/dev/null)
 ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
@@ -402,5 +428,6 @@ ok "deepseek legacy session footer" "$(grep -c '^session: fake-session$' "$REPO/
 printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
 ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
+ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
 
 exit $FAIL

@@ -3,11 +3,12 @@
 set -uo pipefail
 ID="${1:?usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] \"<prompt>\"}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20
+RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
     [[ -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
+        --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; };;
         --resume) RESUME="${2:-}";;
         --effort) EFFORT="${2:-}"; [[ "$EFFORT" == low || "$EFFORT" == high || "$EFFORT" == max ]] || { echo "invalid effort: $EFFORT" >&2; exit 2; };;
         --model) MODEL_ARG="${2:-}";;
@@ -32,9 +33,9 @@ unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
 [[ -n "$EFFORT" ]] && export DEEPCODE_REASONING_EFFORT="$EFFORT"
 [[ -n "$MODEL_ARG" ]] && export DEEPCODE_MODEL="$MODEL_ARG"
 if [[ -n "$RESUME" ]]; then
-    agent-run "$ID" --minutes "$MIN" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"
+    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
-    agent-run "$ID" --minutes "$MIN" -- deepcode -x -p "$1$(footer "$ID")"
+    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" -- deepcode -x -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 fi
 STATUS=$?
 SESSION="$RESUME"

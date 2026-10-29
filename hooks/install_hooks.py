@@ -22,10 +22,12 @@ def entry(script, event):
 
 # (event, matcher or None, script)
 SAMPLE = [("PostToolUse", "Agent|Task", "dump-sample.sh"), ("SubagentStop", None, "dump-sample.sh")]
-REAL = [("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh")]
+REAL = [("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh")]
 
-if mode == "real" and not os.path.exists(os.path.join(HERE, "claude-subagent.sh")):
-    sys.exit("hooks/claude-subagent.sh does not exist yet (run --sample first)")
+if mode == "real":
+    for required in ("claude-subagent.sh", "claude-pm.sh"):
+        if not os.path.exists(os.path.join(HERE, required)):
+            sys.exit("hooks/%s does not exist yet (run --sample first)" % required)
 
 data = {}
 if os.path.exists(settings):

@@ -60,8 +60,9 @@ If a mapping or decision is missing, ask the user; do not infer it from another 
 ## Waves and checkpoints
 
 Plan three to six ordered tasks in a WAVE file created from [the wave template](templates/wave.md). Each task
-names `Owns`, `Depends on`, and `Checkpoint after`. Run one worker at a time so ownership, monitoring, and quota
-deltas stay clear.
+names `Owns`, `Depends on`, and `Checkpoint after`. Run one coding worker at a time so ownership, monitoring, and quota
+deltas stay clear. Exception: once the PM has reviewed task N and only its cross-model review is pending, task N+1
+may start if its `Owns` is disjoint from N's; a FIX verdict on N is handled before N+1 is reviewed.
 
 Checkpoint immediately after a contract or schema change and after any task that later work depends on; also
 checkpoint at wave end. At a checkpoint:
@@ -97,7 +98,7 @@ accounting for rework risk.
 | Review | fresh different tier, then an allowed cross-model reviewer |
 | Mechanical application of precise findings | script or cheap tier |
 
-DeepSeek review uses `--effort high`; ask first before using `--effort max`. Review prompts forbid experiments
+DeepSeek review uses `--effort high` for security, state, or contract changes and `--effort low` otherwise; ask first before using `--effort max`. Review prompts forbid experiments
 and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first. Use GLM Flash
 (`--model zai-org/glm-5.3-flash`) for mechanical checks and Chinese-text review only.
 

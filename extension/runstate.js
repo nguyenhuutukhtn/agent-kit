@@ -178,9 +178,18 @@ function state(run, options) {
   const sessionFile = eligible && (run.agent === 'deepcode' || run.agent === 'glm') && deepcodeFile(run);
   if (sessionFile) { const session = readTailRegular(sessionFile, 64 * 1024); if (session !== null) text = (text || '') + '\n' + session; }
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
-  return { id: run.id, agent: run.agent, cwd: run.cwd, status: run.status, started: run.started,
+  return { id: run.id, agent: run.agent, role: roleOf(run), cwd: run.cwd, status: run.status, started: run.started,
     ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: lastStep(text, run.agent),
     pendingAsk: eligible ? pendingAsk(root, run.id) : null, killed };
+}
+
+function roleOf(run) {
+  const explicit = run && run.role;
+  if (explicit === 'coding' || explicit === 'qc' || explicit === 'research') return explicit;
+  const id = String((run && run.id) || '');
+  if (/(?:-R\d*|-DS|-review)$/i.test(id)) return 'qc';
+  if (String((run && run.agent) || '').toLowerCase() === 'claude') return 'research';
+  return 'coding';
 }
 
 function readRuns(options) {
@@ -198,4 +207,4 @@ function diff(prev, next) {
   return events;
 }
 
-module.exports = { RUNS_DIR, readRuns, readRegistry, state, diff, sameRun, pendingAsk, lastStep, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile };
+module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, lastStep, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile };

@@ -4,10 +4,11 @@
 set -uo pipefail
 RESUME=""
 ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--gradle] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; ROLE=""
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --gradle) GRADLE=1; shift; continue ;;
+        --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
         --resume|--model|--effort|--minutes|--sandbox)
             [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
             case "$1" in --resume) RESUME="$2";; --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; esac ;;
@@ -208,7 +209,8 @@ PY
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
-agent-run "$ID" --minutes "$MIN" -- codex "${CODEX_ARGS[@]}"
+RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" -- codex)
+agent-run "${RUN_ARGS[@]}" "${CODEX_ARGS[@]}"
 STATUS=$?
 [[ -f "$PRIVATE_OUT/result.out" ]] || : >"$PRIVATE_OUT/result.out"
 python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" || {
