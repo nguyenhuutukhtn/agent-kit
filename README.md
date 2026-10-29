@@ -38,6 +38,11 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 
 PM-side tools never follow symlinks or hardlinks planted in `build/logs`; read worker output only through these tools.
 
+OS notifications cover PR-ready and PM decision reminders; worker completion is shown in Cursor’s status bar and
+popups only for asks, failures, and kills. Notifications appear on the machine running agent-kit; with Remote-SSH that
+is the remote machine. Configure `notify.os` / `notify.sound`, or set
+`AGENT_NOTIFY=0` for a quiet test.
+
 ## Network checks
 
 Worker sessions never receive network access. A repository may declare fixed checks in

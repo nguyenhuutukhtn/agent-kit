@@ -29,8 +29,11 @@ DEFAULTS = {
     "sandbox.net_checks": [],
     "review.post": "inline",
     "review.label": "AI review",
+    "notify.os": True,
+    "notify.sound": True,
 }
 ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks"}
+BOOL_KEYS = {"notify.os", "notify.sound"}
 ENUMS = {
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},
@@ -201,7 +204,10 @@ def load(root: str) -> dict:
                 value = parse_value(match.group(2))
             except ConfigError as exc:
                 raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
-            if (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
+            if key in BOOL_KEYS:
+                if not isinstance(value, bool):
+                    raise ConfigError(f"{path}:{number}: {key}: expected a boolean")
+            elif (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
                 expected = "an array of strings" if key in ARRAY_KEYS else "a string"
                 raise ConfigError(f"{path}:{number}: {key}: expected {expected}")
             if key in ENUMS and value not in ENUMS[key]:

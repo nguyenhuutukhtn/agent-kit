@@ -10,6 +10,7 @@ const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
 const { parseBrief } = require('./brief.js');
+const runstate = require('./runstate.js');
 
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
@@ -119,15 +120,18 @@ function deepcodeFile(run) {
     path.join(os.homedir(), '.deepcode', 'projects', path.basename(cwd) + '-' + hash)];
   const since = new Date(run.started).getTime() - 5000;
   let best = null;
-  for (const dir of dirs) try {
-    for (const f of fs.readdirSync(dir)) {
+  for (const dir of dirs) {
+    let names;
+    try { names = fs.readdirSync(dir); } catch (e) { continue; }
+    for (const f of names) {
       if (!f.endsWith('.jsonl')) continue;
       const p = path.join(dir, f);
-      const st = fs.statSync(p);
+      let st;
+      try { st = fs.statSync(p); } catch (e) { continue; }
       if (Math.max(st.birthtimeMs, st.mtimeMs) < since) continue;
       if (!best || st.mtimeMs > best.m) best = { p, m: st.mtimeMs };
     }
-  } catch (e) { /* no sessions yet */ }
+  }
   return best && best.p;
 }
 
@@ -135,7 +139,11 @@ function sourcesFor(run) {
   const log = () => run.log;
   if (run.agent === 'deepcode' || run.agent === 'glm') {
     let found = null;
-    return [new Tail(() => found || (found = deepcodeFile(run)), formatRow), new Tail(log, one(formatLine), run.cwd)];
+    return [new Tail(() => {
+      if (!found) found = deepcodeFile(run);
+      else try { if (fs.statSync(found).mtimeMs < new Date(run.started).getTime()) found = deepcodeFile(run); } catch (e) { found = deepcodeFile(run); }
+      return found;
+    }, formatRow), new Tail(log, one(formatLine), run.cwd)];
   }
   if (run.agent === 'qwen') return [new Tail(log, formatQwen, run.cwd)];
   if (run.agent === 'claude') return [new Tail(log, formatClaude, run.cwd)];
@@ -155,6 +163,66 @@ function activate(context) {
   try { fs.mkdirSync(RUNS_DIR, { recursive: true }); } catch (e) { /* ignore */ }
   const panels = new Map(); // id -> {panel, setRun, dispose}
   const startedAt = Date.now();
+  const statusItems = new Map();
+  const previous = new Map();
+  const seenEvents = new Set((context.globalState && context.globalState.get('agentMonitor.events')) || []);
+
+  function rememberEvent(key) {
+    seenEvents.add(key);
+    if (context.globalState) context.globalState.update('agentMonitor.events', Array.from(seenEvents).slice(-200));
+  }
+
+  function openStatusRun(run) {
+    const raw = runstate.readRegistry(path.join(runstate.RUNS_DIR, run.id + '.run.json'));
+    openPanel(raw || run, false);
+  }
+
+  function refreshStatus(initial) {
+    let runs = [];
+    try { runs = runstate.readRuns({ workspaceRoots: (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath) }).filter((r) => inWorkspace(vscode, r.cwd)); } catch (e) { return; }
+    const now = Date.now();
+    for (const run of runs) {
+      const old = previous.get(run.id);
+      if (!initial) {
+        for (const event of runstate.diff(old, run)) {
+          const key = run.id + run.started + event.type;
+          if (seenEvents.has(key)) continue;
+          rememberEvent(key);
+          const action = 'Open tab';
+          if (event.type === 'ask' && (notifyMode === 'all' || notifyMode === 'asks'))
+            vscode.window.showWarningMessage(run.id + ' is waiting: ' + event.question, action).then((choice) => { if (choice === action) openStatusRun(run); });
+          if (event.type === 'end' && notifyMode === 'all') {
+            const bad = run.status !== 'exit 0' && run.status !== 'done';
+            if (bad) {
+              const message = run.killed ? run.id + ' killed: ' + run.killed : run.id + ' finished: ' + run.status;
+              vscode.window.showWarningMessage(message, action).then((choice) => { if (choice === action) openStatusRun(run); });
+            }
+          }
+        }
+      }
+      previous.set(run.id, run);
+      if (run.status === 'running' || (run.ended && now - new Date(run.ended).getTime() < 60000)) {
+        let item = statusItems.get(run.id);
+        if (!item) {
+          item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+          item.command = { command: 'agentMonitor.openStatusRun', title: 'Open agent run', arguments: [run] };
+          statusItems.set(run.id, item);
+        }
+        const elapsed = Math.floor(run.elapsedMs / 60000);
+        item.text = (run.pendingAsk ? '$(question)' : '$(sync~spin)') + ' ' + run.id + ' · ' + run.agent + ' · ' + elapsed + 'm · ' + (run.lastStep || '');
+        item.tooltip = run.pendingAsk || run.status;
+        item.show();
+      } else if (statusItems.has(run.id)) { statusItems.get(run.id).dispose(); statusItems.delete(run.id); }
+    }
+    for (const [id, item] of statusItems) if (!runs.some((r) => r.id === id)) { item.dispose(); statusItems.delete(id); }
+  }
+  let notifyMode = 'all';
+  try { notifyMode = vscode.workspace.getConfiguration('agentMonitor').get('notify', 'all'); } catch (e) {}
+  context.subscriptions.push(vscode.commands.registerCommand('agentMonitor.openStatusRun', (run) => openStatusRun(run)));
+  context.subscriptions.push({ dispose() { for (const item of statusItems.values()) item.dispose(); } });
+  refreshStatus(true);
+  const statusPoll = setInterval(() => refreshStatus(false), 2000);
+  context.subscriptions.push({ dispose() { clearInterval(statusPoll); } });
 
   function readRun(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
@@ -191,12 +259,18 @@ function activate(context) {
       const briefText = readSafeRepoLog(run.brief, run.cwd);
       if (briefText !== null) try { post({ type: 'brief', brief: parseBrief(briefText) }); } catch (e) { /* unavailable */ }
     }
-    const sources = sourcesFor(run);
+    let sources = sourcesFor(run);
     const emit = (lines) => post({ type: 'lines', lines });
     const readNew = (flush) => { for (const s of sources) s.poll(emit, flush); };
 
     function setRun(r) {
+      const reused = !runstate.sameRun(current, r);
       current = r;
+      if (reused) {
+        sources = sourcesFor(r);
+        post({ type: 'reset', started: r.started });
+        if (r.brief) { const briefText = readSafeRepoLog(r.brief, r.cwd); if (briefText !== null) try { post({ type: 'brief', brief: parseBrief(briefText) }); } catch (e) {} }
+      }
       post({ type: 'run', run: r });
       if (r.status !== 'running') readNew(true);
     }
@@ -274,6 +348,7 @@ function html(nonce, cspSource, readonly) {
   #status.ok { color:var(--vscode-charts-green, #388a34); }
   #status.bad { color:var(--vscode-charts-red, #f14c4c); }
   #log { flex:1; overflow-y:auto; padding:6px 10px; font-family:var(--vscode-editor-font-family); font-size:var(--vscode-editor-font-size); }
+  #jump { display:none; align-self:center; margin:3px; }
   #brief { margin:8px 10px 0; max-height:40vh; overflow-y:auto; flex-shrink:0; }
   #brief .meta { opacity:.65; font-size:.9em; white-space:pre-wrap; }
   #brief h4 { margin:8px 0 2px; }
@@ -293,13 +368,16 @@ function html(nonce, cspSource, readonly) {
 <div id="head"><span id="rid"></span><span id="agent"></span><span id="elapsed"></span><span id="status" class="running"></span></div>
 <div id="brief"></div>
 <div id="log"></div>
+<button id="jump">↓ 0 new lines</button>
 ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autocomplete="off"></div>'}
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const log = document.getElementById('log');
   const $ = (id) => document.getElementById(id);
-  let run = null, stick = true;
-  log.addEventListener('scroll', () => { stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 20; });
+  let run = null, stick = true, newLines = 0;
+  const jump = $('jump');
+  log.addEventListener('scroll', () => { stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 20; if (stick) { newLines = 0; jump.style.display = 'none'; } });
+  jump.addEventListener('click', () => { stick = true; log.scrollTop = log.scrollHeight; newLines = 0; jump.style.display = 'none'; });
   function fmt(ms) { const s = Math.max(0, Math.floor(ms / 1000)); const m = Math.floor(s / 60); return m + 'm ' + String(s % 60).padStart(2, '0') + 's'; }
   function tick() {
     if (!run) return;
@@ -318,6 +396,12 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
   window.addEventListener('message', (e) => {
     const m = e.data;
     if (m.type === 'run') setRun(m.run);
+    else if (m.type === 'reset') {
+      log.textContent = '';
+      const marker = document.createElement('div'); marker.className = 'l info'; marker.textContent = '— new run · ' + m.started + ' —'; log.appendChild(marker);
+      newLines = 0; jump.style.display = 'none';
+      if (stick) log.scrollTop = log.scrollHeight;
+    }
     else if (m.type === 'brief') setBrief(m.brief);
     else if (m.type === 'lines') {
       for (const l of m.lines) {
@@ -327,6 +411,7 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
         log.appendChild(d);
       }
       if (stick) log.scrollTop = log.scrollHeight;
+      else { newLines += m.lines.length; jump.textContent = '↓ ' + newLines + ' new lines'; jump.style.display = 'block'; }
     }
   });
   if ($('msg')) $('msg').addEventListener('keydown', (e) => {

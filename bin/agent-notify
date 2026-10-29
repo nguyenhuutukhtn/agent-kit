@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -u
+
+title=${1:-agent-kit}; body=${2:-}; url=""; level=ok
+shift 2 2>/dev/null || true
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --url) url=${2:-}; shift 2 ;;
+        --level) level=${2:-ok}; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[[ $level == ok || $level == warn ]] || level=ok
+[[ ${AGENT_NOTIFY:-1} == 0 ]] && exit 0
+src=${BASH_SOURCE[0]}; case $src in /*) ;; *) src=$PWD/$src ;; esac
+root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd) || exit 0
+os_enabled=$(python3 "$root/lib/config.py" notify.os 2>/dev/null || printf 'true')
+sound_enabled=$(python3 "$root/lib/config.py" notify.sound 2>/dev/null || printf 'true')
+[[ $os_enabled == true ]] || exit 0
+
+( python3 - "$title" "$body" "$url" "$sound_enabled" "$level" <<'PY'
+import os, shutil, subprocess, sys, time
+title, body, url, sound, level = sys.argv[1:]
+if url: body += "\n" + url
+platform = os.environ.get('AGENT_NOTIFY_PLATFORM', sys.platform)
+commands = []
+title = ' '.join(title.splitlines())
+body = ' '.join(body.splitlines())
+if platform == 'darwin':
+    def quote(value): return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    sound_part = ' sound name "Glass"' if sound == 'true' else ''
+    commands.append(['osascript', '-e', 'display notification ' + quote(body) + ' with title ' + quote(title) + sound_part])
+elif platform.startswith('linux') and (os.environ.get('DISPLAY') or os.environ.get('DBUS_SESSION_BUS_ADDRESS')):
+    commands.append(['notify-send', '-a', 'agent-kit', title, body])
+notified = False
+try:
+    for command in commands:
+        if not shutil.which(command[0]): continue
+        child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        notified = True
+        deadline = time.time() + 5
+        while child.poll() is None and time.time() < deadline: time.sleep(0.05)
+        if child.poll() is None: child.kill()
+        break
+except Exception: pass
+if notified and sound == 'true' and platform.startswith('linux'):
+    sound_file = '/usr/share/sounds/freedesktop/stereo/complete.oga'
+    if level == 'warn':
+        sound_file = '/usr/share/sounds/freedesktop/stereo/dialog-warning.oga'
+    for player, args in (('paplay', []), ('pw-play', []), ('canberra-gtk-play', ['-f'])):
+        if shutil.which(player) and os.path.isfile(sound_file):
+            try:
+                child = subprocess.Popen([player] + args + [sound_file], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.time() + 5
+                while child.poll() is None and time.time() < deadline: time.sleep(0.05)
+                if child.poll() is None: child.kill()
+            except Exception: pass
+            break
+PY
+) >/dev/null 2>&1 &
+exit 0

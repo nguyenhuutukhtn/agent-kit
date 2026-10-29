@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const vm = require('vm');
 
 const HOOK = path.join(__dirname, '..', 'hooks', 'claude-subagent.sh');
 const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
@@ -73,6 +74,17 @@ test('webview script parses (a syntax error leaves every tab blank)', () => {
     const script = html('n', 'csp', ro).match(/<script[^>]*>([\s\S]*)<\/script>/)[1];
     assert.doesNotThrow(() => new Function(script));
   }
+});
+
+test('webview script runs and posts ready', () => {
+  const { html } = require('../extension/extension.js');
+  const script = html('n', 'csp', false).match(/<script[^>]*>([\s\S]*)<\/script>/)[1];
+  const posted = [];
+  const nodes = {};
+  const node = (id) => nodes[id] || (nodes[id] = { id, textContent: '', value: '', addEventListener() {}, appendChild() {} });
+  const context = { acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m) }), document: { getElementById: node, createElement: () => node('new') }, window: { addEventListener() {} }, setInterval() {} };
+  vm.runInNewContext(script, context);
+  assert.strictEqual(JSON.stringify(posted), JSON.stringify([{ type: 'ready' }])); // vm objects come from another realm
 });
 
 test('malformed stdin: exit 0, silent, no run file, one error line', () => {

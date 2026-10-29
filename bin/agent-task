@@ -224,6 +224,7 @@ pr_task() {
     else
         url=$(forge_pr_create "$base" "$branch" "$title" "$body_file")
     fi
+    "$script_root/bin/agent-notify" "PR ready for review: $id" "$url" --url "$url" --level ok >/dev/null 2>&1 || true
     printf '%s\n' "$url"
 }
 

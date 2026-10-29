@@ -10,6 +10,12 @@
   "contributes": {
     "commands": [
       { "command": "agentMonitor.openRun", "title": "Agent Monitor: Open run…" }
-    ]
+    ],
+    "configuration": {
+      "title": "Agent Monitor",
+      "properties": {
+        "agentMonitor.notify": { "type": "string", "enum": ["all", "asks", "off"], "default": "all", "description": "Desktop popups for agent questions and completions." }
+      }
+    }
   }
 }

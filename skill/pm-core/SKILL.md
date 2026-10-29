@@ -52,7 +52,7 @@ If a mapping or decision is missing, ask the user; do not infer it from another 
 5. At task end, the worker reruns the brief's Verify, updates `STATUS.md` and `token_log.md` with its quota delta,
    leaves all changes uncommitted, and reports using [the report template](templates/report.md).
 6. After a passing review, stage exact owned paths only; never use `git add -A` or broad commit shortcuts.
-7. On GitHub, run `agent-task pr <ID>` and submit reviewer findings through `agent-review`. On GitLab, update the
+7. When waiting on a user decision, call `agent-notify "Decision needed" "<short question>"` (the user-turn notification); on GitHub, run `agent-task pr <ID>` and submit reviewer findings through `agent-review`. On GitLab, update the
    Draft MR directly. The PM gives the final verdict, then the user reviews the final PR or MR.
 8. After the user merges a GitHub PR, run `agent-task done <ID>`. Do not merge, rebase, or manipulate a company
    flow owned by other people.
