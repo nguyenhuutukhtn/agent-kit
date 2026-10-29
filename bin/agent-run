@@ -4,6 +4,46 @@
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <git toplevel>/build/logs/<ID>.{log,killed,...}
 set -uo pipefail
 
+# Open build/logs before the shell continuation starts, then inherit the trusted
+# descriptor as fd 9. This avoids validating a path and reopening it later.
+if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then
+    exec python3 - "$0" "$@" <<'PY'
+import os
+import stat
+import subprocess
+import sys
+
+script = os.path.abspath(sys.argv[1])
+arguments = sys.argv[2:]
+try:
+    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True).strip()
+except (OSError, subprocess.CalledProcessError):
+    root = os.getcwd()
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+descriptor = os.open(root, flags)
+try:
+    for component in ("build", "logs"):
+        try:
+            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            os.mkdir(component, 0o755, dir_fd=descriptor)
+            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            print(f"agent-run: refusing unsafe directory: {component}", file=sys.stderr)
+            raise SystemExit(2)
+        child = os.open(component, flags, dir_fd=descriptor)
+        os.close(descriptor)
+        descriptor = child
+    os.dup2(descriptor, 9)
+finally:
+    if descriptor != 9:
+        os.close(descriptor)
+environment = os.environ.copy()
+environment["AGENT_RUN_FD9"] = "1"
+os.execve("/bin/bash", ["bash", script] + arguments, environment)
+PY
+fi
+
 USAGE="usage: agent-run <ID> [--minutes N] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
@@ -45,7 +85,7 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 REAL_HOME=$HOME
 mkdir -p "$RUNS" "$RUNS/tmp"
 # Validate and create build/logs one component at a time before any repository mkdir.
-python3 - "$CWD" <<'PY' || exit 2
+if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then python3 - "$CWD" <<'PY' || exit 2
 import os, stat, sys
 root = sys.argv[1]
 flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -68,11 +108,12 @@ try:
 finally:
     os.close(descriptor)
 PY
+fi
 RUNS_REAL=$(cd -P "$RUNS" && pwd)
 if ((IN_GIT)); then
     case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
 fi
-exec 9<"$LOGS"
+if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then exec 9<"$LOGS"; fi
 python3 - <<'PY' || exit $?
 import os, stat
 metadata = os.fstat(9)
@@ -286,6 +327,8 @@ os.dup2(descriptor, 1)
 os.dup2(descriptor, 2)
 if descriptor not in (1, 2):
     os.close(descriptor)
+os.close(9)
+os.environ.pop("AGENT_RUN_FD9", None)
 os.execvp(command[0], command)
 PY
 PID=$!
@@ -516,6 +559,7 @@ disown "$WATCHDOG" 2>/dev/null
 
 { wait "$PID"; } 2>/dev/null
 STATUS=$?
+unset AGENT_RUN_FD9
 kill "$WATCHDOG" 2>/dev/null
 if [[ -f "$KILLED_TMP" ]]; then
     KILLED_MESSAGE=$(head -1 "$KILLED_TMP")

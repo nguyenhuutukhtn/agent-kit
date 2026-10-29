@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const childProcess = require('child_process');
 const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
@@ -13,16 +14,76 @@ const { parseBrief } = require('./brief.js');
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
 
+function safeFile(root, operation, args, input) {
+  const localHelper = path.join(__dirname, '..', 'lib', 'safefile.py');
+  const helper = fs.existsSync(localHelper) ? localHelper
+    : (process.env.AGENT_KIT_LIB
+      ? path.join(process.env.AGENT_KIT_LIB, 'safefile.py')
+      : path.join(os.homedir(), '.local', 'share', 'agent-kit', 'lib', 'safefile.py'));
+  const result = childProcess.spawnSync('python3', [helper, '--root', root, operation].concat(args), {
+    input, encoding: null
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const error = new Error((result.stderr || Buffer.from('safe file operation failed')).toString().trim());
+    error.code = result.status;
+    throw error;
+  }
+  return result.stdout || Buffer.alloc(0);
+}
+
+function isRepoLog(file, root) {
+  const expected = path.join(root, 'build', 'logs');
+  return path.dirname(file) === expected;
+}
+
+function isSafeRepoLogPath(file, root) {
+  const logs = path.join(root, 'build', 'logs');
+  if (path.dirname(file) !== logs || path.basename(file) === '') return false;
+  try {
+    const buildStat = fs.lstatSync(path.join(root, 'build'));
+    const logsStat = fs.lstatSync(logs);
+    const fileStat = fs.lstatSync(file);
+    return buildStat.isDirectory() && logsStat.isDirectory() && fileStat.isFile() &&
+      buildStat.isSymbolicLink() === false && logsStat.isSymbolicLink() === false &&
+      fileStat.isSymbolicLink() === false && fileStat.nlink === 1;
+  } catch (e) {
+    return false;
+  }
+}
+
+function readSafeRepoLog(file, root) {
+  if (!isSafeRepoLogPath(file, root)) return null;
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const metadata = fs.fstatSync(fd);
+    if (!metadata.isFile() || metadata.nlink !== 1) return null;
+    return fs.readFileSync(fd, 'utf8');
+  } catch (e) {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (e) { /* ignore */ }
+  }
+}
+
 // Incremental line reader: poll(onLines) reads what was appended since the last call.
 class Tail {
-  constructor(getFile, fmt) { this.getFile = getFile; this.fmt = fmt; this.offset = 0; this.rest = ''; this.file = null; }
+  constructor(getFile, fmt, root) { this.getFile = getFile; this.fmt = fmt; this.root = root; this.offset = 0; this.rest = ''; this.file = null; }
   poll(emit, flush) {
     const f = this.getFile();
     if (!f) return;
     if (f !== this.file) { this.file = f; this.offset = 0; this.rest = ''; }
     let fd;
     try {
-      fd = fs.openSync(f, 'r');
+      if (this.root && isRepoLog(f, this.root)) {
+        if (!isSafeRepoLogPath(f, this.root)) return;
+        fd = fs.openSync(f, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        const metadata = fs.fstatSync(fd);
+        if (!metadata.isFile() || metadata.nlink !== 1) throw new Error('unsafe repository log file');
+      } else {
+        fd = fs.openSync(f, 'r');
+      }
       const size = fs.fstatSync(fd).size;
       if (size < this.offset) { this.offset = 0; this.rest = ''; }
       if (size > this.offset) {
@@ -74,11 +135,11 @@ function sourcesFor(run) {
   const log = () => run.log;
   if (run.agent === 'deepcode' || run.agent === 'glm') {
     let found = null;
-    return [new Tail(() => found || (found = deepcodeFile(run)), formatRow), new Tail(log, one(formatLine))];
+    return [new Tail(() => found || (found = deepcodeFile(run)), formatRow), new Tail(log, one(formatLine), run.cwd)];
   }
-  if (run.agent === 'qwen') return [new Tail(log, formatQwen)];
-  if (run.agent === 'claude') return [new Tail(log, formatClaude)];
-  return [new Tail(log, one(formatLine))];
+  if (run.agent === 'qwen') return [new Tail(log, formatQwen, run.cwd)];
+  if (run.agent === 'claude') return [new Tail(log, formatClaude, run.cwd)];
+  return [new Tail(log, one(formatLine), run.cwd)];
 }
 
 function inWorkspace(vscode, cwd) {
@@ -126,7 +187,10 @@ function activate(context) {
     let ready = false;
     const queue = [];
     const post = (m) => { if (ready) panel.webview.postMessage(m); else queue.push(m); };
-    if (run.brief) try { post({ type: 'brief', brief: parseBrief(fs.readFileSync(run.brief, 'utf8')) }); } catch (e) { /* unavailable */ }
+    if (run.brief) {
+      const briefText = readSafeRepoLog(run.brief, run.cwd);
+      if (briefText !== null) try { post({ type: 'brief', brief: parseBrief(briefText) }); } catch (e) { /* unavailable */ }
+    }
     const sources = sourcesFor(run);
     const emit = (lines) => post({ type: 'lines', lines });
     const readNew = (flush) => { for (const s of sources) s.poll(emit, flush); };
@@ -138,7 +202,9 @@ function activate(context) {
     }
 
     let watcher = null;
-    try { watcher = fs.watch(run.log, () => readNew(false)); } catch (e) { watcher = null; }
+    if (isSafeRepoLogPath(run.log, run.cwd)) {
+      try { watcher = fs.watch(run.log, () => readNew(false)); } catch (e) { watcher = null; }
+    }
     const poll = setInterval(() => readNew(false), 1000); // fs.watch is unreliable; deepcode file is found by polling
     readNew(false);
 
@@ -152,9 +218,7 @@ function activate(context) {
         const hh = String(d.getHours()).padStart(2, '0');
         const mm = String(d.getMinutes()).padStart(2, '0');
         try {
-          const logsDir = path.join(current.cwd, 'build', 'logs');
-          fs.mkdirSync(logsDir, { recursive: true });
-          fs.appendFileSync(path.join(logsDir, `${current.id}.pm`), `${hh}:${mm} ${m.text.trim()}\n`);
+          safeFile(current.cwd, 'append', [`${current.id}.pm`], `${hh}:${mm} ${m.text.trim()}\n`);
           post({ type: 'lines', lines: [{ kind: 'pm', text: '📨 ' + m.text.trim() }] });
         } catch (e) {
           vscode.window.showErrorMessage('Agent Monitor: cannot write .pm file: ' + e.message);
@@ -274,4 +338,4 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, html, panelTitle };
+module.exports = { activate, deactivate, html, panelTitle, isSafeRepoLogPath };

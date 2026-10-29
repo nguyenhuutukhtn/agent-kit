@@ -18,6 +18,8 @@ agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+agent-run FD-CHECK -- bash -c 'printf "%s|" "${AGENT_RUN_FD9:-unset}"; if [[ -e /proc/self/fd/9 || -e /dev/fd/9 ]]; then echo present; else echo absent; fi' >/dev/null
+ok "worker does not inherit logs fd" "$(cat "$REPO/build/logs/FD-CHECK.log")" "unset|absent"
 printf 'log target sentinel\n' >"$T/log-target"
 ln -s "$T/log-target" "$REPO/build/logs/T-LIVE.log"
 (cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; sleep 2' >/dev/null) &
@@ -66,6 +68,31 @@ ok "one AGENTS.md block" "$(grep -c '<!-- agent-kit -->' AGENTS.md)" "1"
 ok "one gitignore line" "$(grep -cx 'build/logs/' .gitignore)" "1"
 agent-tell X hello >/dev/null
 ok "inbox read once" "$(agent-ask X --inbox)|$(agent-ask X --inbox)" "hello|(no new notes)"
+
+# ---- AK-logs-safe: PM-side safefile refuses worker-planted links ----
+# Covers safefile, agent-tell, agent-answer, agent-asking, pr.md, and .out paths.
+printf 'safe sentinel\n' >"$T/safe-target"
+ln -s "$T/safe-target" "$REPO/build/logs/SAFE.inbox"
+(agent-tell SAFE poisoned >/dev/null 2>&1); safe_tell_sym=$?
+ok "agent-tell symlink refused" "$safe_tell_sym|$(cat "$T/safe-target")" "3|safe sentinel"
+printf 'safe hardlink\n' >"$T/safe-hard-target"
+ln "$T/safe-hard-target" "$REPO/build/logs/SAFE-HARD.inbox"
+(agent-tell SAFE-HARD poisoned >/dev/null 2>&1); safe_tell_hard=$?
+ok "agent-tell hardlink refused" "$safe_tell_hard|$(cat "$T/safe-hard-target")" "3|safe hardlink"
+ln -s "$T/safe-target" "$REPO/build/logs/SAFE.answer"
+(agent-answer SAFE poisoned >/dev/null 2>&1); safe_answer_sym=$?
+ok "agent-answer symlink refused" "$safe_answer_sym|$(cat "$T/safe-target")" "3|safe sentinel"
+ln "$T/safe-hard-target" "$REPO/build/logs/SAFE-HARD.answer"
+(agent-answer SAFE-HARD poisoned >/dev/null 2>&1); safe_answer_hard=$?
+ok "agent-answer hardlink refused" "$safe_answer_hard|$(cat "$T/safe-hard-target")" "3|safe hardlink"
+ln -s "$T/safe-target" "$REPO/build/logs/SAFE.ask"
+asking_out=$(agent-asking SAFE 2>/dev/null); asking_status=$?
+ok "agent-asking symlink hides secret" "$asking_status|$asking_out" "3|"
+asking_missing=$(agent-asking SAFE-MISSING 2>/dev/null); asking_missing_status=$?
+ok "agent-asking absent returns not waiting" "$asking_missing_status|$asking_missing" "0|(not waiting)"
+printf 'publish fallback\n' >"$T/publish-source"
+SAFEFILE_FORCE_COPY=1 python3 "$HERE/lib/safefile.py" --root "$REPO" publish "$T/publish-source" SAFE.publish
+ok "safefile publish forced copy" "$(cat "$REPO/build/logs/SAFE.publish")|$([[ -e "$T/publish-source" ]] && echo source-kept || echo source-removed)" "publish fallback|source-removed"
 
 # ---- install-user: creates, backs up and includes USER.md exactly once ----
 CLAUDE_MD="$T/claude config/CLAUDE.md"

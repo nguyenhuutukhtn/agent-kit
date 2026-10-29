@@ -112,7 +112,9 @@ objective number that only a device can provide. Listening, appearance, and feel
 ## Fixes and reset
 
 A `-fix` means the brief also failed: identify the missing expected value, real-path check, fixture, or constraint
-and repair the reusable brief guidance. Escalate one tier after a `-fix`; do not repeat the same failed route.
+and repair the reusable brief guidance. Escalate one tier only when the worker missed or broke what the brief
+asked; when review findings are precise and name the fix, keep the tier or drop to low. Review effort is high only
+for security, state, or contract changes; otherwise medium.
 
 At the end of every reply, check whether to reset. Reset when context is large or compacted, a task has closed,
 the next topic is unrelated, or most context is now dead weight. First write all decisions and the next action to
