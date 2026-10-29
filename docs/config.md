@@ -85,6 +85,12 @@ check with `agent-netcheck <run-ID> follow`. The result uses the check's exit co
 and timeout uses 124. Requests and verdicts are appended to `build/logs/<run-ID>.pm` without following
 a worker-created symlink or hardlink.
 
+## Notifications
+
+`notify.os` and `notify.sound` are booleans and default to `true`. Set either to
+`false` to disable OS notifications or their explicit sound. `AGENT_NOTIFY=0`
+temporarily disables the notifier for tests or a quiet session.
+
 Any pinned-file, pinned-directory, or entry change requires `approve-check` again and a new worker run.
 Checks execute from the external snapshot tree, never the worker repository, with output limited to
 the last 200 lines. The exact environment is `PATH`, `HOME`, `LANG`, `TERM`, `AGENT_NETCHECK=1`, and

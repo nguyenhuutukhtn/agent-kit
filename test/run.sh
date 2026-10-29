@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
+export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
@@ -18,6 +19,41 @@ agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+# ---- OS notifier: best effort, config/env gates, and fake notify-send argv ----
+NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
+chmod +x "$NOTIFY_BIN/notify-send"
+(cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "PR ready" "body" --url https://example.test >/dev/null)
+sleep 0.2
+ok "notify-send argv" "$(cat "$NOTIFY_LOG")" "-a agent-kit PR ready body https://example.test"
+rm -f "$NOTIFY_LOG"
+(cd "$REPO" && AGENT_NOTIFY=0 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
+sleep 0.1
+ok "AGENT_NOTIFY disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "none"
+printf '[notify]\nos = false\nsound = true\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && AGENT_NOTIFY=1 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
+sleep 0.1
+ok "notify.os false disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "none"
+rm -f "$REPO/.agent-kit.toml"
+(cd "$REPO" && DISPLAY=:1 PATH="/usr/bin:/bin" "$HERE/bin/agent-notify" missing body >/dev/null)
+ok "missing notify-send exits 0" "$?" "0"
+# A fake paplay records the selected sound argv when the desktop sound file exists;
+# missing player/file is intentionally silent.
+SOUND_LOG="$T/sound.log"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$SOUND_LOG"\n' >"$NOTIFY_BIN/paplay"; chmod +x "$NOTIFY_BIN/paplay"
+(cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" SOUND_LOG="$SOUND_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "Worker failed" "killed: test" --level warn >/dev/null)
+sleep 0.2
+sound_expected=no; [[ -f /usr/share/sounds/freedesktop/stereo/dialog-warning.oga ]] && sound_expected=yes
+sound_seen=no; [[ -s "$SOUND_LOG" ]] && sound_seen=yes
+ok "paplay chosen argv when available" "$sound_seen" "$sound_expected"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$OSASCRIPT_LOG"\n' >"$NOTIFY_BIN/osascript"; chmod +x "$NOTIFY_BIN/osascript"
+printf '[notify]\nos = true\nsound = false\n' >"$REPO/.agent-kit.toml"
+OSASCRIPT_LOG="$T/osascript.log"
+(cd "$REPO" && AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=darwin OSASCRIPT_LOG="$OSASCRIPT_LOG" PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$HERE/bin/agent-notify" $'Title\npart' $'Body\nline' >/dev/null)
+sleep 0.2
+ok "macOS osascript argv" "$(cat "$OSASCRIPT_LOG")" '-e display notification "Body line" with title "Title part"'
+ok "macOS sound false" "$(grep -c 'sound name' "$OSASCRIPT_LOG" 2>/dev/null || true)" "0"
+rm -f "$REPO/.agent-kit.toml"
 agent-run FD-CHECK -- bash -c 'printf "%s|" "${AGENT_RUN_FD9:-unset}"; if [[ -e /proc/self/fd/9 || -e /dev/fd/9 ]]; then echo present; else echo absent; fi' >/dev/null
 ok "worker does not inherit logs fd" "$(cat "$REPO/build/logs/FD-CHECK.log")" "unset|absent"
 printf 'log target sentinel\n' >"$T/log-target"

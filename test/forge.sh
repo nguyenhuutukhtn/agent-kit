@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Offline acceptance tests for configuration, task/PR lifecycle, review posting and brief lookup.
+export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
