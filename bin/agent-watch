@@ -2,6 +2,9 @@
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 LOGS="$ROOT/build/logs"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-watch <ID>: follow a worker live log (Ctrl-C only stops the tail)
 ID="${1:?usage: agent-watch <ID>}"
-tail -f "$LOGS/$ID.log"
+exec python3 "$SAFEFILE" --root "$ROOT" tail "$ID.log"

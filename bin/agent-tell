@@ -2,7 +2,10 @@
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 LOGS="$ROOT/build/logs"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-tell <ID> <msg...>: push a note to a running worker (it reads it with: agent-ask <ID> --inbox)
 ID="${1:?usage: agent-tell <ID> <msg...>}"; shift
 [[ $# -gt 0 ]] || { echo "no message"; exit 2; }
-mkdir -p "$LOGS" && printf "%s\n" "$*" >> "$LOGS/$ID.inbox" && echo sent
+printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.inbox" && echo sent

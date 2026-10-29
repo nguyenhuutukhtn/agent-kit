@@ -14,7 +14,9 @@
 - Cheap tiers may be launched without approval.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
 - Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
-- After a `-fix`, escalate one tier instead of retrying the same route; also repair the brief guidance that failed.
+- After a `-fix` caused by the worker missing or breaking the brief, escalate one tier instead of retrying the same route;
+  precise review findings keep the tier or drop to low. Also repair the brief guidance that failed.
+- Use high review effort only for security, state, or contract changes; otherwise medium.
 - Run one worker at a time. Plan waves and review at dependency/contract checkpoints and wave end.
 
 ## Working style

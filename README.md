@@ -36,6 +36,8 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
   `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).
 - `skill/agent-orchestration/SKILL.md`: how a Claude PM session uses all this.
 
+PM-side tools never follow symlinks or hardlinks planted in `build/logs`; read worker output only through these tools.
+
 ## Network checks
 
 Worker sessions never receive network access. A repository may declare fixed checks in

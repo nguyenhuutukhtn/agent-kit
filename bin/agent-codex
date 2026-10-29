@@ -18,13 +18,22 @@ done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: not in agents.allowed for $ROOT" >&2; exit 3; fi
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+mkdir -p "$RUNS/tmp" || exit 1
+PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-codex.$ID.XXXXXX")" || exit 1
+chmod 700 "$PRIVATE_OUT"
+cleanup_out() { rm -rf "$PRIVATE_OUT"; }
+trap cleanup_out EXIT
 
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
     ((GRADLE)) && printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
-    -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$ROOT/build/logs/$ID.out")
+    -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$PRIVATE_OUT/result.out")
 if ((GRADLE)); then
     [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: --gradle requires --sandbox workspace-write" >&2; exit 2; }
     gradle_user_home="$ROOT/build/gradle-home"
@@ -199,4 +208,11 @@ PY
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
-exec agent-run "$ID" --minutes "$MIN" -- codex "${CODEX_ARGS[@]}"
+agent-run "$ID" --minutes "$MIN" -- codex "${CODEX_ARGS[@]}"
+STATUS=$?
+[[ -f "$PRIVATE_OUT/result.out" ]] || : >"$PRIVATE_OUT/result.out"
+python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" || {
+    echo "agent-codex: refusing to publish $ID.out" >&2
+    exit 3
+}
+exit "$STATUS"

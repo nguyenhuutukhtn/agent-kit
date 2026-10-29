@@ -28,6 +28,7 @@ done
 script_root=$(cd -P "$(dirname "$src")/.." && pwd)
 lib="$script_root/lib"
 [[ -f "$lib/config.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+safe_file="$lib/safefile.py"
 cd "$root"
 config() { python3 "$lib/config.py" "$1"; }
 
@@ -93,6 +94,7 @@ pr_task() {
 
     local in_repo rel brief_commit pr_state check_cmd check_file check_status=0
     local code_delta delta_status=0 delta_out body_file report title_text title url
+    local report_file report_error report_status
     local path allowed found
     in_repo=$(inside_repo "$brief_path")
     if [[ $in_repo == yes ]]; then
@@ -163,14 +165,28 @@ pr_task() {
 
     # Build the complete body before anything irreversible (brief removal, push):
     # check and code_delta failures are captured and shown in the body, never abort.
-    mkdir -p build/logs
-    body_file="build/logs/$id.pr.md"
+    body_file=$(mktemp)
+    report_file=$(mktemp)
+    report_error=$(mktemp)
+    trap "rm -f '$check_file' '$body_file' '$report_file' '$report_error'" EXIT
     {
         echo "## Goal"; section Goal
         echo "## Acceptance"; section Acceptance
         echo "## Worker report"; echo
         report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
-        if [[ -n $report ]]; then echo "From \`$report\` (latest run):"; echo; cat "$report"; echo; else echo "(no report file)"; fi
+        if [[ -n $report ]]; then
+            report_status=0
+            python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
+            if ((report_status == 0)); then
+                echo "From \`$report\` (latest run):"; echo; cat "$report_file"; echo
+            elif ((report_status == 3)); then
+                echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
+            else
+                echo "(no report file)"
+            fi
+        else
+            echo "(no report file)"
+        fi
         code_delta=$(config repo.code_delta)
         if [[ -n $code_delta ]]; then
             echo; echo "## Code map delta"; echo
@@ -185,6 +201,9 @@ pr_task() {
         fi
         if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
     } >"$body_file"
+    # Keep the historical, inspectable PR body in build/logs when it is safe;
+    # the private file remains the forge input if a worker planted a link.
+    python3 "$safe_file" --root "$root" write "$id.pr.md" <"$body_file" >/dev/null 2>&1 || true
 
     if [[ $in_repo == yes ]]; then
         removed=()

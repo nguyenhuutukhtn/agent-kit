@@ -2,6 +2,16 @@
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 LOGS="$ROOT/build/logs"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-asking <ID>: what is the worker waiting for, if anything?
 ID="${1:?usage: agent-asking <ID>}"
-cat "$LOGS/$ID.ask" 2>/dev/null || echo "(not waiting)"
+python3 "$SAFEFILE" --root "$ROOT" read "$ID.ask" 2>/dev/null || {
+    status=$?
+    if [[ $status == 1 ]]; then
+        echo "(not waiting)"
+        exit 0
+    fi
+    exit "$status"
+}

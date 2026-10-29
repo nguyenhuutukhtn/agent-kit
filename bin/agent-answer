@@ -2,7 +2,10 @@
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 LOGS="$ROOT/build/logs"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-answer <ID> <msg...>: answer the question a worker is blocked on
 ID="${1:?usage: agent-answer <ID> <msg...>}"; shift
 [[ $# -gt 0 ]] || { echo "no message"; exit 2; }
-mkdir -p "$LOGS" && printf "%s\n" "$*" > "$LOGS/$ID.answer" && echo answered
+printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.answer" && echo answered

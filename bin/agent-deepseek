@@ -18,6 +18,9 @@ while [[ "${1:-}" == --* ]]; do
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 AGENT_NAME="${AGENT_DEEPSEEK_AGENT:-deepseek}"
 unset AGENT_DEEPSEEK_AGENT
 if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-$AGENT_NAME: not in agents.allowed for $ROOT" >&2; exit 3; fi
@@ -52,6 +55,6 @@ for name in names:
 print(best[1] if best else '')
 PY
 )"; fi
-if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" >>"$ROOT/build/logs/$ID.log"; fi
-cp "$ROOT/build/logs/$ID.log" "$ROOT/build/logs/$ID.out"
+if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.log" || exit 3; fi
+python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
 exit "$STATUS"
