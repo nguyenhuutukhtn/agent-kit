@@ -31,3 +31,5 @@
   blaming its consumer.
 - When a brief changes how a command is invoked (wrappers, `env`, argv shape), name every consumer that reads the
   invocation or its derived fields (registry labels, parsers keyed on them) and require a test on that field.
+- Prove an env or config override with a negative probe (a bogus value must fail) before writing it into a brief as
+  fact; a run that merely succeeds may have ignored the override.
