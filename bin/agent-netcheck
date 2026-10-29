@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Request one PM-approved network check from the unsandboxed agent-run parent.
+set -uo pipefail
+
+USAGE="usage: agent-netcheck <ID> <name>"
+[[ $# -eq 2 ]] || { echo "$USAGE" >&2; exit 2; }
+ID=$1; NAME=$2
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+[[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad check name: $NAME" >&2; exit 2; }
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "agent-netcheck: not inside a git repository" >&2; exit 2; }
+TIMEOUT=""
+ENTRIES="$(agent-kit config sandbox.net_checks)" || exit $?
+while IFS= read -r entry; do
+    IFS='|' read -r check_name _ _ check_timeout extra <<EOF
+$entry
+EOF
+    if [[ "$check_name" == "$NAME" ]]; then TIMEOUT="${check_timeout:-300}"; break; fi
+done <<<"$ENTRIES"
+[[ -n "$TIMEOUT" ]] || TIMEOUT=300
+
+LOGS="$ROOT/build/logs"; mkdir -p "$LOGS"
+LOCK="$LOGS/$ID.netreq.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "agent-netcheck: another request is already pending for $ID" >&2
+    exit 2
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT HUP INT TERM
+SEQ_FILE="$LOGS/$ID.netseq"
+SEQ=0
+[[ -f "$SEQ_FILE" ]] && read -r SEQ <"$SEQ_FILE"
+[[ "$SEQ" =~ ^[0-9]+$ ]] || SEQ=0
+SEQ=$((SEQ + 1)); printf '%s\n' "$SEQ" >"$SEQ_FILE"
+REQ="$LOGS/$ID.netreq"; RES="$LOGS/$ID.netres.$SEQ"; TMP="$REQ.tmp.$$"
+printf '%s\n%s\n' "$SEQ" "$NAME" >"$TMP" && mv "$TMP" "$REQ"
+
+deadline=$(( $(date +%s) + TIMEOUT + 30 ))
+while [[ ! -f "$RES" ]]; do
+    if (( $(date +%s) >= deadline )); then
+        echo "agent-netcheck: no response within $((TIMEOUT + 30)) s" >&2
+        exit 124
+    fi
+    sleep 1
+done
+read -r STATUS <"$RES"
+[[ "$STATUS" =~ ^[0-9]+$ && "$STATUS" -le 255 ]] || { echo "agent-netcheck: malformed response" >&2; exit 2; }
+tail -n +2 "$RES"
+exit "$STATUS"

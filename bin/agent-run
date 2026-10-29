@@ -42,12 +42,207 @@ CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-mkdir -p "$LOGS" "$RUNS"
+REAL_HOME=$HOME
+mkdir -p "$RUNS" "$RUNS/tmp"
+# Validate and create build/logs one component at a time before any repository mkdir.
+python3 - "$CWD" <<'PY' || exit 2
+import os, stat, sys
+root = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    descriptor = os.open(root, flags)
+except OSError as exc:
+    raise SystemExit(f"agent-run: refusing repository root: {exc}")
+try:
+    for component in ("build", "logs"):
+        try:
+            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            os.mkdir(component, 0o755, dir_fd=descriptor)
+            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            raise SystemExit(f"agent-run: refusing unsafe directory: {component}")
+        next_descriptor = os.open(component, flags, dir_fd=descriptor)
+        os.close(descriptor)
+        descriptor = next_descriptor
+finally:
+    os.close(descriptor)
+PY
+RUNS_REAL=$(cd -P "$RUNS" && pwd)
+if ((IN_GIT)); then
+    case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
+fi
+exec 9<"$LOGS"
+python3 - <<'PY' || exit $?
+import os, stat
+metadata = os.fstat(9)
+if not stat.S_ISDIR(metadata.st_mode):
+    raise SystemExit("agent-run: refusing unsafe build/logs descriptor")
+PY
+chmod 700 "$RUNS/tmp" 2>/dev/null
+PRIVATE="$(mktemp -d "$RUNS/tmp/agent-run.$ID.XXXXXX")" || exit 1
+chmod 700 "$PRIVATE"
+cleanup_private() { rm -rf "$PRIVATE"; }
+trap cleanup_private EXIT
+trap 'cleanup_private; exit 143' HUP INT TERM
 LOG="$LOGS/$ID.log"
 KILLED="$LOGS/$ID.killed"
+PMLOG="$LOGS/$ID.pm"
 RUNFILE="$RUNS/$ID.run.json"
-rm -f "$KILLED"
+KILLED_TMP="$PRIVATE/killed"
+CONFIG_COPY="$PRIVATE/config.py"
+APPROVAL_COPY="$PRIVATE/approvals.json"
+cp "$CONFIG" "$CONFIG_COPY"
 
+publish_file() { # Rename through the pre-worker logs-directory descriptor.
+    [[ -f "$1" ]] || return 1
+    python3 - "$1" "${2##*/}" <<'PY'
+import os, stat, sys
+metadata = os.stat(sys.argv[1], follow_symlinks=False)
+if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+    raise SystemExit(f"agent-run: refusing unsafe publication source: {sys.argv[1]}")
+os.rename(sys.argv[1], sys.argv[2], dst_dir_fd=9)
+PY
+}
+safe_append() { # Refuse symlinks, hardlinks and special files without blocking.
+    python3 - "${1##*/}" "$2" <<'PY'
+import os, stat, sys
+name, line = sys.argv[1:]
+flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    descriptor = os.open(name, flags, 0o600, dir_fd=9)
+except OSError as exc:
+    print(f"agent-run: refusing append to build/logs/{name}: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+metadata = os.fstat(descriptor)
+if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+    os.close(descriptor)
+    print(f"agent-run: refusing append to build/logs/{name}: unsafe file type or link count", file=sys.stderr)
+    raise SystemExit(1)
+with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+    handle.write(line + "\n")
+PY
+}
+safe_create_copy() { # Replace a pre-worker file through the trusted logs-directory descriptor.
+    python3 - "$CWD" "$1" "${2##*/}" <<'PY'
+import os, shutil, stat, sys
+root, source, name = sys.argv[1:]
+read_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+source_abs = os.path.abspath(source)
+try:
+    inside = os.path.commonpath((os.path.abspath(root), source_abs)) == os.path.abspath(root)
+except ValueError:
+    inside = False
+if inside:
+    relative = os.path.relpath(source_abs, root)
+    parts = relative.split(os.sep)
+    parent = os.open(root, directory_flags)
+    try:
+        for component in parts[:-1]:
+            next_parent = os.open(component, directory_flags, dir_fd=parent)
+            os.close(parent)
+            parent = next_parent
+        input_descriptor = os.open(parts[-1], read_flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+else:
+    input_descriptor = os.open(source, read_flags)
+source_metadata = os.fstat(input_descriptor)
+if not stat.S_ISREG(source_metadata.st_mode) or source_metadata.st_nlink != 1:
+    os.close(input_descriptor)
+    raise SystemExit(f"agent-run: refusing unsafe copy source: {source}")
+with os.fdopen(input_descriptor, "rb") as input_handle:
+    try:
+        os.unlink(name, dir_fd=9)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(name, flags, 0o600, dir_fd=9)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        os.close(descriptor)
+        raise SystemExit(f"agent-run: refusing unsafe copy destination: build/logs/{name}")
+    with os.fdopen(descriptor, "wb") as output_handle:
+        shutil.copyfileobj(input_handle, output_handle)
+PY
+}
+
+# Remove stale protocol entries through the saved directory descriptor. Never recurse.
+python3 - "$ID" <<'PY'
+import os, stat, sys
+run_id = sys.argv[1]
+exact = {f"{run_id}.killed", f"{run_id}.netreq", f"{run_id}.netseq"}
+prefix = f"{run_id}.netres."
+for entry in os.scandir(9):
+    if entry.name not in exact and not entry.name.startswith(prefix) and entry.name != f"{run_id}.netreq.lock":
+        continue
+    try:
+        metadata = os.stat(entry.name, dir_fd=9, follow_symlinks=False)
+        if stat.S_ISDIR(metadata.st_mode):
+            os.rmdir(entry.name, dir_fd=9)
+        else:
+            os.unlink(entry.name, dir_fd=9)
+    except OSError as exc:
+        print(f"agent-run: refusing stale log cleanup build/logs/{entry.name}: {exc}", file=sys.stderr)
+PY
+
+# Snapshot checks and authoritative approvals before the sandboxed worker starts.
+# The worker can edit the repository, so neither config nor approval files are read again.
+CHECK_NAMES=(); CHECK_COMMANDS=(); CHECK_PATHS=(); CHECK_TIMEOUTS=(); CHECK_APPROVED=(); CHECK_TREES=()
+APPROVAL_SOURCE=""
+if ((IN_GIT)); then
+    SNAPSHOT="$(cd "$CWD" && python3 "$CONFIG" --net-snapshot)" || exit $?
+    while IFS='|' read -r check_name check_command check_paths check_timeout check_approved check_tree approval_source; do
+        [[ -n "$check_name" ]] || continue
+        CHECK_NAMES+=("$check_name"); CHECK_COMMANDS+=("$check_command"); CHECK_PATHS+=("$check_paths")
+        CHECK_TIMEOUTS+=("$check_timeout"); CHECK_APPROVED+=("$check_approved"); CHECK_TREES+=("$check_tree")
+        [[ -n "$APPROVAL_SOURCE" ]] || APPROVAL_SOURCE=$approval_source
+    done <<<"$SNAPSHOT"
+fi
+if [[ -n "$APPROVAL_SOURCE" && -f "$APPROVAL_SOURCE" ]]; then
+    cp "$APPROVAL_SOURCE" "$APPROVAL_COPY"
+else
+    printf '{"version":2,"checks":{}}\n' >"$APPROVAL_COPY"
+fi
+
+# A networked check gets a synthetic HOME containing only the two approved cache links.
+NET_HOME="$RUNS/netcheck-home"
+python3 - "$REAL_HOME" "$NET_HOME" <<'PY'
+import os, shutil, sys
+real_home, net_home = sys.argv[1:]
+if os.path.islink(net_home):
+    raise SystemExit(f"agent-run: refusing symlink netcheck HOME: {net_home}")
+os.makedirs(net_home, mode=0o700, exist_ok=True)
+os.chmod(net_home, 0o700)
+cache = os.path.join(net_home, ".cache")
+for child in os.listdir(net_home):
+    if child not in (".cache", ".gradle"):
+        path = os.path.join(net_home, child)
+        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+if os.path.lexists(cache) and (os.path.islink(cache) or not os.path.isdir(cache)):
+    os.unlink(cache)
+os.makedirs(cache, mode=0o700, exist_ok=True)
+os.chmod(cache, 0o700)
+for child in os.listdir(cache):
+    if child != "ms-playwright":
+        path = os.path.join(cache, child)
+        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+links = [
+    (os.path.join(real_home, ".cache", "ms-playwright"), os.path.join(cache, "ms-playwright")),
+    (os.path.join(real_home, ".gradle"), os.path.join(net_home, ".gradle")),
+]
+for source, link in links:
+    if os.path.lexists(link):
+        if os.path.islink(link) and os.readlink(link) == source:
+            continue
+        if os.path.isdir(link) and not os.path.islink(link):
+            shutil.rmtree(link)
+        else:
+            os.unlink(link)
+    if os.path.exists(source):
+        os.symlink(source, link)
+PY
 BRIEF=""
 BRIEFS_DIR=""
 if [[ -n "$BRIEF_ARG" ]]; then
@@ -65,12 +260,60 @@ if [[ -z "$BRIEF" ]]; then
     [[ -z "$BRIEF" && "$BASE_ID" != "$ID" && -f "$BRIEFS_DIR/$BASE_ID.md" ]] && BRIEF="$BRIEFS_DIR/$BASE_ID.md"
 fi
 BRIEF_COPY=""
-[[ -n "$BRIEF" ]] && BRIEF_COPY="$LOGS/$ID.brief.md" && cp "$BRIEF" "$BRIEF_COPY"
+if [[ -n "$BRIEF" ]]; then
+    BRIEF_COPY="$LOGS/$ID.brief.md"
+    safe_create_copy "$BRIEF" "$BRIEF_COPY" || exit $?
+fi
 
 AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
 unset AGENT_RUN_AGENT
-"$@" >"$LOG" 2>&1 &
+# The launcher opens the public log through the already-open directory descriptor,
+# then execs the worker. Thus worker code cannot race the initial unlink/create.
+python3 - "$ID.log" "$@" <<'PY' &
+import os, stat, sys
+name, command = sys.argv[1], sys.argv[2:]
+try:
+    os.unlink(name, dir_fd=9)
+except FileNotFoundError:
+    pass
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+descriptor = os.open(name, flags, 0o600, dir_fd=9)
+metadata = os.fstat(descriptor)
+if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+    os.close(descriptor)
+    raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
+os.dup2(descriptor, 1)
+os.dup2(descriptor, 2)
+if descriptor not in (1, 2):
+    os.close(descriptor)
+os.execvp(command[0], command)
+PY
 PID=$!
+# Do not publish a registry entry whose log path is not present yet.
+log_is_regular() {
+    python3 - "$ID.log" <<'PY'
+import os, stat, sys
+try:
+    metadata = os.stat(sys.argv[1], dir_fd=9, follow_symlinks=False)
+except FileNotFoundError:
+    raise SystemExit(1)
+raise SystemExit(0 if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 else 1)
+PY
+}
+while ! log_is_regular
+do
+    if ! kill -0 "$PID" 2>/dev/null; then
+        # A short-lived worker may have exited after the first probe but only
+        # after its launcher created the log. Recheck once its PID is gone.
+        log_is_regular && break
+        wait "$PID" 2>/dev/null
+        status=$?
+        [[ "$status" != 0 ]] || status=1
+        echo "agent-run: worker launcher failed before creating $LOG" >&2
+        exit "$status"
+    fi
+    sleep 0.01
+done
 STARTED="$(date +%Y-%m-%dT%H:%M:%S%z)"
 json_esc() { local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; }
 write_run() { # status [ended]  (atomic: tmp + mv)
@@ -84,6 +327,155 @@ write_run() { # status [ended]  (atomic: tmp + mv)
 write_run running
 echo "$ID: pid $PID, cap ${MINUTES}m, log $LOG"
 
+pm_note() { safe_append "$PMLOG" "$(date +%Y-%m-%dT%H:%M:%S%z) $*" || true; }
+answer_request() { # sequence status message/output-file
+    local sequence=$1 status=$2 body=$3 response="$LOGS/$ID.netres.$1" temporary
+    temporary="$(mktemp "$PRIVATE/netres.XXXXXX")" || return 1
+    { printf '%s\n' "$status"; if [[ -f "$body" ]]; then cat "$body"; else printf '%s\n' "$body"; fi; } >"$temporary"
+    publish_file "$temporary" "$response"
+}
+run_net_check() { # snapshot-tree command timeout output-file; returns check status
+    python3 - "$1" "$2" "$3" "$4" "${PATH:-}" "$NET_HOME" "${LANG:-}" "${TERM:-}" "$CWD" <<'PY'
+import collections, os, shlex, signal, subprocess, sys, tempfile
+root, command, timeout, output, path, home, lang, term, repo = sys.argv[1:]
+env = {"PATH": path, "HOME": home, "LANG": lang, "TERM": term,
+       "AGENT_NETCHECK": "1", "AGENT_NETCHECK_REPO": repo}
+with tempfile.TemporaryFile() as capture:
+    try:
+        child = subprocess.Popen(
+            shlex.split(command), cwd=root, env=env, stdout=capture, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        with open(output, "w", encoding="utf-8") as handle:
+            handle.write(f"netcheck: {exc}\n")
+        raise SystemExit(127)
+    def stop_child(_signum, _frame):
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        finally:
+            raise SystemExit(143)
+    signal.signal(signal.SIGTERM, stop_child)
+    try:
+        status = child.wait(timeout=int(timeout))
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+        status = 124
+    capture.seek(0)
+    lines = collections.deque(capture, maxlen=200)
+with open(output, "wb") as handle:
+    handle.writelines(lines)
+raise SystemExit(status if 0 <= status <= 255 else 1)
+PY
+}
+handle_net_request() {
+    local request="$LOGS/$ID.netreq" claimed="$PRIVATE/netreq" sequence name extra index=-1
+    python3 - "$ID.netreq" "$claimed" <<'PY' || return 0
+import os, stat, sys
+name, claimed = sys.argv[1:]
+try:
+    os.rename(name, claimed, src_dir_fd=9)
+except FileNotFoundError:
+    raise SystemExit(1)
+try:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(claimed, flags)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        os.close(descriptor)
+        raise OSError("unsafe file type or link count")
+    os.close(descriptor)
+except OSError as exc:
+    print(f"agent-run: refusing request build/logs/{name}: {exc}", file=sys.stderr)
+    try:
+        os.unlink(claimed)
+    except FileNotFoundError:
+        pass
+    raise SystemExit(2)
+PY
+    { IFS= read -r sequence; IFS= read -r name; IFS= read -r extra || true; } <"$claimed"
+    rm -f "$claimed"
+    if [[ ! "$sequence" =~ ^[0-9]+$ || "$sequence" -gt 1000000 || ! "$name" =~ ^[A-Za-z0-9._-]+$ || -n "$extra" ]]; then
+        pm_note "netcheck request refused: malformed request"
+        [[ "$sequence" =~ ^[0-9]+$ && "$sequence" -le 1000000 ]] && answer_request "$sequence" 126 "refused: malformed request"
+        return 0
+    fi
+    pm_note "netcheck request $sequence: $name"
+    local i
+    for ((i=0; i<${#CHECK_NAMES[@]}; i++)); do [[ "${CHECK_NAMES[$i]}" == "$name" ]] && index=$i && break; done
+    if ((index < 0)); then
+        pm_note "netcheck verdict $sequence: refused unknown name"
+        answer_request "$sequence" 126 "refused: unknown name"
+        return 0
+    fi
+    if [[ "${CHECK_APPROVED[$index]}" != 1 ]]; then
+        if [[ "${CHECK_APPROVED[$index]}" == 2 ]]; then
+            pm_note "netcheck verdict $sequence: refused entry changed since approval"
+            answer_request "$sequence" 126 "refused: entry changed since approval"
+        else
+            pm_note "netcheck verdict $sequence: refused unapproved"
+            answer_request "$sequence" 126 "refused: unapproved"
+        fi
+        return 0
+    fi
+    if python3 - "$CWD" "${PATH:-}" <<'PY'
+import os, sys
+repo, path = os.path.realpath(sys.argv[1]), sys.argv[2]
+for entry in path.split(os.pathsep):
+    resolved = os.path.realpath(entry or os.getcwd())
+    try:
+        inside = os.path.commonpath((repo, resolved)) == repo
+    except ValueError:
+        inside = False
+    if inside:
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+    then
+        pm_note "netcheck verdict $sequence: refused PATH contains a repository directory"
+        answer_request "$sequence" 126 "refused: PATH contains a repository directory"
+        return 0
+    fi
+    local changed_path output status capped
+    changed_path=$(python3 "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "$CWD")
+    if [[ $? -ne 0 ]]; then
+        changed_path=${changed_path:-${CHECK_PATHS[$index]%% *}}
+        pm_note "netcheck verdict $sequence: refused $changed_path changed since approval"
+        answer_request "$sequence" 126 "refused: $changed_path changed since approval"
+        return 0
+    fi
+    if ! python3 "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "${CHECK_TREES[$index]}" >/dev/null; then
+        pm_note "netcheck verdict $sequence: refused approval snapshot changed"
+        answer_request "$sequence" 126 "refused: approval snapshot changed"
+        return 0
+    fi
+    output="$(mktemp "$PRIVATE/netout.XXXXXX")" || return 1
+    run_net_check "${CHECK_TREES[$index]}" "${CHECK_COMMANDS[$index]}" "${CHECK_TIMEOUTS[$index]}" "$output"; status=$?
+    if [[ "$status" == 124 ]]; then
+        capped="$(mktemp "$PRIVATE/capped.XXXXXX")" || return 1
+        tail -n 199 "$output" >"$capped" && mv "$capped" "$output"
+        printf 'timeout after %s s\n' "${CHECK_TIMEOUTS[$index]}" >>"$output"
+        pm_note "netcheck verdict $sequence: timeout after ${CHECK_TIMEOUTS[$index]} s"
+    else
+        pm_note "netcheck verdict $sequence: ran exit $status"
+    fi
+    answer_request "$sequence" "$status" "$output"
+    rm -f "$output"
+}
+
+# The request watcher is a sibling of the sandboxed worker and inherits the trusted startup snapshot.
+(
+    while kill -0 "$PID" 2>/dev/null; do handle_net_request; sleep 0.1; done
+    handle_net_request
+) &
+NETWATCH=$!
+disown "$NETWATCH" 2>/dev/null
+
 # Watchdog: wall-clock cap (checked every second) and "one line repeated 25+ times in the last 200" (every 20 s).
 (
     deadline=$(( $(date +%s) + MINUTES * 60 ))
@@ -91,28 +483,51 @@ echo "$ID: pid $PID, cap ${MINUTES}m, log $LOG"
     while kill -0 "$PID" 2>/dev/null; do
         sleep 1; n=$((n + 1))
         if (( $(date +%s) >= deadline )); then
-            echo "wall-clock cap ${MINUTES}m reached" >"$KILLED"
+            echo "wall-clock cap ${MINUTES}m reached" >"$KILLED_TMP"
             pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
         fi
         (( n % 20 == 0 )) || continue
-        repeats=$(tail -200 "$LOG" 2>/dev/null | grep -v '^[[:space:]]*$' | sort | uniq -c | sort -rn | head -1 | awk '{print $1}')
+        repeats=$(python3 - "$ID.log" <<'PY'
+import collections, os, stat, sys
+name = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    descriptor = os.open(name, flags, dir_fd=9)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise OSError("unsafe file type or link count")
+    with os.fdopen(descriptor, "r", encoding="utf-8", errors="replace") as handle:
+        lines = collections.deque((line.rstrip("\n") for line in handle if line.strip()), maxlen=200)
+except OSError as exc:
+    print(f"agent-run: refusing watchdog read build/logs/{name}: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+counts = collections.Counter(lines)
+print(max(counts.values(), default=0))
+PY
+        )
         if [[ -n "${repeats:-}" ]] && (( repeats >= 25 )); then
-            echo "loop watchdog: one line repeated ${repeats}x in the last 200 log lines" >"$KILLED"
+            echo "loop watchdog: one line repeated ${repeats}x in the last 200 log lines" >"$KILLED_TMP"
             pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
         fi
     done
-) &
+) 2>/dev/null &
 WATCHDOG=$!
 disown "$WATCHDOG" 2>/dev/null
 
 { wait "$PID"; } 2>/dev/null
 STATUS=$?
 kill "$WATCHDOG" 2>/dev/null
-if [[ -f "$KILLED" ]]; then
-    write_run "killed: $(head -1 "$KILLED")" "$(date +%Y-%m-%dT%H:%M:%S%z)"
-    echo "$ID: KILLED — $(cat "$KILLED")"
+if [[ -f "$KILLED_TMP" ]]; then
+    KILLED_MESSAGE=$(head -1 "$KILLED_TMP")
+    pkill -P "$NETWATCH" 2>/dev/null
+    kill "$NETWATCH" 2>/dev/null
+    wait "$NETWATCH" 2>/dev/null
+    publish_file "$KILLED_TMP" "$KILLED"
+    write_run "killed: $KILLED_MESSAGE" "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    echo "$ID: KILLED — $KILLED_MESSAGE"
     exit 124
 fi
+wait "$NETWATCH" 2>/dev/null
 write_run "exit $STATUS" "$(date +%Y-%m-%dT%H:%M:%S%z)"
 echo "$ID: exit $STATUS"
 exit "$STATUS"

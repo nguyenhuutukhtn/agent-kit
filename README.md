@@ -22,7 +22,10 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
 - `agent-codex <ID> --resume <session-id> [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap.
+- `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
 - `agent-run <ID> [--minutes N] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
+- `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
+- `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
 - `agent-watch <ID>`, `agent-stop`, `agent-fake <ID>` (quota-free test run), `agent-kit init`.
 
@@ -33,9 +36,50 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
   `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).
 - `skill/agent-orchestration/SKILL.md`: how a Claude PM session uses all this.
 
+## Network checks
+
+Worker sessions never receive network access. A repository may declare fixed checks in
+`[sandbox].net_checks`; the PM reviews one, runs `agent-kit approve-check <name>` outside the
+sandbox, and then launches the worker. At least one pin is required. Approval copies every pinned
+file or directory, refuses symlinks, special files, and hardlinked files, preserves modes, and binds
+the complete entry plus a recursive SHA-256 manifest. Snapshots live outside the worker's
+writable repository under `${AGENT_RUNS_DIR:-~/.agent-runs}/net-approvals/<repo-key>/<name>/tree/`.
+
+When the worker runs `agent-netcheck <ID> <name>`, its `agent-run` parent uses the approval state
+snapshotted before worker launch, compares the worker tree to the manifest, and refuses unknown,
+unapproved, entry-changed, or content-changed checks. Accepted commands run only from the approval
+snapshot, never from the worker tree. Their environment contains exactly `PATH`, `HOME`, `LANG`,
+`TERM`, `AGENT_NETCHECK=1`, and read-only information `AGENT_NETCHECK_REPO=<repo>`. Output is limited
+to its last 200 lines. Changing a pinned file or directory requires re-approval and a new worker run.
+
+`HOME` is `${AGENT_RUNS_DIR:-~/.agent-runs}/netcheck-home` (mode 0700). It starts with only
+`.cache/ms-playwright` and `.gradle` symlinked to the real caches when those caches exist. The command
+can reach its snapshot cwd, programs on `PATH`, those two caches, and the original repository path in
+`AGENT_NETCHECK_REPO`. This is not an OS filesystem sandbox: approved code is unsandboxed and can use
+absolute paths to reach anything allowed to the user account. The snapshot prevents worker-edited code
+from becoming that approved code; the synthetic HOME reduces accidental credential discovery.
+Because `.gradle` links to the real user cache, an approved check can also read files such as
+`~/.gradle/gradle.properties`, which often contain tokens. Keep secrets out of that file or do not
+approve Gradle checks.
+
+This boundary matters because an unsandboxed networked process could otherwise read credentials
+outside the repository and exfiltrate them. Pin every repository file a command executes, including
+scripts and relevant manifests. A browser check script may read `AGENT_NETCHECK_CHROME_ARGS` for
+extra launch flags when the PM or user runs that same script directly; ambient values are deliberately
+not passed through `agent-netcheck`'s scrubbed environment. Real Chrome checks are performed by the PM
+on Zorin and by the user on macOS, not in the worker sandbox.
+
+Approving a check means the PM has read every pinned file; approved code can still read absolute paths
+the user can read. Approval warns when pinned text contains the repository's absolute path, but the PM
+must review any absolute path and every dependency the command can load.
+
+Residual risks: approved code that daemonizes into a new session can outlive the process-group timeout.
+DeepSeek, GLM, and Qwen launchers also remain unsandboxed and can write anywhere allowed to the user;
+they are not protected by the Codex worker/network-check boundary.
+
 ## Tests
 ```
-node --test test/*.test.js && bash test/run.sh
+node --test test/*.test.js && bash test/run.sh && bash test/forge.sh
 ```
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
 
