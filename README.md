@@ -90,6 +90,7 @@ they are not protected by the Codex worker/network-check boundary.
 ```
 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh
 ```
+Office 3D build-test prerequisite: `cd office3d && npm install`.
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
 
 ## Claude subagent tabs (read-only)

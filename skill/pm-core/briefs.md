@@ -51,5 +51,6 @@
   fake, make one real call that exercises the path; AK-gitlab shipped two bugs its fakes could not see.
 - Verify must fail when an Acceptance test is missing, not only when it fails: give each Acceptance test a name
   and grep the suite output for it (AK-office-prune: a green Verify hid 6 unwritten tests). Run the grep on the base branch first: multi-file
-  `node --test` TAP prints file names only; use `--test-reporter=spec` and grep `✔ <name>`. A worker that
+  `node --test` prints file names only (Node 22.2: even with `--test-reporter=spec`); run the file directly (`node <file>`,
+  TAP with names) and grep `ok [0-9]* - <name>` plus no `not ok`. A worker that
   cannot satisfy Verify honestly asks the PM; renaming files to match a grep is a FIX.
