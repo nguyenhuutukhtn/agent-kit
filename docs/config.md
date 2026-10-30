@@ -27,6 +27,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
 | workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
+| workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |
 
 ## Workspace mode
 
@@ -89,6 +90,11 @@ or cleaning the shared checkout. With the default directory and branch prefix, r
 `T1` use `wt/apps.example@task-T1`; the full relative repository path is part of the name, so repositories with
 the same basename remain distinct. The command prints the absolute worktree paths in `Repo` order. Workers must do
 task work in those printed directories.
+
+When `workspace.setup` is configured, `start` runs `bash -c` with that command in each task worktree after writing
+the task state. Successful worktrees are recorded in `<ID>.setup`; a failed setup stops `start`, and rerunning it
+retries only worktrees not yet recorded. Setup runs on the host with `AGENT_TASK_ID`, `AGENT_TASK_REPO`, and
+`AGENT_TASK_BASE` set for the current worktree; its output goes to stderr so stdout stays the path list.
 
 Lifecycle state is stored at `ROOT/build/tasks/<ID>.json` with `id`, normalized `base`, `hotfix`, `version`,
 `branch`, `created`, and an ordered `repos` array of `{repo, worktree}` entries. Readers also accept the older

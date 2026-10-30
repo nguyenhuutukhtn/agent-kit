@@ -36,6 +36,7 @@ DEFAULTS = {
     "notify.sound": True,
     "workspace.repos": [],
     "workspace.worktrees_dir": "wt",
+    "workspace.setup": "",
 }
 ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos"}
 BOOL_KEYS = {"notify.os", "notify.sound"}
