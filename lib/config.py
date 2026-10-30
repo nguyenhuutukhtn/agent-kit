@@ -28,6 +28,7 @@ DEFAULTS = {
     "pm.attribution": "default",
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
     "sandbox.net_checks": [],
+    "sandbox.mise_dir": ".",
     "review.post": "inline",
     "review.label": "AI review",
     "notify.os": True,
@@ -278,6 +279,9 @@ def load(root: str, mode: str) -> dict:
             if key in ENUMS and value not in ENUMS[key]:
                 choices = ", ".join(sorted(ENUMS[key]))
                 raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
+            if key == "sandbox.mise_dir":
+                if os.path.isabs(value) or ".." in value.split(os.sep):
+                    raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT")
             if key == "sandbox.net_checks":
                 names = set()
                 for entry in value:

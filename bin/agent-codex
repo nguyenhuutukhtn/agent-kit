@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] "<prompt>"
+# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] "<prompt>"
 # Reviews: --sandbox read-only (findings only, verdict goes in the final message → build/logs/<ID>.out).
 set -uo pipefail
 RESUME=""
-ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--gradle] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; ROLE=""
+ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] \"<prompt>\"}"; shift
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; ROLE=""
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --gradle) GRADLE=1; shift; continue ;;
+        --go) GO=1; shift; continue ;;
+        --pnpm) PNPM=1; shift; continue ;;
         --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
         --resume|--model|--effort|--minutes|--sandbox)
             [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
@@ -34,6 +36,8 @@ trap cleanup_out EXIT
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
     ((GRADLE)) && printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
+    ((GO)) && printf "\nFor Go, work offline: build as-is. If a dependency is missing from the cache, run agent-ask %s \"warm go <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
+    ((PNPM)) && printf "\nFor pnpm, work offline: run pnpm install --offline. If a dependency is missing from the cache, run agent-ask %s \"warm pnpm <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
     -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$PRIVATE_OUT/result.out")
@@ -211,6 +215,68 @@ PY
     gradle_ro_cache="${gradle_ro_cache//\\/\\\\}"; gradle_ro_cache="${gradle_ro_cache//\"/\\\"}"
     CODEX_ARGS+=(-c "shell_environment_policy.set.GRADLE_USER_HOME=\"$gradle_user_home\"" \
         -c "shell_environment_policy.set.GRADLE_RO_DEP_CACHE=\"$gradle_ro_cache\"")
+fi
+if ((GO || PNPM)); then
+    [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: cache flags require --sandbox workspace-write" >&2; exit 2; }
+    MISE_DIR=$(agent-kit config sandbox.mise_dir) || exit $?
+    TOOL_DIRS=(); GO_BIN=""; PNPM_BIN=""; NODE_BIN=""
+    resolve_tool() {
+        local tool path
+        # mise first: a mise shim on PATH resolves by cwd and fails outside the mise project.
+        tool=$1; path=$(cd "$ROOT/$MISE_DIR" 2>/dev/null && mise which "$tool" 2>/dev/null || true)
+        [[ -n "$path" ]] || path=$(command -v "$tool" 2>/dev/null || true)
+        [[ -n "$path" ]] || { echo "agent-codex: $tool not found (PATH or mise in $ROOT/$MISE_DIR)" >&2; exit 2; }
+        TOOL_DIRS+=("$(dirname "$path")")
+        RESOLVED=$path
+    }
+    if ((GO)); then resolve_tool go || exit $?; GO_BIN=$RESOLVED; fi
+    if ((PNPM)); then resolve_tool pnpm || exit $?; PNPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; fi
+    PATH_VALUE=$PATH; SEEN_DIRS=()
+    for tool_dir in ${TOOL_DIRS[@]+"${TOOL_DIRS[@]}"}; do
+        already=0; for seen_dir in ${SEEN_DIRS[@]+"${SEEN_DIRS[@]}"}; do [[ "$seen_dir" == "$tool_dir" ]] && already=1; done
+        if ((!already)); then SEEN_DIRS+=("$tool_dir"); PATH_VALUE="$tool_dir:$PATH_VALUE"; fi
+    done
+    cache_value() { "$@" 2>/dev/null || true; }
+    GO_MODCACHE=""; PNPM_STORE=""
+    ((GO)) && GO_MODCACHE=$(cache_value "$GO_BIN" env GOMODCACHE)
+    ((PNPM)) && PNPM_STORE=$(cache_value "$PNPM_BIN" store path)
+    [[ -n "$GO_MODCACHE" ]] || GO_MODCACHE="$HOME/go/pkg/mod"
+    [[ -n "$PNPM_STORE" ]] || PNPM_STORE="$HOME/.local/share/pnpm/store/v10"
+    BUILD_DIRS=(); ((GO)) && BUILD_DIRS+=(go-cache); ((PNPM)) && BUILD_DIRS+=(pnpm-cache)
+    python3 - "$ROOT" "${BUILD_DIRS[@]}" <<'PY' || exit 2
+import os, sys
+root = sys.argv[1]
+for path in [os.path.join(root, "build")] + [os.path.join(root, "build", name) for name in sys.argv[2:]]:
+    if os.path.lexists(path) and os.path.islink(path):
+        raise SystemExit("agent-codex: refusing symlinked " + os.path.relpath(path, root))
+    if os.path.lexists(path) and not os.path.isdir(path):
+        raise SystemExit("agent-codex: refusing non-directory " + os.path.relpath(path, root))
+    if not os.path.exists(path):
+        os.mkdir(path, 0o755)
+PY
+    esc() { local value=$1; value=${value//\\/\\\\}; value=${value//\"/\\\"}; printf '%s' "$value"; }
+    CODEX_ARGS+=(-c "shell_environment_policy.set.PATH=\"$(esc "$PATH_VALUE")\"")
+    if ((GO)); then
+        CODEX_ARGS+=(
+            -c "shell_environment_policy.set.GOMODCACHE=\"$(esc "$GO_MODCACHE")\""
+            -c 'shell_environment_policy.set.GOPROXY="off"'
+            -c 'shell_environment_policy.set.GOFLAGS="-mod=mod"'
+            -c 'shell_environment_policy.set.GOSUMDB="off"'
+            -c 'shell_environment_policy.set.GOTOOLCHAIN="local"'
+            -c "shell_environment_policy.set.GOCACHE=\"$(esc "$ROOT/build/go-cache")\""
+        )
+    fi
+    if ((PNPM)); then
+        CODEX_ARGS+=(
+            -c "shell_environment_policy.set.npm_config_store_dir=\"$(esc "$PNPM_STORE")\""
+            -c 'shell_environment_policy.set.npm_config_offline="true"'
+            -c 'shell_environment_policy.set.npm_config_package_import_method="copy"'
+            -c 'shell_environment_policy.set.npm_config_engine_strict="false"'
+            -c "shell_environment_policy.set.npm_config_cache=\"$(esc "$ROOT/build/pnpm-cache")\""
+        )
+    fi
+    ((GO)) && [[ ! -d "$GO_MODCACHE" ]] && echo "agent-codex: Go cache missing; PM can run agent-kit warm go <dir>" >&2
+    ((PNPM)) && [[ ! -d "$PNPM_STORE" ]] && echo "agent-codex: pnpm cache missing; PM can run agent-kit warm pnpm <dir>" >&2
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")

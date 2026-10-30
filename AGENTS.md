@@ -1,7 +1,8 @@
 # Worker notes (agent-kit)
 
-- Tests: `node --test test/*.test.js && bash test/run.sh && bash test/forge.sh`. Each must finish within 60 s.
+- Tests: `node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh`. Each must finish within 60 s.
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
+  Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
 - Never edit `~/.claude`, `~/.codex`, `~/.deepcode`, or other files outside this repo.
 - Leave changes uncommitted; update `docs/STATUS.md` and `docs/token_log.md` at task end.
