@@ -46,3 +46,6 @@
   test with the tool absent from PATH, resolved only via the fallback). Otherwise it passes without the feature.
 - Before a brief prescribes a host command that runs against real repos (warm, fetch, generate), run it once on a
   real target and check `git status` there; package tools often purge or regenerate tracked files.
+- A fake for an external CLI must consume inputs the way the real one does (read the files it is given) and model
+  state the real service changes (e.g. GitLab clears Draft when a title is replaced). Before the brief relies on a
+  fake, make one real call that exercises the path; AK-gitlab shipped two bugs its fakes could not see.
