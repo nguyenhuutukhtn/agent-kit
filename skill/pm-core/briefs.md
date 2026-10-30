@@ -23,8 +23,8 @@
   near-miss cases that must remain unchanged.
 - Before relying on existing behavior, search the current revision for it. If absent, specify its key and scope or
   remove the assumption.
-- Workspace briefs name exactly one `Repo` plus `Base`; tell workers to work only in the worktree path printed by
-  `agent-task start`.
+- Workspace briefs name one or more `Repo` entries (comma-separated) plus `Base`; workers work only in the
+  worktree paths printed by `agent-task start` (one per line, `Repo` order).
 - When acceptance requires a real fixture, Verify checks both the fixture path and named values so an inline
   substitute cannot pass.
 - Tests near secrets must use temporary environment files and clear every asserted key. A full suite can otherwise

@@ -22,23 +22,32 @@ status_of() {
 FAKEBIN="$T/fakebin"; mkdir -p "$FAKEBIN"
 export GLAB_LOG="$T/glab.log" GLAB_BODY_LOG="$T/glab-body.log" GLAB_NOTE_LOG="$T/glab-note.log"
 export GLAB_MR_FILE="$T/glab-mr" GLAB_SHA_FILE="$T/glab-sha"
+export GLAB_BODY_DIR="$T/glab-bodies"; mkdir -p "$GLAB_BODY_DIR"
 : >"$GLAB_LOG"; : >"$GLAB_BODY_LOG"; : >"$GLAB_NOTE_LOG"
 cat >"$FAKEBIN/glab" <<'GLAB'
 #!/usr/bin/env bash
 printf '%s\t%s\n' "$PWD" "$*" >>"$GLAB_LOG"
+key=${PWD//\//_}
+mr_file=$GLAB_MR_FILE; sha_file=$GLAB_SHA_FILE
+if [[ ${GLAB_DISTINCT:-0} == 1 ]]; then mr_file="$GLAB_MR_FILE.$key"; sha_file="$GLAB_SHA_FILE.$key"; fi
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
-    if [[ ${args[i]} == --description-file ]]; then cat "${args[i+1]}" >>"$GLAB_BODY_LOG"; fi
+    if [[ ${args[i]} == --description-file ]]; then
+        if [[ ${args[i+1]} == - ]]; then tee "$GLAB_BODY_DIR/$key" >>"$GLAB_BODY_LOG"
+        else cat "${args[i+1]}" | tee "$GLAB_BODY_DIR/$key" >>"$GLAB_BODY_LOG"; fi
+    fi
     if [[ ${args[i]} == -m ]]; then printf '%s\n' "${args[i+1]}" >>"$GLAB_NOTE_LOG"; fi
 done
 if [[ $1 == auth && $2 == status ]]; then exit 0; fi
-if [[ $1 == mr && $2 == create ]]; then printf 'opened\n' >"$GLAB_MR_FILE"; exit 0; fi
+if [[ $1 == mr && $2 == create ]]; then printf 'opened\n' >"$mr_file"; exit 0; fi
 if [[ $1 == mr && $2 == update ]]; then exit 0; fi
 if [[ $1 == mr && $2 == note ]]; then exit 0; fi
 if [[ $1 == mr && $2 == view ]]; then
-    state=${GLAB_STATE:-}; [[ -n $state ]] || state=$(cat "$GLAB_MR_FILE" 2>/dev/null) || exit 1
-    sha=${GLAB_SHA:-}; [[ -n $sha ]] || sha=$(cat "$GLAB_SHA_FILE" 2>/dev/null || true)
-    printf '{"state":"%s","web_url":"https://git.example.org/group/project/-/merge_requests/7","sha":"%s","iid":7,"draft":true}\n' "$state" "$sha"
+    state=${GLAB_STATE:-}; [[ -n $state ]] || state=$(cat "$mr_file" 2>/dev/null) || exit 1
+    sha=${GLAB_SHA:-}; [[ -n $sha ]] || sha=$(cat "$sha_file" 2>/dev/null || true)
+    url=https://git.example.org/group/project/-/merge_requests/7
+    [[ ${GLAB_DISTINCT:-0} != 1 ]] || url="https://git.example.org/$key/-/merge_requests/7"
+    printf '{"state":"%s","web_url":"%s","sha":"%s","iid":7,"draft":true}\n' "$state" "$url" "$sha"
     exit 0
 fi
 exit 2
@@ -46,7 +55,7 @@ GLAB
 chmod +x "$FAKEBIN/glab"
 export PATH="$FAKEBIN:$HERE/bin:$PATH"
 
-WS="$T/workspace"; REPO="$WS/apps/a"; BARE="$WS/origins/a.git"; SEED="$T/seed"
+WS="$T/workspace"; REPO="$WS/apps/a"; REPO_B="$WS/apps/b"; BARE="$WS/origins/a.git"; BARE_B="$WS/origins/b.git"; SEED="$T/seed"
 mkdir -p "$WS/docs/tasks" "$WS/origins" "$WS/apps"
 git init -q --bare "$BARE"
 git init -q -b main "$SEED"
@@ -54,8 +63,11 @@ git -C "$SEED" config user.email test@example.com; git -C "$SEED" config user.na
 printf 'main\n' >"$SEED/file.txt"; git -C "$SEED" add file.txt; git -C "$SEED" commit -qm main
 git -C "$SEED" switch -qc dev; printf 'dev\n' >>"$SEED/file.txt"; git -C "$SEED" commit -qam dev
 git -C "$SEED" remote add origin "$BARE"; git -C "$SEED" push -q origin main dev
+git init -q --bare "$BARE_B"; git -C "$SEED" push -q "$BARE_B" main dev
 git clone -q -b dev "$BARE" "$REPO"
+git clone -q -b dev "$BARE_B" "$REPO_B"
 git -C "$REPO" config user.email test@example.com; git -C "$REPO" config user.name Test
+git -C "$REPO_B" config user.email test@example.com; git -C "$REPO_B" config user.name Test
 cat >"$WS/.agent-kit.toml" <<'CFG'
 [workspace]
 repos = ["apps/*", "wt/*"]
@@ -122,6 +134,59 @@ done_ok() {
 }
 result "workspace done keeps opened MR and accepts squash-merged head sha" done_ok
 
+# Multi-repo MRs use each worktree's project, then receive cross-links in a second edit pass.
+export GLAB_DISTINCT=1
+printf '%s\n' '# M1 — Multi lifecycle' 'Repo: apps/a, apps/b · Base: dev · Hotfix: no' '' '## Goal' 'Open linked draft MRs.' '' '## Acceptance' 'Both MRs link each other.' >"$WS/docs/tasks/M1.md"
+(cd "$WS" && agent-task start M1 >"$T/m-start.out" 2>"$T/m-start.err"); m_start=$?
+MWA="$WS/wt/apps.a@task-M1"; MWB="$WS/wt/apps.b@task-M1"
+printf 'a\n' >"$MWA/a.txt"; git -C "$MWA" add a.txt; git -C "$MWA" commit -qm a
+printf 'b\n' >"$MWB/b.txt"; git -C "$MWB" add b.txt; git -C "$MWB" commit -qm b
+: >"$GLAB_LOG"
+(cd "$WS" && agent-task pr M1 >"$T/m-pr1.out" 2>"$T/m-pr1.err"); m_pr1=$?
+m_creates=$(grep -c $'\tmr create ' "$GLAB_LOG" || true); m_updates=$(grep -c $'\tmr update ' "$GLAB_LOG" || true)
+(cd "$WS" && agent-task pr M1 >"$T/m-pr2.out" 2>"$T/m-pr2.err"); m_pr2=$?
+multi_pr_ok() {
+    [[ $m_start == 0 && $m_pr1 == 0 && $m_pr2 == 0 && $m_creates == 2 && $m_updates == 2 ]] &&
+    [[ $(grep -c $'\tmr create ' "$GLAB_LOG") == 2 ]] && [[ $(grep -c $'\tmr update ' "$GLAB_LOG") == 6 ]] &&
+    [[ $(wc -l <"$T/m-pr1.out") == 2 ]] &&
+    for body in "$GLAB_BODY_DIR/${MWA//\//_}" "$GLAB_BODY_DIR/${MWB//\//_}"; do
+        grep -q '^## Linked MRs$' "$body" && grep -q -- '- apps/a: https://' "$body" &&
+        grep -q -- '- apps/b: https://' "$body" && grep -q '^  (this MR)$' "$body" || return 1
+    done
+}
+result "multi-repo pr creates then links distinct MRs and reruns as edits" multi_pr_ok
+
+# A dirty later worktree blocks all pushes; a no-ahead repo is skipped without links.
+printf '%s\n' '# D2 — Dirty preflight' 'Repo: apps/a, apps/b · Base: dev' '' '## Goal' 'G' '' '## Acceptance' 'A' >"$WS/docs/tasks/D2.md"
+(cd "$WS" && agent-task start D2 >/dev/null)
+DWA="$WS/wt/apps.a@task-D2"; DWB="$WS/wt/apps.b@task-D2"
+printf 'a\n' >"$DWA/a.txt"; git -C "$DWA" add a.txt; git -C "$DWA" commit -qm a
+printf 'dirty\n' >"$DWB/dirty.txt"
+dirty_multi=$(status_of bash -c 'cd "$1" && agent-task pr D2' sh "$WS")
+result "multi-repo pr dirty preflight pushes nothing" sh -c 'test "$1" = 1 && ! git --git-dir="$2" show-ref --verify --quiet refs/heads/task/D2' sh "$dirty_multi" "$BARE"
+rm "$DWB/dirty.txt"
+(cd "$WS" && agent-task pr D2 >"$T/skip.out" 2>"$T/skip.err"); skip_pr=$?
+skip_body="$GLAB_BODY_DIR/${DWA//\//_}"
+result "multi-repo pr skips no-ahead repo and omits links" sh -c 'test "$1" = 0 && grep -q "skip apps/b: no commits ahead of origin/dev" "$2" && ! grep -q "Linked MRs" "$3"' sh "$skip_pr" "$T/skip.err" "$skip_body"
+
+# Cleanup is all-or-nothing across repos, including squash evidence from the forge.
+git -C "$MWA" push -q origin task/M1:dev
+printf 'merged\n' >"$GLAB_MR_FILE.${MWA//\//_}"
+printf 'opened\n' >"$GLAB_MR_FILE.${MWB//\//_}"
+(cd "$WS" && agent-task done M1 >"$T/m-done-open.out" 2>"$T/m-done-open.err"); m_done_open=$?
+m_kept=$([[ -d $MWA && -d $MWB && -f $WS/build/tasks/M1.json ]] && echo yes || echo no)
+b_tip=$(git -C "$MWB" rev-parse HEAD); printf 'merged\n' >"$GLAB_MR_FILE.${MWB//\//_}"; printf '%s\n' "$b_tip" >"$GLAB_SHA_FILE.${MWB//\//_}"
+(cd "$WS" && agent-task done M1 >"$T/m-done.out" 2>"$T/m-done.err"); m_done=$?
+result "multi-repo done keeps all while one is open then removes all" sh -c 'test "$1,$2,$3" = 1,yes,0 && test ! -e "$4" && test ! -e "$5" && test ! -e "$6"' sh "$m_done_open" "$m_kept" "$m_done" "$MWA" "$MWB" "$WS/build/tasks/M1.json"
+
+printf '%s\n' '# P2 — Partial cleanup' 'Repo: apps/a, apps/b · Base: dev' '' '## Goal' 'G' >"$WS/docs/tasks/P2.md"
+(cd "$WS" && agent-task start P2 >/dev/null)
+PWA="$WS/wt/apps.a@task-P2"; PWB="$WS/wt/apps.b@task-P2"
+git -C "$REPO" worktree remove "$PWA"; git -C "$REPO" update-ref -d refs/heads/task/P2
+(cd "$WS" && agent-task done P2 >/dev/null 2>"$T/p2-done.err"); partial_done=$?
+result "multi-repo done resumes after one entry was already cleaned" sh -c 'test "$1" = 0 && test ! -e "$2" && test ! -e "$3"' sh "$partial_done" "$PWB" "$WS/build/tasks/P2.json"
+unset GLAB_DISTINCT
+
 # Review posting is exercised in a repository because the lifecycle worktree is now removed.
 R="$T/review-repo"; git clone -q -b dev "$BARE" "$R"
 git -C "$R" config user.email test@example.com; git -C "$R" config user.name Test
@@ -157,7 +222,7 @@ write_review_config inline git.example.org
 doctor_ok() { grep -q $'^.*\tauth status --hostname git.example.org$' "$GLAB_LOG" && grep -q 'forge glab auth status --hostname git.example.org' "$T/doctor.out"; }
 result "doctor probes configured GitLab hostname" doctor_ok
 
-all_cwds_ok() { awk -F '\t' -v wt="$WT" -v repo="$R" '$1 != wt && $1 != repo { exit 1 }' "$GLAB_LOG"; }
+all_cwds_ok() { awk -F '\t' -v a="$REPO" -v b="$REPO_B" -v review="$R" -v wt="$WS/wt/" '$1 != a && $1 != b && $1 != review && index($1, wt) != 1 { exit 1 }' "$GLAB_LOG"; }
 result "every fake glab call records a repository or worktree cwd" all_cwds_ok
 
 exit "$FAIL"

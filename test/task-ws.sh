@@ -157,9 +157,9 @@ result "workspace start lazily skips gitlab forge and uses distinct origin/dev" 
 result "workspace state records all lifecycle fields" python3 - "$WS/build/tasks/T1.json" "$worktree" <<'PY'
 import json, sys
 value=json.load(open(sys.argv[1]))
-assert value["id"] == "T1" and value["repo"] == "apps/a" and value["base"] == "dev"
+assert value["id"] == "T1" and value["repos"] == [{"repo":"apps/a", "worktree":sys.argv[2]}] and value["base"] == "dev"
 assert value["hotfix"] is False and value["version"] == "Row 7"
-assert value["branch"] == "task/T1" and value["worktree"] == sys.argv[2] and value["created"]
+assert value["branch"] == "task/T1" and value["created"]
 PY
 (cd "$WS" && agent-task start T1 >"$T/start-2.out" 2>"$T/start-2.err"); start2=$?
 result "workspace start is idempotent" sh -c 'test "$1" = 0 && test "$(tail -n 1 "$2")" = "$3"' sh "$start2" "$T/start-2.out" "$worktree"
@@ -175,12 +175,36 @@ write_brief N1 new/appconfigs ''
 result "same-basename repositories get distinct worktree directories" sh -c 'test "$1" = 0 && test "$2" = 0 && test -d "$3" && test -d "$4"' sh "$o1" "$n1" "$WS/wt/old.appconfigs@task-O1" "$WS/wt/new.appconfigs@task-N1"
 
 printf '%s\n' '# M1' 'Repo: apps/a, old/appconfigs · Base: dev' '## Goal' >"$WS/docs/tasks/M1.md"
+printf '%s\n' '# X1' 'Repo: apps/a, apps/a · Base: dev' '## Goal' >"$WS/docs/tasks/X1.md"
 printf '%s\n' '# U1' 'Repo: unlisted/repo · Base: dev' '## Goal' >"$WS/docs/tasks/U1.md"
 printf '%s\n' '# B1' 'Repo: apps/a' '## Goal' >"$WS/docs/tasks/B1.md"
-multi=$(status_of bash -c 'cd "$1" && agent-task start M1' sh "$WS")
+duplicate_repo=$(status_of bash -c 'cd "$1" && agent-task start X1' sh "$WS")
 unlisted=$(status_of bash -c 'cd "$1" && agent-task start U1' sh "$WS")
 missing_base=$(status_of bash -c 'cd "$1" && agent-task start B1' sh "$WS")
-result "workspace start rejects multi-repo, unlisted repo, and missing Base" test "$multi,$unlisted,$missing_base" = 2,2,2
+result "workspace start rejects duplicate repos, unlisted repo, and missing Base" test "$duplicate_repo,$unlisted,$missing_base" = 2,2,2
+(cd "$WS" && agent-task start M1 >"$T/multi-start-1.out" 2>"$T/multi-start-1.err"); multi_start=$?
+cp "$WS/build/tasks/M1.json" "$T/multi-state-before.json"
+(cd "$WS" && agent-task start M1 >"$T/multi-start-2.out" 2>"$T/multi-start-2.err"); multi_rerun=$?
+multi_start_ok() {
+    [[ $multi_start == 0 && $multi_rerun == 0 ]] && cmp -s "$T/multi-start-1.out" "$T/multi-start-2.out" &&
+    cmp -s "$T/multi-state-before.json" "$WS/build/tasks/M1.json" &&
+    python3 - "$WS/build/tasks/M1.json" "$WS/wt/apps.a@task-M1" "$WS/wt/old.appconfigs@task-M1" <<'PY'
+import json, sys
+value=json.load(open(sys.argv[1]))
+assert value["repos"] == [{"repo":"apps/a","worktree":sys.argv[2]}, {"repo":"old/appconfigs","worktree":sys.argv[3]}]
+PY
+}
+result "multi-repo start creates ordered worktrees and is unchanged on rerun" multi_start_ok
+
+# A later preflight failure must leave every repository untouched.
+old_dev=$(git --git-dir="$WS/origins/old-appconfigs.git" rev-parse refs/heads/dev)
+git --git-dir="$WS/origins/old-appconfigs.git" update-ref -d refs/heads/dev
+git -C "$WS/old/appconfigs" update-ref -d refs/remotes/origin/dev
+printf '%s\n' '# P1' 'Repo: apps/a, old/appconfigs · Base: dev' '## Goal' >"$WS/docs/tasks/P1.md"
+preflight=$(status_of bash -c 'cd "$1" && agent-task start P1' sh "$WS")
+result "multi-repo start preflights all repos before creating any" sh -c 'test "$1" = 1 && test ! -e "$2" && ! git -C "$3" show-ref --verify --quiet refs/heads/task/P1 && test ! -e "$4"' sh "$preflight" "$WS/wt/apps.a@task-P1" "$WS/apps/a" "$WS/build/tasks/P1.json"
+git --git-dir="$WS/origins/old-appconfigs.git" update-ref refs/heads/dev "$old_dev"
+git -C "$WS/old/appconfigs" fetch -q origin dev
 write_brief H1 old/appconfigs ' · Version: Patch' yes
 (cd "$WS" && agent-task start H1 >"$T/hotfix.out" 2>"$T/hotfix.err"); hotfix_start=$?
 result "workspace hotfix start prints the back-merge choice" sh -c 'test "$1" = 0 && grep -q "hotfix: back-merge/cherry-pick is the user.s call" "$2"' sh "$hotfix_start" "$T/hotfix.out"
@@ -214,6 +238,36 @@ done_ok() {
 }
 result "workspace done proves merge and preserves the remote branch" done_ok
 
+# Readers retain compatibility with the pre-AK-multi one-repository state shape.
+write_brief L1 apps/a ' · Version: Legacy state'
+(cd "$WS" && agent-task start L1 >/dev/null 2>"$T/l1-start.err")
+lwt="$WS/wt/apps.a@task-L1"
+python3 - "$WS/build/tasks/L1.json" <<'PY'
+import json, sys
+path=sys.argv[1]; value=json.load(open(path)); entry=value.pop("repos")[0]
+value.update(entry)
+with open(path, "w") as handle: json.dump(value, handle)
+PY
+printf 'legacy\n' >"$lwt/legacy.txt"; git -C "$lwt" add legacy.txt; git -C "$lwt" commit -qm legacy
+unset GH_STATE GH_URL GH_HEAD
+(cd "$WS" && agent-task pr L1 >/dev/null 2>"$T/l1-pr.err"); legacy_pr=$?
+git -C "$lwt" push -q origin task/L1:dev
+# A present malformed repos key must not fall back to the valid legacy fields.
+python3 - "$WS/build/tasks/L1.json" "$lwt" <<'PY'
+import json, sys
+path=sys.argv[1]; value=json.load(open(path)); value.update({"repos":None, "repo":"apps/a", "worktree":sys.argv[2]})
+with open(path, "w") as handle: json.dump(value, handle)
+PY
+(cd "$WS" && agent-task pr L1 >/dev/null 2>"$T/l1-invalid.err"); invalid_repos=$?
+python3 - "$WS/build/tasks/L1.json" <<'PY'
+import json, sys
+path=sys.argv[1]; value=json.load(open(path)); value.pop("repos")
+with open(path, "w") as handle: json.dump(value, handle)
+PY
+(cd "$WS" && agent-task done L1 >/dev/null 2>"$T/l1-done.err"); legacy_done=$?
+result "old-shape workspace state still supports pr and done" test "$legacy_pr,$legacy_done" = 0,0
+result "present null repos state is refused instead of using legacy keys" sh -c 'test "$1" = 1 && grep -q "invalid task state" "$2"' sh "$invalid_repos" "$T/l1-invalid.err"
+
 # A dirty merged worktree is retained with its branch and state.
 write_brief D1 apps/a ' · Version: Dirty cleanup'
 (cd "$WS" && agent-task start D1 >/dev/null 2>"$T/d1-start.err")
@@ -227,7 +281,7 @@ origin_url=$(git -C "$WS/apps/a" remote get-url origin)
 git -C "$WS/apps/a" remote set-url origin "$T/missing-origin.git"
 (cd "$WS" && agent-task done D1 >"$T/done-fetch.out" 2>"$T/done-fetch.err"); fetch_done=$?
 git -C "$WS/apps/a" remote set-url origin "$origin_url"
-fetch_done_ok() { [[ $fetch_done == 1 && -d $dwt && -f $WS/build/tasks/D1.json ]] && grep -q 'refusing: cannot fetch origin/dev' "$T/done-fetch.err"; }
+fetch_done_ok() { [[ $fetch_done == 1 && -d $dwt && -f $WS/build/tasks/D1.json ]] && grep -q 'refusing: cannot fetch apps/a origin/dev' "$T/done-fetch.err"; }
 result "workspace done refuses a failed fetch and keeps state" fetch_done_ok
 
 duplicate="$WS/wt/duplicate-D1"
@@ -250,6 +304,21 @@ dirty_done_ok() {
     git -C "$WS/apps/a" show-ref --verify --quiet refs/heads/task/D1
 }
 result "workspace done preserves dirty file and shared checkout HEAD/status" dirty_done_ok
+
+# Simulate a clean branch move after done preflight but immediately before removal.
+rm "$dwt/dirty.txt"
+REAL_GIT=$(command -v git); export REAL_GIT MOVE_WT="$dwt"
+cat >"$FAKEBIN/git" <<'GIT'
+#!/usr/bin/env bash
+if [[ $1 == -C && $2 == "$MOVE_WT" && $3 == rev-parse && $4 == HEAD ]]; then
+    "$REAL_GIT" -C "$MOVE_WT" reset --hard HEAD^ >/dev/null || exit $?
+fi
+exec "$REAL_GIT" "$@"
+GIT
+chmod +x "$FAKEBIN/git"
+(cd "$WS" && agent-task done D1 >"$T/d1-changed.out" 2>"$T/d1-changed.err"); changed_tip=$?
+rm "$FAKEBIN/git"
+result "workspace done refuses a clean branch moved after preflight" sh -c 'test "$1" = 1 && test -d "$2" && test -f "$3" && grep -q "apps/a worktree HEAD changed after preflight" "$4"' sh "$changed_tip" "$dwt" "$WS/build/tasks/D1.json" "$T/d1-changed.err"
 
 # Repo mode honors Base from the brief for start, PR, and done; Repo is rejected.
 R="$T/repo-mode"; RB="$T/repo-mode.git"
