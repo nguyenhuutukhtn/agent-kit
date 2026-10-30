@@ -30,6 +30,8 @@ ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
 agent-run ROLE-QC --role qc -- true >/dev/null
 ok "agent-run role qc registry" "$(field ROLE-QC role)" "qc"
+agent-run ROLE-REVIEW --role review -- true >/dev/null
+ok "agent-run role review registry" "$(field ROLE-REVIEW role)" "review"
 agent-run ROLE-QC-AFTER --minutes 1 --role qc -- true >/dev/null
 ok "agent-run role after minutes" "$(field ROLE-QC-AFTER role)" "qc"
 agent-run ROLE-BAD --role boss -- true >/dev/null 2>&1
