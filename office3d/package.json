@@ -1,0 +1,8 @@
+{
+  "name": "agent-office3d",
+  "private": true,
+  "version": "0.1.0",
+  "description": "3D Office view for the Agent Monitor extension (bundled into extension/media/office3d.js)",
+  "scripts": { "build": "node build.js" },
+  "devDependencies": { "three": "0.187.0", "esbuild": "0.28.2" }
+}
