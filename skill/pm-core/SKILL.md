@@ -28,9 +28,9 @@ Once per session, inspect `STATUS.md`, open briefs, `git status --short`, and cu
 files needed for the current decision. Use `agent-kit config <key>` rather than assuming repository policy:
 
 - `repo.check`, `repo.base_branch`, `pm.pm_dir`, and `pm.briefs_dir` define checks, branch, and PM files.
-- `repo.forge` defines delivery. `agent-task` supports GitHub only for now; on GitLab, until the `glab` adapter
-  lands, the PM opens the Draft MR itself and the user removes Draft status for team review. Other people own
-  company branch and release flows.
+- `repo.forge` defines delivery. Use `agent-task start|pr|done` on GitHub and GitLab; GitLab delivery creates a
+  Draft MR and the user removes Draft status for team review. A multi-repo task has one ID and one linked MR per
+  repository. Other people own company branch and release flows.
 - `review.post` accepts exactly `inline|summary|none`; `none` prints findings locally and does not post them.
 - `pm.attribution=none` means no `Co-Authored-By` trailer and no generated PR footer.
 - `agents.allowed` is a hard routing boundary. Never select or launch an agent absent from the list, and skip
@@ -46,15 +46,13 @@ If a mapping or decision is missing, ask the user; do not infer it from another 
 3. PM selects models and reviewers from difficulty, quality, and quota, then launches and reviews by itself. Ask
    before launch only for expensive tiers such as astra, raised effort, or paid extras. Ask product/design
    questions when the decision is missing. State autonomous launches in one line; the user reviews the final PR.
-4. For GitHub code, run `agent-task start <ID>`, then launch and monitor the worker. For GitLab, follow the local
-   branch flow and open the Draft MR directly until the adapter exists. Use the `agent-orchestration` skill for
-   launch, callback, monitoring, and intervention mechanics.
+4. Run `agent-task start <ID>` for GitHub or GitLab, then launch and monitor the worker. Use the
+   `agent-orchestration` skill for launch, callback, monitoring, and intervention mechanics.
 5. At task end, the worker reruns the brief's Verify, updates `STATUS.md` and `token_log.md` with its quota delta,
    leaves all changes uncommitted, and reports using [the report template](templates/report.md).
 6. After a passing review, stage exact owned paths only; never use `git add -A` or broad commit shortcuts.
-7. When waiting on a user decision, call `agent-notify "Decision needed" "<short question>"` (the user-turn notification); on GitHub, run `agent-task pr <ID>` and submit reviewer findings through `agent-review`. On GitLab, update the
-   Draft MR directly. The PM gives the final verdict, then the user reviews the final PR or MR.
-8. After the user merges a GitHub PR, run `agent-task done <ID>`. Do not merge, rebase, or manipulate a company
+7. When waiting on a user decision, call `agent-notify "Decision needed" "<short question>"` (the user-turn notification). Run `agent-task pr <ID>` and submit reviewer findings through `agent-review`; the user removes Draft status. The PM gives the final verdict, then the user reviews the final PR or MR.
+8. After the user merges every PR or MR for the task, run `agent-task done <ID>`. Do not merge, rebase, or manipulate a company
    flow owned by other people.
 
 ## Waves and checkpoints
