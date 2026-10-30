@@ -18,7 +18,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
 - Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
-- `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR, or clean up after merge.
+- `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR or GitLab Draft MR, or clean up after merge. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
 - `agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`.
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
@@ -88,7 +88,7 @@ they are not protected by the Codex worker/network-check boundary.
 
 ## Tests
 ```
-node --test test/*.test.js && bash test/run.sh && bash test/forge.sh
+node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh
 ```
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
 

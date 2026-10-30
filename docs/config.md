@@ -10,7 +10,8 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| repo.forge | "github" | Forge adapter: github or gitlab (GitLab commands arrive in a later release). |
+| repo.forge | "github" | Forge adapter: github or gitlab. |
+| repo.forge_host | "" | GitLab hostname passed to `glab auth status`; empty uses the glab default. |
 | repo.base_branch | "main" | Branch from which tasks start and into which PRs merge. |
 | repo.branch_prefix | "task/" | Prefix placed before the task ID. |
 | repo.check | "" | Shell command run by agent-task pr; its output is included in the PR body. |
@@ -183,6 +184,7 @@ An absolute PM directory keeps briefs and PM state out of the company repository
 ~~~toml
 [repo]
 forge = "gitlab"
+forge_host = "git.example.org"
 base_branch = "develop"
 branch_prefix = "feature/"
 check = ""
@@ -201,3 +203,10 @@ allowed = ["codex", "claude"]
 post = "summary"
 label = "Automated review"
 ~~~
+
+GitLab task PRs are opened as Draft merge requests against the brief's `Base`, with source-branch removal enabled
+for after the eventual merge. Updating an MR changes only its title and description; GitLab stores Draft as a
+`Draft:` title prefix, so the update keeps that prefix while the MR is a draft and readiness remains a user
+decision. Descriptions reach `glab` on stdin because a snap-installed `glab` has a private `/tmp`. Squash merges
+are recognised through the MR head `sha`. GitLab does not support this tool's inline review format; `review.post = "inline"` posts the generated
+review as a summary note and reports that fallback on stderr.

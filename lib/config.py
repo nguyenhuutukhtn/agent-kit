@@ -18,6 +18,7 @@ import tempfile
 
 DEFAULTS = {
     "repo.forge": "github",
+    "repo.forge_host": "",
     "repo.base_branch": "main",
     "repo.branch_prefix": "task/",
     "repo.check": "",

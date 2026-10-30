@@ -138,7 +138,13 @@ if [[ "${1:-}" == "doctor" ]]; then
             check MISSING "agent $a" "$cli --version"
         fi
     done
-    forge=$(python3 "$LIB/config.py" repo.forge 2>/dev/null); cli=gh; [[ "$forge" == gitlab ]] && cli=glab; command -v "$cli" >/dev/null 2>&1 && probe "$cli" auth status >/dev/null 2>&1 && check ok forge "$cli auth status" || check MISSING forge "$cli auth status"
+    forge=$(python3 "$LIB/config.py" repo.forge 2>/dev/null); cli=gh; forge_probe=(gh auth status)
+    if [[ "$forge" == gitlab ]]; then
+        cli=glab; forge_host=$(python3 "$LIB/config.py" repo.forge_host 2>/dev/null)
+        if [[ -n $forge_host ]]; then forge_probe=(glab auth status --hostname "$forge_host"); else forge_probe=(glab auth status); fi
+    fi
+    forge_probe_text=$(printf '%s ' "${forge_probe[@]}"); forge_probe_text=${forge_probe_text% }
+    command -v "$cli" >/dev/null 2>&1 && probe "${forge_probe[@]}" >/dev/null 2>&1 && check ok forge "$forge_probe_text" || check MISSING forge "$forge_probe_text"
     python3 -c 'import sys; raise SystemExit(sys.version_info < (3,10))' >/dev/null 2>&1 && check ok python3 '>= 3.10' || check MISSING python3 '>= 3.10'
     python3 "$LIB/config.py" --dump >/dev/null 2>&1 && check ok config parses || check MISSING config 'agent-kit config --dump'; exit "$missing"
 fi

@@ -42,6 +42,7 @@ load_forge() {
     forge=$(config repo.forge)
     case $forge in
         github) source "$lib/forge-github.sh" ;;
+        gitlab) source "$lib/forge-gitlab.sh" ;;
         *) echo "agent-task: unsupported forge: $forge" >&2; return 2 ;;
     esac
     forge_loaded=true
