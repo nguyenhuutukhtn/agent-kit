@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# Offline acceptance tests for brief headers and workspace task worktrees.
+export AGENT_NOTIFY=0
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HERE/bin:$PATH"
+T="$(mktemp -d)"
+T="$(cd "$T" && pwd -P)"
+trap 'rm -rf "$T"' EXIT
+FAIL=0
+
+result() {
+    local label=$1
+    shift
+    if "$@"; then echo "ok   $label"; else echo "FAIL $label"; FAIL=1; fi
+}
+
+status_of() {
+    local status=0
+    "$@" >/dev/null 2>&1 || status=$?
+    printf '%s\n' "$status"
+}
+
+FAKEBIN="$T/fakebin"; mkdir -p "$FAKEBIN"
+export GH_LOG="$T/gh.log" GH_BODY_LOG="$T/gh-body.log"
+: >"$GH_LOG"; : >"$GH_BODY_LOG"
+export PATH="$FAKEBIN:$PATH"
+cat >"$FAKEBIN/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    if [[ ${args[i]} == --body-file ]]; then cat "${args[i+1]}" >>"$GH_BODY_LOG"; fi
+done
+if [[ $1 == pr && $2 == view ]]; then
+    if [[ "$*" == *headRefOid* ]]; then [[ -n ${GH_STATE:-} ]] || exit 1; echo "$GH_STATE ${GH_HEAD:-}"
+    elif [[ "$*" == *state* ]]; then [[ -n ${GH_STATE:-} ]] || exit 1; echo "$GH_STATE"
+    elif [[ "$*" == *url* ]]; then [[ -n ${GH_URL:-} ]] || exit 1; echo "$GH_URL"
+    fi
+elif [[ $1 == pr && $2 == create ]]; then echo "https://example.test/pr/1"
+elif [[ $1 == pr && $2 == edit ]]; then :
+fi
+GH
+chmod +x "$FAKEBIN/gh"
+
+WS="$T/workspace"; mkdir -p "$WS/docs/tasks" "$WS/origins"
+write_workspace_config() {
+    local forge=$1
+    printf '%s\n' \
+        '[workspace]' \
+        'repos = ["apps/*", "old/*", "new/*", "wt/*"]' \
+        'worktrees_dir = "wt"' \
+        '[repo]' \
+        "forge = \"$forge\"" \
+        'base_branch = "main"' \
+        'branch_prefix = "task/"' \
+        'check = "printf WORKSPACE-CHECK"' \
+        '[pm]' \
+        'briefs_dir = "docs/tasks"' \
+        'attribution = "none"' >"$WS/.agent-kit.toml"
+}
+write_workspace_config gitlab
+
+new_workspace_repo() {
+    local rel=$1 slug bare seed
+    slug=${rel//\//-}; bare="$WS/origins/$slug.git"; seed="$T/seed-$slug"
+    mkdir -p "$(dirname "$WS/$rel")"
+    git init -q --bare "$bare"
+    git init -q -b main "$seed"
+    git -C "$seed" config user.email test@example.com
+    git -C "$seed" config user.name Test
+    printf 'initial\n' >"$seed/file.txt"
+    git -C "$seed" add file.txt; git -C "$seed" commit -qm initial
+    git -C "$seed" branch dev
+    git -C "$seed" switch -q dev
+    printf 'dev-only\n' >>"$seed/file.txt"
+    git -C "$seed" commit -qam 'dev tip'
+    git -C "$seed" switch -q main
+    git -C "$seed" remote add origin "$bare"
+    git -C "$seed" push -q origin main dev
+    git clone -q -b main "$bare" "$WS/$rel"
+    git -C "$WS/$rel" config user.email test@example.com
+    git -C "$WS/$rel" config user.name Test
+}
+
+new_workspace_repo apps/a
+new_workspace_repo old/appconfigs
+new_workspace_repo new/appconfigs
+
+# Header parser: mixed segments, normalization, list values, and invalid Hotfix.
+printf '%s\n' \
+    '# T011 — Header' \
+    'Version: Reverse proxy re-release (fix) · System: old · Repo: a/b, c/d' \
+    'Budget: x · Base: `origin/release-x@5bfd40b5` · Hotfix: no' \
+    '' '## Goal' 'Header goal' >"$T/T011.md"
+header_json=$(python3 "$HERE/lib/brief.py" "$T/T011.md" --json)
+header_default=$(python3 "$HERE/lib/brief.py" "$T/T011.md")
+ln -s "$T/T011.md" "$T/T011-link.md"
+header_link=$(python3 "$HERE/lib/brief.py" "$T/T011-link.md")
+result "brief parser returns normalized T011-style fields" python3 - "$header_json" <<'PY'
+import json, sys
+value=json.loads(sys.argv[1])
+assert value == {"repo":["a/b","c/d"], "base":"release-x", "hotfix":"no", "version":"Reverse proxy re-release (fix)"}
+PY
+result "brief parser defaults to JSON and follows brief symlinks" test "$header_default,$header_link" = "$header_json,$header_json"
+printf '%s\n' 'Hotfix: maybe' '## Goal' >"$T/bad-hotfix.md"
+bad_hotfix=$(status_of python3 "$HERE/lib/brief.py" "$T/bad-hotfix.md" --json)
+result "brief parser rejects invalid Hotfix" test "$bad_hotfix" = 2
+printf '%s\n' 'Base: main' '## Goal' >"$T/no-version.md"
+missing_version=$(python3 "$HERE/lib/brief.py" "$T/no-version.md" Version)
+bad_file=$(status_of python3 "$HERE/lib/brief.py" "$T/no-such-brief.md" --json)
+result "brief parser returns empty missing keys and rejects bad files" test "$missing_version,$bad_file" = ,2
+printf '%s\n' 'Repo: ./a/b/, c/d/ · Base: origin/release@row-7' '## Goal' >"$T/normalized.md"
+normalized=$(python3 "$HERE/lib/brief.py" "$T/normalized.md")
+result "brief parser normalizes Repo paths and arbitrary Base suffixes" python3 - "$normalized" <<'PY'
+import json, sys
+value=json.loads(sys.argv[1]); assert value["repo"] == ["a/b", "c/d"] and value["base"] == "release"
+PY
+printf '%s\n' 'Repo: /absolute' '## Goal' >"$T/absolute.md"
+printf '%s\n' 'Repo: a/../b' '## Goal' >"$T/parent.md"
+absolute_repo=$(status_of python3 "$HERE/lib/brief.py" "$T/absolute.md")
+parent_repo=$(status_of python3 "$HERE/lib/brief.py" "$T/parent.md")
+template_repo=$(python3 "$HERE/lib/brief.py" "$HERE/skill/pm-core/templates/brief.md" Repo)
+result "brief parser rejects unsafe Repo paths and ignores commented template metadata" test "$absolute_repo,$parent_repo,$template_repo" = 2,2,
+
+dev_sha=$(git --git-dir="$WS/origins/apps-a.git" rev-parse refs/heads/dev)
+printf '%s\n' \
+    '# T1 — Workspace lifecycle' \
+    "Version: Row 7 · Repo: apps/a · Base: \`origin/dev@$dev_sha\` · Hotfix: no" \
+    '' '## Goal' 'Ship workspace support.' '' '## Acceptance' 'The worktree lifecycle is isolated.' >"$WS/docs/tasks/T1.md"
+
+# Workspace-owned task directories must never be followed through symlinks.
+mkdir -p "$T/outside-wt" "$T/outside-tasks"
+ln -s "$T/outside-wt" "$WS/wt"
+wt_symlink=$(status_of bash -c 'cd "$1" && agent-task start T1' sh "$WS")
+rm "$WS/wt"
+mkdir -p "$WS/build"
+ln -s "$T/outside-tasks" "$WS/build/tasks"
+tasks_symlink=$(status_of bash -c 'cd "$1" && agent-task start T1' sh "$WS")
+rm "$WS/build/tasks"
+result "workspace start refuses worktree and task-state symlink roots" test "$wt_symlink,$tasks_symlink" = 1,1
+
+printf 'dirty main checkout\n' >>"$WS/apps/a/file.txt"
+main_head_before=$(git -C "$WS/apps/a" rev-parse HEAD)
+main_status_before=$(git -C "$WS/apps/a" status --porcelain)
+(cd "$WS" && agent-task start T1 >"$T/start-1.out" 2>"$T/start-1.err"); start1=$?
+write_workspace_config github
+worktree="$WS/wt/apps.a@task-T1"
+main_head_after=$(git -C "$WS/apps/a" rev-parse HEAD)
+main_status_after=$(git -C "$WS/apps/a" status --porcelain)
+start_ok() {
+    [[ $start1 == 0 && -d $worktree && $(git -C "$worktree" branch --show-current) == task/T1 ]] &&
+    [[ $(git -C "$worktree" rev-parse HEAD) == "$dev_sha" && $dev_sha != "$main_head_before" ]] &&
+    [[ $main_head_before == "$main_head_after" && $main_status_before == "$main_status_after" ]]
+}
+result "workspace start lazily skips gitlab forge and uses distinct origin/dev" start_ok
+result "workspace state records all lifecycle fields" python3 - "$WS/build/tasks/T1.json" "$worktree" <<'PY'
+import json, sys
+value=json.load(open(sys.argv[1]))
+assert value["id"] == "T1" and value["repo"] == "apps/a" and value["base"] == "dev"
+assert value["hotfix"] is False and value["version"] == "Row 7"
+assert value["branch"] == "task/T1" and value["worktree"] == sys.argv[2] and value["created"]
+PY
+(cd "$WS" && agent-task start T1 >"$T/start-2.out" 2>"$T/start-2.err"); start2=$?
+result "workspace start is idempotent" sh -c 'test "$1" = 0 && test "$(tail -n 1 "$2")" = "$3"' sh "$start2" "$T/start-2.out" "$worktree"
+
+write_brief() {
+    local task=$1 repo=$2 extra=$3 hotfix=${4:-no}
+    printf '# %s — Fixture\nRepo: %s · Base: dev · Hotfix: %s%s\n\n## Goal\nG\n\n## Acceptance\nA\n' "$task" "$repo" "$hotfix" "$extra" >"$WS/docs/tasks/$task.md"
+}
+write_brief O1 old/appconfigs ''
+write_brief N1 new/appconfigs ''
+(cd "$WS" && agent-task start O1 >/dev/null 2>"$T/o1.err"); o1=$?
+(cd "$WS" && agent-task start N1 >/dev/null 2>"$T/n1.err"); n1=$?
+result "same-basename repositories get distinct worktree directories" sh -c 'test "$1" = 0 && test "$2" = 0 && test -d "$3" && test -d "$4"' sh "$o1" "$n1" "$WS/wt/old.appconfigs@task-O1" "$WS/wt/new.appconfigs@task-N1"
+
+printf '%s\n' '# M1' 'Repo: apps/a, old/appconfigs · Base: dev' '## Goal' >"$WS/docs/tasks/M1.md"
+printf '%s\n' '# U1' 'Repo: unlisted/repo · Base: dev' '## Goal' >"$WS/docs/tasks/U1.md"
+printf '%s\n' '# B1' 'Repo: apps/a' '## Goal' >"$WS/docs/tasks/B1.md"
+multi=$(status_of bash -c 'cd "$1" && agent-task start M1' sh "$WS")
+unlisted=$(status_of bash -c 'cd "$1" && agent-task start U1' sh "$WS")
+missing_base=$(status_of bash -c 'cd "$1" && agent-task start B1' sh "$WS")
+result "workspace start rejects multi-repo, unlisted repo, and missing Base" test "$multi,$unlisted,$missing_base" = 2,2,2
+write_brief H1 old/appconfigs ' · Version: Patch' yes
+(cd "$WS" && agent-task start H1 >"$T/hotfix.out" 2>"$T/hotfix.err"); hotfix_start=$?
+result "workspace hotfix start prints the back-merge choice" sh -c 'test "$1" = 0 && grep -q "hotfix: back-merge/cherry-pick is the user.s call" "$2"' sh "$hotfix_start" "$T/hotfix.out"
+
+# PR refuses dirty/no-ahead worktrees, then pushes and targets the brief Base.
+printf 'dirty\n' >"$worktree/untracked.txt"
+dirty_pr=$(status_of bash -c 'cd "$1" && agent-task pr T1' sh "$WS")
+rm "$worktree/untracked.txt"
+no_ahead=$(status_of bash -c 'cd "$1" && agent-task pr T1' sh "$WS")
+printf 'task change\n' >"$worktree/change.txt"
+git -C "$worktree" add change.txt; git -C "$worktree" commit -qm change
+: >"$GH_LOG"; : >"$GH_BODY_LOG"; unset GH_STATE GH_URL GH_HEAD
+(cd "$WS" && agent-task pr T1 >"$T/pr.out" 2>"$T/pr.err"); pr_status=$?
+pr_ok() {
+    [[ $dirty_pr == 1 && $no_ahead == 1 && $pr_status == 0 ]] &&
+    grep -q -- '--base dev --head task/T1' "$GH_LOG" && grep -q 'Ship workspace support' "$GH_BODY_LOG" &&
+    grep -q 'Row 7' "$GH_BODY_LOG" && grep -q WORKSPACE-CHECK "$GH_BODY_LOG" &&
+    git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
+}
+result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, Base" pr_ok
+
+# Done preserves unmerged state, then removes only the merged worktree/local branch.
+(cd "$WS" && agent-task done T1 >"$T/done-unmerged.out" 2>"$T/done-unmerged.err"); unmerged=$?
+unmerged_kept=$([[ -d $worktree && -f $WS/build/tasks/T1.json ]] && echo yes || echo no)
+git -C "$worktree" push -q origin task/T1:dev
+(cd "$WS" && agent-task done T1 >"$T/done-merged.out" 2>"$T/done-merged.err"); merged=$?
+done_ok() {
+    [[ $unmerged == 1 && $unmerged_kept == yes && $merged == 0 && ! -e $worktree && ! -e $WS/build/tasks/T1.json ]] &&
+    ! git -C "$WS/apps/a" show-ref --verify --quiet refs/heads/task/T1 &&
+    git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
+}
+result "workspace done proves merge and preserves the remote branch" done_ok
+
+# A dirty merged worktree is retained with its branch and state.
+write_brief D1 apps/a ' · Version: Dirty cleanup'
+(cd "$WS" && agent-task start D1 >/dev/null 2>"$T/d1-start.err")
+dwt="$WS/wt/apps.a@task-D1"
+printf 'done change\n' >"$dwt/done.txt"; git -C "$dwt" add done.txt; git -C "$dwt" commit -qm done
+git -C "$dwt" push -q origin task/D1 task/D1:dev
+main_done_head_before=$(git -C "$WS/apps/a" rev-parse HEAD)
+main_done_status_before=$(git -C "$WS/apps/a" status --porcelain)
+
+origin_url=$(git -C "$WS/apps/a" remote get-url origin)
+git -C "$WS/apps/a" remote set-url origin "$T/missing-origin.git"
+(cd "$WS" && agent-task done D1 >"$T/done-fetch.out" 2>"$T/done-fetch.err"); fetch_done=$?
+git -C "$WS/apps/a" remote set-url origin "$origin_url"
+fetch_done_ok() { [[ $fetch_done == 1 && -d $dwt && -f $WS/build/tasks/D1.json ]] && grep -q 'refusing: cannot fetch origin/dev' "$T/done-fetch.err"; }
+result "workspace done refuses a failed fetch and keeps state" fetch_done_ok
+
+duplicate="$WS/wt/duplicate-D1"
+git -C "$WS/apps/a" worktree add --quiet --force "$duplicate" task/D1
+(cd "$WS" && agent-task done D1 >"$T/done-duplicate.out" 2>"$T/done-duplicate.err"); duplicate_done=$?
+duplicate_done_ok() {
+    [[ $duplicate_done == 1 && -d $dwt && -d $duplicate && -f $WS/build/tasks/D1.json ]] &&
+    grep -q 'checked out in another worktree' "$T/done-duplicate.err"
+}
+result "workspace done refuses the state branch in another worktree" duplicate_done_ok
+git -C "$WS/apps/a" worktree remove "$duplicate"
+
+printf 'keep me\n' >"$dwt/dirty.txt"
+dirty_done=$(status_of bash -c 'cd "$1" && agent-task done D1' sh "$WS")
+main_done_head_after=$(git -C "$WS/apps/a" rev-parse HEAD)
+main_done_status_after=$(git -C "$WS/apps/a" status --porcelain)
+dirty_done_ok() {
+    [[ $dirty_done == 1 && -d $dwt && -f $WS/build/tasks/D1.json && $(cat "$dwt/dirty.txt") == 'keep me' ]] &&
+    [[ $main_done_head_before == "$main_done_head_after" && $main_done_status_before == "$main_done_status_after" ]] &&
+    git -C "$WS/apps/a" show-ref --verify --quiet refs/heads/task/D1
+}
+result "workspace done preserves dirty file and shared checkout HEAD/status" dirty_done_ok
+
+# Repo mode honors Base from the brief for start, PR, and done; Repo is rejected.
+R="$T/repo-mode"; RB="$T/repo-mode.git"
+git init -q --bare "$RB"; git init -q -b main "$R"
+git -C "$R" config user.email test@example.com; git -C "$R" config user.name Test
+printf 'initial\n' >"$R/file.txt"; git -C "$R" add file.txt; git -C "$R" commit -qm initial
+repo_main_sha=$(git -C "$R" rev-parse HEAD)
+git -C "$R" branch dev; git -C "$R" switch -q dev
+printf 'repo dev tip\n' >>"$R/file.txt"; git -C "$R" commit -qam 'repo dev tip'
+repo_dev_sha=$(git -C "$R" rev-parse HEAD)
+git -C "$R" switch -q main
+git -C "$R" remote add origin "$RB"; git -C "$R" push -q origin main dev
+git -C "$R" fetch -q origin; git -C "$R" branch --set-upstream-to=origin/dev dev >/dev/null
+mkdir -p "$R/docs/tasks"
+printf '%s\n' '# R1 — Repo Base' 'Base: origin/dev@release-row · Hotfix: maybe · Version: ignored here' '' '## Goal' 'Repo goal' >"$R/docs/tasks/R1.md"
+git -C "$R" switch -q dev
+(cd "$R" && agent-task start R1 >/dev/null 2>"$T/repo-start.err"); repo_start=$?
+repo_start_parent=$(git -C "$R" rev-parse HEAD^)
+printf 'repo change\n' >"$R/repo.txt"; git -C "$R" add repo.txt; git -C "$R" commit -qm change
+: >"$GH_LOG"; unset GH_STATE GH_URL GH_HEAD
+mkdir -p "$T/repo-pr-tmp"
+(cd "$R" && TMPDIR="$T/repo-pr-tmp" agent-task pr R1 >/dev/null 2>"$T/repo-pr.err"); repo_pr=$?
+git -C "$R" push -q origin task/R1:dev
+(cd "$R" && agent-task done R1 >/dev/null 2>"$T/repo-done.err"); repo_done=$?
+git -C "$R" switch -q dev
+mkdir -p "$R/docs/tasks"
+
+# A repo-mode PR failure from history must still remove its temporary brief file.
+git -C "$R" switch -qc task/R3
+printf '%s\n' '# R3 — Temp cleanup' 'Repo: apps/a · Base: dev' '## Goal' >"$R/docs/tasks/R3.md"
+git -C "$R" add docs/tasks/R3.md; git -C "$R" commit -qm 'R3 brief'
+rm "$R/docs/tasks/R3.md"; git -C "$R" add -u; git -C "$R" commit -qm 'R3 remove brief'
+mkdir -p "$T/repo-fail-tmp"
+repo_temp_failure=$(status_of bash -c 'cd "$1" && TMPDIR="$2" agent-task pr R3' sh "$R" "$T/repo-fail-tmp")
+repo_temp_count=$(find "$T/repo-fail-tmp" -mindepth 1 -maxdepth 1 | wc -l)
+git -C "$R" switch -q dev
+mkdir -p "$R/docs/tasks"
+printf '%s\n' '# R2 — Wrong mode' 'Repo: apps/a · Base: dev' '## Goal' >"$R/docs/tasks/R2.md"
+repo_header=$(status_of bash -c 'cd "$1" && agent-task start R2' sh "$R")
+repo_mode_ok() {
+    [[ $repo_start == 0 && $repo_pr == 0 && $repo_done == 0 && $repo_header == 2 ]] &&
+    [[ $repo_start_parent == "$repo_dev_sha" && $repo_dev_sha != "$repo_main_sha" ]] &&
+    grep -q -- '--base dev --head task/R1' "$GH_LOG"
+}
+result "repo mode reads only Base, starts at distinct dev, and rejects Repo" repo_mode_ok
+result "repo-mode temporary brief is removed after metadata failure" test "$repo_temp_failure,$repo_temp_count" = 2,0
+
+exit "$FAIL"
