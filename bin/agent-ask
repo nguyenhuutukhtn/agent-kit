@@ -2,12 +2,17 @@
 # Worker side of the callback channel. A worker that is missing information asks here instead of guessing:
 #   agent-ask <ID> "question"     # blocks until an answer arrives (max 15 min)
 #   agent-ask <ID> --inbox        # prints new notes, never blocks
-# Files live in <git toplevel>/build/logs/: <ID>.ask, .answer (agent-answer), .inbox (agent-tell).
+# Files live in <run root>/build/logs/: <ID>.ask, .answer (agent-answer), .inbox (agent-tell).
 set -uo pipefail
 
 ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox}"
 shift
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
+[[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
+if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-ask: cannot resolve run root" >&2; exit 2; fi
+ROOT="$(agent_run_root "$ID")"
+[[ -n "$ROOT" ]] || { echo "agent-ask: cannot resolve run root" >&2; exit 2; }
 LOGS="$ROOT/build/logs"
 mkdir -p "$LOGS"
 INBOX="$LOGS/$ID.inbox"
@@ -35,13 +40,13 @@ printf '%s\n' "$QUESTION" >"$ASK"
 echo "ASK-PM: $QUESTION"   # shows up in the live log and in the PM's monitor
 
 # Wait up to 15 minutes for an answer, then say so and let the agent decide.
-for _ in $(seq 1 180); do
+for ((poll=0; poll<4500; poll++)); do
     if [[ -f "$ANSWER" ]]; then
         rm -f "$ASK"
         cat "$ANSWER"
         exit 0
     fi
-    sleep 5
+    sleep 0.2
 done
 rm -f "$ASK"
 echo "NO ANSWER within 15 minutes — state your assumption in the report and continue."

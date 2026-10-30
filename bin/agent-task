@@ -6,7 +6,13 @@ usage() { echo "usage: agent-task start|pr|done <ID>" >&2; exit 2; }
 action=$1 id=$2
 [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $id" >&2; exit 2; }
 
-root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "agent-task: not inside a git repository" >&2; exit 2; }
+root_info=$(agent-kit root --both) || exit $?
+root=${root_info%$'\n'*}
+mode=${root_info##*$'\n'}
+if [[ $mode == workspace ]]; then
+    echo "agent-task: workspace mode needs a brief Repo: header (AK-base)" >&2
+    exit 2
+fi
 
 # Resolve this script through any symlink chain (relative targets against the link's
 # directory) before changing directory, so a copied, absolute-symlink or

@@ -344,9 +344,8 @@ result "relative symlink install finds lib" symrel_ok
 NG="$T/nogit"; mkdir -p "$NG/docs/tasks"; printf '# N1\n\n## Goal\nOutside\n' >"$NG/docs/tasks/N1.md"
 rm -rf "$T/outside-runs"; mkdir -p "$T/outside-runs"
 (cd "$NG" && env AGENT_RUNS_DIR="$T/outside-runs" agent-run N1 -- true >"$T/outside.out" 2>"$T/outside.err"); outside=$?
-outside_brief=$(python3 -c "import json; print(json.load(open('$T/outside-runs/N1.run.json'))['brief'])" 2>/dev/null || true)
-outside_ok() { [[ $outside == 0 && $outside_brief == "$NG/build/logs/N1.brief.md" && -f "$outside_brief" ]]; }
-result "agent-run outside git" outside_ok
+outside_ok() { [[ $outside == 2 && $(cat "$T/outside.err") == "agent-kit: not inside a git repository or workspace" && ! -e "$NG/build" ]]; }
+result "agent-run outside git or workspace refused" outside_ok
 
 # 23. Without a build/ ignore, an untracked build/ and a future brief must not
 # block a second `pr` (the old pre-check said "working tree is dirty").

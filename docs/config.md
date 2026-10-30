@@ -1,6 +1,6 @@
 # Configuration
 
-Agent-kit reads .agent-kit.toml from the Git repository root. The file uses a deliberately small
+Agent-kit reads `.agent-kit.toml` from the resolved repository or workspace root. The file uses a deliberately small
 TOML subset: section headers, quoted strings, booleans, arrays of quoted strings, and # comments.
 Unknown keys and invalid values are errors. Run agent-kit config --dump to see every effective
 value, or agent-kit config repo.base_branch to print one value. Array items print one per line;
@@ -23,6 +23,34 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
+| workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
+| workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
+
+## Workspace mode
+
+A directory can own several repositories and worktrees by placing a `.agent-kit.toml` with a `[workspace]`
+section at its root; this header selects workspace mode even when the root is itself a git repository. From any
+claimed descendant, `agent-kit root` prints that physical root and `agent-kit root --mode` prints `workspace`.
+An ancestor workspace claims a nested git repository only when its path matches one of `workspace.repos`; an
+unlisted repository remains in repo mode. Non-git descendants are claimed without a glob match. Broken or
+repo-style ancestor configs are ignored, while an invalid config at the selected root is reported normally.
+
+~~~toml
+[workspace]
+repos = ["cs-refactor/*/*", "wt/*"]
+worktrees_dir = "wt"
+
+[agents]
+allowed = ["codex", "deepseek"]
+~~~
+
+`agent-kit workspace repos` expands those globs and prints only git repositories and worktrees, relative to
+the workspace root and sorted. Logs, run cwd, PM paths, and configuration all use the workspace root.
+Workspace keys are rejected in a repo-mode config.
+
+Use `agent-kit init --workspace` to create a new workspace config explicitly. Plain `agent-kit init` initializes
+only an already resolved repository or workspace and never turns an arbitrary directory into a workspace.
+`agent-run` and the agent launchers refuse directories that are neither git repositories nor inside a workspace.
 
 ## Personal GitHub repository
 

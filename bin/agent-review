@@ -12,7 +12,13 @@ case $findings in
     *) findings="$(cd -P "$(dirname "$findings")" && pwd)/$(basename "$findings")" ;;
 esac
 
-root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "agent-review: not inside a git repository" >&2; exit 2; }
+root_info=$(agent-kit root --both) || exit $?
+root=${root_info%$'\n'*}
+mode=${root_info##*$'\n'}
+if [[ $mode == workspace ]]; then
+    echo "agent-review: workspace mode needs AK-gitlab" >&2
+    exit 2
+fi
 
 # Resolve this script through any symlink chain (relative targets against the link's
 # directory) before changing directory, so a copied, absolute-symlink or

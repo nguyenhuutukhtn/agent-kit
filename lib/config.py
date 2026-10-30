@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import glob
 import hashlib
 import json
 import shlex
@@ -31,8 +32,10 @@ DEFAULTS = {
     "review.label": "AI review",
     "notify.os": True,
     "notify.sound": True,
+    "workspace.repos": [],
+    "workspace.worktrees_dir": "wt",
 }
-ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks"}
+ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos"}
 BOOL_KEYS = {"notify.os", "notify.sound"}
 ENUMS = {
     "repo.forge": {"github", "gitlab"},
@@ -48,13 +51,73 @@ class ConfigError(Exception):
     pass
 
 
-def git_root() -> str:
+def git_toplevel(cwd: str) -> str | None:
     try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL
+        value = subprocess.check_output(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            text=True,
+            stderr=subprocess.DEVNULL,
         ).strip()
-    except subprocess.CalledProcessError as exc:
-        raise ConfigError("not inside a git repository") from exc
+        return os.path.realpath(value)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def workspace_header(path: str) -> bool:
+    """Return whether a regular config file declares [workspace]."""
+    try:
+        descriptor = open_regular_path(path, ".agent-kit.toml")
+    except FileNotFoundError:
+        return False
+    with os.fdopen(descriptor, encoding="utf-8") as handle:
+        for original in handle:
+            line = strip_comment(original)
+            if SECTION.match(line) and line == "[workspace]":
+                return True
+    return False
+
+
+def workspace_claims(root: str, git: str, values: dict) -> bool:
+    for pattern in values["workspace.repos"]:
+        if os.path.isabs(pattern) or os.path.normpath(pattern).startswith(".."):
+            continue  # invalid globs never claim; workspace_repos reports them
+        for candidate in glob.glob(os.path.join(root, pattern)):
+            if os.path.realpath(candidate) == git:
+                return True
+    return False
+
+
+def resolve_root(cwd: str | None = None) -> tuple[str, str]:
+    current = os.path.realpath(cwd or os.getcwd())
+    git = git_toplevel(current)
+    candidate = current
+    while True:
+        config = os.path.join(candidate, ".agent-kit.toml")
+        if os.path.isfile(config):
+            try:
+                is_workspace = workspace_header(config)
+            except (ConfigError, OSError, UnicodeError):
+                if git == candidate:
+                    return candidate, "repo"
+                is_workspace = False
+            if git == candidate:
+                return candidate, "workspace" if is_workspace else "repo"
+            if is_workspace:
+                try:
+                    values = load(candidate, "workspace")
+                except (ConfigError, OSError, UnicodeError):
+                    pass
+                else:
+                    if git and not workspace_claims(candidate, git, values):
+                        return git, "repo"
+                    return candidate, "workspace"
+        parent = os.path.dirname(candidate)
+        if parent == candidate:
+            break
+        candidate = parent
+    if git:
+        return git, "repo"
+    raise ConfigError("not inside a git repository or workspace")
 
 
 def strip_comment(line: str) -> str:
@@ -169,7 +232,7 @@ def validate_net_check(entry: str) -> None:
             raise ConfigError(f"bad sandbox.net_checks entry {label!r}: timeout must be 1..3600")
 
 
-def load(root: str) -> dict:
+def load(root: str, mode: str) -> dict:
     values = {key: value[:] if isinstance(value, list) else value for key, value in DEFAULTS.items()}
     path = os.path.join(root, ".agent-kit.toml")
     try:
@@ -204,6 +267,8 @@ def load(root: str) -> dict:
                 value = parse_value(match.group(2))
             except ConfigError as exc:
                 raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
+            if mode == "repo" and key.startswith("workspace."):
+                raise ConfigError(f"{path}:{number}: {key}: not allowed in repo mode")
             if key in BOOL_KEYS:
                 if not isinstance(value, bool):
                     raise ConfigError(f"{path}:{number}: {key}: expected a boolean")
@@ -229,6 +294,25 @@ def load(root: str) -> dict:
             values[key] = value
             seen.add(key)
     return effective_paths(values, root)
+
+
+def workspace_repos(root: str, values: dict) -> list[str]:
+    matches = set()
+    for pattern in values["workspace.repos"]:
+        if os.path.isabs(pattern) or os.path.normpath(pattern).startswith(".."):
+            raise ConfigError(f"workspace.repos: invalid relative glob {pattern!r}")
+        for candidate in glob.glob(os.path.join(root, pattern)):
+            if not os.path.isdir(candidate):
+                continue
+            real = os.path.realpath(candidate)
+            try:
+                if os.path.commonpath((root, real)) != root:
+                    continue
+            except ValueError:
+                continue
+            if git_toplevel(real) == real:
+                matches.add(os.path.relpath(real, root))
+    return sorted(matches)
 
 
 def effective_paths(values: dict, root: str) -> dict:
@@ -444,8 +528,8 @@ def remove_tree(path: str) -> None:
     shutil.rmtree(path, onerror=make_writable)
 
 
-def approve_check(root: str, name: str) -> None:
-    values = load(root)
+def approve_check(root: str, mode: str, name: str) -> None:
+    values = load(root, mode)
     entries = [entry for entry in values["sandbox.net_checks"] if entry.split("|", 1)[0] == name]
     matches = [check_parts(entry) for entry in entries]
     if not matches:
@@ -503,9 +587,9 @@ def approve_check(root: str, name: str) -> None:
     print(f"approved {name}: {files} files, {total_bytes} bytes")
 
 
-def net_snapshot(root: str) -> None:
+def net_snapshot(root: str, mode: str) -> None:
     """Emit a startup-only, pipe-separated snapshot for agent-run."""
-    values = load(root)
+    values = load(root, mode)
     authority = read_json(authority_path(root))
     approvals = authority.get("checks", {})
     if not isinstance(approvals, dict):
@@ -566,18 +650,38 @@ def main() -> int:
     if len(sys.argv) not in (2, 3):
         print("usage: config.py <section.key> | --dump | --approve-check NAME | --net-snapshot", file=sys.stderr)
         return 2
+    requested = sys.argv[1]
     try:
-        root = git_root()
-        requested = sys.argv[1]
+        root, mode = resolve_root()
+        if requested == "--root":
+            if len(sys.argv) == 3:
+                if sys.argv[2] not in ("--mode", "--both"):
+                    raise ConfigError("invalid arguments")
+                if sys.argv[2] == "--both":
+                    print(root)
+                    print(mode)
+                else:
+                    print(mode)
+            else:
+                print(root)
+            return 0
+        if requested == "--workspace-repos":
+            if len(sys.argv) != 2:
+                raise ConfigError("invalid arguments")
+            if mode != "workspace":
+                raise ConfigError("workspace repos requires workspace mode")
+            for repo in workspace_repos(root, load(root, mode)):
+                print(repo)
+            return 0
         if requested == "--approve-check" and len(sys.argv) == 3:
-            approve_check(root, sys.argv[2])
+            approve_check(root, mode, sys.argv[2])
             return 0
         if len(sys.argv) != 2:
             raise ConfigError("invalid arguments")
         if requested == "--net-snapshot":
-            net_snapshot(root)
+            net_snapshot(root, mode)
             return 0
-        values = load(root)
+        values = load(root, mode)
         if requested == "--dump":
             for key in DEFAULTS:
                 value = values[key]
@@ -591,7 +695,8 @@ def main() -> int:
         else:
             emit(values[requested])
     except ConfigError as exc:
-        print(f"agent-kit config: {exc}", file=sys.stderr)
+        prefix = "agent-kit" if requested == "--root" else "agent-kit config"
+        print(f"{prefix}: {exc}", file=sys.stderr)
         return 2
     return 0
 

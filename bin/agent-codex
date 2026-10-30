@@ -17,7 +17,9 @@ while [[ "${1:-}" == --* ]]; do
     shift 2
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+ROOT_INFO="$(agent-kit root --both)" || exit $?
+ROOT=${ROOT_INFO%$'\n'*}
+MODE=${ROOT_INFO##*$'\n'}
 if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: not in agents.allowed for $ROOT" >&2; exit 3; fi
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
@@ -35,6 +37,9 @@ footer() { # ID -> callback-channel text appended to every worker prompt
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
     -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$PRIVATE_OUT/result.out")
+if [[ $MODE == workspace ]]; then
+    CODEX_ARGS+=(--skip-git-repo-check)
+fi
 if ((GRADLE)); then
     [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: --gradle requires --sandbox workspace-write" >&2; exit 2; }
     gradle_user_home="$ROOT/build/gradle-home"
