@@ -192,7 +192,7 @@ workspace_headers() {
 }
 
 workspace_start_task() {
-    local repo_rel repo_abs worktrees_dir worktree state fetch_status i j create_status state_check state_status
+    local repo_rel repo_abs worktrees_dir worktree state setup_state setup_cmd fetch_status i j create_status state_check state_status setup_status
     local state_args=() expected_repos=() expected_worktrees=()
     workspace_headers || return $?
     workspace_safe_dirs || return $?
@@ -289,6 +289,21 @@ PY
     workspace_state_write "$state" "$ws_base" "$ws_hotfix" "$ws_version" "$branch" "${state_args[@]}"
     printf '%s\n' "${expected_worktrees[@]}"
     [[ $ws_hotfix == yes ]] && echo "hotfix: back-merge/cherry-pick is the user's call"
+    setup_cmd=$(config workspace.setup)
+    if [[ -n $setup_cmd ]]; then
+        setup_state="$root/build/tasks/$id.setup"
+        for ((i=0; i<${#expected_worktrees[@]}; i++)); do
+            worktree=${expected_worktrees[i]}
+            if grep -Fqx "$worktree" "$setup_state" 2>/dev/null; then continue; fi
+            setup_status=0
+            (cd "$worktree" && AGENT_TASK_ID="$id" AGENT_TASK_REPO="${expected_repos[i]}" AGENT_TASK_BASE="$ws_base" bash -c "$setup_cmd" >&2) || setup_status=$?
+            if ((setup_status != 0)); then
+                echo "agent-task: setup failed in $worktree (exit $setup_status); fix and rerun agent-task start $id" >&2
+                return 1
+            fi
+            printf '%s\n' "$worktree" >>"$setup_state"
+        done
+    fi
     return 0
 }
 
@@ -475,6 +490,7 @@ workspace_done_task() {
         fi
     done
     rm -f "$ws_state"
+    rm -f "$root/build/tasks/$id.setup"
     clear_review_notice
 }
 

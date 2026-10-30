@@ -203,6 +203,72 @@ PY
 }
 result "multi-repo start creates ordered worktrees and is unchanged on rerun" multi_start_ok
 
+# Host-side workspace setup runs after state creation and is resumable per worktree.
+write_setup_config() {
+    local setup=$1
+    printf '%s\n' \
+        '[workspace]' \
+        'repos = ["apps/*", "old/*", "new/*", "wt/*"]' \
+        'worktrees_dir = "wt"' \
+        "setup = \"$setup\"" \
+        '[repo]' \
+        'forge = "github"' \
+        'base_branch = "main"' \
+        'branch_prefix = "task/"' \
+        '[pm]' \
+        'briefs_dir = "docs/tasks"' \
+        'attribution = "none"' >"$WS/.agent-kit.toml"
+}
+setup_log="$T/setup.log"
+setup_cmd='echo $PWD $AGENT_TASK_ID $AGENT_TASK_REPO $AGENT_TASK_BASE >> $SETUP_LOG; echo setup-noise'
+result "setup unset" sh -c 'test ! -e "$1" && cmp -s "$2" "$3"' sh "$WS/build/tasks/T1.setup" "$T/start-1.out" "$T/start-2.out"
+
+: >"$setup_log"; export SETUP_LOG="$setup_log"
+write_setup_config "$setup_cmd"
+write_brief S1 'apps/a, old/appconfigs' ''
+(cd "$WS" && agent-task start S1 >"$T/s1.out" 2>"$T/s1.err"); s1=$?
+s1a="$WS/wt/apps.a@task-S1"; s1b="$WS/wt/old.appconfigs@task-S1"
+setup_runs_ok() {
+    [[ $s1 == 0 ]] && test "$(wc -l <"$setup_log")" -eq 2 &&
+    grep -Fxq "$s1a S1 apps/a dev" "$setup_log" && grep -Fxq "$s1b S1 old/appconfigs dev" "$setup_log" &&
+    grep -Fxq "$s1a" "$WS/build/tasks/S1.setup" && grep -Fxq "$s1b" "$WS/build/tasks/S1.setup" &&
+    test "$(cat "$T/s1.out")" = "$s1a"$'\n'"$s1b" && grep -q setup-noise "$T/s1.err"
+}
+result "setup runs per worktree" setup_runs_ok
+(cd "$WS" && agent-task start S1 >"$T/s1-rerun.out" 2>"$T/s1-rerun.err"); s1_rerun=$?
+result "setup rerun idempotent" sh -c 'test "$1" = 0 && test "$(wc -l <"$2")" -eq 2' sh "$s1_rerun" "$setup_log"
+
+write_setup_config 'echo $PWD $AGENT_TASK_ID $AGENT_TASK_REPO $AGENT_TASK_BASE >> $SETUP_LOG; case $AGENT_TASK_REPO in apps/a) exit 3;; esac'
+write_brief S2 'apps/a, old/appconfigs' ''
+(cd "$WS" && agent-task start S2 >"$T/s2.out" 2>"$T/s2.err"); s2=$?
+s2a="$WS/wt/apps.a@task-S2"; s2b="$WS/wt/old.appconfigs@task-S2"
+setup_failure_ok() {
+    [[ $s2 == 1 ]] && grep -q "setup failed in $s2a (exit 3)" "$T/s2.err" &&
+    test "$(wc -l <"$setup_log")" -eq 3 && test -f "$WS/build/tasks/S2.json" &&
+    test -d "$s2a" && test -d "$s2b" && ! grep -Fq "$s2b S2" "$setup_log"
+}
+result "setup failure stops" setup_failure_ok
+write_setup_config "$setup_cmd"
+(cd "$WS" && agent-task start S2 >"$T/s2-retry.out" 2>"$T/s2-retry.err"); s2_retry=$?
+setup_retry_ok() {
+    [[ $s2_retry == 0 ]] && test "$(wc -l <"$setup_log")" -eq 5 &&
+    test "$(grep -Fc "$s2a S2" "$setup_log")" -eq 2 && test "$(grep -Fc "$s2b S2" "$setup_log")" -eq 1 &&
+    test "$(grep -Fc "$s2a" "$WS/build/tasks/S2.setup")" -eq 1 &&
+    test "$(grep -Fc "$s2b" "$WS/build/tasks/S2.setup")" -eq 1
+}
+result "setup retry" setup_retry_ok
+
+git -C "$s2a" push -q origin task/S2:dev
+git -C "$s2b" push -q origin task/S2:dev
+(cd "$WS" && agent-task done S2 >/dev/null 2>"$T/s2-done.err"); s2_done=$?
+result "done removes setup marker" sh -c 'test "$1" = 0 && test ! -e "$2"' sh "$s2_done" "$WS/build/tasks/S2.setup"
+
+write_workspace_config github
+printf '%s\n' '[workspace]' 'repos = ["apps/*"]' 'setup = true' >"$WS/.agent-kit.toml"
+bad_setup=$(status_of bash -c 'cd "$1" && python3 "$2/lib/config.py" workspace.setup' sh "$WS" "$HERE")
+result "lib/config.py rejects a non-string workspace.setup" test "$bad_setup" = 2
+write_workspace_config github
+
 # A later preflight failure must leave every repository untouched.
 old_dev=$(git --git-dir="$WS/origins/old-appconfigs.git" rev-parse refs/heads/dev)
 git --git-dir="$WS/origins/old-appconfigs.git" update-ref -d refs/heads/dev
