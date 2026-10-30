@@ -155,7 +155,7 @@ for name in os.listdir('/proc'):
 print(' '.join(found))
 PY
     }
-    printf '#!/usr/bin/env bash\nprintf "%%s" "$AGENT_RUN_TOKEN" >"$TOKEN_FILE"\nsetsid sleep 300 >/dev/null 2>&1 &\nprintf "%%s" "$!" >"$CHILD_FILE"\n[[ "${1:-}" == cap ]] && sleep 300\n' >"$TOKEN_WORKER"
+    printf '#!/usr/bin/env bash\nprintf "%%s" "$AGENT_RUN_TOKEN" >"$TOKEN_FILE"\nsetsid sleep 300 >/dev/null 2>&1 &\nprintf "%%s" "$!" >"$CHILD_FILE"\nif [[ "${1:-}" == cap ]]; then sleep 300; fi\nexit 0\n' >"$TOKEN_WORKER"
     chmod +x "$TOKEN_WORKER"
     sleep 300 & token_negative=$!
     TOKEN_FILE="$T/token-normal" CHILD_FILE="$T/token-normal-child" agent-run TOKEN-NORMAL -- "$TOKEN_WORKER" >/dev/null
@@ -164,6 +164,7 @@ PY
     else normal_token_state=invalid; normal_left="invalid token"; fi
     ok "token sweep normal token file contains 48 hex chars" "$normal_token_state" "valid"
     ok "token sweep removes a setsid child after normal exit" "$normal_left" ""
+    ok "token sweep normal run records exit 0" "$(field TOKEN-NORMAL status)" "exit 0"
     if kill -0 "$token_negative" 2>/dev/null; then token_negative_state=alive; else token_negative_state=dead; fi
     ok "token sweep leaves a process without the token alive" "$token_negative_state" "alive"
     kill "$token_negative" 2>/dev/null; wait "$token_negative" 2>/dev/null

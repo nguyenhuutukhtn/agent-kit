@@ -183,10 +183,10 @@ mkdir -p "$R6C/docs/tasks"; printf '# C1 — Corrupt notice\n\n## Goal\nG\n' >"$
 (cd "$R6C" && agent-task start C1 >/dev/null)
 git -C "$R6C" switch -q main; git -C "$R6C" merge -q --no-ff task/C1 -m merge; git -C "$R6C" push -q origin main
 printf '{corrupt user turn\n' >"$AGENT_RUNS_DIR/user-turn.json"
-corrupt_before=$(sha256sum "$AGENT_RUNS_DIR/user-turn.json")
+cp "$AGENT_RUNS_DIR/user-turn.json" "$T/corrupt-before.json"
 (cd "$R6C" && agent-task done C1 >"$T/corrupt-done.out" 2>"$T/corrupt-done.err"); corrupt_done=$?
-corrupt_after=$(sha256sum "$AGENT_RUNS_DIR/user-turn.json")
-result "done leaves corrupt user-turn JSON byte-identical" test "$corrupt_done|$corrupt_after" = "0|$corrupt_before"
+cmp -s "$T/corrupt-before.json" "$AGENT_RUNS_DIR/user-turn.json"; corrupt_same=$?
+result "done leaves corrupt user-turn JSON byte-identical" test "$corrupt_done|$corrupt_same" = "0|0"
 
 # 7. Inline review demotion and post=none.
 R7=$(new_repo review)
