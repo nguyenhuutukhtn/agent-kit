@@ -40,3 +40,7 @@
 - New side effects (notifications, sound, network, or desktop UI) must be disabled for the whole test suite by default, not inside one test.
 - State cost limits as measured numbers in Verify (for example, `test/run.sh` wall time ≤ baseline + N s, measured
   on the base branch), not as "keep it cheap". Vague budgets are silently traded away.
+- An Acceptance test must start from a state where the asserted effect is not already true (e.g. a PATH-prepend
+  test with the tool absent from PATH, resolved only via the fallback). Otherwise it passes without the feature.
+- Before a brief prescribes a host command that runs against real repos (warm, fetch, generate), run it once on a
+  real target and check `git status` there; package tools often purge or regenerate tracked files.

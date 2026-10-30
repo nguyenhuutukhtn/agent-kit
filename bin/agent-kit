@@ -42,6 +42,67 @@ if [[ "${1:-}" == "approve-check" ]]; then
     [[ $# -eq 1 ]] || { echo "usage: agent-kit approve-check <name>" >&2; exit 2; }
     exec python3 "$LIB/config.py" --approve-check "$1"
 fi
+if [[ "${1:-}" == "warm" ]]; then
+    [[ $# -eq 3 ]] || { echo "usage: agent-kit warm go|pnpm <dir>" >&2; exit 2; }
+    warm_tool=$2; warm_dir=$3
+    case "$warm_tool" in go|pnpm) ;; *) echo "usage: agent-kit warm go|pnpm <dir>" >&2; exit 2 ;; esac
+    ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)" || exit 2
+    ROOT=${ROOT_INFO%$'\n'*}
+    warm_target=$(python3 - "$ROOT" "$warm_dir" <<'PY'
+import os, sys
+root, candidate = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])
+try:
+    inside = os.path.commonpath((root, candidate)) == root
+except ValueError:
+    inside = False
+if not inside or not os.path.isdir(candidate):
+    raise SystemExit(2)
+print(candidate)
+PY
+) || { echo "agent-kit warm: directory must be inside ROOT" >&2; exit 2; }
+    mise_dir=$(python3 "$LIB/config.py" sandbox.mise_dir) || exit $?
+    warm_path=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which "$warm_tool" 2>/dev/null || true)
+    [[ -n "$warm_path" ]] || warm_path=$(command -v "$warm_tool" 2>/dev/null || true)
+    [[ -n "$warm_path" ]] || { echo "agent-kit warm: $warm_tool not found (PATH or mise in $ROOT/$mise_dir)" >&2; exit 2; }
+    warm_tmp=""
+    cleanup_warm() { [[ -z "$warm_tmp" ]] || rm -rf "$warm_tmp"; }
+    trap cleanup_warm EXIT
+    if [[ "$warm_tool" == pnpm ]]; then
+        python3 - "$ROOT" <<'PY' || { echo "agent-kit warm: refusing symlinked build/warm" >&2; exit 2; }
+import os, sys
+root = sys.argv[1]
+build = os.path.join(root, "build")
+warm = os.path.join(build, "warm")
+for path in (build, warm):
+    if os.path.lexists(path) and os.path.islink(path):
+        raise SystemExit(2)
+    if os.path.lexists(path) and not os.path.isdir(path):
+        raise SystemExit(2)
+    if not os.path.exists(path):
+        os.mkdir(path, 0o755)
+PY
+        warm_tmp=$(mktemp -d "$ROOT/build/warm/$warm_tool.XXXXXX") || { echo "agent-kit warm: cannot create temporary directory" >&2; exit 2; }
+        if [[ "$warm_tool" == pnpm ]]; then
+            [[ -f "$warm_target/pnpm-lock.yaml" ]] || { echo "agent-kit warm pnpm: pnpm-lock.yaml is required" >&2; exit 2; }
+            cp "$warm_target/pnpm-lock.yaml" "$warm_tmp/pnpm-lock.yaml"
+            [[ ! -f "$warm_target/pnpm-workspace.yaml" ]] || cp "$warm_target/pnpm-workspace.yaml" "$warm_tmp/pnpm-workspace.yaml"
+            [[ ! -f "$warm_target/.npmrc" ]] || cp "$warm_target/.npmrc" "$warm_tmp/.npmrc"
+            warm_node=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which node 2>/dev/null || command -v node 2>/dev/null || true)
+            warm_args=(fetch); warm_env=()
+            [[ -z "$warm_node" ]] || warm_env=(PATH="$(dirname "$warm_node"):$PATH")
+        fi
+    else
+        warm_args=(mod download); warm_env=(GOFLAGS=-mod=readonly GOPRIVATE="${GOPRIVATE:-git.company-a.example}")
+    fi
+    if [[ -n "$warm_tmp" ]]; then warm_run_dir=$warm_tmp; else warm_run_dir=$warm_target; fi
+    printf 'running in %s: %s' "$warm_run_dir" "$warm_path"
+    for warm_arg in "${warm_args[@]}"; do printf ' %s' "$warm_arg"; done
+    printf '\n'
+    cd "$warm_run_dir" || exit 1
+    env ${warm_env[@]+"${warm_env[@]}"} "$warm_path" "${warm_args[@]}"
+    warm_status=$?
+    exit "$warm_status"
+fi
 if [[ "${1:-}" == "doctor" ]]; then
     ROOT_INFO="$(python3 "$LIB/config.py" --root --both)" || exit $?
     ROOT=${ROOT_INFO%$'\n'*}; mode=${ROOT_INFO##*$'\n'}
@@ -109,7 +170,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi

@@ -21,6 +21,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed launchers (enforcement is planned later). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
+| sandbox.mise_dir | "." | Relative directory under the repo root where mise resolves worker toolchains. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
@@ -43,6 +44,20 @@ worktrees_dir = "wt"
 [agents]
 allowed = ["codex", "deepseek"]
 ~~~
+
+## Offline toolchains
+
+Codex build/test workers can use `agent-codex --go` and `--pnpm` (combinable with `--gradle`).
+These flags resolve host toolchains from `PATH` or mise in `sandbox.mise_dir` (default `.`), prepend them to
+the worker `PATH`, and expose read-only host caches with offline settings. Go uses `GOMODCACHE`, `GOPROXY=off`,
+`GOFLAGS=-mod=mod`, and a repository-local `build/go-cache`; pnpm uses its store with `install --offline` and `engine-strict=false` (the standalone pnpm binary cannot probe `node` inside the sandbox and falls back to its embedded Node).
+Missing dependencies are warmed by the PM with `agent-kit warm go|pnpm <dir>`; Go warms its module cache directly,
+while pnpm copies only its manifests into a temporary `build/warm/pnpm.XXXXXX` directory, so the requested repo is never modified;
+Go warming uses `GOFLAGS=-mod=readonly` to avoid rewriting `go.mod` or `go.sum`.
+Workers must ask with `agent-ask` and never use the network.
+`sandbox.mise_dir` is a quoted relative path and rejects absolute paths and `..` components.
+
+Flutter is not supported in the Codex sandbox yet (the SDK writes its own artifact lockfile, read-only there).
 
 `agent-kit workspace repos` expands those globs and prints only git repositories and worktrees, relative to
 the workspace root and sorted. Logs, run cwd, PM paths, and configuration all use the workspace root.
