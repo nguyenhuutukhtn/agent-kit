@@ -129,17 +129,37 @@ result "start honors base branch and branch prefix" branch_ok
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"
 printf '# E1 — External\n\n## Goal\nOutside goal text\n\n## Acceptance\nWorks\n' >"$PM/tasks/E1.md"
-printf '[repo]\ncheck = "echo CHECK-OK"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$PM" >"$R4/.agent-kit.toml"
+printf '[repo]\ncheck = "echo CHECK-OK; echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' '$AGENT_TASK_BASE' "$PM" >"$R4/.agent-kit.toml"
 git -C "$R4" add .agent-kit.toml; git -C "$R4" commit -qm config; git -C "$R4" push -q
 before=$(git -C "$R4" rev-parse HEAD)
 (cd "$R4" && agent-task start E1 >/dev/null); start_external=$?
+fork_point=$(git -C "$R4" rev-parse HEAD)
+git -C "$R4" worktree add -q "$T/external-base" main
+printf 'advanced\n' >"$T/external-base/base-advance.txt"
+git -C "$T/external-base" add base-advance.txt; git -C "$T/external-base" commit -qm 'advance base'; git -C "$T/external-base" push -q origin main
+git -C "$R4" worktree remove "$T/external-base"; git -C "$R4" fetch -q origin main
+origin_tip=$(git -C "$R4" rev-parse origin/main)
 after=$(git -C "$R4" rev-parse HEAD)
 : >"$GH_BODY_LOG"; unset GH_STATE GH_URL
 (cd "$R4" && agent-task pr E1 >"$T/external-pr.out"); pr_external=$?
 external_ok() { [[ $start_external == 0 && $before == "$after" && $pr_external == 0 && -f "$PM/tasks/E1.md" ]] && grep -q 'Outside goal text' "$GH_BODY_LOG"; }
-body_ok() { grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG"; }
+body_ok() { grep -q CHECK-OK "$GH_BODY_LOG" && grep -q "BASE=$fork_point" "$GH_BODY_LOG" && ! grep -q "BASE=$origin_tip" "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG"; }
 result "outside brief is neither committed nor removed and supplies Goal" external_ok
 result "PR body includes check output and honors attribution none" body_ok
+
+R4M=$(new_repo missing-base)
+PM4M="$T/missing-base-pm"; mkdir -p "$PM4M/tasks"
+printf '# E2 — Missing base\n\n## Goal\nMissing base\n' >"$PM4M/tasks/E2.md"
+printf '[repo]\nbase_branch = "absent"\ncheck = "echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' '$AGENT_TASK_BASE' "$PM4M" >"$R4M/.agent-kit.toml"
+git -C "$R4M" add .agent-kit.toml; git -C "$R4M" commit -qm config; git -C "$R4M" push -q
+git -C "$R4M" switch -qc task/E2
+: >"$GH_BODY_LOG"
+unset AGENT_TASK_BASE GH_STATE GH_URL
+export AGENT_TASK_BASE=sentinel
+(cd "$R4M" && agent-task pr E2 >/dev/null); pr_missing_base=$?
+unset AGENT_TASK_BASE
+missing_base_ok() { [[ $pr_missing_base == 0 ]] && grep -q '^BASE=$' "$GH_BODY_LOG" && ! grep -q sentinel "$GH_BODY_LOG"; }
+result "missing repo base leaves AGENT_TASK_BASE unset" missing_base_ok
 
 # 6. Done refuses before merge and removes branch after merge.
 R6=$(new_repo done)
