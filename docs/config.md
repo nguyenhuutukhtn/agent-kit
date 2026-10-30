@@ -14,7 +14,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.forge_host | "" | GitLab hostname passed to `glab auth status`; empty uses the glab default. |
 | repo.base_branch | "main" | Branch from which tasks start and into which PRs merge. |
 | repo.branch_prefix | "task/" | Prefix placed before the task ID. |
-| repo.check | "" | Shell command run by agent-task pr; its output is included in the PR body. |
+| repo.check | "" | Check command for `agent-task pr`; output goes in the PR body. Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
 | repo.regen_paths | [] | Paths the check may regenerate and commit when they are its only changes. |
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
@@ -96,7 +96,8 @@ top-level `repo`/`worktree` shape. Before any push, `agent-task pr` requires eve
 existing MR to be open. A repository with no commits ahead of `origin/<Base>` is skipped; if all are skipped the
 command refuses. For each participant it runs `repo.check` in that worktree and creates or updates a Draft PR/MR.
 When two or more participate, every description gets a `Linked MRs` section containing all participating
-repositories and URLs. The workspace brief stays outside the repositories and is never committed or removed.
+repositories and URLs. The workspace brief stays outside the repositories and is never committed or removed. Workspace
+`pr` sets `AGENT_TASK_BASE` to each worktree's merge-base SHA with `origin/<Base>` while running `repo.check`.
 
 `agent-task done` preflights every repository and removes nothing unless each task tip is contained by its fetched
 base or the forge reports that exact tip merged, and no task branch is checked out elsewhere. It then removes all

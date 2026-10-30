@@ -35,6 +35,15 @@ brief_parser="$lib/brief.py"
 cd "$root"
 config() { python3 "$lib/config.py" "$1"; }
 
+run_repo_check() {
+    local check_cwd=$1 check_base=$2 check_cmd=$3 task_base_sha
+    if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
+        (cd "$check_cwd" && AGENT_TASK_BASE="$task_base_sha" bash -c "$check_cmd")
+    else
+        (cd "$check_cwd" && unset AGENT_TASK_BASE && bash -c "$check_cmd")
+    fi
+}
+
 forge_loaded=false
 load_forge() {
     local forge
@@ -366,7 +375,7 @@ workspace_pr_task() {
     title="$id — $title_text"
     for ((i=0; i<participant_count; i++)); do
         check_file=$(mktemp); check_status=0
-        if [[ -n $check_cmd ]]; then (cd "${pr_worktrees[i]}" && bash -c "$check_cmd") >"$check_file" 2>&1 || check_status=$?; fi
+        if [[ -n $check_cmd ]]; then run_repo_check "${pr_worktrees[i]}" "$ws_base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?; fi
         body_file=$(mktemp)
         check_files+=("$check_file"); check_statuses+=("$check_status"); body_files+=("$body_file")
         workspace_body_write "$body_file" "$check_file" "$check_status" no "${pr_repos[i]}"
@@ -552,7 +561,7 @@ pr_task() {
 
     check_cmd=$(config repo.check)
     check_file=$(mktemp); trap "rm -f '$check_file'" EXIT
-    if [[ -n $check_cmd ]]; then bash -c "$check_cmd" >"$check_file" 2>&1 || check_status=$?; fi
+    if [[ -n $check_cmd ]]; then run_repo_check "$root" "$base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?; fi
 
     # NUL-delimited and -uall: keep non-ASCII/space paths intact and expand a
     # wholly untracked directory into its files so regen_paths can match.

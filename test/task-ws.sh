@@ -54,7 +54,7 @@ write_workspace_config() {
         "forge = \"$forge\"" \
         'base_branch = "main"' \
         'branch_prefix = "task/"' \
-        'check = "printf WORKSPACE-CHECK"' \
+        'check = "echo WORKSPACE-CHECK BASE=$AGENT_TASK_BASE"' \
         '[pm]' \
         'briefs_dir = "docs/tasks"' \
         'attribution = "none"' >"$WS/.agent-kit.toml"
@@ -146,6 +146,12 @@ main_status_before=$(git -C "$WS/apps/a" status --porcelain)
 (cd "$WS" && agent-task start T1 >"$T/start-1.out" 2>"$T/start-1.err"); start1=$?
 write_workspace_config github
 worktree="$WS/wt/apps.a@task-T1"
+fork_point=$(git -C "$worktree" rev-parse HEAD)
+git -C "$WS/apps/a" worktree add -q "$T/workspace-base" dev
+printf 'advanced\n' >"$T/workspace-base/base-advance.txt"
+git -C "$T/workspace-base" add base-advance.txt; git -C "$T/workspace-base" commit -qm 'advance base'; git -C "$T/workspace-base" push -q origin dev
+git -C "$WS/apps/a" worktree remove "$T/workspace-base"; git -C "$worktree" fetch -q origin dev
+origin_tip=$(git -C "$worktree" rev-parse origin/dev)
 main_head_after=$(git -C "$WS/apps/a" rev-parse HEAD)
 main_status_after=$(git -C "$WS/apps/a" status --porcelain)
 start_ok() {
@@ -222,6 +228,7 @@ pr_ok() {
     [[ $dirty_pr == 1 && $no_ahead == 1 && $pr_status == 0 ]] &&
     grep -q -- '--base dev --head task/T1' "$GH_LOG" && grep -q 'Ship workspace support' "$GH_BODY_LOG" &&
     grep -q 'Row 7' "$GH_BODY_LOG" && grep -q WORKSPACE-CHECK "$GH_BODY_LOG" &&
+    grep -q "BASE=$fork_point" "$GH_BODY_LOG" && ! grep -q "BASE=$origin_tip" "$GH_BODY_LOG" &&
     git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
 }
 result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, Base" pr_ok
@@ -229,7 +236,7 @@ result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, 
 # Done preserves unmerged state, then removes only the merged worktree/local branch.
 (cd "$WS" && agent-task done T1 >"$T/done-unmerged.out" 2>"$T/done-unmerged.err"); unmerged=$?
 unmerged_kept=$([[ -d $worktree && -f $WS/build/tasks/T1.json ]] && echo yes || echo no)
-git -C "$worktree" push -q origin task/T1:dev
+git -C "$worktree" push -q --force origin task/T1:dev
 (cd "$WS" && agent-task done T1 >"$T/done-merged.out" 2>"$T/done-merged.err"); merged=$?
 done_ok() {
     [[ $unmerged == 1 && $unmerged_kept == yes && $merged == 0 && ! -e $worktree && ! -e $WS/build/tasks/T1.json ]] &&
