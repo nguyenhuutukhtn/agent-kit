@@ -8,7 +8,7 @@ MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; ROLE=
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --gradle) GRADLE=1; shift; continue ;;
-        --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
+        --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
         --resume|--model|--effort|--minutes|--sandbox)
             [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
             case "$1" in --resume) RESUME="$2";; --model) MODEL="$2";; --effort) EFFORT="$2";; --minutes) MIN="$2";; --sandbox) SANDBOX="$2";; esac ;;

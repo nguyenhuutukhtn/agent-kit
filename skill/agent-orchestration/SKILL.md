@@ -15,7 +15,7 @@ agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex 
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 ```
-Pass `--role qc` for reviews (`--role review` once AK-roles lands; `qc` then means writing and running tests) and `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab.
+Pass `--role review` for AI code reviews, `--role qc` for writing and running tests, and `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab.
 Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
 `agent-ask <ID> "<question>"` when information is missing. Default cap 20 min; a loop watchdog also kills stuck runs.
 When the PM session lives in an editor panel, detach the launch so a window reload does not kill the worker:

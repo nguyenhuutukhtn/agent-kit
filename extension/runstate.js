@@ -185,9 +185,10 @@ function state(run, options) {
 
 function roleOf(run) {
   const explicit = run && run.role;
-  if (explicit === 'coding' || explicit === 'qc' || explicit === 'research') return explicit;
+  if (explicit === 'coding' || explicit === 'review' || explicit === 'qc' || explicit === 'research') return explicit;
   const id = String((run && run.id) || '');
-  if (/(?:-R\d*|-DS|-review)$/i.test(id)) return 'qc';
+  if (/(?:-R\d*|-rv\d*|-DS|-review)$/i.test(id)) return 'review';
+  if (/(?:-qc|-test)$/i.test(id)) return 'qc';
   if (String((run && run.agent) || '').toLowerCase() === 'claude') return 'research';
   return 'coding';
 }

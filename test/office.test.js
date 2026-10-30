@@ -16,11 +16,11 @@ test('office desks resolve roles and recent states', () => {
     { id: 'K-R2', cwd: '/two/repo-b', started: at(5 * 60000), ended: at(5 * 60000), status: 'killed: cap' },
     { id: 'OLD', role: 'research', cwd: '/three/repo-c', started: at(11 * 60000), ended: at(11 * 60000), status: 'done' }
   ], pmStates: [{ cwd: '/one/repo-a', state: 'working', updated: now - 31 * 60000 }], userTurn: [{ cwd: '/one/repo-a', title: 'Decision', time: now }], prs: [] });
-  assert.deepStrictEqual(desks.map((x) => x.id), ['pm', 'coding', 'qc', 'research', 'user']);
+  assert.deepStrictEqual(desks.map((x) => x.id), ['pm', 'coding', 'review', 'qc', 'research', 'user']);
   assert.strictEqual(desks[1].state, 'asking'); assert.strictEqual(desks[1].items[0].repo, 'repo-a');
   assert.strictEqual(desks[2].state, 'failed'); assert.strictEqual(desks[2].items[0].repo, 'repo-b');
   assert.strictEqual(desks[3].state, 'idle'); assert.strictEqual(desks[3].items.length, 0);
-  assert.strictEqual(desks[0].state, 'idle'); assert.strictEqual(desks[4].state, 'waiting-user');
+  assert.strictEqual(desks[0].state, 'idle'); assert.strictEqual(desks[5].state, 'waiting-user');
   assert.match(desks[0].items[0].title, /repo-a · idle · 31m ago/);
 });
 
@@ -38,7 +38,9 @@ test('user desk keeps three turns then PRs, capped at five', () => {
 
 test('roleOf follows explicit role and legacy identifiers', () => {
   assert.strictEqual(runstate.roleOf({ role: 'qc', id: 'x' }), 'qc');
-  for (const id of ['AK-x-DS', 'AK-x-R2', 'WF1-R', 'X-review']) assert.strictEqual(runstate.roleOf({ id }), 'qc');
+  for (const id of ['AK-x-DS', 'AK-x-R2', 'WF1-R', 'X-review', 'AK-ws-rv1']) assert.strictEqual(runstate.roleOf({ id }), 'review');
+  for (const id of ['X-qc', 'X-test']) assert.strictEqual(runstate.roleOf({ id }), 'qc');
+  assert.strictEqual(runstate.roleOf({ role: 'review', id: 'x' }), 'review');
   assert.strictEqual(runstate.roleOf({ id: 'claude-1', agent: 'claude' }), 'research');
   assert.strictEqual(runstate.roleOf({ id: 'AK-x' }), 'coding');
   assert.strictEqual(runstate.roleOf({ role: 'boss', id: 'AK-x' }), 'coding');

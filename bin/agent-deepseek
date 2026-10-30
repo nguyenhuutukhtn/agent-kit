@@ -8,7 +8,7 @@ while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
     [[ -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
-        --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; };;
+        --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; };;
         --resume) RESUME="${2:-}";;
         --effort) EFFORT="${2:-}"; [[ "$EFFORT" == low || "$EFFORT" == high || "$EFFORT" == max ]] || { echo "invalid effort: $EFFORT" >&2; exit 2; };;
         --model) MODEL_ARG="${2:-}";;

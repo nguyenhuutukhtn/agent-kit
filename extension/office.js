@@ -21,7 +21,7 @@ function runItem(run, now) {
 }
 function buildOffice(input) {
   input = input || {}; const now = input.now || Date.now(); const runs = Array.isArray(input.runs) ? input.runs : [];
-  const desks = ['pm', 'coding', 'qc', 'research'].map((id) => ({ id, title: id === 'pm' ? 'PM' : id[0].toUpperCase() + id.slice(1), icon: id === 'pm' ? '🧭' : id === 'coding' ? '💻' : id === 'qc' ? '🔍' : '📚', state: 'idle', items: [] }));
+  const desks = ['pm', 'coding', 'review', 'qc', 'research'].map((id) => ({ id, title: id === 'pm' ? 'PM' : id === 'review' ? 'Review' : id === 'qc' ? 'QC' : id[0].toUpperCase() + id.slice(1), icon: id === 'pm' ? '🧭' : id === 'coding' ? '💻' : id === 'review' ? '🔎' : id === 'qc' ? '🧪' : '📚', state: 'idle', items: [] }));
   for (const desk of desks.slice(1)) {
     const items = runs.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));
     desk.items = items;
