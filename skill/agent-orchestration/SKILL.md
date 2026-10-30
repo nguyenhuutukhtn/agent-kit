@@ -58,3 +58,6 @@ tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 After the user runs `agent-kit install-hooks` once, each Claude subagent (Agent tool) opens a read-only tab (`claude <short id>`)
 via hooks/claude-subagent.sh. No input box: intervene by typing in the Claude chat. Remove the temporary payload dump with
 `agent-kit install-hooks --remove-sample`.
+
+`agent-run` sweeps the per-run token from worker environments on exit; dead registry PIDs are shown as `stale`; the
+`SessionEnd` hook removes the matching PM state.

@@ -6,6 +6,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"
 T="$(cd "$T" && pwd -P)"
+export AGENT_RUNS_DIR="$T/runs"
 trap 'rm -rf "$T"' EXIT
 FAIL=0
 
@@ -234,8 +235,11 @@ pr_ok() {
 result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, Base" pr_ok
 
 # Done preserves unmerged state, then removes only the merged worktree/local branch.
+mkdir -p "$AGENT_RUNS_DIR"
+printf '[{"title":"PR ready for review: T1"},{"title":"PR ready for review: T10"},{"title":"other"}]\n' >"$AGENT_RUNS_DIR/user-turn.json"
 (cd "$WS" && agent-task done T1 >"$T/done-unmerged.out" 2>"$T/done-unmerged.err"); unmerged=$?
 unmerged_kept=$([[ -d $worktree && -f $WS/build/tasks/T1.json ]] && echo yes || echo no)
+unmerged_notice=$(python3 -c "import json; print(len(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))))")
 git -C "$worktree" push -q --force origin task/T1:dev
 (cd "$WS" && agent-task done T1 >"$T/done-merged.out" 2>"$T/done-merged.err"); merged=$?
 done_ok() {
@@ -244,6 +248,10 @@ done_ok() {
     git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
 }
 result "workspace done proves merge and preserves the remote branch" done_ok
+workspace_notice_ok() {
+    [[ $unmerged_notice == 3 && $(python3 -c "import json; print([x['title'] for x in json.load(open('$AGENT_RUNS_DIR/user-turn.json'))])") == "['PR ready for review: T10', 'other']" ]]
+}
+result "workspace done T1 clears its review notice but keeps T10 and other" workspace_notice_ok
 
 # Readers retain compatibility with the pre-AK-multi one-repository state shape.
 write_brief L1 apps/a ' · Version: Legacy state'

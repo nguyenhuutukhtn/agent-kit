@@ -16,6 +16,12 @@ const office = require('./office.js');
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
 
+function pollRun(current, raw) {
+  if (!current || (current.status !== 'running' && current.status !== 'stale') || !raw) return null;
+  const next = Object.assign({}, raw, runstate.state(raw));
+  return next.status !== current.status || (next.ended || null) !== (current.ended || null) ? next : null;
+}
+
 function safeFile(root, operation, args, input) {
   const localHelper = path.join(__dirname, '..', 'lib', 'safefile.py');
   const helper = fs.existsSync(localHelper) ? localHelper
@@ -280,7 +286,14 @@ function activate(context) {
     if (isSafeRepoLogPath(run.log, run.cwd)) {
       try { watcher = fs.watch(run.log, () => readNew(false)); } catch (e) { watcher = null; }
     }
-    const poll = setInterval(() => readNew(false), 1000); // fs.watch is unreliable; deepcode file is found by polling
+    const poll = setInterval(() => {
+      readNew(false);
+      if (current.status === 'running' || current.status === 'stale') {
+        const raw = readRun(path.join(RUNS_DIR, current.id + '.run.json'));
+        const next = pollRun(current, raw);
+        if (next) setRun(next);
+      }
+    }, 1000); // fs.watch is unreliable; deepcode file is found by polling
     readNew(false);
 
     panel.webview.onDidReceiveMessage((m) => {
@@ -491,4 +504,4 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, html, officeHtml, panelTitle, isSafeRepoLogPath };
+module.exports = { activate, deactivate, html, officeHtml, panelTitle, isSafeRepoLogPath, pollRun };

@@ -91,6 +91,7 @@ CONFIG="$SCRIPT_ROOT/lib/config.py"
 LOGS="$CWD/build/logs"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 REAL_HOME=$HOME
+AGENT_RUN_TOKEN=$(python3 -c 'import os; print(os.urandom(24).hex())')
 mkdir -p "$RUNS" "$RUNS/tmp"
 # Validate and create build/logs one component at a time before any repository mkdir.
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then python3 - "$CWD" <<'PY' || exit 2
@@ -129,9 +130,48 @@ PY
 chmod 700 "$RUNS/tmp" 2>/dev/null
 PRIVATE="$(mktemp -d "$RUNS/tmp/agent-run.$ID.XXXXXX")" || exit 1
 chmod 700 "$PRIVATE"
-cleanup_private() { rm -rf "$PRIVATE"; }
+swept_token=false
+sweeping_token=false
+token_pids() {
+    python3 - "$AGENT_RUN_TOKEN" <<'PY'
+import os, sys
+token = b'AGENT_RUN_TOKEN=' + sys.argv[1].encode()
+for name in os.listdir('/proc'):
+    if not name.isdigit(): continue
+    try:
+        if token in open('/proc/%s/environ' % name, 'rb').read().split(b'\0'):
+            print(name)
+    except OSError: pass
+PY
+}
+sweep_token() {
+    [[ "$swept_token" == false ]] || return 0
+    [[ "$sweeping_token" == false ]] || return 0
+    sweeping_token=true
+    if [[ "${OSTYPE:-}" != darwin* ]]; then  # macOS has no reliable per-process environment read.
+        pids=$(token_pids)
+        for pid in $pids; do
+            if [[ "$pid" != "$$" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+        done
+        if [[ -n "$pids" ]]; then
+            deadline=$(( $(date +%s) + 2 ))
+            while [[ $(date +%s) -lt $deadline ]]; do
+                alive=""
+                for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive="$alive $pid"; done
+                [[ -n "$alive" ]] || break
+                sleep 0.05
+            done
+            for pid in $pids; do kill -KILL "$pid" 2>/dev/null || true; done
+        fi
+        pids=$(token_pids)
+        for pid in $pids; do kill -KILL "$pid" 2>/dev/null || true; done
+    fi
+    swept_token=true
+    sweeping_token=false
+}
+cleanup_private() { sweep_token; rm -rf "$PRIVATE"; }
 trap cleanup_private EXIT
-trap 'cleanup_private; exit 143' HUP INT TERM
+trap 'exit 143' HUP INT TERM
 LOG="$LOGS/$ID.log"
 KILLED="$LOGS/$ID.killed"
 PMLOG="$LOGS/$ID.pm"
@@ -311,9 +351,9 @@ AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
 unset AGENT_RUN_AGENT
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
-python3 - "$ID.log" "$CWD" "$@" <<'PY' &
+python3 - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "$@" <<'PY' &
 import os, stat, sys
-name, root, command = sys.argv[1], sys.argv[2], sys.argv[3:]
+name, root, token, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 try:
     os.unlink(name, dir_fd=9)
 except FileNotFoundError:
@@ -331,6 +371,7 @@ if descriptor not in (1, 2):
 os.close(9)
 os.environ.pop("AGENT_RUN_FD9", None)
 os.environ.pop("AGENT_RUN_ROOT", None)
+os.environ["AGENT_RUN_TOKEN"] = token
 os.chdir(root)
 os.execvp(command[0], command)
 PY
@@ -370,8 +411,8 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     [[ -n "${2:-}" ]] && ended=",\"ended\":\"$2\""
     local brief=""; [[ -n "$BRIEF_COPY" ]] && brief=",\"brief\":\"$(json_esc "$BRIEF_COPY")\""
     local role=""; [[ -n "$ROLE" ]] && role=",\"role\":\"$(json_esc "$ROLE")\""
-    printf '{"id":"%s","agent":"%s","pid":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running
@@ -573,12 +614,14 @@ if [[ -f "$KILLED_TMP" ]]; then
     pkill -P "$NETWATCH" 2>/dev/null
     kill "$NETWATCH" 2>/dev/null
     wait "$NETWATCH" 2>/dev/null
+    sweep_token
     publish_file "$KILLED_TMP" "$KILLED"
     write_run "killed: $KILLED_MESSAGE" "$(date +%Y-%m-%dT%H:%M:%S%z)"
     echo "$ID: KILLED — $KILLED_MESSAGE"
     exit 124
 fi
 wait "$NETWATCH" 2>/dev/null
+sweep_token
 write_run "exit $STATUS" "$(date +%Y-%m-%dT%H:%M:%S%z)"
 echo "$ID: exit $STATUS"
 exit "$STATUS"

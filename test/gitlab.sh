@@ -4,6 +4,7 @@ export AGENT_NOTIFY=0
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+export AGENT_RUNS_DIR="$T/runs"
 trap 'rm -rf "$T"' EXIT
 FAIL=0
 

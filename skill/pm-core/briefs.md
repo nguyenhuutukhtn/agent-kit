@@ -49,3 +49,7 @@
 - A fake for an external CLI must consume inputs the way the real one does (read the files it is given) and model
   state the real service changes (e.g. GitLab clears Draft when a title is replaced). Before the brief relies on a
   fake, make one real call that exercises the path; AK-gitlab shipped two bugs its fakes could not see.
+- Verify must fail when an Acceptance test is missing, not only when it fails: give each Acceptance test a name
+  and grep the suite output for it (AK-office-prune: a green Verify hid 6 unwritten tests). Run the grep on the base branch first: multi-file
+  `node --test` TAP prints file names only; use `--test-reporter=spec` and grep `✔ <name>`. A worker that
+  cannot satisfy Verify honestly asks the PM; renaming files to match a grep is a FIX.

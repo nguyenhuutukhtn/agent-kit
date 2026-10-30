@@ -163,15 +163,30 @@ result "missing repo base leaves AGENT_TASK_BASE unset" missing_base_ok
 
 # 6. Done refuses before merge and removes branch after merge.
 R6=$(new_repo done)
-mkdir -p "$R6/docs/tasks"; printf '# D1 — Done\n\n## Goal\nG\n' >"$R6/docs/tasks/D1.md"
-(cd "$R6" && agent-task start D1 >/dev/null)
+mkdir -p "$R6/docs/tasks"; printf '# T1 — Done\n\n## Goal\nG\n' >"$R6/docs/tasks/T1.md"
+(cd "$R6" && agent-task start T1 >/dev/null)
 unset GH_STATE GH_HEAD
-(cd "$R6" && agent-task done D1 >"$T/done-no.out" 2>"$T/done-no.err"); done_no=$?
-git -C "$R6" merge -q --no-ff task/D1 -m merge
+(cd "$R6" && agent-task done T1 >"$T/done-no.out" 2>"$T/done-no.err"); done_no=$?
+git -C "$R6" merge -q --no-ff task/T1 -m merge
 git -C "$R6" push -q origin main
-(cd "$R6" && agent-task done D1 >"$T/done-yes.out" 2>"$T/done-yes.err"); done_yes=$?
-done_ok() { [[ $done_no == 1 && $done_yes == 0 ]] && grep -q 'not merged' "$T/done-no.err" && ! git -C "$R6" show-ref --verify --quiet refs/heads/task/D1; }
+mkdir -p "$AGENT_RUNS_DIR"
+printf '[{"title":"PR ready for review: T1"},{"title":"PR ready for review: T10"},{"title":"other"}]\n' >"$AGENT_RUNS_DIR/user-turn.json"
+chmod 640 "$AGENT_RUNS_DIR/user-turn.json"
+(cd "$R6" && agent-task done T1 >"$T/done-yes.out" 2>"$T/done-yes.err"); done_yes=$?
+done_ok() { [[ $done_no == 1 && $done_yes == 0 ]] && grep -q 'not merged' "$T/done-no.err" && ! git -C "$R6" show-ref --verify --quiet refs/heads/task/T1; }
 result "done refuses unmerged branch and deletes it after merge" done_ok
+repo_notice_ok() { [[ $(python3 -c "import json, os, stat; p='$AGENT_RUNS_DIR/user-turn.json'; print([x['title'] for x in json.load(open(p))], oct(stat.S_IMODE(os.stat(p).st_mode)))") == "['PR ready for review: T10', 'other'] 0o640" ]]; }
+result "repo done T1 clears its review notice but keeps T10 and other" repo_notice_ok
+
+R6C=$(new_repo corruptdone)
+mkdir -p "$R6C/docs/tasks"; printf '# C1 — Corrupt notice\n\n## Goal\nG\n' >"$R6C/docs/tasks/C1.md"
+(cd "$R6C" && agent-task start C1 >/dev/null)
+git -C "$R6C" switch -q main; git -C "$R6C" merge -q --no-ff task/C1 -m merge; git -C "$R6C" push -q origin main
+printf '{corrupt user turn\n' >"$AGENT_RUNS_DIR/user-turn.json"
+cp "$AGENT_RUNS_DIR/user-turn.json" "$T/corrupt-before.json"
+(cd "$R6C" && agent-task done C1 >"$T/corrupt-done.out" 2>"$T/corrupt-done.err"); corrupt_done=$?
+cmp -s "$T/corrupt-before.json" "$AGENT_RUNS_DIR/user-turn.json"; corrupt_same=$?
+result "done leaves corrupt user-turn JSON byte-identical" test "$corrupt_done|$corrupt_same" = "0|0"
 
 # 7. Inline review demotion and post=none.
 R7=$(new_repo review)

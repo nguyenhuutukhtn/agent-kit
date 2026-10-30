@@ -139,6 +139,46 @@ agent-run TK --minutes 0 -- bash -c 'sleep 30' >/dev/null
 ok "cap kills" "$(field TK status | cut -c1-7)" "killed:"
 ok "killed symlink not followed" "$(cat "$T/killed-target")" "killed sentinel"
 
+# A worker can escape the launcher's process tree with setsid; the per-run token
+# sweep must still reap it. Linux exposes process environments through /proc.
+if [[ -d /proc/$$/environ ]] || [[ -r /proc/$$/environ ]]; then
+    TOKEN_WORKER="$T/token-worker.sh"
+    apply_token_probe() { python3 - "$1" <<'PY'
+import os, sys
+needle = b'AGENT_RUN_TOKEN=' + sys.argv[1].encode()
+found = []
+for name in os.listdir('/proc'):
+    if not name.isdigit(): continue
+    try:
+        if needle in open('/proc/' + name + '/environ', 'rb').read().split(b'\0'): found.append(name)
+    except OSError: pass
+print(' '.join(found))
+PY
+    }
+    printf '#!/usr/bin/env bash\nprintf "%%s" "$AGENT_RUN_TOKEN" >"$TOKEN_FILE"\nsetsid sleep 300 >/dev/null 2>&1 &\nprintf "%%s" "$!" >"$CHILD_FILE"\nif [[ "${1:-}" == cap ]]; then sleep 300; fi\nexit 0\n' >"$TOKEN_WORKER"
+    chmod +x "$TOKEN_WORKER"
+    sleep 300 & token_negative=$!
+    TOKEN_FILE="$T/token-normal" CHILD_FILE="$T/token-normal-child" agent-run TOKEN-NORMAL -- "$TOKEN_WORKER" >/dev/null
+    normal_token=""; [[ -f "$T/token-normal" ]] && normal_token=$(cat "$T/token-normal")
+    if [[ $normal_token =~ ^[0-9a-f]{48}$ ]]; then normal_token_state=valid; normal_left=$(apply_token_probe "$normal_token")
+    else normal_token_state=invalid; normal_left="invalid token"; fi
+    ok "token sweep normal token file contains 48 hex chars" "$normal_token_state" "valid"
+    ok "token sweep removes a setsid child after normal exit" "$normal_left" ""
+    ok "token sweep normal run records exit 0" "$(field TOKEN-NORMAL status)" "exit 0"
+    if kill -0 "$token_negative" 2>/dev/null; then token_negative_state=alive; else token_negative_state=dead; fi
+    ok "token sweep leaves a process without the token alive" "$token_negative_state" "alive"
+    kill "$token_negative" 2>/dev/null; wait "$token_negative" 2>/dev/null
+
+    TOKEN_FILE="$T/token-cap" CHILD_FILE="$T/token-cap-child" agent-run TOKEN-CAP --minutes 0 -- "$TOKEN_WORKER" cap >/dev/null
+    cap_token=""; [[ -f "$T/token-cap" ]] && cap_token=$(cat "$T/token-cap")
+    if [[ $cap_token =~ ^[0-9a-f]{48}$ ]]; then cap_token_state=valid; cap_left=$(apply_token_probe "$cap_token")
+    else cap_token_state=invalid; cap_left="invalid token"; fi
+    ok "token sweep cap token file contains 48 hex chars" "$cap_token_state" "valid"
+    ok "token sweep removes a setsid child on the cap path" "$cap_left" ""
+else
+    echo "SKIP token sweep tests: /proc process environments unavailable"
+fi
+
 cd "$REPO" || exit 1
 agent-kit init >/dev/null; agent-kit init >/dev/null
 ok "one AGENTS.md block" "$(grep -c '<!-- agent-kit -->' AGENTS.md)" "1"
