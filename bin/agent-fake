@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-LOGS="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/build/logs"
+ROOT="$(agent-kit root 2>/dev/null || pwd -P)"
 # agent-fake <ID>: fake worker run (~15 s, no quota) to check the monitor panel
 ID="${1:?usage: agent-fake <ID>}"
 # Resolve this script through any symlink chain (relative targets against the link's
@@ -23,4 +23,5 @@ HERE=$(cd -P "$(dirname "$src")/.." && pwd)
 FAKE="$HERE/test/fake_agent.sh"
 [[ -f $FAKE ]] || FAKE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}/test/fake_agent.sh"
 [[ -f $FAKE ]] || { echo "agent-fake: fake agent not found: $FAKE" >&2; exit 2; }
+cd "$ROOT" || exit 2
 exec "$HERE/bin/agent-run" "$ID" --minutes 2 -- bash "$FAKE"

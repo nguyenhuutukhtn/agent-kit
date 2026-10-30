@@ -12,7 +12,7 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+ROOT="$(agent-kit root)" || exit $?
 if ! agent-kit config agents.allowed | grep -qx qwen; then echo "agent-qwen: not in agents.allowed for $ROOT" >&2; exit 3; fi
 
 footer() { # ID -> callback-channel text appended to every worker prompt

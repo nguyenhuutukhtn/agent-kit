@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run a worker agent with a live log, a wall-clock cap, a loop watchdog and a global run registry.
 #   agent-run <ID> [--minutes N] -- <command...>
-# Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <git toplevel>/build/logs/<ID>.{log,killed,...}
+# Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
 set -uo pipefail
 
 # Open build/logs before the shell continuation starts, then inherit the trusted
@@ -16,9 +16,13 @@ import sys
 script = os.path.abspath(sys.argv[1])
 arguments = sys.argv[2:]
 try:
-    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True).strip()
-except (OSError, subprocess.CalledProcessError):
-    root = os.getcwd()
+    source = os.path.realpath(script)
+    config = os.path.join(os.path.dirname(os.path.dirname(source)), "lib", "config.py")
+    if not os.path.isfile(config):
+        config = os.path.join(os.environ.get("AGENT_KIT_LIB", os.path.expanduser("~/.local/share/agent-kit/lib")), "config.py")
+    root = subprocess.check_output([sys.executable, config, "--root"], text=True).strip()
+except (OSError, subprocess.CalledProcessError) as exc:
+    raise SystemExit(exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 2)
 flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 descriptor = os.open(root, flags)
 try:
@@ -40,6 +44,7 @@ finally:
         os.close(descriptor)
 environment = os.environ.copy()
 environment["AGENT_RUN_FD9"] = "1"
+environment["AGENT_RUN_ROOT"] = root
 os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
@@ -62,12 +67,8 @@ done
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || { echo "no command given"; exit 2; }
 
-if CWD="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    IN_GIT=1
-else
-    CWD="$(pwd)"
-    IN_GIT=0
-fi
+CWD="${AGENT_RUN_ROOT:-}"
+[[ -n "$CWD" ]] || { echo "agent-run: missing resolved root" >&2; exit 2; }
 # Resolve this script through any symlink chain (relative targets against the link's
 # directory), so a copied, absolute-symlink or relative-symlink install finds lib.
 src=${BASH_SOURCE[0]}
@@ -117,9 +118,7 @@ finally:
 PY
 fi
 RUNS_REAL=$(cd -P "$RUNS" && pwd)
-if ((IN_GIT)); then
-    case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
-fi
+case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then exec 9<"$LOGS"; fi
 python3 - <<'PY' || exit $?
 import os, stat
@@ -239,15 +238,13 @@ PY
 # The worker can edit the repository, so neither config nor approval files are read again.
 CHECK_NAMES=(); CHECK_COMMANDS=(); CHECK_PATHS=(); CHECK_TIMEOUTS=(); CHECK_APPROVED=(); CHECK_TREES=()
 APPROVAL_SOURCE=""
-if ((IN_GIT)); then
-    SNAPSHOT="$(cd "$CWD" && python3 "$CONFIG" --net-snapshot)" || exit $?
-    while IFS='|' read -r check_name check_command check_paths check_timeout check_approved check_tree approval_source; do
-        [[ -n "$check_name" ]] || continue
-        CHECK_NAMES+=("$check_name"); CHECK_COMMANDS+=("$check_command"); CHECK_PATHS+=("$check_paths")
-        CHECK_TIMEOUTS+=("$check_timeout"); CHECK_APPROVED+=("$check_approved"); CHECK_TREES+=("$check_tree")
-        [[ -n "$APPROVAL_SOURCE" ]] || APPROVAL_SOURCE=$approval_source
-    done <<<"$SNAPSHOT"
-fi
+SNAPSHOT="$(cd "$CWD" && python3 "$CONFIG" --net-snapshot)" || exit $?
+while IFS='|' read -r check_name check_command check_paths check_timeout check_approved check_tree approval_source; do
+    [[ -n "$check_name" ]] || continue
+    CHECK_NAMES+=("$check_name"); CHECK_COMMANDS+=("$check_command"); CHECK_PATHS+=("$check_paths")
+    CHECK_TIMEOUTS+=("$check_timeout"); CHECK_APPROVED+=("$check_approved"); CHECK_TREES+=("$check_tree")
+    [[ -n "$APPROVAL_SOURCE" ]] || APPROVAL_SOURCE=$approval_source
+done <<<"$SNAPSHOT"
 if [[ -n "$APPROVAL_SOURCE" && -f "$APPROVAL_SOURCE" ]]; then
     cp "$APPROVAL_SOURCE" "$APPROVAL_COPY"
 else
@@ -296,11 +293,8 @@ BRIEFS_DIR=""
 if [[ -n "$BRIEF_ARG" ]]; then
     [[ -f "$BRIEF_ARG" ]] || { echo "agent-run: --brief file not found: $BRIEF_ARG" >&2; exit 2; }
     BRIEF="$BRIEF_ARG"
-elif ((IN_GIT)); then
-    BRIEFS_DIR="$(cd "$CWD" && python3 "$CONFIG" pm.briefs_dir)" || exit $?
 else
-    # Outside Git there is no config; keep the original working-directory fallback.
-    BRIEFS_DIR="$CWD/docs/tasks"
+    BRIEFS_DIR="$(cd "$CWD" && python3 "$CONFIG" pm.briefs_dir)" || exit $?
 fi
 if [[ -z "$BRIEF" ]]; then
     if [[ -f "$BRIEFS_DIR/$ID.md" ]]; then BRIEF="$BRIEFS_DIR/$ID.md"; fi
@@ -317,9 +311,9 @@ AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
 unset AGENT_RUN_AGENT
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
-python3 - "$ID.log" "$@" <<'PY' &
+python3 - "$ID.log" "$CWD" "$@" <<'PY' &
 import os, stat, sys
-name, command = sys.argv[1], sys.argv[2:]
+name, root, command = sys.argv[1], sys.argv[2], sys.argv[3:]
 try:
     os.unlink(name, dir_fd=9)
 except FileNotFoundError:
@@ -336,6 +330,8 @@ if descriptor not in (1, 2):
     os.close(descriptor)
 os.close(9)
 os.environ.pop("AGENT_RUN_FD9", None)
+os.environ.pop("AGENT_RUN_ROOT", None)
+os.chdir(root)
 os.execvp(command[0], command)
 PY
 PID=$!

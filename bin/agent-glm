@@ -2,7 +2,7 @@
 # agent-glm <ID> [agent-deepseek flags] "<prompt>"
 set -uo pipefail
 ID="${1:?usage: agent-glm <ID> [flags] \"<prompt>\"}"; shift
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+ROOT="$(agent-kit root)" || exit $?
 if ! agent-kit config agents.allowed | grep -qx glm; then echo "agent-glm: not in agents.allowed for $ROOT" >&2; exit 3; fi
 export AGENT_DEEPSEEK_AGENT=glm
 export AGENT_RUN_AGENT=glm

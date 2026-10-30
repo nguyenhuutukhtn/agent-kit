@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -uo pipefail
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-LOGS="$ROOT/build/logs"
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-answer <ID> <msg...>: answer the question a worker is blocked on
 ID="${1:?usage: agent-answer <ID> <msg...>}"; shift
 [[ $# -gt 0 ]] || { echo "no message"; exit 2; }
+RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
+[[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
+if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-answer: cannot resolve run root" >&2; exit 2; fi
+ROOT="$(agent_run_root "$ID")"
+[[ -n "$ROOT" ]] || { echo "agent-answer: cannot resolve run root" >&2; exit 2; }
 printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.answer" && echo answered

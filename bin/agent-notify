@@ -12,7 +12,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $level == ok || $level == warn ]] || level=ok
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-cwd=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+cwd=$(agent-kit root 2>/dev/null || pwd -P)
 python3 - "$RUNS" "$title" "$body" "$url" "$level" "$cwd" <<'PY' >/dev/null 2>&1 || true
 import fcntl, json, os, sys, tempfile, time
 directory, title, body, url, level, cwd = sys.argv[1:]

@@ -18,7 +18,7 @@ while [[ "${1:-}" == --* ]]; do
     shift 2
 done
 [[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+ROOT="$(agent-kit root)" || exit $?
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"

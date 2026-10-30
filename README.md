@@ -11,10 +11,12 @@ bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), exte
 Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
 Run `agent-kit install-user` once to include the installed `USER.md` preferences in `~/.claude/CLAUDE.md`;
 it creates a `.bak-agent-kit` backup and is safe to repeat. Use `--claude-md P` to target another file.
-In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore).
+In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore). Use
+`agent-kit init --workspace` to explicitly create a workspace at a non-git root.
 
 ## Commands
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
+- Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
 - `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR, or clean up after merge.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.

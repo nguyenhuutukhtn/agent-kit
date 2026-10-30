@@ -27,15 +27,37 @@ if [[ "${1:-}" == "config" ]]; then
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
     exec python3 "$LIB/config.py" "$1"
 fi
+if [[ "${1:-}" == "root" ]]; then
+    shift
+    [[ $# -eq 0 || ( $# -eq 1 && ( "$1" == "--mode" || "$1" == "--both" ) ) ]] || { echo "usage: agent-kit root [--mode|--both]" >&2; exit 2; }
+    if [[ $# -eq 1 ]]; then exec python3 "$LIB/config.py" --root "$1"; fi
+    exec python3 "$LIB/config.py" --root
+fi
+if [[ "${1:-}" == "workspace" && "${2:-}" == "repos" ]]; then
+    [[ $# -eq 2 ]] || { echo "usage: agent-kit workspace repos" >&2; exit 2; }
+    exec python3 "$LIB/config.py" --workspace-repos
+fi
 if [[ "${1:-}" == "approve-check" ]]; then
     shift
     [[ $# -eq 1 ]] || { echo "usage: agent-kit approve-check <name>" >&2; exit 2; }
     exec python3 "$LIB/config.py" --approve-check "$1"
 fi
 if [[ "${1:-}" == "doctor" ]]; then
-    ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; cd "$ROOT" || exit 1; missing=0
+    ROOT_INFO="$(python3 "$LIB/config.py" --root --both)" || exit $?
+    ROOT=${ROOT_INFO%$'\n'*}; mode=${ROOT_INFO##*$'\n'}
+    cd "$ROOT" || exit 1; missing=0
     check() { printf '%s %s %s\n' "$1" "$2" "$3"; [[ "$1" == MISSING ]] && missing=1; return 0; }
     probe() { perl -e 'alarm shift; exec @ARGV or exit 127' 5 "$@"; }
+    if [[ $mode == workspace ]]; then
+        if repos=$(python3 "$LIB/config.py" --workspace-repos 2>/dev/null); then
+            repo_count=$(printf '%s' "$repos" | grep -c .)
+            check ok mode "workspace ($repo_count repos)"
+        else
+            check MISSING mode 'workspace.repos does not expand'
+        fi
+    else
+        check ok mode repo
+    fi
     case ":$PATH:" in *":$HOME/.local/bin:"*) check ok '~/.local/bin on PATH' present;; *) check MISSING '~/.local/bin on PATH' 'add it to PATH';; esac
     src=$(cat "$SHARE/source" 2>/dev/null || echo "$HERE"); bins_ok=1; for f in "$src"/bin/agent-*; do b=$(basename "$f"); [[ -f "$HOME/.local/bin/$b" ]] && cmp -s "$f" "$HOME/.local/bin/$b" || bins_ok=0; done
     ((bins_ok)) && check ok 'installed bin copies' match || check WARN 'installed bin copies' 're-run install.sh'
@@ -87,8 +109,43 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init | config <section.key>|--dump | approve-check <name> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+shift
+MAKE_WORKSPACE=0
+if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi
+[[ $# -eq 0 ]] || { echo "usage: agent-kit init [--workspace]" >&2; exit 2; }
+create_workspace_config() {
+    python3 - "$1/.agent-kit.toml" <<'PY'
+import os, sys
+path = sys.argv[1]
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+try:
+    descriptor = os.open(path, flags, 0o644)
+except OSError as exc:
+    print(f"agent-kit init: cannot create .agent-kit.toml: {exc.strerror or exc}", file=sys.stderr)
+    raise SystemExit(2)
+with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+    handle.write("[workspace]\n")
+PY
+}
+if ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)"; then
+    ROOT=${ROOT_INFO%$'\n'*}
+    MODE=${ROOT_INFO##*$'\n'}
+    if ((MAKE_WORKSPACE)) && [[ $MODE != workspace ]]; then
+        create_workspace_config "$ROOT" || exit $?
+        MODE=workspace
+        echo ".agent-kit.toml: empty workspace added"
+    fi
+else
+    if ((!MAKE_WORKSPACE)); then
+        echo "agent-kit init: not inside a git repository or workspace (use --workspace to make this directory one)" >&2
+        exit 2
+    fi
+    ROOT=$(pwd -P)
+    MODE=workspace
+    create_workspace_config "$ROOT" || exit $?
+    echo ".agent-kit.toml: empty workspace added"
+fi
 cd "$ROOT" || exit 1
 if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then
     [[ -f AGENTS.md ]] && [[ -n "$(tail -c1 AGENTS.md)" ]] && echo >>AGENTS.md
@@ -107,7 +164,7 @@ B
 else
     echo "AGENTS.md: already has the block"
 fi
-if ! grep -qxF 'build/logs/' .gitignore 2>/dev/null; then
+if [[ $MODE == repo ]] && ! grep -qxF 'build/logs/' .gitignore 2>/dev/null; then
     [[ -f .gitignore ]] && [[ -n "$(tail -c1 .gitignore)" ]] && echo >>.gitignore
     echo 'build/logs/' >>.gitignore
     echo ".gitignore: build/logs/ added"

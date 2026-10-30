@@ -52,7 +52,12 @@ ok "AGENT_NOTIFY disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none
 rm -f "$AGENT_RUNS_DIR/user-turn.json"
 (cd "$REPO/sub" && AGENT_NOTIFY=0 agent-notify "one" "body" >/dev/null)
 ok "agent-notify records repo toplevel" "$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))[0]['cwd'])")" "$REPO"
-for notify_i in {1..25}; do (cd "$REPO" && AGENT_NOTIFY=0 agent-notify "item $notify_i" body >/dev/null); done
+python3 - "$AGENT_RUNS_DIR/user-turn.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump([{"title": f"item {index}"} for index in range(25)], handle)
+PY
+(cd "$REPO" && AGENT_NOTIFY=0 agent-notify "item 26" body >/dev/null)
 ok "agent-notify caps user turns at 20" "$(python3 -c "import json; print(len(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))))")" "20"
 printf '[notify]\nos = false\nsound = true\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && AGENT_NOTIFY=1 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
@@ -454,5 +459,88 @@ printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
 ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
 ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
+
+# ---- AK-ws: non-git workspace root, nested repos and worktrees ----
+WS="$T/workspace"; mkdir -p "$WS/svc/a/sub" "$WS/svc/b" "$WS/svc/notes" "$WS/wt"
+printf '[workspace]\nrepos = ["svc/*", "wt/*"]\nworktrees_dir = "wt"\n[agents]\nallowed = ["codex", "deepseek"]\n' >"$WS/.agent-kit.toml"
+git -C "$WS/svc/a" init -q
+git -C "$WS/svc/a" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m base
+git -C "$WS/svc/a" branch feat
+git -C "$WS/svc/a" worktree add -q "$WS/wt/a@feat" feat
+git -C "$WS/svc/b" init -q
+ok "workspace root from root" "$(cd "$WS" && agent-kit root)" "$WS"
+ok "workspace root from nested repo" "$(cd "$WS/svc/a/sub" && agent-kit root)" "$WS"
+ok "workspace root from worktree" "$(cd "$WS/wt/a@feat" && agent-kit root)" "$WS"
+ok "workspace mode" "$(cd "$WS/svc/a" && agent-kit root --mode)" "workspace"
+ok "workspace repos sorted" "$(cd "$WS" && agent-kit workspace repos | tr '\n' '|')" "svc/a|svc/b|wt/a@feat|"
+ok "workspace config from repo" "$(cd "$WS/svc/a" && agent-kit config agents.allowed | tr '\n' '|')" "codex|deepseek|"
+DOCTOR_WS_HOME="$T/doctor-ws-home"; mkdir -p "$DOCTOR_WS_HOME/.local/bin"
+(cd "$WS" && HOME="$DOCTOR_WS_HOME" PATH="$HERE/bin:/usr/bin:/bin" agent-kit doctor >"$T/doctor-ws.out" 2>&1); doctor_ws=$?
+ok "workspace doctor reports repo count" "$(grep -c '^ok mode workspace (3 repos)$' "$T/doctor-ws.out")" "1"
+rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
+(cd "$WS/svc/b" && agent-run WS-RUN -- sh -c 'pwd' >/dev/null)
+ok "workspace run cwd" "$(field WS-RUN cwd)|$(cat "$WS/build/logs/WS-RUN.log")" "$WS|$WS"
+ok "workspace run avoids repo build" "$([[ -e "$WS/svc/b/build" ]] && echo yes || echo no)" "no"
+(cd "$WS" && agent-run WS-NET -- bash -c 'cd svc/a && agent-netcheck WS-NET missing' >/dev/null 2>&1); ws_net=$?
+ok "workspace netcheck reads root config" "$ws_net|$(tail -1 "$WS/build/logs/WS-NET.log")" "126|refused: unknown name"
+cp "$AGENT_RUNS_DIR/WS-RUN.run.json" "$AGENT_RUNS_DIR/WS-ASK.run.json"
+(cd "$WS" && agent-tell WS-ASK note1 >/dev/null)
+ok "workspace inbox follows registered root" "$(cd "$WS/svc/a/sub" && agent-ask WS-ASK --inbox)" "note1"
+(cd "$WS/svc/a" && agent-ask WS-ASK q1 >"$T/ws-ask.out") & ws_ask_pid=$!
+for _ in {1..100}; do [[ -f "$WS/build/logs/WS-ASK.ask" ]] && break; sleep 0.02; done
+ok "workspace asking follows registered root" "$(cd "$WS/wt/a@feat" && agent-asking WS-ASK)" "q1"
+(cd "$WS" && agent-answer WS-ASK a1 >/dev/null)
+wait "$ws_ask_pid"
+ok "workspace answer reaches nested asker" "$(tail -1 "$T/ws-ask.out")|$([[ -e "$WS/svc/a/build" ]] && echo yes || echo no)" "a1|no"
+(cd "$WS/wt/a@feat" && agent-watch WS-RUN >"$T/ws-watch.out" 2>/dev/null) & ws_watch_pid=$!
+for _ in {1..100}; do [[ -s "$T/ws-watch.out" ]] && break; sleep 0.02; done
+kill "$ws_watch_pid" 2>/dev/null; wait "$ws_watch_pid" 2>/dev/null
+ok "workspace watch follows registered root" "$(head -1 "$T/ws-watch.out")" "$WS"
+(cd "$WS/svc/a" && AGENT_NOTIFY=0 agent-notify workspace body >/dev/null)
+ok "workspace notify records root" "$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))[-1]['cwd'])")" "$WS"
+(cd "$WS/svc/b" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" WS-CODEX --model test-model "workspace prompt" >/dev/null)
+workspace_argv=$(grep 'workspace prompt' "$CODEX_ARGV_LOG")
+ok "workspace Codex skips git check" "$([[ $workspace_argv == *--skip-git-repo-check* ]] && echo yes || echo no)" "yes"
+(cd "$WS/svc/b" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" WS-RESUME --resume S --model test-model "workspace resume" >/dev/null)
+workspace_resume_argv=$(grep 'workspace resume' "$CODEX_ARGV_LOG")
+ok "workspace Codex resume ordering" "$([[ $workspace_resume_argv == *'--skip-git-repo-check resume S'* && $workspace_resume_argv != *writable_roots* ]] && echo yes || echo no)" "yes"
+fresh_argv=$(grep 'fresh prompt' "$CODEX_ARGV_LOG")
+ok "repo Codex keeps git check" "$([[ $fresh_argv == *--skip-git-repo-check* ]] && echo yes || echo no)" "no"
+(cd "$WS" && agent-task start X >"$T/ws-task.out" 2>"$T/ws-task.err"); ws_task=$?
+ok "workspace task asks for Repo header" "$ws_task|$(cat "$T/ws-task.err")" "2|agent-task: workspace mode needs a brief Repo: header (AK-base)"
+printf 'file.txt:1 — finding\n' >"$T/ws-findings.txt"
+(cd "$WS" && agent-review 1 "$T/ws-findings.txt" >"$T/ws-review.out" 2>"$T/ws-review.err"); ws_review=$?
+ok "workspace review waits for GitLab" "$ws_review|$(cat "$T/ws-review.err")" "2|agent-review: workspace mode needs AK-gitlab"
+printf '[agents]\nallowed = ["qwen"]\n' >"$WS/svc/a/.agent-kit.toml"
+ok "repo config overrides workspace" "$(cd "$WS/svc/a/sub" && agent-kit root --both | tr '\n' '|')" "$WS/svc/a|repo|"
+mkdir -p "$WS/svc/a/svc/child"; git -C "$WS/svc/a/svc/child" init -q
+printf '[workspace]\nrepos = ["svc/*"]\n' >"$WS/svc/a/.agent-kit.toml"
+ok "workspace header wins at git root" "$(cd "$WS/svc/a" && agent-kit root --mode)|$(cd "$WS/svc/a" && agent-kit workspace repos)" "workspace|svc/child"
+mkdir -p "$T/stray/child/repo"; printf '[agents]\nallowed = ["codex"]\n' >"$T/stray/.agent-kit.toml"; git -C "$T/stray/child/repo" init -q
+ok "stray parent config ignored" "$(cd "$T/stray/child/repo" && agent-kit root)|$(cd "$T/stray/child/repo" && agent-kit root --mode)" "$T/stray/child/repo|repo"
+BROKEN="$T/broken"; mkdir -p "$BROKEN/repo"; printf '[agents]\nallowed = ["unterminated]\n' >"$BROKEN/.agent-kit.toml"; git -C "$BROKEN/repo" init -q
+ok "broken ancestor config ignored" "$(cd "$BROKEN/repo" && agent-kit root)" "$BROKEN/repo"
+HOME_WS="$T/home"; mkdir -p "$HOME_WS/listed/r1" "$HOME_WS/other/r2" "$HOME_WS/notes"
+printf '[workspace]\nrepos = ["listed/*"]\n' >"$HOME_WS/.agent-kit.toml"; git -C "$HOME_WS/listed/r1" init -q; git -C "$HOME_WS/other/r2" init -q
+ok "listed repo claimed by workspace" "$(cd "$HOME_WS/listed/r1" && agent-kit root --both | tr '\n' '|')" "$HOME_WS|workspace|"
+ok "unlisted repo stays repo mode" "$(cd "$HOME_WS/other/r2" && agent-kit root --both | tr '\n' '|')" "$HOME_WS/other/r2|repo|"
+ok "non-git workspace descendant claimed" "$(cd "$HOME_WS/notes" && agent-kit root)" "$HOME_WS"
+mkdir -p "$T/no-root"; (cd "$T/no-root" && agent-kit root >"$T/no-root.out" 2>"$T/no-root.err"); no_root=$?
+ok "non-git root error" "$no_root|$(cat "$T/no-root.err")" "2|agent-kit: not inside a git repository or workspace"
+ok "plain-dir callback keeps pwd fallback" "$(cd "$T/no-root" && agent-ask X --inbox)" "(no notes)"
+mkdir -p "$T/init-workspace"; (cd "$T/init-workspace" && agent-kit init >"$T/init-plain.out" 2>"$T/init-plain.err"); init_plain=$?
+ok "plain init refuses accidental workspace" "$init_plain|$(cat "$T/init-plain.err")|$([[ -e "$T/init-workspace/.agent-kit.toml" ]] && echo yes || echo no)" "2|agent-kit init: not inside a git repository or workspace (use --workspace to make this directory one)|no"
+(cd "$T/init-workspace" && agent-kit init --workspace >/dev/null)
+ok "explicit workspace init" "$(cat "$T/init-workspace/.agent-kit.toml")|$([[ -e "$T/init-workspace/.gitignore" ]] && echo yes || echo no)" "[workspace]|no"
+mkdir -p "$T/init-link"; ln -s "$T/init-link-target" "$T/init-link/.agent-kit.toml"
+(cd "$T/init-link" && agent-kit init --workspace >"$T/init-link.out" 2>"$T/init-link.err"); init_link=$?
+ok "workspace init refuses dangling config link" "$init_link|$([[ -e "$T/init-link-target" ]] && echo yes || echo no)" "2|no"
+repo_before=$(find "$WS/svc/b" -print | sort); repo_status_before=$(git -C "$WS/svc/b" status --porcelain)
+(cd "$WS" && agent-kit init --workspace >/dev/null)
+repo_after=$(find "$WS/svc/b" -print | sort); repo_status_after=$(git -C "$WS/svc/b" status --porcelain)
+ok "workspace init leaves subrepo untouched" "$repo_after|$repo_status_after" "$repo_before|$repo_status_before"
+MISSING_HELPER="$T/missing-helper"; mkdir -p "$MISSING_HELPER/bin" "$MISSING_HELPER/lib"; cp "$HERE/bin/agent-ask" "$MISSING_HELPER/bin/agent-ask"
+(cd "$T/no-root" && AGENT_KIT_LIB="$MISSING_HELPER/lib" /bin/bash "$MISSING_HELPER/bin/agent-ask" X --inbox >"$T/missing-helper.out" 2>"$T/missing-helper.err"); missing_helper=$?
+ok "callback reports missing root helper" "$missing_helper|$(cat "$T/missing-helper.err")" "2|agent-ask: cannot resolve run root"
 
 exit $FAIL

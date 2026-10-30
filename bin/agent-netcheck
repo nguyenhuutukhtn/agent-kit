@@ -8,7 +8,7 @@ ID=$1; NAME=$2
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 [[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad check name: $NAME" >&2; exit 2; }
 
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "agent-netcheck: not inside a git repository" >&2; exit 2; }
+ROOT="$(agent-kit root)" || exit $?
 TIMEOUT=""
 ENTRIES="$(agent-kit config sandbox.net_checks)" || exit $?
 while IFS= read -r entry; do
