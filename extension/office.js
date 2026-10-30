@@ -6,6 +6,7 @@ const childProcess = require('child_process');
 const runstate = require('./runstate.js');
 
 const DAY = 24 * 60 * 60 * 1000;
+const PM_MAX_AGE = 2 * 60 * 60 * 1000;
 const repoRoots = new Map();
 function directory() { return process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs'); }
 function jsonFile(file, fallback) { try { const value = JSON.parse(fs.readFileSync(file, 'utf8')); return value; } catch (e) { return fallback; } }
@@ -31,12 +32,15 @@ function buildOffice(input) {
     else if (items.length && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
   }
   const pm = input.pmStates || [];
-  desks[0].items = pm.filter((s) => s.updated && now - new Date(s.updated).getTime() < DAY).map((s) => {
+  desks[0].items = pm.filter((s) => s.updated && now - new Date(s.updated).getTime() < PM_MAX_AGE).map((s) => {
     const itemRepo = repo(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
     return Object.assign({}, s, { repo: itemRepo, state, title: itemRepo + ' · ' + state + ' · ' + Math.floor(age / 60000) + 'm ago' });
   });
   desks[0].state = desks[0].items.some((x) => x.state === 'waiting-user') ? 'waiting-user' : desks[0].items.some((x) => x.state === 'working') ? 'working' : 'idle';
-  const turns = (Array.isArray(input.userTurn) ? input.userTurn : []).filter((x) => x.time && now - new Date(x.time).getTime() < DAY); const prs = Array.isArray(input.prs) ? input.prs : [];
+  const notices = (Array.isArray(input.userTurn) ? input.userTurn : []).filter((x) => x.time && now - new Date(x.time).getTime() < DAY).sort((a, b) => new Date(b.time) - new Date(a.time));
+  const seenNotices = new Set();
+  const turns = notices.filter((x) => { const key = String(x.title || '') + '\0' + String(x.url || ''); if (seenNotices.has(key)) return false; seenNotices.add(key); return true; });
+  const prs = Array.isArray(input.prs) ? input.prs : [];
   desks.push({ id: 'user', title: 'User', icon: '👤', state: turns.length || prs.length ? 'waiting-user' : 'idle', items: turns.slice(0, 3).concat(prs).slice(0, 5).map((x) => Object.assign({}, x, { repo: repo(x.cwd) })) });
   return desks;
 }

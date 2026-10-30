@@ -6,15 +6,28 @@
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$RUNS" 2>/dev/null
 { python3 -c '
-import json, os, sys, time, datetime
+import datetime, json, os, select, sys, time
 runs = sys.argv[1]
 def now(): return datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
 def write(path, obj):
     tmp = path + ".tmp.%d" % os.getpid()
     with open(tmp, "w") as f: json.dump(obj, f); f.write("\n")
     os.replace(tmp, path)
+def read_stdin():
+    chunks = []
+    hard_deadline = time.monotonic() + 10
+    idle_deadline = time.monotonic() + 2
+    while True:
+        remaining = min(hard_deadline, idle_deadline) - time.monotonic()
+        if remaining <= 0: raise TimeoutError("stdin read timed out")
+        ready, _, _ = select.select([sys.stdin], [], [], remaining)
+        if not ready: raise TimeoutError("stdin read timed out")
+        chunk = os.read(sys.stdin.fileno(), 65536)
+        if not chunk: return b"".join(chunks).decode("utf-8")
+        chunks.append(chunk)
+        idle_deadline = time.monotonic() + 2
 try:
-    p = json.load(sys.stdin)
+    p = json.loads(read_stdin())
     ev = p.get("hook_event_name")
     cwd = p.get("cwd") or os.getcwd()
     if ev == "PostToolUse":

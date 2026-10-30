@@ -22,7 +22,7 @@ def entry(script, event):
 
 # (event, matcher or None, script)
 SAMPLE = [("PostToolUse", "Agent|Task", "dump-sample.sh"), ("SubagentStop", None, "dump-sample.sh")]
-REAL = [("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh")]
+REAL = [("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
 
 if mode == "real":
     for required in ("claude-subagent.sh", "claude-pm.sh"):

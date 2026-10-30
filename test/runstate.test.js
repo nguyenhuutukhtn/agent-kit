@@ -75,3 +75,11 @@ test('diff emits ask and end only on the transition', () => {
   assert.deepStrictEqual(rs.diff(prev, next).map((x) => x.type), ['ask', 'end']);
   assert.deepStrictEqual(rs.diff(next, next), []);
 });
+
+test('dead runner is stale while live runner with dead pid and no runner stay running', () => {
+  const rs = require('../extension/runstate.js');
+  const base = { id: 'PID', agent: 'codex', cwd: process.cwd(), started: new Date().toISOString(), status: 'running' };
+  assert.strictEqual(rs.state(Object.assign({}, base, { runner: 99999999 })).status, 'stale');
+  assert.strictEqual(rs.state(Object.assign({}, base, { runner: process.pid, pid: 99999999 })).status, 'running');
+  assert.strictEqual(rs.state(Object.assign({}, base, { pid: 99999999 })).status, 'running');
+});

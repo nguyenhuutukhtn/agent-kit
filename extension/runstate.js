@@ -169,25 +169,32 @@ function inWorkspace(cwd, roots) {
 
 function state(run, options) {
   options = options || {};
+  const deadRunner = run.status === 'running' && Number(run.runner) > 0 && !isPidAlive(run.runner);
+  const status = deadRunner ? 'stale' : run.status;
   const root = String(run.cwd || '');
   const start = new Date(run.started).getTime();
   const end = run.ended ? new Date(run.ended).getTime() : Date.now();
-  const recent = run.status === 'running' || (run.ended && Date.now() - end < 60000);
+  const recent = status === 'running' || (run.ended && Date.now() - end < 60000);
   const eligible = recent && (!options.workspaceRoots || inWorkspace(root, options.workspaceRoots));
   let text = eligible && run.log ? readTailSafeRepoLog(run.log, root, 64 * 1024) : null;
   const sessionFile = eligible && (run.agent === 'deepcode' || run.agent === 'glm') && deepcodeFile(run);
   if (sessionFile) { const session = readTailRegular(sessionFile, 64 * 1024); if (session !== null) text = (text || '') + '\n' + session; }
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
-  return { id: run.id, agent: run.agent, role: roleOf(run), cwd: run.cwd, status: run.status, started: run.started,
+  return { id: run.id, agent: run.agent, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
     ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: lastStep(text, run.agent),
     pendingAsk: eligible ? pendingAsk(root, run.id) : null, killed };
+}
+
+function isPidAlive(pid) {
+  if (!(Number(pid) > 0)) return true;
+  try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
 function roleOf(run) {
   const explicit = run && run.role;
   if (explicit === 'coding' || explicit === 'review' || explicit === 'qc' || explicit === 'research') return explicit;
   const id = String((run && run.id) || '');
-  if (/(?:-R\d*|-rv\d*|-DS|-review)$/i.test(id)) return 'review';
+  if (/(?:-R\d*|-R\d+[A-Za-z]|-rv\d*|-rv\d+[A-Za-z]|-DS|-review)$/i.test(id)) return 'review';
   if (/(?:-qc|-test)$/i.test(id)) return 'qc';
   if (String((run && run.agent) || '').toLowerCase() === 'claude') return 'research';
   return 'coding';
@@ -208,4 +215,4 @@ function diff(prev, next) {
   return events;
 }
 
-module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, lastStep, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile };
+module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, lastStep, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile, isPidAlive };

@@ -35,6 +35,36 @@ brief_parser="$lib/brief.py"
 cd "$root"
 config() { python3 "$lib/config.py" "$1"; }
 
+clear_review_notice() {
+    python3 - "$id" <<'PY' || true
+import fcntl, json, os, sys, tempfile, time
+directory = os.environ.get("AGENT_RUNS_DIR", os.path.expanduser("~/.agent-runs"))
+path = os.path.join(directory, "user-turn.json")
+if not os.path.exists(path): raise SystemExit(0)
+lock = open(os.path.join(directory, "user-turn.lock"), "a+")
+try:
+    deadline = time.time() + 2
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+        except BlockingIOError:
+            if time.time() >= deadline: raise SystemExit(0)
+            time.sleep(.02)
+    try:
+        with open(path) as handle: items = json.load(handle)
+    except Exception: raise SystemExit(0)
+    if not isinstance(items, list): raise SystemExit(0)
+    mode = os.stat(path).st_mode & 0o7777
+    items = [x for x in items if not (isinstance(x, dict) and x.get("title") == "PR ready for review: " + sys.argv[1])]
+    fd, tmp = tempfile.mkstemp(prefix=".user-turn.", dir=directory)
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w") as handle: json.dump(items, handle); handle.write("\n")
+    os.replace(tmp, path)
+finally:
+    lock.close()
+PY
+}
+
 run_repo_check() {
     local check_cwd=$1 check_base=$2 check_cmd=$3 task_base_sha
     if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
@@ -445,6 +475,7 @@ workspace_done_task() {
         fi
     done
     rm -f "$ws_state"
+    clear_review_notice
 }
 
 if [[ $mode == workspace ]]; then
@@ -690,6 +721,7 @@ done_task() {
     [[ $merged == true ]] || { echo "refusing: $branch is not merged into $base" >&2; exit 1; }
     git branch --unset-upstream "$branch" 2>/dev/null || true
     git branch -D "$branch"
+    clear_review_notice
 }
 
 case $action in

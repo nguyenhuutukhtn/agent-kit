@@ -15,9 +15,9 @@ const spawnSync = (command, args, options) => {
 };
 const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 const guardedSpawn = (script, dir, input) => new Promise((resolve, reject) => {
-  const child = spawn('bash', [script], { env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
   let stdout = ''; let stderr = ''; let fired = false;
-  const timer = setTimeout(() => { fired = true; child.kill('SIGKILL'); }, 5000);
+  const timer = setTimeout(() => { fired = true; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {} }, 5000);
   child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
   child.on('error', reject); child.on('close', (code) => { clearTimeout(timer); if (fired) reject(new Error(path.basename(script) + ' exceeded 5 s')); else resolve({ status: code, stdout, stderr }); });
   child.stdin.end(input);
@@ -26,6 +26,34 @@ const run = (dir, input) => guardedSpawn(HOOK, dir, input);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hook-'));
 const realUserTurn = path.join(os.homedir(), '.agent-runs', 'user-turn.json');
 const runPm = (dir, input) => guardedSpawn(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), dir, input);
+const openStdin = (script, dir) => new Promise((resolve, reject) => {
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  let settled = false;
+  const finish = (error, code) => {
+    if (settled) return;
+    settled = true; clearTimeout(timer); child.stdin.destroy();
+    if (error) reject(error); else resolve(code);
+  };
+  const timer = setTimeout(() => {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {}
+    finish(new Error(path.basename(script) + ' exceeded 5 s'));
+  }, 5000);
+  child.on('error', (error) => finish(error)); child.on('close', (code) => finish(null, code));
+});
+const chunkedStdin = async (script, dir, input) => {
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  const closed = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {} reject(new Error('chunked stdin exceeded 5 s')); }, 5000);
+    child.on('error', reject); child.on('close', (code) => { clearTimeout(timer); resolve(code); });
+  });
+  const first = Math.floor(input.length / 3); const second = Math.floor(input.length * 2 / 3);
+  child.stdin.write(input.slice(0, first));
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  child.stdin.write(input.slice(first, second));
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  child.stdin.end(input.slice(second));
+  return closed;
+};
 
 test('PostToolUse then SubagentStop with real payloads', async () => {
   const dir = tmp();
@@ -110,6 +138,33 @@ test('malformed stdin: exit 0, silent, no run file, one error line', async () =>
   assert.strictEqual(fs.readFileSync(path.join(dir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
 });
 
+test('stdin that stays open is bounded and leaves no child', async () => {
+  const subDir = tmp(); const pmDir = tmp();
+  assert.strictEqual(await openStdin(HOOK, subDir), 0);
+  assert.strictEqual(await openStdin(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), pmDir), 0);
+  assert.strictEqual(fs.readFileSync(path.join(subDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
+  assert.strictEqual(fs.readFileSync(path.join(pmDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('stdin idle timeout resets for three chunks 0.8 seconds apart', async () => {
+  const dir = tmp(); const payload = fx('hook-PostToolUse.json'); const post = JSON.parse(payload);
+  assert.strictEqual(await chunkedStdin(HOOK, dir, payload), 0);
+  assert.ok(fs.existsSync(path.join(dir, 'claude-' + post.tool_response.agentId.slice(0, 8) + '.run.json')));
+});
+
+test('guardedSpawn timeout kills the whole detached process group', async () => {
+  const dir = tmp(); const script = path.join(dir, 'blocking-hook.sh'); const pidFile = path.join(dir, 'child.pid');
+  fs.writeFileSync(script, '#!/usr/bin/env bash\nsleep 30 &\nprintf "%s" "$!" >"' + pidFile + '"\nwait\n');
+  await assert.rejects(guardedSpawn(script, dir, ''), /exceeded 5 s/);
+  const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+  let gone = false;
+  for (let i = 0; i < 20; i++) {
+    try { process.kill(childPid, 0); } catch (e) { if (e.code === 'ESRCH') { gone = true; break; } throw e; }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.strictEqual(gone, true);
+});
+
 test('install-hooks: idempotent, keeps existing keys, backup once, remove-sample', () => {
   const dir = tmp(); const s = path.join(dir, 'settings.json');
   const orig = { permissions: { allow: ['Bash(ls)'] }, hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo x' }] }] } };
@@ -122,6 +177,7 @@ test('install-hooks: idempotent, keeps existing keys, backup once, remove-sample
   const d = JSON.parse(once);
   assert.deepStrictEqual(d.permissions, orig.permissions);
   assert.strictEqual(d.hooks.PostToolUse.length, 2); assert.ok(d.hooks.SubagentStop);
+  assert.strictEqual(d.hooks.SessionEnd.flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(s + '.bak-agent-kit', 'utf8')), orig);
   assert.doesNotMatch(ih('--sample').stdout, /backup:/); // backup already existed
   ih('--remove-sample');
@@ -174,11 +230,21 @@ test('claude-pm malformed stdin is silent and exits zero', async () => {
   assert.strictEqual(r.status, 0); assert.strictEqual(r.stdout + r.stderr, '');
 });
 
-test('install-hooks adds one claude-pm entry for each PM event', () => {
+test('SessionEnd removes only the matching PM state', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'pm-abcdef12.state.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'pm-other123.state.json'), '{}');
+  const r = await runPm(dir, JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'abcdef123456' }));
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'pm-abcdef12.state.json')), false);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'pm-other123.state.json')), true);
+});
+
+test('install-hooks adds one claude-pm entry for each PM event including SessionEnd', () => {
   const dir = tmp(); const settings = path.join(dir, 'settings.json'); const installer = path.join(__dirname, '..', 'hooks', 'install_hooks.py');
   for (let i = 0; i < 2; i++) assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
   const hooks = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
-  for (const event of ['UserPromptSubmit', 'Stop']) assert.strictEqual(hooks[event].flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
+  for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.strictEqual(hooks[event].flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
 });
 
 test('install-hooks refuses a real install when claude-pm is missing', () => {
