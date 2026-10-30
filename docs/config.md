@@ -67,6 +67,38 @@ Use `agent-kit init --workspace` to create a new workspace config explicitly. Pl
 only an already resolved repository or workspace and never turns an arbitrary directory into a workspace.
 `agent-run` and the agent launchers refuse directories that are neither git repositories nor inside a workspace.
 
+## Workspace tasks
+
+In workspace mode, each task brief names one repository and its target branch in the header before the first
+`##` heading:
+
+~~~markdown
+Repo: cs-refactor/apps/example · Base: release · Hotfix: no · Version: Example release row
+~~~
+
+The header may share a line with other `Key: value` segments separated by ` · `. `Repo` is a workspace-relative
+path listed by `workspace.repos`; multi-repository briefs are reserved for a later workflow. `Base` accepts a
+branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to the branch. `Hotfix` is `yes` or
+`no` (default `no`), and `Version` is free text. In repository mode, `Base` overrides `repo.base_branch`, while
+`Repo` is rejected.
+
+`agent-task start <ID>` fetches the named base and creates a task branch in an isolated worktree without switching
+or cleaning the shared checkout. With the default directory and branch prefix, repository `apps/example` and task
+`T1` use `wt/apps.example@task-T1`; the full relative repository path is part of the name, so repositories with
+the same basename remain distinct. The command prints the absolute worktree path. Workers must do all task work
+in that printed directory.
+
+Lifecycle state is stored at `ROOT/build/tasks/<ID>.json` with the task ID, repository, normalized base, hotfix
+flag, version, branch, absolute worktree path, and creation time. `agent-task pr` requires a completely clean
+worktree and a commit ahead of the base, runs `repo.check` there, pushes the task branch, and targets the brief's
+base. The workspace brief stays outside the repository and is never committed or removed.
+
+`agent-task done` removes the worktree and local branch only after a fetch proves that the base contains the task
+tip or the forge reports that exact tip merged. Removal never uses force: dirty worktrees, unmerged work, existing
+paths, branches checked out elsewhere, and missing refs are refused without deleting state. Remote branches are
+never deleted, and no other worktree or shared-checkout HEAD is changed. For hotfixes, whether to back-merge or
+cherry-pick remains the user's decision.
+
 ## Personal GitHub repository
 
 ~~~toml
