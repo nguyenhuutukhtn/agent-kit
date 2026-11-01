@@ -12,6 +12,7 @@ const { formatClaude } = require('./format_claude.js');
 const { parseBrief } = require('./brief.js');
 const runstate = require('./runstate.js');
 const office = require('./office.js');
+const scene = require('./scene.js');
 
 const STALE_MS = 10 * 60 * 1000;
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
@@ -374,13 +375,14 @@ function activate(context) {
       repos = office.prRepos((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), runs, pmStates, userTurn);
       const cachedPrs = [];
       for (const repo of repos) { const cached = prCache.get(repo); if (cached) cached.value.forEach((x) => cachedPrs.push(Object.assign({}, x, { cwd: repo, repo: path.basename(repo) }))); }
-      officeModel = office.buildOffice({ runs, pmStates, userTurn, prs: cachedPrs, now: Date.now() });
-      officePost({ type: 'office', desks: officeModel });
+      const now = Date.now();
+      officeModel = office.buildOffice({ runs, pmStates, userTurn, prs: cachedPrs, now });
+      officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) });
       syncReady = true;
     } catch (e) { return; }
     finally { if (!syncReady) officeRefreshing = false; }
     let i = 0; const prs = [];
-    const finish = () => { try { officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now: Date.now() }); officePost({ type: 'office', desks: officeModel }); } finally { officeRefreshing = false; } };
+    const finish = () => { try { const now = Date.now(); officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now }); officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) }); } finally { officeRefreshing = false; } };
     const next = () => {
       if (i >= repos.length) { finish(); return; }
       const repo = repos[i++];
@@ -390,15 +392,17 @@ function activate(context) {
   }
   function officePanelOpen() {
     if (officePanel) { officePanel.reveal(undefined, false); return; }
-    officePanel = vscode.window.createWebviewPanel('agentMonitor.office', 'Agent Office', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
-    officePanel.webview.html = officeHtml(require('crypto').randomBytes(16).toString('hex'), officePanel.webview.cspSource);
+    const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+    officePanel = vscode.window.createWebviewPanel('agentMonitor.office', 'Agent Office', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] });
+    const bundleUri = officePanel.webview.asWebviewUri(vscode.Uri.joinPath(media, 'office3d.js'));
+    officePanel.webview.html = officeHtml3d(require('crypto').randomBytes(16).toString('hex'), officePanel.webview.cspSource, bundleUri);
     officePanel.onDidDispose(() => { officePanel = null; });
     officePanel.webview.onDidReceiveMessage((m) => officeMessage(m, officePanel));
-    officePanel.onDidChangeViewState(() => refreshOffice()); refreshOffice();
+    officePanel.onDidChangeViewState(() => { officePanel.webview.postMessage({ type: 'visible', value: officePanel.visible }); refreshOffice(); }); refreshOffice();
   }
   function officeMessage(message, target) {
     if (!message || typeof message !== 'object') return;
-    if (message.type === 'ready') { target.webview.postMessage({ type: 'office', desks: officeModel }); return; }
+    if (message.type === 'ready') { target.webview.postMessage({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, Date.now()) }); return; }
     if (message.type === 'run') { const run = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.id === message.id); if (run) openStatusRun(run); }
     if (message.type === 'url') { const item = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.url === message.url); if (item) { const uri = vscode.Uri.parse(item.url); if (uri.scheme === 'http' || uri.scheme === 'https') vscode.env.openExternal(uri); } }
   }
@@ -411,6 +415,10 @@ function activate(context) {
 
 function officeHtml(nonce, cspSource) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><style nonce="${nonce}">body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:8px}.desk{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:8px;margin:0 0 8px}.title{font-weight:bold}.state{float:right;border-radius:4px;padding:1px 5px}.working{color:#3794ff}.asking,.waiting-user{color:#cca700}.failed{color:#f14c4c}.idle{color:var(--vscode-descriptionForeground)}button{display:block;border:0;background:none;color:inherit;text-align:left;padding:2px 0;cursor:pointer;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style></head><body><main id="office"></main><script nonce="${nonce}">const api=acquireVsCodeApi(),box=document.getElementById('office');let model=[];function draw(ds){model=ds||[];box.textContent='';for(const d of model){const el=document.createElement('section');el.className='desk';const h=document.createElement('div');h.className='title';h.textContent=d.icon+' '+d.title;const s=document.createElement('span');s.className='state '+d.state;s.textContent=d.state;h.appendChild(s);el.appendChild(h);for(const x of (d.items||[]).slice(0,5)){const b=document.createElement('button');b.textContent=x.id?(x.id+' · '+(x.repo||'')+' · '+Math.floor((x.elapsedMs||0)/60000)+'m · '+(x.pendingAsk||x.lastStep||x.status||'')):(x.number?'#'+x.number+' '+x.title:(x.title||x.body||''));if(x.id)b.onclick=()=>api.postMessage({type:'run',id:x.id});else if(x.url)b.onclick=()=>api.postMessage({type:'url',url:x.url});el.appendChild(b)}box.appendChild(el)}}window.addEventListener('message',e=>{if(e.data&&e.data.type==='office')draw(e.data.desks)});api.postMessage({type:'ready'});</script></body></html>`;
+}
+
+function officeHtml3d(nonce, cspSource, bundleUri) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} blob:; img-src ${cspSource} blob:;"><style nonce="${nonce}">html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#18202b;font-family:var(--vscode-font-family);color:var(--vscode-foreground)}#office3d{display:block;width:100%;height:100%}#office2d{display:none;overflow:auto;box-sizing:border-box;height:100%;padding:42px 8px 8px;background:var(--vscode-editor-background)}#switch{position:fixed;z-index:4;top:8px;right:8px;padding:3px;border-radius:6px;background:rgba(10,15,22,.78)}#switch button{border:0;border-radius:4px;padding:4px 8px;background:transparent;color:#dcecff;cursor:pointer}#switch button.active{background:#3794ff}.desk{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:8px;margin:0 0 8px}.title{font-weight:bold}.state{float:right;border-radius:4px;padding:1px 5px}.working{color:#3794ff}.asking,.waiting-user{color:#cca700}.failed{color:#f14c4c}.idle{color:var(--vscode-descriptionForeground)}#office2d button{display:block;border:0;background:none;color:inherit;text-align:left;padding:2px 0;cursor:pointer;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style></head><body><div id="switch"><button id="mode3d">3D</button><button id="mode2d">2D</button></div><canvas id="office3d"></canvas><main id="office2d"></main><script nonce="${nonce}">const api=acquireVsCodeApi(),box=document.getElementById('office2d'),canvas=document.getElementById('office3d'),three=document.getElementById('mode3d'),two=document.getElementById('mode2d');window.officeApi=api;let model=[];function draw(ds){model=ds||[];box.textContent='';for(const d of model){const el=document.createElement('section');el.className='desk';const h=document.createElement('div');h.className='title';h.textContent=d.icon+' '+d.title;const s=document.createElement('span');s.className='state '+d.state;s.textContent=d.state;h.appendChild(s);el.appendChild(h);for(const x of (d.items||[]).slice(0,5)){const b=document.createElement('button');b.textContent=x.id?(x.id+' · '+(x.repo||'')+' · '+Math.floor((x.elapsedMs||0)/60000)+'m · '+(x.pendingAsk||x.lastStep||x.status||'')):(x.number?'#'+x.number+' '+x.title:(x.title||x.body||''));if(x.id)b.onclick=()=>api.postMessage({type:'run',id:x.id});else if(x.url)b.onclick=()=>api.postMessage({type:'url',url:x.url});el.appendChild(b)}box.appendChild(el)}}let available=false;try{const probe=document.createElement('canvas');available=!!(probe.getContext('webgl2')||probe.getContext('webgl'))}catch(e){}const saved=api.getState()||{};function mode(value){const use3d=value==='3d'&&available;canvas.style.display=use3d?'block':'none';box.style.display=use3d?'none':'block';three.className=use3d?'active':'';two.className=use3d?'':'active';if(use3d&&window.office3dRefresh)window.office3dRefresh()}function failed(){available=false;three.disabled=true;mode('2d')}three.onclick=()=>{api.setState({mode:'3d'});mode('3d')};two.onclick=()=>{api.setState({mode:'2d'});mode('2d')};window.addEventListener('message',e=>{if(e.data&&e.data.type==='office'){draw(e.data.desks);window.officeScene=e.data.scene}});if(available){const script=document.createElement('script');script.nonce='${nonce}';script.src='${bundleUri}';script.onerror=failed;script.onload=()=>{if(!window.office3dReady)failed()};window.addEventListener('error',e=>{if(e.filename===script.src)failed()});document.body.appendChild(script)}else three.disabled=true;mode(saved.mode||'3d');api.postMessage({type:'ready'});</script></body></html>`;
 }
 
 function panelTitle(run) {
@@ -504,4 +512,4 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, html, officeHtml, panelTitle, isSafeRepoLogPath, pollRun };
+module.exports = { activate, deactivate, html, officeHtml, officeHtml3d, panelTitle, isSafeRepoLogPath, pollRun };
