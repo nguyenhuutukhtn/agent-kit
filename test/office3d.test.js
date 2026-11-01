@@ -73,7 +73,8 @@ test('pm desk is always present', () => {
 test('failed render', () => {
   const model = scene.buildScene(desks({ coding: { items: [run('bad', 'r', null, { status: 'killed', ended: new Date().toISOString() })] } }));
   const person = model.rooms[0].clusters.coding.people[0];
-  assert.strictEqual(person.failed, true); assert.strictEqual(person.pose, 'idle'); assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 0, failed: 1 });
+  assert.strictEqual(person.failed, true); assert.strictEqual(person.finished, false); assert.strictEqual(person.pose, 'idle');
+  assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 0, finished: 0, failed: 1 });
 });
 
 test('waiting bubble is truncated', () => {
@@ -87,13 +88,13 @@ test('waiting bubble is truncated', () => {
 
 test('status strip counts cap rendered people and ignore stale asks', () => {
   const capped = scene.buildScene(desks({ coding: { items: Array.from({ length: 6 }, (_, i) => run('work-' + i, 'r')) } }));
-  assert.deepStrictEqual(capped.statusStrip, { asking: 0, working: 4, failed: 0 });
+  assert.deepStrictEqual(capped.statusStrip, { asking: 0, working: 4, finished: 0, failed: 0 });
   const model = scene.buildScene(desks({
     pm: { items: [{ repo: 'r', state: 'waiting-user', pendingAsk: 'help' }] },
     coding: { items: [run('work', 'r')] },
     review: { items: [run('bad', 'r', null, { status: 'killed', ended: new Date().toISOString() })] }
   }));
-  assert.deepStrictEqual(model.statusStrip, { asking: 1, working: 1, failed: 1 });
+  assert.deepStrictEqual(model.statusStrip, { asking: 1, working: 1, finished: 0, failed: 1 });
 });
 
 test('action optional', () => {
@@ -104,42 +105,105 @@ test('action optional', () => {
   assert.deepStrictEqual(action.action, { kind: 'edit', text: 'Editing scene.js' });
 });
 
-test('remaining seat stays and vacated seat is reusable', () => {
+test('seat stays and seat persists for a grace period after its person leaves', () => {
   const now = Date.parse('2026-01-01T00:00:00Z');
-  const first = scene.buildScene(desks({ coding: { items: [run('persist-a', 'persist-r'), run('persist-b', 'persist-r')] } }), now);
-  const second = scene.buildScene(desks({ coding: { items: [run('persist-b', 'persist-r')] } }), now);
-  assert.deepStrictEqual(second.rooms[0].clusters.coding.people[0].seat, first.rooms[0].clusters.coding.people.find((item) => item.id === 'persist-b').seat);
-  assert.strictEqual(second.rooms[0].clusters.coding.seats.length, 1);
-  const third = scene.buildScene(desks({ coding: { items: [run('persist-b', 'persist-r'), run('persist-c', 'persist-r')] } }), now);
-  assert.strictEqual(new Set(third.rooms[0].clusters.coding.people.map((item) => item.seat.x + ':' + item.seat.z)).size, 2);
+  const seats = (items, at) => scene.buildScene(desks({ coding: { items } }), at).rooms[0].clusters.coding;
+  const first = seats([run('persist-a', 'persist-r'), run('persist-b', 'persist-r')], now);
+  // "seat stays": removing one person leaves the other on exactly their old chair.
+  const second = seats([run('persist-b', 'persist-r')], now);
+  assert.deepStrictEqual(second.people[0].seat, first.people.find((item) => item.id === 'persist-b').seat);
+  assert.strictEqual(second.seats.length, 1);
+  // "seat persists": the vacated desk is still drawn during the grace period, and a new arrival
+  // is not silently packed onto it.
+  assert.strictEqual(second.desks.length, 2);
+  const third = seats([run('persist-b', 'persist-r'), run('persist-c', 'persist-r')], now + 2000);
+  assert.strictEqual(new Set(third.people.map((item) => item.seat.x + ':' + item.seat.z)).size, 2);
+  assert.ok(third.people.find((item) => item.id === 'persist-c'));
+  // A grace period of at least two refreshes: 10 s later the free slot is genuinely reusable.
+  const late = seats([run('persist-b', 'persist-r'), run('persist-c', 'persist-r')], now + 11000);
+  assert.strictEqual(late.people.length, 2);
+  assert.strictEqual(new Set(late.people.map((item) => item.seat.x + ':' + item.seat.z)).size, 2);
+  assert.strictEqual(late.desks.length, 2);
 });
 
-test('working PM is working and PM seats are unique with overflow', () => {
+test('a refreshed poll does not hand a gone person seat to a newcomer', () => {
+  const now = Date.parse('2026-01-01T03:00:00Z');
+  const first = scene.buildScene(desks({ coding: { items: [run('blip-a', 'blip-r'), run('blip-b', 'blip-r')] } }), now);
+  const held = first.rooms[0].clusters.coding.people.find((item) => item.id === 'blip-a').seat;
+  // One refresh where blip-a is momentarily absent must not renumber blip-b or give blip-a's chair away.
+  const gap = scene.buildScene(desks({ coding: { items: [run('blip-b', 'blip-r')] } }), now + 2000);
+  assert.deepStrictEqual(gap.rooms[0].clusters.coding.people[0].seat, first.rooms[0].clusters.coding.people.find((item) => item.id === 'blip-b').seat);
+  const back = scene.buildScene(desks({ coding: { items: [run('blip-a', 'blip-r'), run('blip-b', 'blip-r'), run('blip-c', 'blip-r')] } }), now + 4000);
+  assert.deepStrictEqual(back.rooms[0].clusters.coding.people.find((item) => item.id === 'blip-a').seat, held);
+  assert.strictEqual(new Set(back.rooms[0].clusters.coding.people.map((item) => item.seat.x + ':' + item.seat.z)).size, 3);
+});
+
+test('two PMs get different seats and overflow is reported', () => {
   const items = Array.from({ length: 6 }, (_, index) => ({ id: 'pm-' + index, repo: 'pm-r', state: 'working' }));
   const model = scene.buildScene(desks({ pm: { items } })); const room = model.rooms[0];
   assert.strictEqual(room.pm[0].state, 'working'); assert.strictEqual(room.pm[0].pose, 'work');
   assert.strictEqual(room.pm.length, 4); assert.strictEqual(room.pmOverflow, 2);
   assert.strictEqual(new Set(room.pm.map((item) => item.seat.x + ':' + item.seat.z)).size, 4);
-  assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 4, failed: 0 });
+  assert.notDeepStrictEqual(room.pm[0].seat, room.pm[1].seat);
+  assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 4, finished: 0, failed: 0 });
 });
 
-test('finished is omitted and failed persists until opened', () => {
-  const now = Date.parse('2026-01-01T00:10:00Z');
-  const finished = { id: 'finished-fix', repo: 'finish-r', status: 'done', ended: '2026-01-01T00:09:30Z' };
-  assert.strictEqual(scene.buildScene(desks({ coding: { items: [finished] } }), now).rooms.length, 0);
+test('just finished stays 60 seconds with a check then leaves, and failed persists', () => {
+  const ended = '2026-01-01T00:09:30Z';
+  const finished = { id: 'finished-fix', repo: 'finish-r', status: 'done', ended };
+  const at = (ms) => Date.parse(ended) + ms;
+  // Just finished: green check state for ~60 s, counted in its own strip chip.
+  const live = scene.buildScene(desks({ coding: { items: [finished] } }), at(10000));
+  const person = live.rooms[0].clusters.coding.people[0];
+  assert.strictEqual(person.state, 'finished'); assert.strictEqual(person.finished, true);
+  assert.strictEqual(person.pose, 'work'); assert.strictEqual(person.failed, false);
+  assert.deepStrictEqual(live.statusStrip, { asking: 0, working: 0, finished: 1, failed: 0 });
+  // ... then only the desk stays: the person is gone, the furniture is not re-packed away.
+  const gone = scene.buildScene(desks({ coding: { items: [finished] } }), at(61000));
+  assert.deepStrictEqual(gone.rooms[0].clusters.coding.people, []);
+  assert.strictEqual(gone.rooms[0].clusters.coding.desks.length, 1);
+  assert.deepStrictEqual(gone.statusStrip, { asking: 0, working: 0, finished: 0, failed: 0 });
+  // "failed persists": a killed run shows until it is opened, and opening it clears the room.
   const failed = { id: 'failed-fix', repo: 'failed-r', status: 'killed', ended: '2026-01-01T00:09:00Z' };
+  const now = Date.parse('2026-01-01T00:10:00Z');
   assert.strictEqual(scene.buildScene(desks({ coding: { items: [failed] } }), now).statusStrip.failed, 1);
-  scene.openRun(failed.id);
-  assert.strictEqual(scene.buildScene(desks({ coding: { items: [failed] } }), now).rooms.length, 0);
+  scene.openRun(failed.id, failed, now);
+  const dismissed = scene.buildScene(desks({ coding: { items: [failed] } }), now);
+  assert.deepStrictEqual(dismissed.rooms[0].clusters.coding.people, []);
+  assert.strictEqual(dismissed.statusStrip.failed, 0);
+});
+
+test('a run clicked while running still shows its failure when it is later killed', () => {
+  const now = Date.parse('2026-01-02T00:10:00Z');
+  const running = run('clicked-running', 'click-r', null, { started: '2026-01-02T00:00:00Z' });
+  // The user clicks the person while the run is still working: this must not dismiss anything.
+  scene.openRun(running.id, running, now);
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: [running] } }), now).rooms.length, 1);
+  const killed = Object.assign({}, running, { status: 'killed: cap', ended: '2026-01-02T00:09:00Z' });
+  const model = scene.buildScene(desks({ coding: { items: [killed] } }), now);
+  const person = model.rooms[0].clusters.coding.people[0];
+  assert.strictEqual(person.failed, true);
+  assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 0, finished: 0, failed: 1 });
+  // Only a click on the already-failed run dismisses it.
+  scene.openRun(killed.id, killed, now);
+  const dismissed = scene.buildScene(desks({ coding: { items: [killed] } }), now);
+  assert.deepStrictEqual(dismissed.rooms[0].clusters.coding.people, []);
+  assert.deepStrictEqual(dismissed.statusStrip, { asking: 0, working: 0, finished: 0, failed: 0 });
 });
 
 test('strip counts drawn people and failed-only room', () => {
-  const items = Array.from({ length: 6 }, (_, i) => run('drawn-' + i, 'draw-r'));
-  const failed = { id: 'only-failed', repo: 'failed-only-r', status: 'killed', ended: new Date().toISOString() };
-  const model = scene.buildScene(desks({ coding: { items }, review: { items: [failed] } }));
-  assert.strictEqual(model.rooms.find((room) => room.id === 'failed-only-r').clusters.review.people[0].failed, true);
+  const now = Date.parse('2026-01-03T00:00:00Z');
+  const items = Array.from({ length: 6 }, (_, i) => run('drawn-' + i, 'draw-r', null, { started: '2026-01-02T23:5' + i + ':00Z' }));
+  const failed = { id: 'only-failed', repo: 'failed-only-r', status: 'killed', ended: '2026-01-02T23:59:00Z' };
+  const model = scene.buildScene(desks({ coding: { items }, review: { items: [failed] } }), now);
+  const onlyRoom = model.rooms.find((room) => room.id === 'failed-only-r');
+  assert.strictEqual(onlyRoom.clusters.review.people[0].failed, true);
+  assert.strictEqual(onlyRoom.clusters.review.people.length, 1);
+  // Drawn people, not the six queued runs: the cluster cap is what the chips count.
+  assert.strictEqual(model.rooms.find((room) => room.id === 'draw-r').clusters.coding.people.length, 4);
   assert.strictEqual(model.statusStrip.working, 4);
   assert.strictEqual(model.statusStrip.failed, 1);
+  assert.strictEqual(model.statusStrip.finished, 0);
 });
 
 test('failed runs are prioritised into four unique visible seats', () => {
@@ -155,15 +219,27 @@ test('failed runs are prioritised into four unique visible seats', () => {
 test('ended pending ask is not rendered as waiting', () => {
   const ended = run('ended-ask', 'r', null, { status: 'done', ended: new Date().toISOString(), pendingAsk: 'stale question' });
   const model = scene.buildScene(desks({ coding: { items: [ended] } }));
-  assert.strictEqual(model.rooms.length, 0); assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 0, failed: 0 });
+  const person = model.rooms[0].clusters.coding.people[0];
+  // The run just finished, so it lingers as "Vừa xong" — never with a stale question bubble.
+  assert.strictEqual(person.state, 'finished'); assert.strictEqual(person.pose, 'work'); assert.strictEqual(person.bubble, null);
+  assert.deepStrictEqual(model.statusStrip, { asking: 0, working: 0, finished: 1, failed: 0 });
 });
 
-test('tag line and tooltip truncation data', () => {
+test('tag line and tooltip truncation share one sanitiser', () => {
   const model = scene.buildScene(desks({ coding: { items: [run('tag-fix', 'tag-r', null, { elapsedMs: 480000, capMinutes: 10, action: { kind: 'ask', text: 'x'.repeat(100) } })] } }));
   const person = model.rooms[0].clusters.coding.people[0];
   assert.strictEqual(person.tagColour, '#f0883e');
   assert.strictEqual(person.action.kind, 'ask');
-  assert.match(fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8'), /slice\(0, 60\)/);
+  // tag line 2 without model/cap keeps its shape: agent · elapsed only.
+  assert.deepStrictEqual([person.agent, person.model, person.capMinutes], ['codex', undefined, 10]);
+  assert.strictEqual(scene.shortText('codex · ' + 'x'.repeat(100), 60).length, 60);
+  assert.match(scene.shortText('codex · ' + 'x'.repeat(100), 60), /…$/);
+  // Both untrusted sinks strip control characters/newlines before the cap; the renderer must use that helper.
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
+  assert.match(source, /scenePolicy\.shortText\(data\.tag \+ ' · ' \+ data\.action\.text, 60\)/);
+  assert.doesNotMatch(source, /replace\(\/\[\\u0000-\\u001f\\u007f\]\/g/);
+  assert.strictEqual(scene.shortText('a\u0000b\nc', 60), 'a b c');
+  assert.strictEqual(scene.sanitizeText('  x\u0007\ty  '), 'x y');
 });
 
 test('status chip cycles with the current index', () => {
@@ -236,17 +312,33 @@ test('renderer frames only when room set changes and focus uses world coordinate
   assert.match(source, /cameraFlight = null; controls\.enabled = true; disposeState/);
 });
 
-test('PM renderer uses both seat x and z and failed uses idle clip', () => {
+test('working pose types with per-frame UpperArm and LowerArm motion only while working', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
   assert.match(source, /deskX = person\.seat\.x, deskZ = -3\.5 \+ person\.seat\.z/);
-  assert.doesNotMatch(source, /typists|UpperArmL|finished/);
+  // Working pose = Sitting clip + procedural upper/lower arm oscillation driven each frame.
+  assert.match(source, /TYPING_BONES = \['UpperArm\.L', 'LowerArm\.L', 'UpperArm\.R', 'LowerArm\.R'\]/);
+  assert.match(source, /data\.pose === 'work' && data\.state === 'working'/);
+  assert.match(source, /scenePolicy\.typingPose\(now \/ 1000, typing\.offset\)/);
+  const near = scene.typingPose(1, 0), far = scene.typingPose(1.2, 0);
+  assert.notStrictEqual(near.upper, far.upper);
+  assert.ok(Math.abs(near.upper) <= 0.12 && Math.abs(far.lower) <= 0.16);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
   assert.ok(manifest.models.character.clips.idle);
+  assert.ok(manifest.models.character.clips.work);
 });
 
-test('status strip contains exactly asking working and failed chips', () => {
+test('just finished draws a green check and a green monitor', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
+  assert.match(source, /data\.state === 'finished'[^\n]*label\('✓', '#56d364'/);
+  assert.match(source, /function screenState\(failed, finished\) \{ return failed \? 0xff3f47 : finished \? 0x56d364 : 0x55b8ff; \}/);
+  assert.match(source, /const glow = new THREE\.PointLight\(0x3fd65f/);
+});
+
+test('status strip shows asking working just-finished and failed chips', () => {
   const html = extension.officeHtml3d('n', 'csp', 'bundle.js');
-  assert.match(html, /\['asking','working','failed'\]/); assert.doesNotMatch(html, /Vừa xong|finished/);
+  assert.match(html, /\['asking','working','finished','failed'\]/);
+  assert.match(html, /Vừa xong/);
+  assert.match(html, /cycles=\{asking:0,working:0,finished:0,failed:0\}/);
 });
 
 test('officeHtml3d CSP allows only webview sources', () => {
@@ -315,6 +407,156 @@ test('office3d build is reproducible', async (t) => {
   // Compare hashes: deepStrictEqual on two ~700 KB buffers builds a multi-GB diff when they differ.
   const sha = (file) => require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   assert.strictEqual(sha(out), sha(path.join(__dirname, '../extension/media/office3d.js')), 'extension/media/office3d.js is stale: run (cd office3d && node build.js)');
+});
+
+test('office3d fixtures use the shape the scene really emits', () => {
+  const fixtures = path.join(__dirname, '../office3d/fixtures');
+  // Build a scene that exercises every state the fixtures claim to carry, then require that no fixture key is
+  // something buildScene cannot produce. Hard-coded key lists rot; this derives the allowed set from the scene.
+  scene.resetSceneState();
+  const at = Date.parse('2026-01-01T12:00:00Z');
+  const ago = (ms) => new Date(at - ms).toISOString();
+  const live = (id, extra) => Object.assign({
+    id, status: 'running', started: ago(900000), cwd: '/tmp/shape-r', agent: 'codex', elapsedMs: 900000,
+    model: 'gpt-5', effort: 'high', capMinutes: 60
+  }, extra);
+  const reference = scene.buildScene([
+    { id: 'pm', items: [{ id: 'pm-shape', repo: 'shape-r', state: 'waiting-user', updated: ago(60000), cwd: '/tmp/shape-r' }] },
+    { id: 'coding', items: [
+      live('shape-run', { action: { kind: 'edit', text: 'src/x.ts' } }),
+      live('shape-ask', { pendingAsk: 'which branch?', action: { kind: 'ask', text: 'q' } }),
+      { id: 'shape-done', status: 'done', ended: ago(30000), started: ago(900000), cwd: '/tmp/shape-r', agent: 'claude' }
+    ] },
+    { id: 'review', items: [{ id: 'shape-bad', status: 'killed: cap', ended: ago(300000), started: ago(3600000), cwd: '/tmp/shape-r', agent: 'qwen' }] },
+    { id: 'qc', items: [live('shape-qc')] },
+    { id: 'research', items: [live('shape-research')] }
+  ], at);
+  scene.resetSceneState();
+  const keys = (list) => new Set(list.flatMap((value) => Object.keys(value || {})));
+  const people = (model) => model.rooms.flatMap((room) => room.pm.concat(...Object.values(room.clusters).map((cluster) => cluster.people)));
+  const allowed = {
+    model: new Set(Object.keys(reference)),
+    room: keys(reference.rooms),
+    cluster: keys(reference.rooms.flatMap((room) => Object.values(room.clusters))),
+    person: keys(people(reference)),
+    lobby: new Set(Object.keys(reference.lobby))
+  };
+  const check = (value, scope, where) => {
+    for (const key of Object.keys(value)) assert.ok(allowed[scope].has(key), where + ' has ' + scope + '.' + key + ' which scene.buildScene never emits');
+  };
+  for (const name of ['busy', 'idle']) {
+    const model = JSON.parse(fs.readFileSync(path.join(fixtures, name + '.json'), 'utf8'));
+    assert.deepStrictEqual(Object.keys(model.statusStrip).sort(), ['asking', 'failed', 'finished', 'working']);
+    assert.strictEqual('statusStrip' in model.lobby, false, name + '.json must not nest statusStrip under lobby');
+    check(model, 'model', name + '.json');
+    check(model.lobby, 'lobby', name + '.json lobby');
+    for (const room of model.rooms) {
+      assert.ok(Array.isArray(room.pm), 'room.pm is the PM list');
+      assert.strictEqual(typeof room.pmDesk, 'boolean', 'room.pmDesk is what draws the empty PM desk');
+      check(room, 'room', name + '.json room ' + room.id);
+      for (const role of Object.keys(room.clusters)) {
+        const cluster = room.clusters[role];
+        assert.strictEqual('hasDesk' in cluster, false, 'stale hasDesk field in ' + name + '.json');
+        assert.ok(Array.isArray(cluster.desks), 'cluster.desks is what the renderer builds desks from');
+        check(cluster, 'cluster', name + '.json ' + room.id + '/' + role);
+        for (const person of cluster.people) {
+          check(person, 'person', name + '.json person ' + person.id);
+          assert.ok(['work', 'raiseHand', 'idle'].includes(person.pose), 'unknown pose ' + person.pose);
+          assert.ok(['working', 'asking', 'failed', 'finished'].includes(person.state), 'unknown state ' + person.state);
+          assert.strictEqual(typeof person.finished, 'boolean');
+          if (person.state === 'finished') { assert.strictEqual(person.finished, true); assert.strictEqual(person.failed, false); assert.strictEqual(person.pose, 'work'); }
+          if (person.state === 'failed') assert.strictEqual(person.pose, 'idle');
+        }
+      }
+    }
+    // Every pose/state pair in the fixture must have a clip in the manifest, otherwise the person freezes.
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
+    for (const person of people(model)) assert.ok(manifest.models.character.clips[person.pose], 'missing clip for pose ' + person.pose);
+  }
+  const busy = JSON.parse(fs.readFileSync(path.join(fixtures, 'busy.json'), 'utf8'));
+  const busyPeople = busy.rooms.flatMap((room) => room.pm.concat(...Object.keys(room.clusters).map((role) => room.clusters[role].people)));
+  assert.ok(busyPeople.some((person) => person.state === 'finished'), 'busy.json needs a just-finished person');
+  assert.ok(busyPeople.some((person) => person.state === 'failed'), 'busy.json needs a failed person');
+  assert.strictEqual(busy.statusStrip.finished, busyPeople.filter((person) => person.state === 'finished').length);
+  // The strip counts exactly the people the fixture draws, the same rule scene.buildScene uses.
+  for (const kind of ['asking', 'working', 'finished', 'failed']) {
+    assert.strictEqual(busy.statusStrip[kind], busyPeople.filter((person) => person.state === kind).length, 'busy.json statusStrip.' + kind);
+  }
+});
+
+test('shot sandbox guard also exits 2 when listen or chrome launch is denied', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/shot.mjs'), 'utf8');
+  assert.match(source, /process\.env\.CODEX_SANDBOX/);
+  assert.match(source, /code === 'EPERM' \|\| code === 'EACCES'/);
+  assert.match(source, /server\.once\('error', reject\); server\.listen/);
+  assert.match(source, /const HOST_ONLY = 'run on the host, not in a sandbox'/);
+  assert.match(source, /if \(sandboxDenied\(error\)\) \{ console\.error\(HOST_ONLY\); process\.exit\(2\); \}/);
+  // Chrome launch denial takes the same escape hatch instead of a stack trace.
+  assert.match(source, /browser = await chromium\.launch\([\s\S]{0,200}\} catch \(error\) \{\s*server\.close\(\);\s*if \(sandboxDenied\(error\)\)/);
+});
+
+test('pagehide frees the scene, the GLB cache and the renderer', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
+  assert.match(source, /window\.addEventListener\('pagehide', \(\) => \{ disposeState\(activeState\); disposeModelCache\(\); renderer\.dispose\(\);/);
+  assert.match(source, /function disposeModelCache\(\)[\s\S]{0,700}modelCache\.clear\(\)/);
+  assert.match(source, /loader\.load\([\s\S]{0,160}cachedGltfs\.push\(gltf\)/);
+  assert.match(source, /node\.geometry\.dispose\(\)/);
+  assert.match(source, /state\.typing\.length = 0/);
+});
+
+test('seat slots keep a vacated id for a grace period and dismissal state is bounded', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../extension/scene.js'), 'utf8');
+  assert.match(source, /const SEAT_GRACE_MS = 10 \* 1000/);
+  assert.match(source, /const OPENED_TTL_MS = 30 \* 60 \* 1000/);
+  assert.match(source, /at - entry\.seen > SEAT_GRACE_MS\) seatSlots\.delete/);
+  assert.match(source, /pruneOpenedRuns\(present, now\)/);
+  assert.match(source, /now - seen > OPENED_TTL_MS\) openedRuns\.delete\(id\)/);
+  assert.match(source, /function resetSceneState\(\) \{ seatSlots\.clear\(\); openedRuns\.clear\(\); \}/);
+  // Both maps also have a hard ceiling, so a panel open for days cannot grow them without limit.
+  assert.match(source, /const MAX_SEATS = \d+/);
+  assert.match(source, /const MAX_OPENED = \d+/);
+  assert.match(source, /boundMaps\(now\);/);
+  // Behaviour: dismissed ids are capped, so a long-lived panel cannot remember clicks forever. The oldest
+  // dismissal is dropped, which can only ever make a failure visible again — never hide a live one.
+  scene.resetSceneState();
+  const now = Date.parse('2026-03-01T00:00:00Z');
+  const failed = (id) => ({ id, repo: 'cap-r', status: 'killed', ended: '2026-03-01T00:00:00Z' });
+  const capped = Array.from({ length: 300 }, (unused, index) => failed('cap-' + index));
+  for (let index = 0; index < capped.length; index++) scene.openRun(capped[index].id, capped[index], now + index);
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: capped } }), now + 400).statusStrip.failed, 4);
+  // The ceiling only drops the oldest dismissals, and dropping one can only make that failure visible again.
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: capped.slice(0, 1) } }), now + 500).statusStrip.failed, 1);
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: capped.slice(-1) } }), now + 600).statusStrip.failed, 0);
+  // Distinct timestamps (ids not on the board, so nothing refreshes them): the ceiling keeps the newest clicks.
+  scene.resetSceneState();
+  for (let index = 0; index < capped.length; index++) scene.openRun(capped[index].id, capped[index], now + index);
+  scene.buildScene(desks({}), now + 400);
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: capped.slice(-1) } }), now + 500).statusStrip.failed, 0);
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: capped.slice(0, 1) } }), now + 600).statusStrip.failed, 1);
+});
+
+test('a desk stays after its person leaves while the run is still listed', () => {
+  scene.resetSceneState();
+  const now = Date.parse('2026-02-01T00:00:00Z');
+  const run = (id, status, ended) => ({ id, repo: 'stay-r', status, started: '2026-02-01T00:00:00Z', ended });
+  // A finished person lingers 60 s, then the person is gone but the desk must remain: the run is still on
+  // the desk board (ended < 10 min), so the room does not collapse to nothing.
+  const listed = desks({ coding: { items: [run('stay-a', 'done', '2026-02-01T00:00:00Z')] } });
+  const live = scene.buildScene(listed, now + 10000);
+  assert.strictEqual(live.rooms[0].clusters.coding.people.length, 1);
+  const after = scene.buildScene(listed, now + 120000);
+  assert.deepStrictEqual(after.rooms[0].clusters.coding.people, []);
+  assert.strictEqual(after.rooms[0].clusters.coding.desks.length, 1);
+  assert.deepStrictEqual(after.rooms[0].clusters.coding.desks[0], live.rooms[0].clusters.coding.seats[0]);
+  // Once the run is gone from the board entirely, the room disappears with it.
+  assert.deepStrictEqual(scene.buildScene(desks({ coding: { items: [] } }), now + 120000).rooms, []);
+});
+
+test('office panel passes the run to openRun and resets seat state on dispose', () => {
+  const ext = fs.readFileSync(path.join(__dirname, '../extension/extension.js'), 'utf8');
+  assert.match(ext, /scene\.openRun\(message\.id, run\)/);
+  assert.match(ext, /officePanel\.onDidDispose\(\(\) => \{ officePanel = null; scene\.resetSceneState\(\); \}\)/);
+  assert.doesNotMatch(ext, /scene\.openRun\(message\.id\);/);
 });
 
 test('3d toggle checks the synchronous loaded flag, not async scene readiness', () => {

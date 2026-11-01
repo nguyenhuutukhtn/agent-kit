@@ -7,8 +7,28 @@ const COLOURS = {
 };
 const ASSET_KEYS = ['desk', 'chair', 'computer', 'plant', 'board', 'character'];
 const SEATS = [{ x: -1.45, z: 0 }, { x: 1.45, z: 0 }, { x: -1.45, z: 2.15 }, { x: 1.45, z: 2.15 }];
+const FINISH_LINGER_MS = 60 * 1000;
+const SEAT_GRACE_MS = 10 * 1000;
+const OPENED_TTL_MS = 30 * 60 * 1000;
+// scope:id -> { index, seen }: the seat index a run id holds and when it was last seen on a desk.
 const seatSlots = new Map();
-const openedRuns = new Set();
+// id -> last time the run was clicked or drawn: dismissed failures and their eviction clock.
+const openedRuns = new Map();
+// Slot/scene retention bounds, so a long-lived panel cannot grow either map without limit.
+const MAX_SEATS = 512;
+const MAX_OPENED = 256;
+
+function boundMaps(now) {
+  // Nothing expires during a build, so trim here: oldest slots first, but always keep live seats.
+  if (seatSlots.size > MAX_SEATS) {
+    const ordered = Array.from(seatSlots.entries()).sort((a, b) => (now - b[1].seen) - (now - a[1].seen));
+    for (const [key] of ordered.slice(0, seatSlots.size - MAX_SEATS)) seatSlots.delete(key);
+  }
+  if (openedRuns.size > MAX_OPENED) {
+    const ordered = Array.from(openedRuns.entries()).sort((a, b) => a[1] - b[1]);
+    for (const [id] of ordered.slice(0, openedRuns.size - MAX_OPENED)) openedRuns.delete(id);
+  }
+}
 
 function assetPlan(manifest) {
   const models = manifest && manifest.models && typeof manifest.models === 'object' ? manifest.models : {};
@@ -33,32 +53,78 @@ function assetPlacement(manifest) {
   return placement;
 }
 
+// One sanitiser for every untrusted text sink (bubble, tooltip): control characters and line
+// breaks become spaces so a multi-line ask cannot blow up the fixed-height canvas sprites.
+function sanitizeText(value) {
+  return String(value == null ? '' : value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function shortText(value, limit) {
-  const text = String(value || '');
+  const text = sanitizeText(value);
   return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '\u2026' : text;
 }
 
-function seatsFor(scope, ids) {
-  const prefix = scope + ':';
-  const active = new Set(ids.map(String));
-  for (const key of Array.from(seatSlots.keys())) {
-    if (key.indexOf(prefix) === 0 && !active.has(key.slice(prefix.length))) seatSlots.delete(key);
-  }
-  const used = new Set(ids.map((id) => seatSlots.get(prefix + String(id))).filter((index) => index != null));
-  for (const id of ids) {
-    const key = prefix + String(id);
-    if (seatSlots.has(key)) continue;
-    const index = SEATS.findIndex((seat, candidate) => !used.has(candidate));
-    if (index < 0) throw new Error('visible office people exceed available seats');
-    seatSlots.set(key, index); used.add(index);
-  }
-  return new Map(ids.map((id) => [String(id), SEATS[seatSlots.get(prefix + String(id))]]));
+// Working pose: Sit clip plus a small per-frame arm oscillation (radians) for the given bone set.
+function typingPose(seconds, index) {
+  const phase = Number(seconds || 0) * 9 + Number(index || 0) * 1.1;
+  return { upper: Math.sin(phase) * 0.12, lower: Math.abs(Math.cos(phase)) * 0.16 };
 }
 
-function person(item, kind, seat, failed) {
+function seatEntries(prefix) {
+  const entries = [];
+  for (const [key, slot] of seatSlots.entries()) {
+    if (key.indexOf(prefix) !== 0) continue;
+    entries.push({ id: key.slice(prefix.length), index: slot.index, seen: slot.seen });
+  }
+  return entries;
+}
+
+function retainedSeats(scope) {
+  return seatEntries(scope + ':')
+    .slice()
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => SEATS[entry.index])
+    .filter(Boolean);
+}
+
+function seatsFor(scope, ids, now, retain) {
+  const prefix = scope + ':';
+  const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const active = new Set(ids.map(String));
+  // Ids the caller still wants a desk for (e.g. a run that finished 2 min ago and is still listed).
+  const kept = retain ? new Set(Array.from(retain, String)) : active;
+  for (const entry of seatEntries(prefix)) {
+    if (kept.has(entry.id)) { seatSlots.get(prefix + entry.id).seen = at; continue; }
+    // A vacated seat keeps its desk for a grace period (>= 2 refreshes) before the slot is reusable.
+    if (at - entry.seen > SEAT_GRACE_MS) seatSlots.delete(prefix + entry.id);
+  }
+  // Seats held by this scope (drawn, retained, or still inside the grace period) are never re-packed.
+  const held = new Set(seatEntries(prefix).map((entry) => entry.index));
+  for (const id of ids.map(String)) {
+    const key = prefix + id;
+    if (seatSlots.has(key)) continue;
+    let index = SEATS.findIndex((seat, candidate) => !held.has(candidate));
+    if (index < 0) {
+      // Every seat is taken: give up the oldest vacated one. Prefer a slot nobody is listed for, but a
+      // listed-but-empty desk is still evictable — a scene build must never throw because of history.
+      const vacated = seatEntries(prefix).filter((entry) => !active.has(entry.id));
+      const spare = vacated.filter((entry) => !kept.has(entry.id));
+      const victim = (spare.length ? spare : vacated).sort((a, b) => a.seen - b.seen)[0];
+      if (victim) { index = victim.index; seatSlots.delete(prefix + victim.id); held.delete(index); }
+    }
+    if (index < 0) throw new Error('visible office people exceed available seats');
+    seatSlots.set(key, { index, seen: at }); held.add(index);
+  }
+  return new Map(ids.map((id) => [String(id), SEATS[seatSlots.get(prefix + String(id)).index]]));
+}
+
+function person(item, kind, seat, failed, finished) {
   const agent = kind === 'pm' ? 'pm' : String(item.agent || 'other').toLowerCase();
   const live = kind === 'pm' ? item.state === 'working' || item.state === 'waiting-user' : item.status === 'running';
-  const waiting = live && !!(item.pendingAsk || item.state === 'waiting-user');
+  const waiting = !failed && !finished && live && !!(item.pendingAsk || item.state === 'waiting-user');
   const action = item.action && typeof item.action === 'object' && ['run', 'edit', 'read', 'ask'].includes(item.action.kind)
     ? { kind: item.action.kind, text: typeof item.action.text === 'string' ? item.action.text : '' } : null;
   const cap = item.capMinutes || item.capMin;
@@ -71,14 +137,15 @@ function person(item, kind, seat, failed) {
     tagColour: waiting ? '#ffd866' : cap && elapsed >= cap * 0.8 ? '#f0883e' : COLOURS[agent] || '#8b949e',
     tag: kind === 'pm' ? 'PM' : item.id,
     pose: failed ? 'idle' : waiting ? 'raiseHand' : 'work',
-    state: failed ? 'failed' : waiting ? 'asking' : 'working',
+    state: failed ? 'failed' : finished ? 'finished' : waiting ? 'asking' : 'working',
     failed: !!failed,
+    finished: !!finished,
     elapsedMs: item.elapsedMs,
     model: item.model,
     effort: item.effort,
     capMinutes: item.capMinutes || item.capMin,
     seat: seat || { x: 0, z: 0 },
-    bubble: waiting && !failed ? shortText(item.pendingAsk || 'Waiting for you', 60) : null,
+    bubble: waiting ? shortText(item.pendingAsk || 'Waiting for you', 60) : null,
     action
   };
 }
@@ -92,23 +159,46 @@ function isFailure(item) {
   return item.status !== 'running' && !!item.ended && !['done', 'exit 0'].includes(item.status);
 }
 
-function recentFailure(item, now) {
-  if (!isFailure(item)) return false;
-  const ended = time(item.ended);
+function isFinished(item) {
+  return item.status !== 'running' && !!item.ended && ['done', 'exit 0'].includes(item.status);
+}
+
+function within(value, now, limit) {
+  const ended = time(value);
   if (ended <= 0) return false;
   if (!Number.isFinite(Number(now))) return true;
-  return Number(now) - ended <= 30 * 60 * 1000;
+  return Number(now) - ended <= limit;
+}
+
+function recentFailure(item, now) {
+  return isFailure(item) && within(item.ended, now, 30 * 60 * 1000);
+}
+
+// A finished run keeps its person (green check + green monitor) for ~60 s, then only its desk stays.
+function recentFinish(item, now) {
+  return isFinished(item) && within(item.ended, now, FINISH_LINGER_MS);
+}
+
+function pruneOpenedRuns(present, now) {
+  for (const [id, seen] of Array.from(openedRuns.entries())) {
+    if (present.has(id)) { openedRuns.set(id, now); continue; }
+    if (now - seen > OPENED_TTL_MS) openedRuns.delete(id);
+  }
 }
 
 function buildScene(desks, now) {
   now = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const list = Array.isArray(desks) ? desks : [];
   const byId = new Map(list.map((desk) => [desk.id, desk]));
+  const present = new Set();
+  for (const desk of list) for (const item of desk.items || []) if (item && item.id) present.add(String(item.id));
+  pruneOpenedRuns(present, now);
+  boundMaps(now);
   const roomMap = new Map();
   function room(repo) {
     if (!roomMap.has(repo)) {
       const clusters = {};
-      for (const role of ROLES) clusters[role] = { people: [], seats: [], overflow: 0, failed: false };
+      for (const role of ROLES) clusters[role] = { people: [], seats: [], desks: [], overflow: 0, failed: false, finished: false };
       roomMap.set(repo, { id: repo, pm: [], pmDesk: true, clusters });
     }
     return roomMap.get(repo);
@@ -122,32 +212,52 @@ function buildScene(desks, now) {
     pmGroups.get(repo).push({ item, key: String(item.id || item.started || repo + ':' + index) });
   }
   for (const [repo, entries] of pmGroups) {
-    const visible = entries.slice(0, 4); const seats = seatsFor('pm:' + repo, visible.map((entry) => entry.key)); const entry = room(repo);
-    entry.pm = visible.map(({ item, key }) => person(item, 'pm', seats.get(key), false)); entry.pmOverflow = Math.max(0, entries.length - visible.length);
+    const visible = entries.slice(0, 4); const seats = seatsFor('pm:' + repo, visible.map((entry) => entry.key), now); const entry = room(repo);
+    entry.pm = visible.map(({ item, key }) => person(item, 'pm', seats.get(key), false, false)); entry.pmOverflow = Math.max(0, entries.length - visible.length);
   }
 
   for (const role of ROLES) {
     const desk = byId.get(role) || { items: [] };
-    const groups = new Map();
+    const repos = new Set(); const listed = new Map(); const draw = new Map();
     for (const item of desk.items || []) {
       if (!item) continue;
       const repo = String(item.repo || '(unknown)');
-      if (!groups.has(repo)) groups.set(repo, []);
-      if (item.status === 'running' || (!openedRuns.has(String(item.id)) && recentFailure(item, now))) groups.get(repo).push(item);
+      repos.add(repo);
+      if (!listed.has(repo)) listed.set(repo, []);
+      if (!draw.has(repo)) draw.set(repo, []);
+      // Still listed on the desk (running, or ended less than 10 min ago): its desk+chair must stay drawn
+      // even after the person left, which is the "desks persist, people leave" rule.
+      if (item.id) listed.get(repo).push(String(item.id));
+      const failed = !openedRuns.has(String(item.id)) && recentFailure(item, now);
+      if (item.status === 'running' || failed || recentFinish(item, now)) draw.get(repo).push(item);
     }
-    for (const [repo, items] of groups) {
-      if (!items.length) continue;
+    for (const repo of repos) {
+      const items = draw.get(repo).slice();
       const cluster = room(repo).clusters[role];
-      items.sort((a, b) => Number(recentFailure(b, now)) - Number(recentFailure(a, now)) || (recentFailure(a, now) ? time(b.ended) - time(a.ended) : time(a.started) - time(b.started)) || String(a.id).localeCompare(String(b.id)));
-      const visible = items.slice(0, 4); const seats = seatsFor(role + ':' + repo, visible.map((item) => item.id));
-      cluster.people = visible.map((item) => person(item, 'run', seats.get(String(item.id)), recentFailure(item, now)));
+      // Attention first (failure), then live work, then people who just finished.
+      const rank = (item) => recentFailure(item, now) && !openedRuns.has(String(item.id)) ? 0 : item.status === 'running' ? 1 : 2;
+      items.sort((a, b) => rank(a) - rank(b)
+        || (rank(a) === 0 ? time(b.ended) - time(a.ended) : rank(a) === 2 ? time(b.ended) - time(a.ended) : time(a.started) - time(b.started))
+        || String(a.id).localeCompare(String(b.id)));
+      const visible = items.slice(0, 4); const seats = seatsFor(role + ':' + repo, visible.map((item) => item.id), now, listed.get(repo));
+      cluster.people = visible.map((item) => {
+        const failed = !openedRuns.has(String(item.id)) && recentFailure(item, now);
+        return person(item, 'run', seats.get(String(item.id)), failed, !failed && recentFinish(item, now));
+      });
       cluster.seats = cluster.people.map((item) => item.seat);
+      // Desks outlive their person (finished ~60 s ago, or the run is just still listed).
+      cluster.desks = retainedSeats(role + ':' + repo);
       cluster.overflow = Math.max(0, items.length - 4);
       cluster.failed = cluster.people.some((item) => item.failed);
+      cluster.finished = cluster.people.some((item) => item.finished);
     }
   }
 
-  const allRooms = Array.from(roomMap.values()).filter((entry) => entry.pm.length || ROLES.some((role) => entry.clusters[role].people.length || entry.clusters[role].failed)).sort((a, b) => a.id.localeCompare(b.id));
+  // A room stays on screen while it has people OR a desk somebody already sat at (desks persist, people
+  // leave), so a cluster that was used never silently loses its furniture.
+  const allRooms = Array.from(roomMap.values())
+    .filter((entry) => entry.pm.length || ROLES.some((role) => entry.clusters[role].people.length || entry.clusters[role].desks.length))
+    .sort((a, b) => a.id.localeCompare(b.id));
   const rooms = allRooms.slice(0, 6);
   const running = [];
   for (const role of ROLES) for (const item of (byId.get(role) || { items: [] }).items || []) if (item && item.status === 'running') running.push(item);
@@ -158,15 +268,16 @@ function buildScene(desks, now) {
     const row = counts.get(agent); row.running++; if (item.pendingAsk) row.asking++;
   }
   const user = byId.get('user') || { state: 'idle', items: [] };
-  let asking = 0, working = 0, failed = 0;
+  let asking = 0, working = 0, finished = 0, failed = 0;
   for (const room of rooms) {
     for (const item of room.pm.concat(ROLES.flatMap((role) => room.clusters[role].people))) {
       if (item.state === 'failed') failed++;
+      else if (item.state === 'finished') finished++;
       else if (item.state === 'asking') asking++;
       else working++;
     }
   }
-  const statusStrip = { asking, working, failed };
+  const statusStrip = { asking, working, finished, failed };
   const output = {
     rooms,
     overflowRooms: Math.max(0, allRooms.length - 6),
@@ -220,6 +331,18 @@ function cameraFrame(bounds, aspect, fovDegrees, close) {
   return { position, target };
 }
 
-function openRun(id) { if (id) openedRuns.add(String(id)); }
+// Clicking a run dismisses its failure only when the run was already failed when clicked, so a run
+// the user watched while it ran can still show its red monitor and count in "Lỗi" later on.
+function openRun(id, run, now) {
+  if (!id) return;
+  if (run && !isFailure(run)) return;
+  openedRuns.set(String(id), Number.isFinite(Number(now)) ? Number(now) : Date.now());
+}
 
-module.exports = { assetPlan, assetPlacement, buildScene, framePolicy, openRun, seatTransform, placeSeatedCharacter, cameraFrame };
+// The office panel owns this state: clear it when the panel goes away instead of leaking ids.
+function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
+
+module.exports = {
+  assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
+  seatTransform, placeSeatedCharacter, cameraFrame, typingPose
+};

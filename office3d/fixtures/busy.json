@@ -1,13 +1,391 @@
 {
   "rooms": [
-    {"id":"agent-kit","pmDesk":true,"pm":[{"id":"pm:agent-kit","kind":"pm","tag":"PM","agent":"pm","colour":"#e3b341","tagColour":"#e3b341","pose":"work","state":"working","seat":{"x":0,"z":0}}],"clusters":{
-      "coding":{"people":[{"id":"AK-101","kind":"run","tag":"AK-101","agent":"codex","colour":"#3fb950","tagColour":"#3fb950","pose":"work","state":"working","seat":{"x":-1.45,"z":0}},{"id":"AK-102","kind":"run","tag":"AK-102","agent":"deepseek","colour":"#3794ff","tagColour":"#3794ff","pose":"work","state":"working","seat":{"x":1.45,"z":0}}],"seats":[{"x":-1.45,"z":0},{"x":1.45,"z":0}],"hasDesk":true,"overflow":0,"failed":false},
-      "review":{"people":[{"id":"AK-103","kind":"run","tag":"AK-103","agent":"qwen","colour":"#a371f7","tagColour":"#a371f7","pose":"raiseHand","state":"asking","bubble":"Need a review decision before continuing","seat":{"x":-1.45,"z":0}}],"seats":[{"x":-1.45,"z":0}],"hasDesk":true,"overflow":0,"failed":false},
-      "qc":{"people":[{"id":"AK-104","kind":"run","tag":"AK-104","agent":"glm","colour":"#f0883e","tagColour":"#f0883e","pose":"failed","state":"failed","failed":true,"seat":{"x":-1.45,"z":0}}],"seats":[{"x":-1.45,"z":0}],"hasDesk":true,"overflow":0,"failed":true},
-      "research":{"people":[{"id":"AK-105","kind":"run","tag":"AK-105","agent":"claude","colour":"#d97757","tagColour":"#d97757","pose":"finished","state":"finished","seat":{"x":-1.45,"z":0}}],"seats":[{"x":-1.45,"z":0}],"hasDesk":true,"overflow":0,"failed":false}
-    }},
-    {"id":"overflow","pmDesk":true,"pm":[],"clusters":{"coding":{"people":[{"id":"AK-201","kind":"run","tag":"AK-201","agent":"codex","colour":"#3fb950","tagColour":"#3fb950","pose":"work","state":"working","seat":{"x":-1.45,"z":0}},{"id":"AK-202","kind":"run","tag":"AK-202","agent":"codex","colour":"#3fb950","tagColour":"#3fb950","pose":"work","state":"working","seat":{"x":1.45,"z":0}},{"id":"AK-203","kind":"run","tag":"AK-203","agent":"codex","colour":"#3fb950","tagColour":"#3fb950","pose":"work","state":"working","seat":{"x":-1.45,"z":2.15}},{"id":"AK-204","kind":"run","tag":"AK-204","agent":"codex","colour":"#3fb950","tagColour":"#3fb950","pose":"work","state":"working","seat":{"x":1.45,"z":2.15}}],"seats":[{"x":-1.45,"z":0},{"x":1.45,"z":0},{"x":-1.45,"z":2.15},{"x":1.45,"z":2.15}],"hasDesk":true,"overflow":2,"failed":false},"review":{"people":[],"seats":[],"hasDesk":false,"overflow":0,"failed":false},"qc":{"people":[],"seats":[],"hasDesk":false,"overflow":0,"failed":false},"research":{"people":[],"seats":[],"hasDesk":false,"overflow":0,"failed":false}}}
+    {
+      "id": "agent-kit",
+      "pm": [
+        {
+          "id": "pm:pm-agent-kit",
+          "kind": "pm",
+          "agent": "pm",
+          "colour": "#e3b341",
+          "tagColour": "#e3b341",
+          "tag": "PM",
+          "pose": "work",
+          "state": "working",
+          "failed": false,
+          "finished": false,
+          "seat": {
+            "x": -1.45,
+            "z": 0
+          },
+          "bubble": null,
+          "action": null
+        }
+      ],
+      "pmDesk": true,
+      "clusters": {
+        "coding": {
+          "people": [
+            {
+              "id": "AK-101",
+              "kind": "run",
+              "agent": "codex",
+              "colour": "#3fb950",
+              "tagColour": "#3fb950",
+              "tag": "AK-101",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": -1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            },
+            {
+              "id": "AK-102",
+              "kind": "run",
+              "agent": "deepseek",
+              "colour": "#3794ff",
+              "tagColour": "#3794ff",
+              "tag": "AK-102",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": 1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            }
+          ],
+          "seats": [
+            {
+              "x": -1.45,
+              "z": 0
+            },
+            {
+              "x": 1.45,
+              "z": 0
+            }
+          ],
+          "desks": [
+            {
+              "x": -1.45,
+              "z": 0
+            },
+            {
+              "x": 1.45,
+              "z": 0
+            }
+          ],
+          "overflow": 0,
+          "failed": false,
+          "finished": false
+        },
+        "review": {
+          "people": [
+            {
+              "id": "AK-103",
+              "kind": "run",
+              "agent": "qwen",
+              "colour": "#a371f7",
+              "tagColour": "#ffd866",
+              "tag": "AK-103",
+              "pose": "raiseHand",
+              "state": "asking",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": -1.45,
+                "z": 0
+              },
+              "bubble": "Need a review decision before continuing",
+              "action": null
+            }
+          ],
+          "seats": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "desks": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "overflow": 0,
+          "failed": false,
+          "finished": false
+        },
+        "qc": {
+          "people": [
+            {
+              "id": "AK-104",
+              "kind": "run",
+              "agent": "glm",
+              "colour": "#f0883e",
+              "tagColour": "#f0883e",
+              "tag": "AK-104",
+              "pose": "idle",
+              "state": "failed",
+              "failed": true,
+              "finished": false,
+              "elapsedMs": 1800000,
+              "seat": {
+                "x": -1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            }
+          ],
+          "seats": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "desks": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "overflow": 0,
+          "failed": true,
+          "finished": false
+        },
+        "research": {
+          "people": [
+            {
+              "id": "AK-105",
+              "kind": "run",
+              "agent": "claude",
+              "colour": "#d97757",
+              "tagColour": "#d97757",
+              "tag": "AK-105",
+              "pose": "work",
+              "state": "finished",
+              "failed": false,
+              "finished": true,
+              "elapsedMs": 900000,
+              "seat": {
+                "x": -1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            }
+          ],
+          "seats": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "desks": [
+            {
+              "x": -1.45,
+              "z": 0
+            }
+          ],
+          "overflow": 0,
+          "failed": false,
+          "finished": true
+        }
+      },
+      "pmOverflow": 0
+    },
+    {
+      "id": "overflow",
+      "pm": [],
+      "pmDesk": true,
+      "clusters": {
+        "coding": {
+          "people": [
+            {
+              "id": "AK-201",
+              "kind": "run",
+              "agent": "codex",
+              "colour": "#3fb950",
+              "tagColour": "#3fb950",
+              "tag": "AK-201",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": -1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            },
+            {
+              "id": "AK-202",
+              "kind": "run",
+              "agent": "codex",
+              "colour": "#3fb950",
+              "tagColour": "#3fb950",
+              "tag": "AK-202",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": 1.45,
+                "z": 0
+              },
+              "bubble": null,
+              "action": null
+            },
+            {
+              "id": "AK-203",
+              "kind": "run",
+              "agent": "codex",
+              "colour": "#3fb950",
+              "tagColour": "#3fb950",
+              "tag": "AK-203",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": -1.45,
+                "z": 2.15
+              },
+              "bubble": null,
+              "action": null
+            },
+            {
+              "id": "AK-204",
+              "kind": "run",
+              "agent": "codex",
+              "colour": "#3fb950",
+              "tagColour": "#3fb950",
+              "tag": "AK-204",
+              "pose": "work",
+              "state": "working",
+              "failed": false,
+              "finished": false,
+              "elapsedMs": 420000,
+              "seat": {
+                "x": 1.45,
+                "z": 2.15
+              },
+              "bubble": null,
+              "action": null
+            }
+          ],
+          "seats": [
+            {
+              "x": -1.45,
+              "z": 0
+            },
+            {
+              "x": 1.45,
+              "z": 0
+            },
+            {
+              "x": -1.45,
+              "z": 2.15
+            },
+            {
+              "x": 1.45,
+              "z": 2.15
+            }
+          ],
+          "desks": [
+            {
+              "x": -1.45,
+              "z": 0
+            },
+            {
+              "x": 1.45,
+              "z": 0
+            },
+            {
+              "x": -1.45,
+              "z": 2.15
+            },
+            {
+              "x": 1.45,
+              "z": 2.15
+            }
+          ],
+          "overflow": 2,
+          "failed": false,
+          "finished": false
+        },
+        "review": {
+          "people": [],
+          "seats": [],
+          "desks": [],
+          "overflow": 0,
+          "failed": false,
+          "finished": false
+        },
+        "qc": {
+          "people": [],
+          "seats": [],
+          "desks": [],
+          "overflow": 0,
+          "failed": false,
+          "finished": false
+        },
+        "research": {
+          "people": [],
+          "seats": [],
+          "desks": [],
+          "overflow": 0,
+          "failed": false,
+          "finished": false
+        }
+      }
+    }
   ],
-  "overflowRooms":0,
-  "lobby":{"board":[],"user":{"waiting":false,"count":0},"statusStrip":{"asking":1,"working":7,"finished":1,"failed":1}}
+  "overflowRooms": 0,
+  "lobby": {
+    "board": [
+      {
+        "agent": "codex",
+        "running": 7,
+        "asking": 0
+      },
+      {
+        "agent": "deepseek",
+        "running": 1,
+        "asking": 0
+      },
+      {
+        "agent": "qwen",
+        "running": 1,
+        "asking": 1
+      }
+    ],
+    "user": {
+      "waiting": false,
+      "count": 0
+    }
+  },
+  "statusStrip": {
+    "asking": 1,
+    "working": 7,
+    "finished": 1,
+    "failed": 1
+  },
+  "key": "{\"rooms\":[{\"id\":\"agent-kit\",\"pm\":[{\"id\":\"pm:pm-agent-kit\",\"kind\":\"pm\",\"agent\":\"pm\",\"colour\":\"#e3b341\",\"tagColour\":\"#e3b341\",\"tag\":\"PM\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"action\":null}],\"pmDesk\":true,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-101\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-101\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"action\":null},{\"id\":\"AK-102\",\"kind\":\"run\",\"agent\":\"deepseek\",\"colour\":\"#3794ff\",\"tagColour\":\"#3794ff\",\"tag\":\"AK-102\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null,\"action\":null}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"review\":{\"people\":[{\"id\":\"AK-103\",\"kind\":\"run\",\"agent\":\"qwen\",\"colour\":\"#a371f7\",\"tagColour\":\"#ffd866\",\"tag\":\"AK-103\",\"pose\":\"raiseHand\",\"state\":\"asking\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":\"Need a review decision before continuing\",\"action\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[{\"id\":\"AK-104\",\"kind\":\"run\",\"agent\":\"glm\",\"colour\":\"#f0883e\",\"tagColour\":\"#f0883e\",\"tag\":\"AK-104\",\"pose\":\"idle\",\"state\":\"failed\",\"failed\":true,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"action\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":true,\"finished\":false},\"research\":{\"people\":[{\"id\":\"AK-105\",\"kind\":\"run\",\"agent\":\"claude\",\"colour\":\"#d97757\",\"tagColour\":\"#d97757\",\"tag\":\"AK-105\",\"pose\":\"work\",\"state\":\"finished\",\"failed\":false,\"finished\":true,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"action\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":true}},\"pmOverflow\":0},{\"id\":\"overflow\",\"pm\":[],\"pmDesk\":true,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-201\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-201\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"action\":null},{\"id\":\"AK-202\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-202\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null,\"action\":null},{\"id\":\"AK-203\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-203\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":2.15},\"bubble\":null,\"action\":null},{\"id\":\"AK-204\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-204\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":2.15},\"bubble\":null,\"action\":null}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"overflow\":2,\"failed\":false,\"finished\":false},\"review\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"research\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false}}}],\"overflowRooms\":0,\"lobby\":{\"board\":[{\"agent\":\"codex\",\"running\":7,\"asking\":0},{\"agent\":\"deepseek\",\"running\":1,\"asking\":0},{\"agent\":\"qwen\",\"running\":1,\"asking\":1}],\"user\":{\"waiting\":false,\"count\":0}},\"statusStrip\":{\"asking\":1,\"working\":7,\"finished\":1,\"failed\":1}}"
 }

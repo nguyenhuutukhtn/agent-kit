@@ -23,6 +23,7 @@ const loader = new GLTFLoader();
 let manifest = { models: {} };
 let assets = scenePolicy.assetPlan(manifest), placements = scenePolicy.assetPlacement(manifest), manifestLoaded = false;
 const modelCache = new Map();
+const cachedGltfs = [];
 fetch(new URL('manifest.json', assetBase)).then((r) => r.ok ? r.json() : Promise.reject(new Error('manifest'))).then((x) => {
   manifest = x; assets = scenePolicy.assetPlan(manifest); placements = scenePolicy.assetPlacement(manifest); manifestLoaded = true; modelCache.clear(); dirty = true;
   if (lastModel) { currentKey = ''; requestRebuild(lastModel); }
@@ -30,11 +31,11 @@ fetch(new URL('manifest.json', assetBase)).then((r) => r.ok ? r.json() : Promise
 function loadModel(key) {
   if (modelCache.has(key)) return modelCache.get(key);
   if (!manifestLoaded || !assets[key]) return Promise.resolve(null);
-  const request = new Promise((resolve) => loader.load(new URL(assets[key], assetBase).href, resolve, undefined, () => resolve(null)));
+  const request = new Promise((resolve) => loader.load(new URL(assets[key], assetBase).href, (gltf) => { cachedGltfs.push(gltf); resolve(gltf); }, undefined, () => resolve(null)));
   modelCache.set(key, request); return request;
 }
 
-let activeState = { root: new THREE.Group(), mixers: [], attachments: [], pickables: [], hovered: null }; world.add(activeState.root);
+let activeState = { root: new THREE.Group(), mixers: [], typing: [], attachments: [], pickables: [], hovered: null }; world.add(activeState.root);
 let currentKey = '', currentRoomSet = '', lastModel = null, buildNumber = 0;
 let dirty = true, extensionVisible = true, lastFrameAt = 0, previousFrameAt = 0;
 const clock = new THREE.Clock();
@@ -95,9 +96,20 @@ function chairLayout(chair, desk) {
   const seatHit = hits.find((hit) => hit.point.y < bounds.max.y - size.y * 0.18);
   return { centre: new THREE.Vector3(centre.x, seatHit ? seatHit.point.y : bounds.min.y + size.y * 0.58, centre.z), facing };
 }
+const TYPING_BONES = ['UpperArm.L', 'LowerArm.L', 'UpperArm.R', 'LowerArm.R'];
 async function addPerson(state, group, data, x, z, station) {
   const gltf = await loadModel('character'); let object; let mixer = null;
-  if (gltf) { object = ownedClone(gltf.scene); object.scale.setScalar(0.42); tint(object, data.colour); const clipName = manifest.models.character.clips && manifest.models.character.clips[data.pose]; const clip = THREE.AnimationClip.findByName(gltf.animations, clipName || ''); if (clip) { mixer = new THREE.AnimationMixer(object); mixer.clipAction(clip).play(); mixer.update(0.001); state.mixers.push(mixer); } }
+  if (gltf) {
+    object = ownedClone(gltf.scene); object.scale.setScalar(0.42); tint(object, data.colour);
+    const clipName = manifest.models.character.clips && manifest.models.character.clips[data.pose]; const clip = THREE.AnimationClip.findByName(gltf.animations, clipName || '');
+    if (clip) { mixer = new THREE.AnimationMixer(object); mixer.clipAction(clip).play(); mixer.update(0.001); state.mixers.push(mixer); }
+    // Working pose = typing: keyframe clip for the body, procedural UpperArm/LowerArm oscillation on top.
+    if (data.pose === 'work' && data.state === 'working') {
+      const bones = [];
+      for (const name of TYPING_BONES) { const node = findNode(object, [name]); if (node) bones.push({ node, base: node.rotation.x, lower: name.indexOf('LowerArm') === 0 }); }
+      if (bones.length) state.typing.push({ bones, offset: state.typing.length * 1.1 });
+    }
+  }
   else { object = new THREE.Group(); const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.65, 4, 8), material(data.colour)); body.position.y = 0.8; object.add(body); const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 8), material(0xe7c6a5)); head.position.y = 1.55; object.add(head); if (data.pose === 'raiseHand') { const arm = box(0.12, 0.85, 0.12, data.colour); arm.position.set(0.42, 1.55, 0); arm.rotation.z = -0.16; object.add(arm); } }
   object.position.set(x, 0, z); object.rotation.y = Math.PI; group.add(object); object.updateWorldMatrix(true, true);
   const seated = station && data.pose === 'work'; const hips = findNode(object, ['Hips']);
@@ -117,18 +129,39 @@ async function addPerson(state, group, data, x, z, station) {
   compactTag.visible = !alwaysFull; fullTag.visible = alwaysFull; group.add(compactTag, fullTag); object.userData.tagCompact = compactTag; object.userData.tagFull = fullTag; object.userData.tagAlwaysFull = alwaysFull;
   for (const sprite of [compactTag, fullTag]) { state.attachments.push({ sprite, node: head, parent: group, offset: 0.3 }); updateAttachment(state.attachments[state.attachments.length - 1]); }
   let topOffset = 1.12;
+  // Just finished: green check above the head for the ~60 s the person lingers after "done".
+  if (data.state === 'finished') { const check = label('✓', '#56d364', 'rgba(9,13,18,.92)', 0.86); group.add(check); state.attachments.push({ sprite: check, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); topOffset += 0.68; }
   if (data.bubble) { const bubble = label(data.bubble, '#3a2b00', 'rgba(255,216,102,.96)', 0.82); group.add(bubble); state.attachments.push({ sprite: bubble, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); topOffset += 0.68; }
   if (data.action && data.action.kind) { const icon = label({ run: '▶', edit: '✎', read: '●', ask: '?' }[data.action.kind], '#ffffff', 'rgba(55,148,255,.9)', 0.55); group.add(icon); state.attachments.push({ sprite: icon, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); }
-  if (data.action && data.action.text) object.userData.tooltip = (data.tag + ' · ' + data.action.text).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 60);
+  // Tooltip shares scene.js's sanitiser with the bubble, so both untrusted sinks strip control characters and
+  // newlines before the 60-character cap.
+  if (data.action && data.action.text) object.userData.tooltip = scenePolicy.shortText(data.tag + ' · ' + data.action.text, 60);
 }
 async function addChair(group, x, z) {
   const chair = await furniture('chair', () => { const g = new THREE.Group(); const seat = box(0.62, 0.48, 0.62, 0x34495e); const back = box(0.62, 0.82, 0.12, 0x34495e); back.position.set(0, 0.83, 0.3); g.add(seat, back); return g; }); chair.position.set(x + chair.position.x, chair.position.y, z + chair.position.z); group.add(chair); return chair;
 }
-async function addDesk(group, x, z, failed) {
-  const desk = await furniture('desk', () => box(2.25, 0.72, 0.82, 0x835b38)); desk.position.set(x + desk.position.x, desk.position.y, z + desk.position.z); desk.userData.failed = failed; desk.userData.focus = new THREE.Vector3(x, 1, z); group.add(desk);
+function screenState(failed, finished) { return failed ? 0xff3f47 : finished ? 0x56d364 : 0x55b8ff; }
+// A state panel on the camera-facing side of the monitor: the Kenney computer GLB keeps its own materials,
+// so green/red is drawn as a thin overlay that fits whichever monitor we ended up with (GLB or fallback box).
+function monitorPanel(computer, failed, finished) {
+  const bounds = new THREE.Box3().setFromObject(computer), centre = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
+  const local = computer.worldToLocal(centre);
+  const panel = new THREE.Mesh(
+    new THREE.PlaneGeometry(Math.max(0.34, size.x * 0.7), Math.max(0.22, size.y * 0.45)),
+    new THREE.MeshBasicMaterial({ color: screenState(failed, finished), side: THREE.DoubleSide })
+  );
+  panel.position.set(local.x, local.y, local.z - size.z / 2 - 0.02); panel.rotation.y = Math.PI;
+  return panel;
+}
+async function addDesk(group, x, z, failed, finished) {
+  const desk = await furniture('desk', () => box(2.25, 0.72, 0.82, 0x835b38)); desk.position.set(x + desk.position.x, desk.position.y, z + desk.position.z); desk.userData.failed = failed; desk.userData.finished = !!finished; desk.userData.focus = new THREE.Vector3(x, 1, z); group.add(desk);
   const chair = await addChair(group, x, z + 1);
-  const computer = await furniture('computer', () => { const g = new THREE.Group(); const screen = box(0.72, 0.48, 0.08, failed ? 0xff3f47 : 0x55b8ff); screen.position.set(0, 0.88, 0); g.add(screen); return g; }); computer.position.set(x + computer.position.x, computer.position.y, z + computer.position.z); group.add(computer);
+  const screen = failed || finished;
+  const computer = await furniture('computer', () => { const g = new THREE.Group(); const monitor = box(0.72, 0.48, 0.08, screenState(false, false)); monitor.position.set(0, 0.88, 0); g.add(monitor); return g; });
+  if (screen) computer.add(monitorPanel(computer, failed, finished));
+  computer.position.set(x + computer.position.x, computer.position.y, z + computer.position.z); group.add(computer);
   if (failed) { const lamp = new THREE.PointLight(0xff2028, 3, 4); lamp.position.set(x, 1.3, z); group.add(lamp); }
+  if (finished) { const glow = new THREE.PointLight(0x3fd65f, 1.2, 3); glow.position.set(x, 1.3, z); group.add(glow); }
   return { desk, chair };
 }
 const roleNames = { coding: 'Coding', review: 'Review', qc: 'QC', research: 'Research' };
@@ -140,12 +173,14 @@ async function makeRoom(state, room, index) {
   const plant = await furniture('plant', () => { const p = new THREE.Group(); const pot = box(0.65, 0.55, 0.65, 0x9b583d); const leaves = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.5, 7), material(0x4f9a5c)); leaves.position.y = 1.25; p.add(pot, leaves); return p; }); plant.position.set(5.4, 0, -3.8); g.add(plant);
   const pmPeople = room.pm;
   if (room.pmDesk && !pmPeople.length) await addDesk(g, 0, -3.5, false);
-  for (let i = 0; i < pmPeople.length; i++) { const person = pmPeople[i]; const deskX = person.seat.x, deskZ = -3.5 + person.seat.z; const station = await addDesk(g, deskX, deskZ, person.failed); await addPerson(state, g, person, person.pose === 'raiseHand' || person.state === 'failed' ? deskX + 1 : deskX, deskZ + 1, station); }
+  for (let i = 0; i < pmPeople.length; i++) { const person = pmPeople[i]; const deskX = person.seat.x, deskZ = -3.5 + person.seat.z; const station = await addDesk(g, deskX, deskZ, person.failed, person.finished); await addPerson(state, g, person, person.pose === 'raiseHand' || person.state === 'failed' ? deskX + 1 : deskX, deskZ + 1, station); }
   const positions = { coding: [-3.7, -0.8], review: [3.7, -0.8], qc: [-3.7, 2.8], research: [3.7, 2.8] };
   for (const role of Object.keys(positions)) {
-    const cluster = room.clusters[role], p = positions[role]; const heading = floorLabel(roleNames[role] + (cluster.overflow ? ' +' + cluster.overflow : ''), cluster.failed ? '#ff6469' : '#d8e5ef'); heading.position.set(p[0], 0.012, p[1] - 1.25); g.add(heading);
+    const cluster = room.clusters[role], p = positions[role]; const heading = floorLabel(roleNames[role] + (cluster.overflow ? ' +' + cluster.overflow : ''), cluster.failed ? '#ff6469' : cluster.finished ? '#56d364' : '#d8e5ef'); heading.position.set(p[0], 0.012, p[1] - 1.25); g.add(heading);
     const stations = new Map();
-    for (const seat of cluster.seats) { const deskX = p[0] + seat.x; const deskZ = p[1] + seat.z; const occupant = cluster.people.find((person) => person.seat.x === seat.x && person.seat.z === seat.z); stations.set(seat.x + ':' + seat.z, await addDesk(g, deskX, deskZ, !!(occupant && occupant.failed))); }
+    // cluster.desks keeps a vacated id's seat for its grace period, so desks persist after their person leaves.
+    const desks = (cluster.desks && cluster.desks.length ? cluster.desks : cluster.seats);
+    for (const seat of desks) { const deskX = p[0] + seat.x; const deskZ = p[1] + seat.z; const occupant = cluster.people.find((person) => person.seat.x === seat.x && person.seat.z === seat.z); stations.set(seat.x + ':' + seat.z, await addDesk(g, deskX, deskZ, !!(occupant && occupant.failed), !!(occupant && occupant.finished))); }
     for (const person of cluster.people) { const deskX = p[0] + person.seat.x; const deskZ = p[1] + person.seat.z; await addPerson(state, g, person, person.pose === 'raiseHand' || person.pose === 'failed' ? deskX + 1 : deskX, deskZ + 1, stations.get(person.seat.x + ':' + person.seat.z)); }
   }
 }
@@ -170,19 +205,37 @@ function disposeState(state) {
   for (const texture of textures) texture.dispose();
   for (const item of materials) item.dispose();
   for (const geometry of geometries) geometry.dispose();
-  state.root.clear(); state.mixers.length = 0; state.attachments.length = 0; state.pickables.length = 0; state.hovered = null;
+  state.root.clear(); state.mixers.length = 0; state.typing.length = 0; state.attachments.length = 0; state.pickables.length = 0; state.hovered = null;
 }
 function structuralBounds(root) { const bounds = new THREE.Box3(); root.traverse((node) => { if (node.userData.frameBoundary) bounds.expandByObject(node); }); return bounds.isEmpty() ? new THREE.Box3().setFromObject(root) : bounds; }
 function frameContent(root, close) { const bounds = structuralBounds(root); const frame = scenePolicy.cameraFrame({ min: bounds.min, max: bounds.max }, camera.aspect || 1.6, camera.fov, close); const point = new THREE.Vector3(frame.target.x, frame.target.y, frame.target.z); camera.position.set(frame.position.x, frame.position.y, frame.position.z); controls.target.copy(point); camera.lookAt(point); controls.update(); dirty = true; }
 async function rebuild(model) {
   if (!model) return; lastModel = model; if (!manifestLoaded || model.key === currentKey) return; const ticket = ++buildNumber;
-  const candidate = { root: new THREE.Group(), mixers: [], attachments: [], pickables: [], hovered: null };
+  const candidate = { root: new THREE.Group(), mixers: [], typing: [], attachments: [], pickables: [], hovered: null };
   for (let i = 0; i < model.rooms.length; i++) { await makeRoom(candidate, model.rooms[i], i); if (ticket !== buildNumber) { disposeState(candidate); return; } }
   await makeLobby(candidate, model.lobby, model.rooms.length, model.overflowRooms);
   if (ticket !== buildNumber) { disposeState(candidate); return; }
   const previous = activeState, nextRoomSet = model.rooms.map((room) => room.id).sort().join('\n'); world.remove(previous.root); world.add(candidate.root); activeState = candidate;
   currentKey = model.key; dirty = true; cameraFlight = null; controls.enabled = true; disposeState(previous); if (nextRoomSet !== currentRoomSet) frameContent(candidate.root, false); currentRoomSet = nextRoomSet; window.office3dReady = true;
 }
+function disposeModelCache() {
+  // Cached GLB sources are shared by every clone, so they outlive rebuilds; free them on webview unload.
+  for (const gltf of cachedGltfs) {
+    if (!gltf || !gltf.scene) continue;
+    gltf.scene.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+      for (const item of list) {
+        if (!item) continue;
+        for (const value of Object.values(item)) if (value && value.isTexture) value.dispose();
+        item.dispose();
+      }
+    });
+  }
+  cachedGltfs.length = 0; modelCache.clear();
+}
+// The webview is going away: free the scene, the shared GLB cache and the WebGL context in one place.
+window.addEventListener('pagehide', () => { disposeState(activeState); disposeModelCache(); renderer.dispose(); window.office3dDisposed = true; });
 function requestRebuild(model) {
   return rebuild(model).catch((error) => { console.error('office3d rebuild failed', error); });
 }
@@ -203,7 +256,7 @@ canvas.addEventListener('click', (event) => { const start = pointerDown; pointer
 canvas.addEventListener('pointermove', (event) => { const rect = canvas.getBoundingClientRect(); const mouse = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1); const ray = new THREE.Raycaster(); ray.setFromCamera(mouse, camera); const hit = ray.intersectObjects(activeState.pickables, true)[0]; let root = hit && hit.object; while (root && !root.userData.person) root = root.parent; setHoveredPerson(root); canvas.title = root && root.userData.tooltip ? root.userData.tooltip : ''; });
 window.office3dFocus = (kind, index) => { const roots = activeState.pickables.map((node) => node.userData.personRoot).filter((root, position, all) => root && all.indexOf(root) === position); let targets = roots.filter((root) => root.userData.person && root.userData.person.state === kind); if (!targets.length && kind === 'failed') { activeState.root.traverse((node) => { if (node.userData.failed) targets.push(node); }); } if (!targets.length) return false; const target = targets[Math.abs(Number(index) || 0) % targets.length]; const localPoint = (target.userData.focus || target.position).clone(); const point = target.parent ? target.parent.localToWorld(localPoint) : localPoint; const offset = new THREE.Vector3(6, 6, -8); const distance = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length())); offset.setLength(distance); controls.enabled = false; cameraFlight = { started: performance.now(), from: camera.position.clone(), to: point.clone().add(offset), oldTarget: controls.target.clone(), target: point }; dirty = true; return true; };
 window.office3dFrameRoom = (id) => { let room = null; activeState.root.children.forEach((item) => { if (item.userData.roomId === id) room = item; }); if (!room) return false; frameContent(room, true); return true; };
-function animate(now) { requestAnimationFrame(animate); const visible = extensionVisible && document.visibilityState !== 'hidden' && canvas.style.display !== 'none'; const animating = activeState.mixers.length > 0 || !!cameraFlight; if (scenePolicy.framePolicy({ visible, animating, lastFrameAt, now, dirty }) === 'skip') return; resize(); const delta = previousFrameAt ? Math.min(0.1, (now - previousFrameAt) / 1000) : clock.getDelta(); previousFrameAt = now; for (const mixer of activeState.mixers) mixer.update(delta); for (const item of activeState.attachments) updateAttachment(item); if (cameraFlight) { const t = Math.min(1, (now - cameraFlight.started) / 400), eased = t * (2 - t); camera.position.lerpVectors(cameraFlight.from, cameraFlight.to, eased); controls.target.lerpVectors(cameraFlight.oldTarget, cameraFlight.target, eased); if (t >= 1) { cameraFlight = null; controls.enabled = true; } } controls.update(); renderer.render(world, camera); lastFrameAt = now; dirty = false; }
+function animate(now) { requestAnimationFrame(animate); const visible = extensionVisible && document.visibilityState !== 'hidden' && canvas.style.display !== 'none'; const animating = activeState.mixers.length > 0 || activeState.typing.length > 0 || !!cameraFlight; if (scenePolicy.framePolicy({ visible, animating, lastFrameAt, now, dirty }) === 'skip') return; resize(); const delta = previousFrameAt ? Math.min(0.1, (now - previousFrameAt) / 1000) : clock.getDelta(); previousFrameAt = now; for (const mixer of activeState.mixers) mixer.update(delta); for (const typing of activeState.typing) { const pose = scenePolicy.typingPose(now / 1000, typing.offset); for (const bone of typing.bones) bone.node.rotation.x = bone.base + (bone.lower ? pose.lower : pose.upper); } for (const item of activeState.attachments) updateAttachment(item); if (cameraFlight) { const t = Math.min(1, (now - cameraFlight.started) / 400), eased = t * (2 - t); camera.position.lerpVectors(cameraFlight.from, cameraFlight.to, eased); controls.target.lerpVectors(cameraFlight.oldTarget, cameraFlight.target, eased); if (t >= 1) { cameraFlight = null; controls.enabled = true; } } controls.update(); renderer.render(world, camera); lastFrameAt = now; dirty = false; }
 requestAnimationFrame(animate);
 if (window.officeScene) requestRebuild(window.officeScene);
 window.office3dRefresh = () => { extensionVisible = true; dirty = true; };
