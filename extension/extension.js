@@ -353,6 +353,9 @@ function activate(context) {
   const prCache = new Map();
   let officeRefreshing = false;
   function officeVisible() { return !!(officePanel && officePanel.visible) || Array.from(officeViews).some((v) => v.visible); }
+  // Seat slots and dismissed failures are module state shared by every office surface: clear them only when
+  // the last one goes away, otherwise closing the panel re-seats the still-open sidebar view from scratch.
+  function resetOfficeSceneIfGone() { if (!officePanel && !officeViews.size) scene.resetSceneState(); }
   function officePost(message) {
     if (officePanel && officePanel.visible) officePanel.webview.postMessage(message);
     for (const view of officeViews) if (view.visible) view.webview.postMessage(message);
@@ -396,19 +399,19 @@ function activate(context) {
     officePanel = vscode.window.createWebviewPanel('agentMonitor.office', 'Agent Office', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] });
     const bundleUri = officePanel.webview.asWebviewUri(vscode.Uri.joinPath(media, 'office3d.js'));
     officePanel.webview.html = officeHtml3d(require('crypto').randomBytes(16).toString('hex'), officePanel.webview.cspSource, bundleUri);
-    officePanel.onDidDispose(() => { officePanel = null; scene.resetSceneState(); });
+    officePanel.onDidDispose(() => { officePanel = null; resetOfficeSceneIfGone(); });
     officePanel.webview.onDidReceiveMessage((m) => officeMessage(m, officePanel));
     officePanel.onDidChangeViewState(() => { officePanel.webview.postMessage({ type: 'visible', value: officePanel.visible }); refreshOffice(); }); refreshOffice();
   }
   function officeMessage(message, target) {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'ready') { target.webview.postMessage({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, Date.now()) }); return; }
-    if (message.type === 'run') { const run = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.id === message.id); if (run) { scene.openRun(message.id, run); openStatusRun(run); refreshOffice(); } }
+    if (message.type === 'run') { const run = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.id === message.id); if (run) { scene.openRun(message.id, run, undefined, message.state); openStatusRun(run); refreshOffice(); } }
     if (message.type === 'url') { const item = officeModel.reduce((a, d) => a.concat(d.items || []), []).find((x) => x.url === message.url); if (item) { const uri = vscode.Uri.parse(item.url); if (uri.scheme === 'http' || uri.scheme === 'https') vscode.env.openExternal(uri); } }
   }
   context.subscriptions.push(vscode.commands.registerCommand('agentMonitor.openOffice', officePanelOpen));
   const officeStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 40); officeStatus.text = '🏢 Office'; officeStatus.command = 'agentMonitor.openOffice'; officeStatus.tooltip = 'Agent Office'; officeStatus.show(); context.subscriptions.push(officeStatus);
-  const provider = { resolveWebviewView(view) { officeViews.add(view); view.webview.options = { enableScripts: true }; view.webview.html = officeHtml(require('crypto').randomBytes(16).toString('hex'), view.webview.cspSource); view.webview.onDidReceiveMessage((m) => officeMessage(m, view)); view.onDidDispose(() => officeViews.delete(view)); view.onDidChangeVisibility(() => refreshOffice()); refreshOffice(); } };
+  const provider = { resolveWebviewView(view) { officeViews.add(view); view.webview.options = { enableScripts: true }; view.webview.html = officeHtml(require('crypto').randomBytes(16).toString('hex'), view.webview.cspSource); view.webview.onDidReceiveMessage((m) => officeMessage(m, view)); view.onDidDispose(() => { officeViews.delete(view); resetOfficeSceneIfGone(); }); view.onDidChangeVisibility(() => refreshOffice()); refreshOffice(); } };
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('agentMonitor.office', provider));
   const officePoll = setInterval(refreshOffice, 2000); context.subscriptions.push({ dispose() { clearInterval(officePoll); } });
 }

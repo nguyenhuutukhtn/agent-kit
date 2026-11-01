@@ -15,11 +15,15 @@ const fixture = positional[0] || 'busy';
 const output = positional[1] || path.join(root, 'build', 'office3d-' + fixture + '.png');
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.glb': 'model/gltf-binary' };
 
+// Only a sandbox denial is a "run this on the host" hint; anything else must surface as a real defect.
 function sandboxDenied(error) {
   const code = String((error && (error.code || error.errno)) || '');
   const message = String((error && error.message) || error || '');
-  return code === 'EPERM' || code === 'EACCES' || code === 'ENOTFOUND' || /EPERM|EACCES|spawn.*(?:denied|EPERM)|sandbox/i.test(message);
+  return code === 'EPERM' || code === 'EACCES' || code === 'ENOTFOUND' || /EPERM|EACCES|spawn.*(?:denied|EPERM)/i.test(message);
 }
+// A blocked Chrome launch is also sandbox-shaped, and there the message may name the sandbox without a code.
+// This broader match is only used on the launch path: a repo path containing "sandbox" is not a denial.
+function launchDenied(error) { return sandboxDenied(error) || /sandbox/i.test(String((error && error.message) || error || '')); }
 
 const server = http.createServer((request, response) => {
   const requested = decodeURIComponent((request.url || '/').split('?')[0]);
@@ -27,8 +31,11 @@ const server = http.createServer((request, response) => {
   if (!file.startsWith(root + path.sep)) { response.writeHead(403); response.end(); return; }
   fs.readFile(file, (error, data) => { if (error) { response.writeHead(404); response.end(); return; } response.writeHead(200, { 'content-type': mime[path.extname(file)] || 'application/octet-stream' }); response.end(data); });
 });
+let listenReject = null;
 try {
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  await new Promise((resolve, reject) => { listenReject = reject; server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  // The rejection listener exists only for the bind race: a later server error must not settle into it.
+  if (listenReject) server.off('error', listenReject);
 } catch (error) {
   // A sandbox that forbids binding a localhost port is as unusable as a blocked Chrome launch.
   if (sandboxDenied(error)) { console.error(HOST_ONLY); process.exit(2); }
@@ -44,7 +51,7 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 } catch (error) {
   server.close();
-  if (sandboxDenied(error)) { console.error(HOST_ONLY); process.exit(2); }
+  if (launchDenied(error)) { console.error(HOST_ONLY); process.exit(2); }
   throw error;
 }
 try {

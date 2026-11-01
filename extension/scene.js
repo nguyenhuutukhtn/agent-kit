@@ -18,11 +18,17 @@ const openedRuns = new Map();
 const MAX_SEATS = 512;
 const MAX_OPENED = 256;
 
-function boundMaps(now) {
-  // Nothing expires during a build, so trim here: oldest slots first, but always keep live seats.
+function boundMaps(now, present) {
+  // Nothing expires during a build, so trim here: oldest slots first, but a seat whose id is present in
+  // this build is never evicted — buildScene binds before seatsFor draws, so dropping it would re-pack a
+  // person onto a different chair mid-session.
+  const live = present instanceof Set ? present : new Set(present || []);
   if (seatSlots.size > MAX_SEATS) {
-    const ordered = Array.from(seatSlots.entries()).sort((a, b) => (now - b[1].seen) - (now - a[1].seen));
-    for (const [key] of ordered.slice(0, seatSlots.size - MAX_SEATS)) seatSlots.delete(key);
+    const absent = Array.from(seatSlots.entries())
+      .filter(([, slot]) => !live.has(String(slot.id)))
+      .sort((a, b) => a[1].seen - b[1].seen);
+    const excess = seatSlots.size - MAX_SEATS;
+    for (const [key] of absent.slice(0, excess)) seatSlots.delete(key);
   }
   if (openedRuns.size > MAX_OPENED) {
     const ordered = Array.from(openedRuns.entries()).sort((a, b) => a[1] - b[1]);
@@ -57,7 +63,7 @@ function assetPlacement(manifest) {
 // breaks become spaces so a multi-line ask cannot blow up the fixed-height canvas sprites.
 function sanitizeText(value) {
   return String(value == null ? '' : value)
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -116,7 +122,7 @@ function seatsFor(scope, ids, now, retain) {
       if (victim) { index = victim.index; seatSlots.delete(prefix + victim.id); held.delete(index); }
     }
     if (index < 0) throw new Error('visible office people exceed available seats');
-    seatSlots.set(key, { index, seen: at }); held.add(index);
+    seatSlots.set(key, { index, seen: at, id: String(id) }); held.add(index);
   }
   return new Map(ids.map((id) => [String(id), SEATS[seatSlots.get(prefix + String(id)).index]]));
 }
@@ -193,7 +199,10 @@ function buildScene(desks, now) {
   const present = new Set();
   for (const desk of list) for (const item of desk.items || []) if (item && item.id) present.add(String(item.id));
   pruneOpenedRuns(present, now);
-  boundMaps(now);
+  // Seat keys this build will ask for: run ids plus PM keys (PM state files often carry no id).
+  const seatKeys = new Set(present);
+  ((byId.get('pm') || {}).items || []).forEach((item, index) => { if (item) seatKeys.add(String(item.id || item.started || String(item.repo || '(unknown)') + ':' + index)); });
+  boundMaps(now, seatKeys);
   const roomMap = new Map();
   function room(repo) {
     if (!roomMap.has(repo)) {
@@ -331,11 +340,16 @@ function cameraFrame(bounds, aspect, fovDegrees, close) {
   return { position, target };
 }
 
-// Clicking a run dismisses its failure only when the run was already failed when clicked, so a run
-// the user watched while it ran can still show its red monitor and count in "Lỗi" later on.
-function openRun(id, run, now) {
+// Clicking a run dismisses its failure only when the state the user was looking at was already failed, so
+// a run the user watched while it ran can still show its red monitor and count in "Lỗi" later on.
+// `drawnState` is what the renderer drew for that person (its own copy of the last posted scene), so a
+// click can never dismiss a failure the next poll invents before it is drawn. Without it (2D list, older
+// callers) the run object itself decides.
+function openRun(id, run, now, drawnState) {
   if (!id) return;
-  if (run && !isFailure(run)) return;
+  const drawn = drawnState == null || drawnState === '' ? null : String(drawnState);
+  if (drawn) { if (drawn !== 'failed' || (run && !isFailure(run))) return; }
+  else if (run && !isFailure(run)) return;
   openedRuns.set(String(id), Number.isFinite(Number(now)) ? Number(now) : Date.now());
 }
 

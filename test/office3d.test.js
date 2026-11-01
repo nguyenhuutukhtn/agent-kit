@@ -332,6 +332,10 @@ test('just finished draws a green check and a green monitor', () => {
   assert.match(source, /data\.state === 'finished'[^\n]*label\('✓', '#56d364'/);
   assert.match(source, /function screenState\(failed, finished\) \{ return failed \? 0xff3f47 : finished \? 0x56d364 : 0x55b8ff; \}/);
   assert.match(source, /const glow = new THREE\.PointLight\(0x3fd65f/);
+  // The two links that actually deliver it: desks are built from cluster.desks (so a vacated desk persists),
+  // and the occupant's finished flag is threaded into addDesk (so the green monitor is drawn).
+  assert.match(source, /const desks = \(cluster\.desks && cluster\.desks\.length \? cluster\.desks : cluster\.seats\)/);
+  assert.match(source, /addDesk\(g, deskX, deskZ, !!\(occupant && occupant\.failed\), !!\(occupant && occupant\.finished\)\)/);
 });
 
 test('status strip shows asking working just-finished and failed chips', () => {
@@ -491,17 +495,29 @@ test('shot sandbox guard also exits 2 when listen or chrome launch is denied', (
   assert.match(source, /server\.once\('error', reject\); server\.listen/);
   assert.match(source, /const HOST_ONLY = 'run on the host, not in a sandbox'/);
   assert.match(source, /if \(sandboxDenied\(error\)\) \{ console\.error\(HOST_ONLY\); process\.exit\(2\); \}/);
+  // The broad "sandbox" wording is confined to the Chrome launch path: a real listen error under a path that
+  // happens to contain "sandbox" must surface, not be reported as a sandbox hint.
+  assert.doesNotMatch(source.match(/function sandboxDenied\(error\) \{[\s\S]*?\n\}/)[0], /\/sandbox\/i/);
+  assert.match(source, /function launchDenied\(error\) \{ return sandboxDenied\(error\) \|\| \/sandbox\/i\.test/);
+  // A successful bind drops the rejection listener so a later server error is not swallowed.
+  assert.match(source, /server\.off\('error', listenReject\)/);
   // Chrome launch denial takes the same escape hatch instead of a stack trace.
-  assert.match(source, /browser = await chromium\.launch\([\s\S]{0,200}\} catch \(error\) \{\s*server\.close\(\);\s*if \(sandboxDenied\(error\)\)/);
+  assert.match(source, /browser = await chromium\.launch\([\s\S]{0,240}\} catch \(error\) \{\s*server\.close\(\);\s*if \(launchDenied\(error\)\)/);
 });
 
-test('pagehide frees the scene, the GLB cache and the renderer', () => {
+test('pagehide ignores bfcache, is re-entry safe, bumps the build and drops the GL context', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /window\.addEventListener\('pagehide', \(\) => \{ disposeState\(activeState\); disposeModelCache\(\); renderer\.dispose\(\);/);
+  assert.match(source, /window\.addEventListener\('pagehide', \(event\) => \{\s*if \(\(event && event\.persisted\) \|\| window\.office3dDisposed\) return;/);
+  assert.match(source, /window\.office3dDisposed = true; buildNumber\+\+;/);
+  assert.match(source, /disposeState\(activeState\); disposeModelCache\(\); try \{ renderer\.dispose\(\); renderer\.forceContextLoss\(\); \} catch/);
   assert.match(source, /function disposeModelCache\(\)[\s\S]{0,700}modelCache\.clear\(\)/);
   assert.match(source, /loader\.load\([\s\S]{0,160}cachedGltfs\.push\(gltf\)/);
   assert.match(source, /node\.geometry\.dispose\(\)/);
   assert.match(source, /state\.typing\.length = 0/);
+  // An in-flight rebuild must not add into the disposed renderer, and the frame loop must stop.
+  assert.match(source, /async function rebuild\(model\) \{\s*if \(!model\) return; if \(window\.office3dDisposed\) return;/);
+  assert.strictEqual((source.match(/ticket !== buildNumber \|\| window\.office3dDisposed/g) || []).length, 2);
+  assert.match(source, /function animate\(now\) \{ if \(window\.office3dDisposed\) return; requestAnimationFrame\(animate\);/);
 });
 
 test('seat slots keep a vacated id for a grace period and dismissal state is bounded', () => {
@@ -515,7 +531,8 @@ test('seat slots keep a vacated id for a grace period and dismissal state is bou
   // Both maps also have a hard ceiling, so a panel open for days cannot grow them without limit.
   assert.match(source, /const MAX_SEATS = \d+/);
   assert.match(source, /const MAX_OPENED = \d+/);
-  assert.match(source, /boundMaps\(now\);/);
+  assert.match(source, /boundMaps\(now, seatKeys\);/);
+  assert.match(source, /function boundMaps\(now, present\)/);
   // Behaviour: dismissed ids are capped, so a long-lived panel cannot remember clicks forever. The oldest
   // dismissal is dropped, which can only ever make a failure visible again — never hide a live one.
   scene.resetSceneState();
@@ -552,11 +569,121 @@ test('a desk stays after its person leaves while the run is still listed', () =>
   assert.deepStrictEqual(scene.buildScene(desks({ coding: { items: [] } }), now + 120000).rooms, []);
 });
 
-test('office panel passes the run to openRun and resets seat state on dispose', () => {
+test('office panel passes the run and drawn state to openRun, and keeps state while an office surface lives', () => {
   const ext = fs.readFileSync(path.join(__dirname, '../extension/extension.js'), 'utf8');
-  assert.match(ext, /scene\.openRun\(message\.id, run\)/);
-  assert.match(ext, /officePanel\.onDidDispose\(\(\) => \{ officePanel = null; scene\.resetSceneState\(\); \}\)/);
-  assert.doesNotMatch(ext, /scene\.openRun\(message\.id\);/);
+  assert.match(ext, /scene\.openRun\(message\.id, run, undefined, message\.state\)/);
+  // Reset only when no office surface remains: closing the panel must not re-seat the sidebar view.
+  assert.doesNotMatch(ext, /scene\.openRun\(message\.id, run\);/);
+  // The renderer reports the state it drew with the click, so the extension decides from the drawn scene.
+  const main = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
+  assert.match(main, /window\.officeApi\.postMessage\(\{ type: 'run', id: data\.id, state: data\.state \}\)/);
+});
+
+test('every cluster.desks entry is a real seat drawn for its own repo', () => {
+  scene.resetSceneState();
+  const now = Date.parse('2026-06-01T00:00:00Z');
+  const seats = [{ x: -1.45, z: 0 }, { x: 1.45, z: 0 }, { x: -1.45, z: 2.15 }, { x: 1.45, z: 2.15 }];
+  const isSeat = (seat) => seats.some((real) => real.x === seat.x && real.z === seat.z);
+  const live = (id, repo, extra) => Object.assign({ id, repo, agent: 'codex', status: 'running', started: '2026-06-01T00:00:00Z' }, extra);
+  const model = scene.buildScene([
+    { id: 'pm', items: [{ id: 'pm-desks', repo: 'desk-r', state: 'working' }] },
+    { id: 'coding', items: [
+      live('desk-live-a', 'desk-r'), live('desk-live-b', 'desk-r'),
+      live('desk-done', 'desk-r', { status: 'done', ended: '2026-06-01T00:00:30Z' })
+    ] },
+    { id: 'review', items: [live('desk-bad', 'desk-r', { status: 'killed', ended: '2026-06-01T00:00:30Z' })] },
+    { id: 'qc', items: [live('desk-other', 'other-r')] }
+  ], now);
+  for (const room of model.rooms) {
+    for (const role of Object.keys(room.clusters)) {
+      const cluster = room.clusters[role];
+      // The renderer builds one desk per cluster.desks entry and matches people to it by seat, so every desk
+      // must be a seat on the grid this repo's people are seated on.
+      for (const desk of cluster.desks) assert.ok(isSeat(desk), room.id + '/' + role + ' drew a desk off the seat grid: ' + JSON.stringify(desk));
+      for (const seat of cluster.seats) assert.ok(cluster.desks.some((desk) => desk.x === seat.x && desk.z === seat.z), room.id + '/' + role + ' has a person without a desk');
+      assert.strictEqual(new Set(cluster.desks.map((desk) => desk.x + ':' + desk.z)).size, cluster.desks.length, room.id + '/' + role + ' drew two desks on one seat');
+    }
+  }
+  // A repo's desks come only from that repo: the other room's QC cluster stays empty.
+  assert.strictEqual(model.rooms.find((room) => room.id === 'desk-r').clusters.qc.desks.length, 0);
+  assert.strictEqual(model.rooms.find((room) => room.id === 'other-r').clusters.coding.desks.length, 0);
+  assert.strictEqual(model.rooms.find((room) => room.id === 'other-r').clusters.qc.desks.length, 1);
+  scene.resetSceneState();
+});
+
+test('a present seat whose run id is listed in this build survives the seat ceiling', () => {
+  scene.resetSceneState();
+  const now = Date.parse('2026-05-01T00:00:00Z');
+  const target = { id: 'present-seat', repo: 'ceiling-r', agent: 'codex', status: 'running', started: '2026-01-01T00:00:00Z' };
+  const newcomer = { id: 'newcomer-seat', repo: 'ceiling-r', agent: 'codex', status: 'running', started: '2025-01-01T00:00:00Z' };
+  const first = scene.buildScene(desks({ coding: { items: [target] } }), now);
+  const held = first.rooms[0].clusters.coding.people[0].seat;
+  assert.deepStrictEqual(held, { x: -1.45, z: 0 });
+  // Overflow the slot map far past its ceiling while the target id is still listed: nothing may be trimmed,
+  // because every one of those ids is present in this build.
+  const crowd = Array.from({ length: 600 }, (unused, index) => ({ id: 'crowd-' + index, repo: 'crowd-' + index, agent: 'codex', status: 'running', started: '2026-01-01T00:00:00Z' }));
+  scene.buildScene(desks({ coding: { items: crowd.concat(target) } }), now + 1000);
+  // The newcomer started earlier, so it sorts first: it only lands on seat 1 if the target still holds seat 0.
+  const after = scene.buildScene(desks({ coding: { items: [newcomer, target] } }), now + 2000).rooms[0].clusters.coding;
+  assert.deepStrictEqual(after.people.find((item) => item.id === 'present-seat').seat, held);
+  assert.notDeepStrictEqual(after.people.find((item) => item.id === 'newcomer-seat').seat, held);
+  scene.resetSceneState();
+});
+
+test('sanitiser strips C1 controls, zero-width marks, line separators and bidi overrides', () => {
+  const cases = [
+    { name: 'C1 control', text: 'a\u0085b', expected: 'a b' },
+    { name: 'C1 range end', text: 'a\u009fb', expected: 'a b' },
+    { name: 'zero-width space', text: 'a\u200bb', expected: 'a b' },
+    { name: 'zero-width joiner run', text: 'a\u200d\u200eb', expected: 'a b' },
+    { name: 'U+2028 line separator', text: 'a\u2028b', expected: 'a b' },
+    { name: 'U+2029 paragraph separator', text: 'a\u2029b', expected: 'a b' },
+    { name: 'bidi override', text: 'a\u202eb', expected: 'a b' },
+    { name: 'bidi isolate range', text: 'a\u202ab\u202cb', expected: 'a b b' },
+    { name: 'C0 control still stripped', text: 'a\u0007b', expected: 'a b' }
+  ];
+  for (const item of cases) {
+    assert.strictEqual(scene.sanitizeText(item.text), item.expected, item.name + ' survives the sanitiser');
+    // The 60-character cap counts sanitised text, so no hostile string can inflate the canvas sprite.
+    assert.strictEqual(scene.shortText(item.text, 60), item.expected, item.name + ' in shortText');
+  }
+  // Ordinary text, accents included, is untouched.
+  assert.strictEqual(scene.sanitizeText('Đang làm · vừa xong'), 'Đang làm · vừa xong');
+});
+
+test('a click with drawn state working does not dismiss a failure the next poll invents', () => {
+  scene.resetSceneState();
+  const now = Date.parse('2026-01-04T00:10:00Z');
+  const running = run('poll-race', 'race-r');
+  const killed = Object.assign({}, running, { status: 'killed: cap', ended: '2026-01-04T00:09:00Z' });
+  // The person was drawn working; the run is killed inside the 2 s poll window and the click carries the drawn
+  // state. The failure was never on screen, so it must still appear on the next build.
+  scene.openRun(killed.id, killed, now, 'working');
+  const model = scene.buildScene(desks({ coding: { items: [killed] } }), now);
+  assert.strictEqual(model.rooms[0].clusters.coding.people[0].failed, true);
+  assert.strictEqual(model.statusStrip.failed, 1);
+  // Once the user really saw (and clicked) the red state, the click dismisses it.
+  scene.openRun(killed.id, killed, now, 'failed');
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: [killed] } }), now).statusStrip.failed, 0);
+  scene.resetSceneState();
+});
+
+test('office surface gate keeps seat and dismissal state while any office view lives', () => {
+  const ext = fs.readFileSync(path.join(__dirname, '../extension/extension.js'), 'utf8');
+  // Disposal is per webview but the seat/dismissal state is global: reset only when no office surface remains.
+  assert.match(ext, /function resetOfficeSceneIfGone\(\) \{ if \(!officePanel && !officeViews\.size\) scene\.resetSceneState\(\); \}/);
+  assert.match(ext, /officePanel\.onDidDispose\(\(\) => \{ officePanel = null; resetOfficeSceneIfGone\(\); \}\)/);
+  // Closing a sidebar view must not clear state either while the panel is open.
+  assert.match(ext, /view\.onDidDispose\(\(\) => \{ officeViews\.delete\(view\); resetOfficeSceneIfGone\(\); \}\)/);
+  assert.doesNotMatch(ext, /onDidDispose\(\(\) => \{ (?:officePanel = null|officeViews\.delete\(view\)); scene\.resetSceneState\(\); \}\)/);
+  // Behavioural half: the state that reset would destroy really does decide the drawn scene.
+  scene.resetSceneState();
+  const now = Date.parse('2026-07-01T00:00:00Z');
+  const failed = { id: 'surface-bad', repo: 'surface-r', status: 'killed', ended: '2026-07-01T00:00:00Z' };
+  scene.openRun(failed.id, failed, now, 'failed');
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: [failed] } }), now + 1000).statusStrip.failed, 0);
+  scene.resetSceneState();
+  assert.strictEqual(scene.buildScene(desks({ coding: { items: [failed] } }), now + 2000).statusStrip.failed, 1);
 });
 
 test('3d toggle checks the synchronous loaded flag, not async scene readiness', () => {
@@ -565,4 +692,21 @@ test('3d toggle checks the synchronous loaded flag, not async scene readiness', 
   const main = fs.readFileSync(require('node:path').join(__dirname, '..', 'office3d', 'src', 'main.js'), 'utf8');
   assert.match(ext, /script\.onload=\(\)=>\{if\(!window\.office3dLoaded\)failed\(\)\}/);
   assert.match(main, /^window\.office3dLoaded = true;/m);
+});
+
+test('present seat: PM seats without run ids survive the seat ceiling', () => {
+  scene.resetSceneState();
+  const now = Date.parse('2026-04-01T00:00:00Z');
+  const pm = (started) => ({ repo: 'pm-cap', state: 'working', started });
+  const pms = [pm('2026-04-01T00:00:01Z'), pm('2026-04-01T00:00:02Z')];
+  const seatOf = (model) => Object.fromEntries(model.rooms.find((room) => room.id === 'pm-cap').pm.map((p) => [p.id, JSON.stringify(p.seat)]));
+  const before = seatOf(scene.buildScene(desks({ pm: { items: pms } }), now));
+  // 2 PM slots + 128 x 4 crowd slots = 514: the ceiling (512) first trips at the start of the final build, where
+  // the PM slots are the oldest but present (keyed by `started`, no run id) and must not be evicted.
+  for (let k = 0; k < 128; k++) {
+    const crowd = Array.from({ length: 4 }, (unused, index) => ({ id: 'crowd-' + k + '-' + index, repo: 'crowd-' + k, status: 'running', started: '2026-04-01T00:00:00Z' }));
+    scene.buildScene(desks({ coding: { items: crowd } }), now + 1);
+  }
+  const after = seatOf(scene.buildScene(desks({ pm: { items: pms.slice().reverse() } }), now + 2));
+  assert.deepStrictEqual(after, before);
 });
