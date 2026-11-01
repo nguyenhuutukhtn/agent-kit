@@ -1,0 +1,18 @@
+{
+  "rooms": [],
+  "overflowRooms": 0,
+  "lobby": {
+    "board": [],
+    "user": {
+      "waiting": false,
+      "count": 0
+    }
+  },
+  "statusStrip": {
+    "asking": 0,
+    "working": 0,
+    "finished": 0,
+    "failed": 0
+  },
+  "key": "{\"rooms\":[],\"overflowRooms\":0,\"lobby\":{\"board\":[],\"user\":{\"waiting\":false,\"count\":0}},\"statusStrip\":{\"asking\":0,\"working\":0,\"finished\":0,\"failed\":0}}"
+}

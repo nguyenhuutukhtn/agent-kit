@@ -3,6 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "description": "3D Office view for the Agent Monitor extension (bundled into extension/media/office3d.js)",
-  "scripts": { "build": "node build.js" },
-  "devDependencies": { "three": "0.187.0", "esbuild": "0.28.2" }
+  "scripts": {
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.54.2",
+    "three": "0.187.0"
+  }
 }

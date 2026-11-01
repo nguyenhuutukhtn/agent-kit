@@ -1,5 +1,9 @@
 {
   "models": {
+    "desk": { "file": "kenney/desk.glb", "scale": 2.4, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
+    "chair": { "file": "kenney/chairDesk.glb", "scale": 2.4, "rotationY": 3.141592653589793, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
+    "computer": { "file": "kenney/computerScreen.glb", "scale": 2.4, "offset": [0, 0.91, 0], "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
+    "plant": { "file": "kenney/pottedPlant.glb", "scale": 2.4, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
     "character": {
       "file": "character.glb",
       "license": "CC0-1.0",
