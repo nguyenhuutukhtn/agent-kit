@@ -40,7 +40,7 @@ try:
             try:
                 helper = os.environ.get("AGENT_KIT_CLAUDE_PROCS")
                 if helper:
-                    out = subprocess.check_output([sys.executable, helper, "reap", "--pid", str(os.getppid())], stderr=subprocess.DEVNULL, text=True, timeout=3)
+                    out = subprocess.check_output([sys.executable, helper, "reap", "--pid", str(os.getppid())], stderr=subprocess.DEVNULL, text=True, timeout=5)
                     if out.strip():
                         stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                         with open(os.path.join(directory, "session-end.log"), "a") as log:

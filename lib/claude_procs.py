@@ -2,6 +2,7 @@
 """Dependency-free Claude process discovery and safe session-shell reaping."""
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -37,7 +38,7 @@ def _start_info(pid):
     if sys.platform.startswith("linux"):
         return _linux_start(pid)
     try:
-        out = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], stderr=subprocess.DEVNULL, text=True).strip()
+        out = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, LC_ALL="C", LC_TIME="C")).strip()
         if not out:
             return None
         stamp = time.strptime(out)
@@ -52,6 +53,7 @@ def _processes():
             ["ps", "-axo", "pid=,ppid=,etime=,command="],
             stderr=subprocess.DEVNULL,
             text=True,
+            env=dict(os.environ, LC_ALL="C", LC_TIME="C"),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -124,15 +126,18 @@ def count(cwd):
     processes = _processes()
     if processes is None:
         return 3
+    seen = readable = 0
     for proc in sorted(processes.values(), key=lambda item: item["pid"]):
         if not _is_claude(proc):
             continue
+        seen += 1
         actual = _cwd(proc["pid"])
         if actual is None:
-            return 3
+            continue
+        readable += 1
         if _inside(actual, root):
             print("%d %s %s" % (proc["pid"], proc["elapsed"], actual))
-    return 0
+    return 3 if seen and not readable else 0
 
 
 def _ancestor_pids(pid, processes):
@@ -211,8 +216,8 @@ def _still_alive(pid):
                 state = stream.read().rsplit(")", 1)[1].split()[0]
             if state == "Z":
                 return False
-        except OSError:
-            return True
+        except OSError as exc:
+            return exc.errno not in (errno.ENOENT, errno.ESRCH)
     try:
         os.kill(pid, 0)
         return True
@@ -234,7 +239,7 @@ def _signal_if_same(target, signum, fingerprints):
 def _reap(pid, not_before=None):
     processes = _processes()
     if processes is None:
-        print("NOCLAUDE")
+        print("NOPROC")
         return
     try:
         hook_pid = int(pid)
@@ -255,7 +260,7 @@ def _reap(pid, not_before=None):
         return starts[target]
     if baseline is None:
         hook_start = start_info(hook_pid)
-        baseline = None if hook_start is None else hook_start[1]
+        baseline = time.time() if hook_start is None else hook_start[1]
     children = {}
     for proc in processes.values():
         children.setdefault(proc["ppid"], []).append(proc["pid"])
@@ -268,7 +273,10 @@ def _reap(pid, not_before=None):
         if child in hook_ancestors:
             continue
         root_start = start_info(child)
-        if baseline is not None and (root_start is None or root_start[1] > baseline):
+        if root_start is None:
+            print("%d NOSTART %s" % (child, proc["command"][:120]))
+            continue
+        if baseline is not None and root_start[1] > baseline:
             continue
         roots.append(child)
     if not roots:
@@ -286,7 +294,7 @@ def _reap(pid, not_before=None):
     for target in kill_order:
         _signal_if_same(target, signal.SIGTERM, fingerprints)
 
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + 2.0
     survivors = set(kill_order)
     while survivors and time.monotonic() < deadline:
         survivors = {target for target in survivors if _still_alive(target)}

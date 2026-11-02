@@ -159,7 +159,9 @@ test('reap logs killed shells', async (t) => {
   assert.ok(await waitFor(() => fs.existsSync(rootFile)));
   const root = Number(fs.readFileSync(rootFile));
   assert.ok(await waitFor(() => fs.existsSync(path.join(f.runs, 'session-end.log'))));
-  assert.match(fs.readFileSync(path.join(f.runs, 'session-end.log'), 'utf8'), new RegExp(`abcdef12.*${root}`));
+  const log = fs.readFileSync(path.join(f.runs, 'session-end.log'), 'utf8');
+  assert.match(log, new RegExp(`^\\S+ \\S+ ${root} bash `, 'm'));
+  assert.doesNotMatch(log, / FAILED | NOSTART /);
 });
 
 test('reap spares a worker launched from a background shell', async (t) => {
@@ -202,6 +204,32 @@ test('count reports unreadable process table', () => {
   const python = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
   const result = spawnSync(python, [PROCS, 'count', '--cwd', process.cwd()], { env: Object.assign({}, process.env, { PATH: '/no-such-path' }), encoding: 'utf8' });
   assert.strictEqual(result.status, 3); assert.strictEqual(result.stdout, '');
+});
+
+test('reap logs NOPROC without ps', () => {
+  const dir = tmp(); const runs = path.join(dir, 'runs'); fs.mkdirSync(runs);
+  const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+  const python = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+  fs.symlinkSync(python, path.join(bin, 'python3'));
+  fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(bin, 'ps'), 0o755);
+  const payload = JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'noproc12' });
+  const result = spawnSync('/bin/bash', ['-c', '/bin/bash "$1" <<<"$2"', 'bash', HOOK, payload], {
+    env: Object.assign({}, process.env, { PATH: bin + ':/usr/bin', AGENT_RUNS_DIR: runs, AGENT_KIT_SESSION_REAP: '1' }), encoding: 'utf8'
+  });
+  assert.strictEqual(result.status, 0);
+  assert.match(fs.readFileSync(path.join(runs, 'session-end.log'), 'utf8'), / noproc12 NOPROC\n?$/);
+});
+
+test('count skips an unreadable claude cwd', () => {
+  const code = `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'lib'))}); import claude_procs as c; c._processes=lambda: {1:{'pid':1,'ppid':0,'elapsed':'1','command':'claude'},2:{'pid':2,'ppid':0,'elapsed':'1','command':'claude'}}; c._cwd=lambda p: '/tmp/repo' if p == 1 else None; raise SystemExit(c.count('/tmp/repo'))`;
+  const result = spawnSync('python3', ['-c', code], { encoding: 'utf8' });
+  assert.strictEqual(result.status, 0); assert.match(result.stdout, /^1 1 \/tmp\/repo$/m);
+});
+
+test('reap does not report a reaped root as FAILED', async (t) => {
+  const f = startFixture(); t.after(() => stop(f.child));
+  assert.ok(await waitFor(() => fs.existsSync(path.join(f.runs, 'session-end.log'))));
+  assert.doesNotMatch(fs.readFileSync(path.join(f.runs, 'session-end.log'), 'utf8'), / FAILED /);
 });
 
 test('state file has no claude_pid', () => {
