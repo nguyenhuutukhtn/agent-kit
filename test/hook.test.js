@@ -15,7 +15,7 @@ const spawnSync = (command, args, options) => {
 };
 const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 const guardedSpawn = (script, dir, input) => new Promise((resolve, reject) => {
-  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }) });
   let stdout = ''; let stderr = ''; let fired = false;
   const timer = setTimeout(() => { fired = true; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {} }, 5000);
   child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
@@ -27,7 +27,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hook-'));
 const realUserTurn = path.join(os.homedir(), '.agent-runs', 'user-turn.json');
 const runPm = (dir, input) => guardedSpawn(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), dir, input);
 const openStdin = (script, dir) => new Promise((resolve, reject) => {
-  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }) });
   let settled = false;
   const finish = (error, code) => {
     if (settled) return;
@@ -41,7 +41,7 @@ const openStdin = (script, dir) => new Promise((resolve, reject) => {
   child.on('error', (error) => finish(error)); child.on('close', (code) => finish(null, code));
 });
 const chunkedStdin = async (script, dir, input) => {
-  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir }) });
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }) });
   const closed = new Promise((resolve, reject) => {
     const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {} reject(new Error('chunked stdin exceeded 5 s')); }, 5000);
     child.on('error', reject); child.on('close', (code) => { clearTimeout(timer); resolve(code); });

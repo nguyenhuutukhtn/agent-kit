@@ -146,6 +146,14 @@ if [[ "${1:-}" == "doctor" ]]; then
     forge_probe_text=$(printf '%s ' "${forge_probe[@]}"); forge_probe_text=${forge_probe_text% }
     command -v "$cli" >/dev/null 2>&1 && probe "${forge_probe[@]}" >/dev/null 2>&1 && check ok forge "$forge_probe_text" || check MISSING forge "$forge_probe_text"
     python3 -c 'import sys; raise SystemExit(sys.version_info < (3,10))' >/dev/null 2>&1 && check ok python3 '>= 3.10' || check MISSING python3 '>= 3.10'
+    claude_sessions=$(python3 "$LIB/claude_procs.py" count --cwd "$ROOT" 2>/dev/null || true)
+    claude_count=$(printf '%s\n' "$claude_sessions" | awk 'NF { n++ } END { print n + 0 }')
+    if ((claude_count <= 1)); then
+        printf 'ok claude sessions %s in this repo\n' "$claude_count"
+    else
+        claude_details=$(printf '%s\n' "$claude_sessions" | awk '{ printf "%s (%s), ", $1, $2 }' | sed 's/, $//')
+        printf 'WARN claude sessions %s in this repo: %s\n' "$claude_count" "$claude_details"
+    fi
     python3 "$LIB/config.py" --dump >/dev/null 2>&1 && check ok config parses || check MISSING config 'agent-kit config --dump'; exit "$missing"
 fi
 if [[ "${1:-}" == "install-hooks" ]]; then shift; exec python3 "$SHARE/hooks/install_hooks.py" "$@"; fi
