@@ -222,7 +222,7 @@ test('reap logs NOPROC without ps', () => {
 
 test('count skips an unreadable claude cwd', () => {
   const code = `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'lib'))}); import claude_procs as c; c._processes=lambda: {1:{'pid':1,'ppid':0,'elapsed':'1','command':'claude'},2:{'pid':2,'ppid':0,'elapsed':'1','command':'claude'}}; c._cwd=lambda p: '/tmp/repo' if p == 1 else None; raise SystemExit(c.count('/tmp/repo'))`;
-  const result = spawnSync('python3', ['-c', code], { encoding: 'utf8' });
+  const result = spawnSync('python3', ['-B', '-c', code], { encoding: 'utf8' });
   assert.strictEqual(result.status, 0); assert.match(result.stdout, /^1 1 \/tmp\/repo$/m);
 });
 
