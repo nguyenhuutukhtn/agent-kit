@@ -5,7 +5,9 @@ const COLOURS = {
   codex: '#3fb950', deepseek: '#3794ff', qwen: '#a371f7', glm: '#f0883e',
   claude: '#d97757', pm: '#e3b341'
 };
-const ASSET_KEYS = ['desk', 'chair', 'computer', 'plant', 'board', 'character'];
+const ASSET_KEYS = ['desk', 'chair', 'computer', 'keyboard', 'mouse', 'plant', 'board', 'character'];
+const CHARACTER_BONES = ['UpperArmL', 'LowerArmL', 'UpperArmR', 'LowerArmR'];
+function raiseHandTrack(name) { return /(?:UpperArm|LowerArm)R(?:\.|$)/.test(String(name || '')); }
 const SEATS = [{ x: -1.45, z: 0 }, { x: 1.45, z: 0 }, { x: -1.45, z: 2.15 }, { x: 1.45, z: 2.15 }];
 const FINISH_LINGER_MS = 60 * 1000;
 const SEAT_GRACE_MS = 10 * 1000;
@@ -96,6 +98,34 @@ function typingPose(seconds, index, typing) {
     left: { upper: wave * upper, lower: bend * lower },
     right: { upper: -wave * upper, lower: -bend * lower },
     head: wave * head
+  };
+}
+
+function boxBounds(value) {
+  value = value || {};
+  if (value.min && value.max) return { minX: Number(value.min.x), maxX: Number(value.max.x), minZ: Number(value.min.z), maxZ: Number(value.max.z) };
+  if (Number.isFinite(Number(value.minX)) && Number.isFinite(Number(value.maxX)) && Number.isFinite(Number(value.minZ)) && Number.isFinite(Number(value.maxZ))) return value;
+  const x = Number(value.x || 0), z = Number(value.z || 0), width = Number(value.width || 0), depth = Number(value.depth || 0);
+  return { minX: x - width / 2, maxX: x + width / 2, minZ: z - depth / 2, maxZ: z + depth / 2 };
+}
+
+// Accessory coordinates are pure and expressed in the same room space as the desk and seat. The small
+// gap is the only spacing constant; model dimensions come from the measured, manifest-scaled footprints.
+function deskAccessoryPlacement(input) {
+  input = input || {};
+  const desk = boxBounds(input.deskFootprint), monitor = boxBounds(input.monitorFootprint);
+  const keyboard = boxBounds(input.keyboardFootprint || { width: 0.67728, depth: 0.28366 });
+  const mouse = boxBounds(input.mouseFootprint || { width: 0.11928, depth: 0.20425 });
+  const gap = Number.isFinite(Number(input.gap)) ? Number(input.gap) : 0.03;
+  const seatX = Number(input.seatX || 0);
+  const keyboardX = Math.max(desk.minX + (keyboard.maxX - keyboard.minX) / 2, Math.min(seatX, desk.maxX - (keyboard.maxX - keyboard.minX) / 2));
+  const keyboardZ = monitor.maxZ + gap + (keyboard.maxZ - keyboard.minZ) / 2;
+  const mouseX = keyboardX + (keyboard.maxX - keyboard.minX) / 2 + gap + (mouse.maxX - mouse.minX) / 2;
+  const mouseZ = keyboardZ;
+  return {
+    keyboard: { x: keyboardX, y: Number(input.deskTopHeight || 0), z: keyboardZ },
+    mouse: { x: mouseX, y: Number(input.deskTopHeight || 0), z: mouseZ },
+    desk, monitor, keyboardBounds: keyboard, mouseBounds: mouse
   };
 }
 
@@ -497,5 +527,6 @@ function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
 module.exports = {
   assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
   seatTransform, placeSeatedCharacter, cameraFrame, typingPose, workClipState, layoutRoom, personSpot,
-  tagLine, actionTooltip, actionPatch, ROOM_LAYOUT
+  tagLine, actionTooltip, actionPatch, ROOM_LAYOUT, ASSET_KEYS, CHARACTER_BONES, raiseHandTrack,
+  deskAccessoryPlacement
 };

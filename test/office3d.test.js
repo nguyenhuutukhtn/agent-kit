@@ -11,6 +11,24 @@ const extension = require('../extension/extension.js');
 const roles = ['pm', 'coding', 'review', 'qc', 'research', 'user'];
 function desks(items) { return roles.map((id) => Object.assign({ id, state: 'idle', items: [] }, items[id] || {})); }
 function run(id, repo, role, extra) { return Object.assign({ id, repo, agent: 'codex', status: 'running', started: '2026-01-01T00:00:00Z', role }, extra); }
+async function realGlb(file) {
+  const THREE = await import('../office3d/node_modules/three/build/three.module.js');
+  const { GLTFLoader } = await import('../office3d/node_modules/three/examples/jsm/loaders/GLTFLoader.js');
+  const data = fs.readFileSync(path.join(__dirname, '..', file));
+  const loader = new GLTFLoader();
+  const gltf = await new Promise((resolve, reject) => loader.parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '', resolve, reject));
+  return { THREE, gltf };
+}
+function nodeNamed(root, name) { let found; root.traverse((node) => { if (!found && node.name === name) found = node; }); return found; }
+function freezeAnimation(THREE, root, clip, time) {
+  const mixer = new THREE.AnimationMixer(root); const action = mixer.clipAction(clip); action.play(); action.time = time; action.paused = true; mixer.update(0); root.updateWorldMatrix(true, true); return mixer;
+}
+function scaledCentredBounds(THREE, gltf, scale, yOffset) {
+  const root = gltf.scene.clone(true); root.scale.setScalar(scale); root.updateMatrixWorld(true);
+  const raw = new THREE.Box3().setFromObject(root), centre = raw.getCenter(new THREE.Vector3());
+  root.position.set(-centre.x, -raw.min.y + (yOffset || 0), -centre.z); root.updateMatrixWorld(true);
+  return { root, bounds: new THREE.Box3().setFromObject(root) };
+}
 
 test('scene groups people by repo and role', () => {
   const model = scene.buildScene(desks({
@@ -407,7 +425,10 @@ test('working pose types with per-frame UpperArm and LowerArm motion only while 
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
   assert.match(source, /scenePolicy\.layoutRoom\(room\)/);
   // Working pose = frozen Sitting clip + procedural quaternion deltas driven each frame.
-  assert.match(source, /TYPING_BONES = \['UpperArm\.L', 'LowerArm\.L', 'UpperArm\.R', 'LowerArm\.R'\]/);
+  assert.match(source, /TYPING_BONES = scenePolicy\.CHARACTER_BONES/);
+  assert.deepStrictEqual(scene.CHARACTER_BONES, ['UpperArmL', 'LowerArmL', 'UpperArmR', 'LowerArmR']);
+  assert.strictEqual(scene.raiseHandTrack('UpperArmR.quaternion'), true);
+  assert.strictEqual(scene.raiseHandTrack('UpperArm.R.quaternion'), false);
   assert.match(source, /data\.pose === 'work' && data\.state === 'working'/);
   assert.match(source, /scenePolicy\.typingPose\(now \/ 1000, typing\.offset, character\.typing\)/);
   assert.match(source, /node\.quaternion\.copy\(bone\.base\)\.multiply/);
@@ -495,6 +516,55 @@ test('work clip is frozen', () => {
   assert.strictEqual(plan.clip, manifest.models.character.clips.work); assert.ok(plan.ratio > 0.9 && plan.ratio <= 1); assert.strictEqual(plan.time, 0.417 * plan.ratio); assert.strictEqual(plan.timeScale, 0);
 });
 
+test('real character resolves every driven bone', async () => {
+  const { gltf } = await realGlb('extension/media/assets/character.glb');
+  for (const name of scene.CHARACTER_BONES) assert.ok(nodeNamed(gltf.scene, name), name);
+});
+
+test('real character typing moves the hands', async () => {
+  const { THREE, gltf } = await realGlb('extension/media/assets/character.glb');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
+  const root = gltf.scene.clone(true); root.scale.setScalar(0.42);
+  const sitting = THREE.AnimationClip.findByName(gltf.animations, 'Sitting');
+  freezeAnimation(THREE, root, sitting, sitting.duration * manifest.models.character.workTime);
+  const base = new Map(scene.CHARACTER_BONES.map((name) => [name, nodeNamed(root, name).quaternion.clone()]));
+  const axis = new THREE.Vector3(1, 0, 0), q = new THREE.Quaternion();
+  const positions = [];
+  for (const seconds of [0, 1 / (2 * manifest.models.character.typing.hz)]) {
+    for (const name of scene.CHARACTER_BONES) {
+      const bone = nodeNamed(root, name), side = /R$/.test(name) ? 'right' : 'left', value = scene.typingPose(seconds, 0, manifest.models.character.typing)[side][name.indexOf('LowerArm') === 0 ? 'lower' : 'upper'];
+      bone.quaternion.copy(base.get(name)).multiply(q.setFromAxisAngle(axis, value));
+    }
+    root.updateWorldMatrix(true, true);
+    positions.push(['Palm2R', 'Palm2L'].map((name) => nodeNamed(root, name).getWorldPosition(new THREE.Vector3())));
+  }
+  for (let i = 0; i < 2; i++) assert.ok(positions[0][i].distanceTo(positions[1][i]) >= 0.05, i ? 'Palm2L' : 'Palm2R');
+});
+
+test('real character raised hand lifts the right arm', async () => {
+  const { THREE, gltf } = await realGlb('extension/media/assets/character.glb');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
+  const sitting = THREE.AnimationClip.findByName(gltf.animations, 'Sitting'), wave = THREE.AnimationClip.findByName(gltf.animations, 'Wave');
+  const rest = gltf.scene.clone(true); rest.scale.setScalar(0.42); freezeAnimation(THREE, rest, sitting, sitting.duration * manifest.models.character.workTime); const restY = nodeNamed(rest, 'Palm2R').getWorldPosition(new THREE.Vector3()).y;
+  const raised = gltf.scene.clone(true); raised.scale.setScalar(0.42); const mixer = freezeAnimation(THREE, raised, sitting, sitting.duration * manifest.models.character.workTime);
+  const tracks = wave.tracks.filter((track) => scene.raiseHandTrack(track.name)); assert.ok(tracks.length >= 2);
+  const action = mixer.clipAction(new THREE.AnimationClip('RaisedHand.R', wave.duration, tracks)); action.play(); action.time = wave.duration * manifest.models.character.raiseHandTime; action.paused = true; mixer.update(0); raised.updateWorldMatrix(true, true);
+  const raisedY = nodeNamed(raised, 'Palm2R').getWorldPosition(new THREE.Vector3()).y;
+  assert.ok(raisedY - restY >= 0.15, String(raisedY - restY));
+});
+
+test('keyboard and mouse sit on the desk top in front of the monitor', async () => {
+  const { THREE: three, gltf: deskGltf } = await realGlb('extension/media/assets/kenney/desk.glb');
+  const monitor = await realGlb('extension/media/assets/kenney/computerScreen.glb'); const keyboard = await realGlb('extension/media/assets/kenney/computerKeyboard.glb'); const mouse = await realGlb('extension/media/assets/kenney/computerMouse.glb');
+  const desk = scaledCentredBounds(three, deskGltf, 2.4), screen = scaledCentredBounds(three, monitor.gltf, 1.4, 0.91), keys = scaledCentredBounds(three, keyboard.gltf, 2.4), pointer = scaledCentredBounds(three, mouse.gltf, 2.4);
+  const plan = scene.deskAccessoryPlacement({ deskTopHeight: desk.bounds.max.y, deskFootprint: desk.bounds, monitorFootprint: screen.bounds, keyboardFootprint: keys.bounds, mouseFootprint: pointer.bounds, seatX: 0 });
+  function placed(bounds, position) { return new three.Box3().setFromPoints([bounds.min.clone().add(new three.Vector3(position.x, position.y, position.z)), bounds.max.clone().add(new three.Vector3(position.x, position.y, position.z))]); }
+  const kb = placed(keys.bounds, plan.keyboard), ms = placed(pointer.bounds, plan.mouse), deskBox = desk.bounds, monitorBox = screen.bounds;
+  for (const item of [kb, ms]) { assert.ok(item.min.x >= deskBox.min.x && item.max.x <= deskBox.max.x); assert.ok(item.min.z >= deskBox.min.z && item.max.z <= deskBox.max.z); assert.ok(Math.abs(item.min.y - deskBox.max.y) < 0.01); }
+  assert.ok(kb.min.z > monitorBox.max.z && ms.min.z > monitorBox.max.z);
+  assert.ok(kb.max.x < ms.min.x);
+});
+
 test('status strip shows asking working just-finished and failed chips', () => {
   const html = extension.officeHtml3d('n', 'csp', 'bundle.js');
   assert.match(html, /\['asking','working','finished','failed'\]/);
@@ -520,7 +590,7 @@ test('officeHtml3d falls back to 2D without WebGL', () => {
 
 test('assetPlan returns null for absent furniture keys', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
-  assert.deepStrictEqual(scene.assetPlan(manifest), { desk: 'kenney/desk.glb', chair: 'kenney/chairDesk.glb', computer: 'kenney/computerScreen.glb', plant: 'kenney/pottedPlant.glb', board: null, character: 'character.glb' });
+  assert.deepStrictEqual(scene.assetPlan(manifest), { desk: 'kenney/desk.glb', chair: 'kenney/chairDesk.glb', computer: 'kenney/computerScreen.glb', keyboard: 'kenney/computerKeyboard.glb', mouse: 'kenney/computerMouse.glb', plant: 'kenney/pottedPlant.glb', board: null, character: 'character.glb' });
   assert.strictEqual(scene.assetPlan({ models: { desk: { file: 42 } } }).desk, null);
 });
 
