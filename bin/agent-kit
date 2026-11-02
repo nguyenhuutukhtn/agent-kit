@@ -43,9 +43,9 @@ if [[ "${1:-}" == "approve-check" ]]; then
     exec python3 "$LIB/config.py" --approve-check "$1"
 fi
 if [[ "${1:-}" == "warm" ]]; then
-    [[ $# -eq 3 ]] || { echo "usage: agent-kit warm go|pnpm <dir>" >&2; exit 2; }
+    [[ $# -eq 3 ]] || { echo "usage: agent-kit warm go|pnpm|flutter|npm <dir>" >&2; exit 2; }
     warm_tool=$2; warm_dir=$3
-    case "$warm_tool" in go|pnpm) ;; *) echo "usage: agent-kit warm go|pnpm <dir>" >&2; exit 2 ;; esac
+    case "$warm_tool" in go|pnpm|flutter|npm) ;; *) echo "usage: agent-kit warm go|pnpm|flutter|npm <dir>" >&2; exit 2 ;; esac
     ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)" || exit 2
     ROOT=${ROOT_INFO%$'\n'*}
     warm_target=$(python3 - "$ROOT" "$warm_dir" <<'PY'
@@ -67,13 +67,15 @@ PY
     warm_tmp=""
     cleanup_warm() { [[ -z "$warm_tmp" ]] || rm -rf "$warm_tmp"; }
     trap cleanup_warm EXIT
-    if [[ "$warm_tool" == pnpm ]]; then
-        python3 - "$ROOT" <<'PY' || { echo "agent-kit warm: refusing symlinked build/warm" >&2; exit 2; }
+    if [[ "$warm_tool" == pnpm || "$warm_tool" == flutter || "$warm_tool" == npm ]]; then
+        warm_dirs=(warm)
+        [[ "$warm_tool" == flutter ]] && warm_dirs+=(pub-cache flutter-home)
+        [[ "$warm_tool" == npm ]] && warm_dirs+=(npm-cache)
+        python3 - "$ROOT" "${warm_dirs[@]}" <<'PY' || { echo "agent-kit warm: refusing unsafe build cache directory" >&2; exit 2; }
 import os, sys
 root = sys.argv[1]
-build = os.path.join(root, "build")
-warm = os.path.join(build, "warm")
-for path in (build, warm):
+paths = [os.path.join(root, "build")] + [os.path.join(root, "build", name) for name in sys.argv[2:]]
+for path in paths:
     if os.path.lexists(path) and os.path.islink(path):
         raise SystemExit(2)
     if os.path.lexists(path) and not os.path.isdir(path):
@@ -90,15 +92,54 @@ PY
             warm_node=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which node 2>/dev/null || command -v node 2>/dev/null || true)
             warm_args=(fetch); warm_env=()
             [[ -z "$warm_node" ]] || warm_env=(PATH="$(dirname "$warm_node"):$PATH")
+        elif [[ "$warm_tool" == flutter ]]; then
+            [[ -f "$warm_target/pubspec.lock" ]] || { echo "agent-kit warm flutter: pubspec.lock is required" >&2; exit 2; }
+            [[ -f "$warm_target/pubspec.yaml" ]] || { echo "agent-kit warm flutter: pubspec.yaml is required" >&2; exit 2; }
+            FLUTTER_SDK_LIB="$HERE/lib/flutter-sdk.sh"
+            [[ -f "$FLUTTER_SDK_LIB" ]] || FLUTTER_SDK_LIB="$LIB/flutter-sdk.sh"
+            [[ -f "$FLUTTER_SDK_LIB" ]] || { echo "agent-kit warm: flutter-sdk.sh not found" >&2; exit 2; }
+            # shellcheck source=../lib/flutter-sdk.sh
+            source "$FLUTTER_SDK_LIB"
+            flutter_sdk_prepare "$ROOT" "$warm_path" "agent-kit warm flutter" || exit $?
+            flutter_manifests=("$warm_target/pubspec.yaml")
+            [[ ! -f "$warm_target/pubspec_overrides.yaml" ]] || flutter_manifests+=("$warm_target/pubspec_overrides.yaml")
+            if grep -Eq 'path:[[:space:]]*["'\'' ]*\.\./' "${flutter_manifests[@]}"; then
+                echo "agent-kit warm flutter: warning: ../ path dependency may not work in the temporary copy" >&2
+            fi
+            if ! (cd "$warm_target" && tar -cf - --exclude=.git --exclude=build --exclude=.dart_tool .) | (cd "$warm_tmp" && tar -xf -); then
+                echo "agent-kit warm flutter: failed to copy project" >&2
+                exit 1
+            fi
+            warm_env=(PUB_CACHE="$ROOT/build/pub-cache" FLUTTER_SUPPRESS_ANALYTICS=true XDG_CONFIG_HOME="$ROOT/build/flutter-home")
+        else
+            [[ -f "$warm_target/package-lock.json" || -f "$warm_target/npm-shrinkwrap.json" ]] || { echo "agent-kit warm npm: package-lock.json or npm-shrinkwrap.json is required" >&2; exit 2; }
+            [[ -f "$warm_target/package.json" ]] || { echo "agent-kit warm npm: package.json is required" >&2; exit 2; }
+            cp "$warm_target/package.json" "$warm_tmp/package.json" || exit 1
+            if [[ -f "$warm_target/package-lock.json" ]]; then
+                cp "$warm_target/package-lock.json" "$warm_tmp/package-lock.json" || exit 1
+            else
+                cp "$warm_target/npm-shrinkwrap.json" "$warm_tmp/npm-shrinkwrap.json" || exit 1
+            fi
+            [[ ! -f "$warm_target/.npmrc" ]] || cp "$warm_target/.npmrc" "$warm_tmp/.npmrc" || exit 1
+            warm_node=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which node 2>/dev/null || command -v node 2>/dev/null || true)
+            warm_args=(ci --ignore-scripts --no-audit --no-fund)
+            warm_env=(npm_config_cache="$ROOT/build/npm-cache")
+            [[ -z "$warm_node" ]] || warm_env+=(PATH="$(dirname "$warm_node"):$PATH")
         fi
     else
         warm_args=(mod download); warm_env=(GOFLAGS=-mod=readonly GOPRIVATE="${GOPRIVATE:-git.company-a.example}")
     fi
     if [[ -n "$warm_tmp" ]]; then warm_run_dir=$warm_tmp; else warm_run_dir=$warm_target; fi
+    cd "$warm_run_dir" || exit 1
+    if [[ "$warm_tool" == flutter ]]; then
+        printf 'running in %s: %s --version\n' "$warm_run_dir" "$FLUTTER_SDK_COPY/bin/flutter"
+        env ${warm_env[@]+"${warm_env[@]}"} "$FLUTTER_SDK_COPY/bin/flutter" --version || exit $?
+        warm_path="$FLUTTER_SDK_COPY/bin/flutter"
+        warm_args=(pub get --enforce-lockfile)
+    fi
     printf 'running in %s: %s' "$warm_run_dir" "$warm_path"
     for warm_arg in "${warm_args[@]}"; do printf ' %s' "$warm_arg"; done
     printf '\n'
-    cd "$warm_run_dir" || exit 1
     env ${warm_env[@]+"${warm_env[@]}"} "$warm_path" "${warm_args[@]}"
     warm_status=$?
     exit "$warm_status"
@@ -188,7 +229,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi
