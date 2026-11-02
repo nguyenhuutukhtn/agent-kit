@@ -38,6 +38,9 @@
               "failed": false,
               "finished": false,
               "elapsedMs": 420000,
+              "model": "gpt-5.6-luna",
+              "effort": "low",
+              "capMinutes": 45,
               "seat": {
                 "x": -1.45,
                 "z": 0
@@ -46,10 +49,7 @@
               "action": {
                 "kind": "edit",
                 "text": "✎ src/scene.js (update)"
-              },
-              "model": "gpt-5.6-luna",
-              "effort": "low",
-              "capMinutes": 45
+              }
             },
             {
               "id": "AK-102",
@@ -63,6 +63,9 @@
               "failed": false,
               "finished": false,
               "elapsedMs": 420000,
+              "model": "deepseek-v4.1-flash-1017",
+              "effort": "high",
+              "capMinutes": 45,
               "seat": {
                 "x": 1.45,
                 "z": 0
@@ -71,10 +74,7 @@
               "action": {
                 "kind": "run",
                 "text": "$ NODE_OPTIONS=--max-old-space-size=512 node --test test/runstate.test.js"
-              },
-              "model": "deepseek-v4.1-flash-1017",
-              "effort": "high",
-              "capMinutes": 45
+              }
             }
           ],
           "seats": [
@@ -191,6 +191,9 @@
               "failed": false,
               "finished": true,
               "elapsedMs": 900000,
+              "model": "claude-sonnet-4.6",
+              "effort": "max",
+              "capMinutes": 60,
               "seat": {
                 "x": -1.45,
                 "z": 0
@@ -199,10 +202,7 @@
               "action": {
                 "kind": "read",
                 "text": "$ rg -n openRun extension/scene.js"
-              },
-              "model": "claude-sonnet-4.6",
-              "effort": "max",
-              "capMinutes": 60
+              }
             }
           ],
           "seats": [
@@ -227,7 +227,7 @@
     {
       "id": "overflow",
       "pm": [],
-      "pmDesk": true,
+      "pmDesk": false,
       "clusters": {
         "coding": {
           "people": [
@@ -405,5 +405,5 @@
     "finished": 1,
     "failed": 1
   },
-  "key": "{\"rooms\":[{\"id\":\"agent-kit\",\"pm\":[{\"id\":\"pm:pm-agent-kit\",\"kind\":\"pm\",\"agent\":\"pm\",\"colour\":\"#e3b341\",\"tagColour\":\"#e3b341\",\"tag\":\"PM\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null}],\"pmDesk\":true,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-101\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-101\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"model\":\"gpt-5.6-luna\",\"effort\":\"low\",\"capMinutes\":45},{\"id\":\"AK-102\",\"kind\":\"run\",\"agent\":\"deepseek\",\"colour\":\"#3794ff\",\"tagColour\":\"#3794ff\",\"tag\":\"AK-102\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null,\"model\":\"deepseek-v4.1-flash-1017\",\"effort\":\"high\",\"capMinutes\":45}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"review\":{\"people\":[{\"id\":\"AK-103\",\"kind\":\"run\",\"agent\":\"qwen\",\"colour\":\"#a371f7\",\"tagColour\":\"#ffd866\",\"tag\":\"AK-103\",\"pose\":\"raiseHand\",\"state\":\"asking\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":\"Need a review decision before continuing\"}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[{\"id\":\"AK-104\",\"kind\":\"run\",\"agent\":\"glm\",\"colour\":\"#f0883e\",\"tagColour\":\"#f0883e\",\"tag\":\"AK-104\",\"pose\":\"idle\",\"state\":\"failed\",\"failed\":true,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":true,\"finished\":false},\"research\":{\"people\":[{\"id\":\"AK-105\",\"kind\":\"run\",\"agent\":\"claude\",\"colour\":\"#d97757\",\"tagColour\":\"#d97757\",\"tag\":\"AK-105\",\"pose\":\"work\",\"state\":\"finished\",\"failed\":false,\"finished\":true,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null,\"model\":\"claude-sonnet-4.6\",\"effort\":\"max\",\"capMinutes\":60}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":true}},\"pmOverflow\":0},{\"id\":\"overflow\",\"pm\":[],\"pmDesk\":true,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-201\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-201\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null},{\"id\":\"AK-202\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-202\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null},{\"id\":\"AK-203\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-203\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":2.15},\"bubble\":null},{\"id\":\"AK-204\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tagColour\":\"#3fb950\",\"tag\":\"AK-204\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":2.15},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"overflow\":2,\"failed\":false,\"finished\":false},\"review\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"research\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false}}}],\"overflowRooms\":0,\"lobby\":{\"board\":[{\"agent\":\"codex\",\"running\":7,\"asking\":0},{\"agent\":\"deepseek\",\"running\":1,\"asking\":0},{\"agent\":\"qwen\",\"running\":1,\"asking\":1}],\"user\":{\"waiting\":false,\"count\":0}},\"statusStrip\":{\"asking\":1,\"working\":7,\"finished\":1,\"failed\":1}}"
+  "key": "{\"rooms\":[{\"id\":\"agent-kit\",\"pm\":[{\"id\":\"pm:pm-agent-kit\",\"kind\":\"pm\",\"agent\":\"pm\",\"colour\":\"#e3b341\",\"tag\":\"PM\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null}],\"pmDesk\":true,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-101\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tag\":\"AK-101\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"model\":\"gpt-5.6-luna\",\"effort\":\"low\",\"capMinutes\":45,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null},{\"id\":\"AK-102\",\"kind\":\"run\",\"agent\":\"deepseek\",\"colour\":\"#3794ff\",\"tag\":\"AK-102\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"model\":\"deepseek-v4.1-flash-1017\",\"effort\":\"high\",\"capMinutes\":45,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"review\":{\"people\":[{\"id\":\"AK-103\",\"kind\":\"run\",\"agent\":\"qwen\",\"colour\":\"#a371f7\",\"tag\":\"AK-103\",\"pose\":\"raiseHand\",\"state\":\"asking\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":\"Need a review decision before continuing\"}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[{\"id\":\"AK-104\",\"kind\":\"run\",\"agent\":\"glm\",\"colour\":\"#f0883e\",\"tag\":\"AK-104\",\"pose\":\"idle\",\"state\":\"failed\",\"failed\":true,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":true,\"finished\":false},\"research\":{\"people\":[{\"id\":\"AK-105\",\"kind\":\"run\",\"agent\":\"claude\",\"colour\":\"#d97757\",\"tag\":\"AK-105\",\"pose\":\"work\",\"state\":\"finished\",\"failed\":false,\"finished\":true,\"model\":\"claude-sonnet-4.6\",\"effort\":\"max\",\"capMinutes\":60,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0}],\"desks\":[{\"x\":-1.45,\"z\":0}],\"overflow\":0,\"failed\":false,\"finished\":true}},\"pmOverflow\":0},{\"id\":\"overflow\",\"pm\":[],\"pmDesk\":false,\"clusters\":{\"coding\":{\"people\":[{\"id\":\"AK-201\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tag\":\"AK-201\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":0},\"bubble\":null},{\"id\":\"AK-202\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tag\":\"AK-202\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":0},\"bubble\":null},{\"id\":\"AK-203\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tag\":\"AK-203\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":-1.45,\"z\":2.15},\"bubble\":null},{\"id\":\"AK-204\",\"kind\":\"run\",\"agent\":\"codex\",\"colour\":\"#3fb950\",\"tag\":\"AK-204\",\"pose\":\"work\",\"state\":\"working\",\"failed\":false,\"finished\":false,\"seat\":{\"x\":1.45,\"z\":2.15},\"bubble\":null}],\"seats\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"desks\":[{\"x\":-1.45,\"z\":0},{\"x\":1.45,\"z\":0},{\"x\":-1.45,\"z\":2.15},{\"x\":1.45,\"z\":2.15}],\"overflow\":2,\"failed\":false,\"finished\":false},\"review\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"qc\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false},\"research\":{\"people\":[],\"seats\":[],\"desks\":[],\"overflow\":0,\"failed\":false,\"finished\":false}}}],\"overflowRooms\":0,\"lobby\":{\"board\":[{\"agent\":\"codex\",\"running\":7,\"asking\":0},{\"agent\":\"deepseek\",\"running\":1,\"asking\":0},{\"agent\":\"qwen\",\"running\":1,\"asking\":1}],\"user\":{\"waiting\":false,\"count\":0}},\"statusStrip\":{\"asking\":1,\"working\":7,\"finished\":1,\"failed\":1}}"
 }

@@ -405,14 +405,12 @@ test('renderer frames only when room set changes and focus uses world coordinate
 
 test('working pose types with per-frame UpperArm and LowerArm motion only while working', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /deskX = person\.seat\.x, deskZ = -3\.5 \+ person\.seat\.z/);
-  // Working pose = Sitting clip + procedural upper/lower arm oscillation driven each frame.
+  assert.match(source, /scenePolicy\.layoutRoom\(room\)/);
+  // Working pose = frozen Sitting clip + procedural quaternion deltas driven each frame.
   assert.match(source, /TYPING_BONES = \['UpperArm\.L', 'LowerArm\.L', 'UpperArm\.R', 'LowerArm\.R'\]/);
   assert.match(source, /data\.pose === 'work' && data\.state === 'working'/);
-  assert.match(source, /scenePolicy\.typingPose\(now \/ 1000, typing\.offset\)/);
-  const near = scene.typingPose(1, 0), far = scene.typingPose(1.2, 0);
-  assert.notStrictEqual(near.upper, far.upper);
-  assert.ok(Math.abs(near.upper) <= 0.12 && Math.abs(far.lower) <= 0.16);
+  assert.match(source, /scenePolicy\.typingPose\(now \/ 1000, typing\.offset, character\.typing\)/);
+  assert.match(source, /node\.quaternion\.copy\(bone\.base\)\.multiply/);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
   assert.ok(manifest.models.character.clips.idle);
   assert.ok(manifest.models.character.clips.work);
@@ -420,13 +418,81 @@ test('working pose types with per-frame UpperArm and LowerArm motion only while 
 
 test('just finished draws a green check and a green monitor', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /data\.state === 'finished'[^\n]*label\('✓', '#56d364'/);
+  assert.match(source, /data\.state === 'finished'[^\n]*finishedSprite\(\)/);
+  assert.match(source, /sprite\.scale\.set\(0\.42, 0\.42, 1\)/);
   assert.match(source, /function screenState\(failed, finished\) \{ return failed \? 0xff3f47 : finished \? 0x56d364 : 0x55b8ff; \}/);
   assert.match(source, /const glow = new THREE\.PointLight\(0x3fd65f/);
-  // The two links that actually deliver it: desks are built from cluster.desks (so a vacated desk persists),
-  // and the occupant's finished flag is threaded into addDesk (so the green monitor is drawn).
-  assert.match(source, /const desks = \(cluster\.desks && cluster\.desks\.length \? cluster\.desks : cluster\.seats\)/);
-  assert.match(source, /addDesk\(g, deskX, deskZ, !!\(occupant && occupant\.failed\), !!\(occupant && occupant\.finished\)\)/);
+  assert.match(source, /addDesk\(g, slot\.desk\.x, slot\.desk\.z, slot\.chair\.x, slot\.chair\.z, !!\(person && person\.failed\), !!\(person && person\.finished\)\)/);
+});
+
+function footprintOverlap(a, b) {
+  return { x: Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX), z: Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ) };
+}
+function assertLayoutClear(layout) {
+  for (const item of layout.footprints) {
+    assert.ok(item.minX >= layout.floor.minX && item.maxX <= layout.floor.maxX && item.minZ >= layout.floor.minZ && item.maxZ <= layout.floor.maxZ, item.stationId + ' ' + item.kind + ' outside floor');
+  }
+  for (let i = 0; i < layout.footprints.length; i++) for (let j = i + 1; j < layout.footprints.length; j++) {
+    const a = layout.footprints[i], b = layout.footprints[j]; if (a.stationId === b.stationId) continue;
+    const overlap = footprintOverlap(a, b);
+    assert.ok(overlap.x <= 0.02 || overlap.z <= 0.02, a.stationId + ' ' + a.kind + ' overlaps ' + b.stationId + ' ' + b.kind);
+  }
+}
+function stressRoom() {
+  const seats = [{ x: -1.45, z: 0 }, { x: 1.45, z: 0 }, { x: -1.45, z: 2.15 }, { x: 1.45, z: 2.15 }];
+  const clusters = {};
+  for (const role of ['coding', 'review', 'qc', 'research']) clusters[role] = { desks: seats, seats, people: seats.map((seat, index) => ({ id: role + index, pose: 'work', seat })) };
+  return { id: 'stress', pm: seats.slice(0, 3).map((seat, index) => ({ id: 'pm' + index, pose: index ? 'work' : 'raiseHand', seat })), clusters };
+}
+
+test('layout has no overlapping footprints', () => {
+  const busy = JSON.parse(fs.readFileSync(path.join(__dirname, '../office3d/fixtures/busy.json'), 'utf8'));
+  for (const room of busy.rooms) assertLayoutClear(scene.layoutRoom(room));
+  assertLayoutClear(scene.layoutRoom(stressRoom()));
+});
+
+test('layout keeps the PM band clear', () => {
+  const layout = scene.layoutRoom(stressRoom());
+  for (const pm of layout.pm) for (const cluster of Object.values(layout.clusters)) for (const station of cluster.stations) {
+    for (const a of pm.footprints) for (const b of station.footprints) { const overlap = footprintOverlap(a, b); assert.ok(overlap.x <= 0.02 || overlap.z <= 0.02); }
+  }
+});
+
+test('chair sits at the desk front', () => {
+  const layout = scene.layoutRoom(stressRoom());
+  for (const station of layout.stations) {
+    const gap = station.chair.minZ - station.desk.maxZ;
+    assert.ok(gap >= 0 && gap <= 0.1, station.id + ' gap ' + gap);
+    assert.ok(footprintOverlap(station.chair, station.desk).z <= 0);
+  }
+});
+
+test('raised hand stays seated', () => {
+  const station = scene.layoutRoom(stressRoom()).pm[0]; const spot = scene.personSpot(station.person, station);
+  assert.deepStrictEqual({ x: spot.x, z: spot.z, seated: spot.seated }, { x: station.chair.x, z: station.chair.z, seated: true });
+});
+
+test('no PM station without PM people', () => {
+  const room = stressRoom(); room.pm = []; const layout = scene.layoutRoom(room);
+  assert.deepStrictEqual(layout.pm, []); assert.ok(layout.stations.every((station) => station.group !== 'pm'));
+});
+
+test('typing arms alternate', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
+  const typing = manifest.models.character.typing;
+  for (const seconds of [0.03, 0.09, 0.17, 0.24, 0.31]) {
+    const pose = scene.typingPose(seconds, 0, typing);
+    assert.ok(pose.left.upper * pose.right.upper < 0); assert.strictEqual(pose.left.upper, -pose.right.upper);
+    assert.strictEqual(pose.left.lower, -pose.right.lower);
+  }
+  assert.ok(Math.abs(scene.typingPose(1 / (4 * typing.hz), 0, typing).left.upper - typing.upper) < 1e-12);
+  assert.ok(Math.abs(scene.typingPose(0, 0, typing).left.lower - typing.lower) < 1e-12);
+});
+
+test('work clip is frozen', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
+  const plan = scene.workClipState(0.417, manifest.models.character);
+  assert.strictEqual(plan.clip, manifest.models.character.clips.work); assert.ok(plan.ratio > 0.9 && plan.ratio <= 1); assert.strictEqual(plan.time, 0.417 * plan.ratio); assert.strictEqual(plan.timeScale, 0);
 });
 
 test('status strip shows asking working just-finished and failed chips', () => {
