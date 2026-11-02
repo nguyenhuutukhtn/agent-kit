@@ -280,7 +280,7 @@ PY
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
-RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" -- codex)
+RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" -- codex)
 agent-run "${RUN_ARGS[@]}" "${CODEX_ARGS[@]}"
 STATUS=$?
 [[ -f "$PRIVATE_OUT/result.out" ]] || : >"$PRIVATE_OUT/result.out"

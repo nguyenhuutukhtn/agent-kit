@@ -9,6 +9,9 @@ const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
+// The Office bubble uses the same sanitiser/60-char cap, so the action text cannot drift from it.
+// scene.js is dependency-free, so this is not a cycle.
+const { shortText } = require('./scene.js');
 
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
 function runsDir() { return process.env.AGENT_RUNS_DIR || RUNS_DIR; }
@@ -141,13 +144,89 @@ function formatter(agent) {
   return (line) => { const row = formatLine(line); return row ? [row] : []; };
 }
 
-function lastStep(text, agent) {
-  let last = '';
+// One-line "what is it doing now": the newest command/file edit in the tail, or a pending question.
+// Read-only shell verbs get their own icon, so a glance separates a search from a write.
+const READ_COMMAND_RE = /^(cat|sed|head|tail|grep|rg|ls|find|wc|bat|fd|tree|stat|file|du|pwd|git diff|git show|git log|git status|npm ls|pnpm ls)\b/;
+// Tools whose whole job is reading. deepcode/qwen/claude rows name the tool, not a shell verb, so the
+// verb regex alone never matched them (a deepseek worker that grepped all day showed the write icon).
+const READ_TOOLS = new Set(['read', 'grep', 'glob', 'read_file', 'grep_search', 'search', 'list_directory', 'list_files', 'view', 'view_file', 'read_many_files', 'web_fetch', 'webfetch']);
+const EDIT_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'apply_patch', 'str_replace_editor', 'write_file', 'edit_file']);
+
+function toolHead(text) {
+  // `$ tool {json}` -> { name, args }: args is the parsed object when the tail is JSON, else null.
+  const body = String(text || '').replace(/^\$\s*/, '');
+  const space = body.search(/\s/);
+  const name = (space < 0 ? body : body.slice(0, space)).replace(/[^\w.-]/g, '');
+  const rest = space < 0 ? '' : body.slice(space + 1).trim();
+  let args = null;
+  if (rest[0] === '{') { try { const parsed = JSON.parse(rest); if (parsed && typeof parsed === 'object') args = parsed; } catch (e) { args = null; } }
+  // Formatters clip long arguments (`…`), so the JSON may not parse: the verb is still at the start of the value.
+  if (!args && rest[0] === '{') {
+    const clipped = /"(command|cmd|script|shell_command)"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(rest);
+    if (clipped) args = { [clipped[1]]: clipped[2] };
+  }
+  return { name, args, rest };
+}
+
+function commandOf(args) {
+  if (!args) return '';
+  for (const key of ['command', 'cmd', 'script', 'shell_command']) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (Array.isArray(value) && value.length && typeof value[0] === 'string') return value.join(' ').trim();
+  }
+  return '';
+}
+
+// A read-only tool keeps the read icon even when it reports an edit-shaped kind (some agents wrap every
+// tool call as `cmd`); the command inside `$ shell {json}` is the one the verb regex must judge. Anything
+// that is neither a known read/edit tool nor a shell wrapper falls back to `run`.
+function actionKind(text) {
+  const head = toolHead(text);
+  const tool = head.name.toLowerCase() || '';
+  const command = commandOf(head.args) || (head.args ? '' : head.rest);
+  if (tool === 'shell' || tool === 'run_shell_command' || tool === 'bash' || tool === 'exec' || tool === 'terminal') {
+    return READ_COMMAND_RE.test(command) ? 'read' : 'run';
+  }
+  if (READ_TOOLS.has(tool)) return 'read';
+  if (EDIT_TOOLS.has(tool)) return 'edit';
+  return READ_COMMAND_RE.test(String(text || '').replace(/^\$\s*/, '').trim()) ? 'read' : 'run';
+}
+
+// One pass over the tail: every line is formatted once and both the last `say` step and the newest
+// cmd/edit row come out of the same row list (the office polls every 2 s; two passes doubled the cost).
+function analyseTail(text, agent) {
+  let say = '', found = null;
   const fn = formatter(agent);
   for (const line of String(text || '').split(/\r?\n/)) {
-    try { for (const row of fn(line) || []) if (row && row.kind === 'say') last = String(row.text || ''); } catch (e) {}
+    let rows;
+    try { rows = fn(line) || []; } catch (e) { continue; }
+    for (const row of rows) {
+      if (!row) continue;
+      if (row.kind === 'say') { say = String(row.text || ''); continue; }
+      if (row.kind === 'edit') found = { kind: 'edit', text: String(row.text || '') };
+      else if (row.kind === 'cmd') found = { kind: actionKind(row.text), text: String(row.text || '') };
+    }
   }
-  return last.length > 60 ? last.slice(0, 59) + '…' : last;
+  return { lastStep: say.length > 60 ? say.slice(0, 59) + '…' : say, action: found };
+}
+
+function lastStep(text, agent) { return analyseTail(text, agent).lastStep; }
+
+function lastAction(text, agent) { return analyseTail(text, agent).action; }
+
+function actionOf(text, agent, ask) {
+  if (ask) return { kind: 'ask', text: shortText(ask, 60) };
+  const found = lastAction(text, agent);
+  return found ? { kind: found.kind, text: shortText(found.text, 60) } : null;
+}
+
+// Registry cap minutes are written by agent-run; anything that is not a positive finite number (or a
+// numeric string) is \"unknown\". `Number(true)` would otherwise turn a hand-edited `true` into `1m`.
+function capMinutesOf(run) {
+  const raw = run && run.capMinutes;
+  const value = typeof raw === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(raw) ? Number(raw) : raw;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
 function pendingAsk(root, id) {
@@ -180,9 +259,15 @@ function state(run, options) {
   const sessionFile = eligible && (run.agent === 'deepcode' || run.agent === 'glm') && deepcodeFile(run);
   if (sessionFile) { const session = readTailRegular(sessionFile, 64 * 1024); if (session !== null) text = (text || '') + '\n' + session; }
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
+  const ask = eligible ? pendingAsk(root, run.id) : null;
+  const tail = analyseTail(text, run.agent);
   return { id: run.id, agent: run.agent, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
-    ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: lastStep(text, run.agent),
-    pendingAsk: eligible ? pendingAsk(root, run.id) : null, killed };
+    ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
+    model: typeof run.model === 'string' && run.model ? run.model : null,
+    effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
+    capMinutes: capMinutesOf(run),
+    action: !eligible ? null : ask ? { kind: 'ask', text: shortText(ask, 60) } : tail.action ? { kind: tail.action.kind, text: shortText(tail.action.text, 60) } : null,
+    pendingAsk: ask, killed };
 }
 
 function isPidAlive(pid) {
@@ -215,4 +300,4 @@ function diff(prev, next) {
   return events;
 }
 
-module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, lastStep, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile, isPidAlive };
+module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, analyseTail, lastStep, lastAction, actionOf, actionKind, capMinutesOf, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile, isPidAlive };

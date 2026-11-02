@@ -236,7 +236,7 @@ test('tag line and tooltip truncation share one sanitiser', () => {
   assert.match(scene.shortText('codex · ' + 'x'.repeat(100), 60), /…$/);
   // Both untrusted sinks strip control characters/newlines before the cap; the renderer must use that helper.
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /scenePolicy\.shortText\(data\.tag \+ ' · ' \+ data\.action\.text, 60\)/);
+  assert.match(source, /scenePolicy\.actionTooltip\(data\)/);
   assert.doesNotMatch(source, /replace\(\/\[\\u0000-\\u001f\\u007f\]\/g/);
   assert.strictEqual(scene.shortText('a\u0000b\nc', 60), 'a b c');
   assert.strictEqual(scene.sanitizeText('  x\u0007\ty  '), 'x y');
@@ -258,6 +258,97 @@ test('scene key changes only on visible change', () => {
   const input = desks({ coding: { items: [run('a', 'r', null, { elapsedMs: 1 })] } });
   const one = scene.buildScene(input, 1); input[1].items[0].elapsedMs = 2001; const two = scene.buildScene(input, 999); assert.strictEqual(one.key, two.key);
   input[1].items[0].pendingAsk = 'question'; assert.notStrictEqual(one.key, scene.buildScene(input, 999).key);
+});
+
+// Rebuild key ignores action: two scenes differing only in what the worker is doing must share a key, so the
+// renderer patches the icon/tooltip in place instead of replaying every async furniture load.
+test('rebuild key ignores action while the people keep their seats', () => {
+  scene.resetSceneState();
+  const input = desks({ coding: { items: [run('key-action', 'key-r', null, { model: 'deepseek-v4.1-flash', effort: 'high', capMinutes: 45, action: { kind: 'run', text: '$ npm test' } })] } });
+  const first = scene.buildScene(input, 1000);
+  input[1].items[0].action = { kind: 'read', text: '$ rg -n openRun extension/scene.js' };
+  input[1].items[0].elapsedMs = 90000;
+  const second = scene.buildScene(input, 9000);
+  assert.strictEqual(second.key, first.key);
+  // Same key means the renderer must not rebuild: it patches from the new model, on the same seat.
+  assert.deepStrictEqual(second.rooms[0].clusters.coding.people[0].seat, first.rooms[0].clusters.coding.people[0].seat);
+  assert.notDeepStrictEqual(second.rooms[0].clusters.coding.people[0].action, first.rooms[0].clusters.coding.people[0].action);
+  scene.resetSceneState();
+  // A visible change (a pending ask) still forces a rebuild.
+  input[1].items[0].pendingAsk = 'ship it?';
+  assert.notStrictEqual(scene.buildScene(input, 9000).key, first.key);
+});
+
+// The in-place patch is a pure plan (scene.actionPatch), so these assert behaviour, not source text. One
+// regex smoke check below keeps the renderer wired to it.
+test('action patch hides then shows the icon across null to run to null', () => {
+  scene.resetSceneState();
+  const path = (action) => scene.buildScene(desks({ coding: { items: [run('patch-null', 'patch-r', null, { action }) ] } }), 1000);
+  const drawn = [{ id: 'patch-null' }];
+  // null -> run: a run that starts acting after the build must gain an icon without a rebuild.
+  const started = scene.actionPatch(path({ kind: 'run', text: '$ npm test' }), drawn);
+  assert.strictEqual(started.length, 1);
+  assert.strictEqual(started[0].kind, 'run');
+  assert.match(started[0].tooltip, /patch-null · \$ npm test/);
+  // run -> read: same key path, the glyph follows the newest row.
+  assert.strictEqual(scene.actionPatch(path({ kind: 'read', text: '$ rg -n x .' }), drawn)[0].kind, 'read');
+  // run -> null (the ask is answered and the run goes quiet): the icon must be hidden and the tooltip cleared.
+  const ended = scene.actionPatch(path(null), drawn);
+  assert.strictEqual(ended[0].kind, null);
+  assert.strictEqual(ended[0].tooltip, '');
+  scene.resetSceneState();
+});
+
+test('tag stays live while the rebuild key is equal: 40/45 min text and colour change', () => {
+  scene.resetSceneState();
+  const input = desks({ coding: { items: [run('live-tag', 'live-r', null, { agent: 'deepseek', model: 'deepseek-v4.1-flash', effort: 'high', capMinutes: 45, elapsedMs: 40 * 60000 })] } });
+  const early = scene.buildScene(input, 1000);
+  const person = early.rooms[0].clusters.coding.people[0];
+  const before = scene.actionPatch(early, [person])[0];
+  assert.strictEqual(before.tagText, 'deepseek · deepseek-v4.1-flash · high · 40m / 45m');
+  assert.strictEqual(before.tagColour, '#f0883e');
+  // Same key (only the clock moved), a fresh poll must still produce the new text and keep it orange.
+  input[1].items[0].elapsedMs = 44 * 60000;
+  const late = scene.buildScene(input, 9000);
+  assert.strictEqual(late.key, early.key);
+  const after = scene.actionPatch(late, [person])[0];
+  assert.strictEqual(after.tagText, 'deepseek · deepseek-v4.1-flash · high · 44m / 45m');
+  assert.notStrictEqual(after.tagText, before.tagText);
+  assert.strictEqual(after.tagColour, '#f0883e');
+  // Below 80 % of the cap the tag keeps the agent colour, so the colour transition is real.
+  input[1].items[0].elapsedMs = 10 * 60000;
+  const quietScene = scene.buildScene(input, 9000);
+  const quiet = scene.actionPatch(quietScene, [person])[0];
+  assert.strictEqual(quiet.tagColour, '#3794ff');
+  assert.notStrictEqual(quiet.tagColour, after.tagColour);
+  // Crossing 80 % of the cap (10 min -> 40 min) changes the colour without changing the rebuild key.
+  assert.strictEqual(quietScene.key, early.key);
+  scene.resetSceneState();
+});
+
+test('action patch is wired to the renderer and the tag sprites are redrawable', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
+  // Smoke check only; the behaviour is covered above and in scene.js.
+  assert.match(source, /incoming\.key === currentKey\) \{ refreshActions\(incoming\); return; \}/);
+  assert.match(source, /for \(const entry of scenePolicy\.actionPatch\(model, drawn\)\)/);
+  assert.match(source, /tagCompact\) root\.userData\.tagCompact\.userData\.draw/);
+  assert.match(source, /ACTION_GLYPHS = \{ run: '▶', edit: '✎', read: '●', ask: '\?' \}/);
+  // The badge canvas is square and its glyph is not drawn into a wide bar.
+  assert.match(source, /function actionSprite\(kind\) \{\s*const c = document\.createElement\('canvas'\); c\.width = 128; c\.height = 128;/);
+  assert.match(source, /sprite\.scale\.set\(0\.45, 0\.45, 1\)/);
+  assert.match(source, /offset: 0\.3, beside: \(\) => visibleTag\(object\)/);
+});
+
+test('tooltip caps the action text before prefixing the tag', () => {
+  const long = 'x'.repeat(200);
+  const person = { id: 'tip', tag: 'AK-1', action: { kind: 'run', text: long } };
+  const tooltip = scene.actionTooltip(person);
+  assert.ok(tooltip.startsWith('AK-1 · '), tooltip.slice(0, 20));
+  assert.strictEqual(tooltip, 'AK-1 · ' + scene.shortText(long, 60));
+  // 60 chars of action survive intact; only the prefix sits outside the cap.
+  assert.strictEqual(scene.actionTooltip(person).length, 'AK-1 · '.length + 60);
+  assert.match(tooltip, /…$/);
+  assert.strictEqual(scene.actionTooltip({ tag: 'AK-1', action: null }), '');
 });
 
 test('scene lobby board counts running and asking per agent', () => {

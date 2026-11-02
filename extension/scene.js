@@ -127,6 +127,51 @@ function seatsFor(scope, ids, now, retain) {
   return new Map(ids.map((id) => [String(id), SEATS[seatSlots.get(prefix + String(id)).index]]));
 }
 
+// Second tag line: `agent · model · effort · 12m / 45m`. Kept out of `person()` so the renderer can rebuild
+// it from a fresh poll without rebuilding the scene (the elapsed time ticks every 2 s).
+function tagLine(person) {
+  person = person || {};
+  const elapsed = Math.floor(Number(person.elapsedMs || 0) / 60000);
+  const cap = person.capMinutes || person.capMin;
+  return [person.agent, person.model, person.effort].filter(Boolean).join(' · ')
+    + ' · ' + elapsed + 'm' + (cap ? ' / ' + cap + 'm' : '');
+}
+
+// Tooltip: cap the action text first (that is the part that matters), then prefix the tag, so a long
+// command does not lose its tail to the tag prefix. One sanitiser for both halves, like the bubble.
+function actionTooltip(person) {
+  person = person || {};
+  const action = person.action && typeof person.action.text === 'string' ? shortText(person.action.text, 60) : '';
+  return action ? shortText(String(person.tag == null ? '' : person.tag) + ' · ' + action, 120) : '';
+}
+
+// Pure in-place patch plan: for the people already drawn, what the next poll must rewrite on their
+// sprites — the action glyph, the tooltip, and the tag's live second line/colour. No DOM or three.js,
+// so the renderer wiring and the tests share one implementation.
+function actionPatch(model, people) {
+  const next = new Map();
+  for (const room of (model && model.rooms) || []) {
+    const list = (room.pm || []).concat(...Object.values((room && room.clusters) || {})
+      .map((cluster) => (cluster && cluster.people) || []));
+    for (const person of list) if (person && person.id != null) next.set(String(person.id), person);
+  }
+  const patch = [];
+  for (const drawn of Array.isArray(people) ? people : []) {
+    if (!drawn || drawn.id == null) continue;
+    const person = next.get(String(drawn.id));
+    if (!person) continue;
+    patch.push({
+      id: drawn.id,
+      person,
+      kind: person.action && person.action.kind ? person.action.kind : null,
+      tooltip: actionTooltip(person),
+      tagText: tagLine(person),
+      tagColour: person.tagColour || person.colour || '#8b949e'
+    });
+  }
+  return patch;
+}
+
 function person(item, kind, seat, failed, finished) {
   const agent = kind === 'pm' ? 'pm' : String(item.agent || 'other').toLowerCase();
   const live = kind === 'pm' ? item.state === 'working' || item.state === 'waiting-user' : item.status === 'running';
@@ -296,7 +341,10 @@ function buildScene(desks, now) {
     },
     statusStrip
   };
-  output.key = JSON.stringify(output, (key, value) => key === 'elapsedMs' ? undefined : value);
+  // The renderer rebuilds the 3D scene only when this key changes. Elapsed time ticks every poll and the
+  // action/tooltip changes several times a minute, so both are updated in place instead of rebuilding.
+  // tagColour turns orange at 80 % of the cap as the clock moves, so it is patched in place too.
+  output.key = JSON.stringify(output, (key, value) => key === 'elapsedMs' || key === 'action' || key === 'tagColour' ? undefined : value);
   return output;
 }
 
@@ -358,5 +406,5 @@ function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
 
 module.exports = {
   assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
-  seatTransform, placeSeatedCharacter, cameraFrame, typingPose
+  seatTransform, placeSeatedCharacter, cameraFrame, typingPose, tagLine, actionTooltip, actionPatch
 };

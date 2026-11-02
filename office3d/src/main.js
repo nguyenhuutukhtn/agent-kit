@@ -86,7 +86,16 @@ async function furniture(key, fallback) {
   placed.position.set(placement.offset[0], placement.offset[1], placement.offset[2]); placed.rotation.y = placement.rotationY; return placed;
 }
 function findNode(root, names) { let found = null; for (const name of names) { root.traverse((node) => { if (!found && node.name === name) found = node; }); if (found) break; } return found; }
-function updateAttachment(item) { const point = item.node.getWorldPosition(new THREE.Vector3()); point.y += item.offset; item.parent.worldToLocal(point); item.sprite.position.copy(point); }
+const ATTACH_POINT = new THREE.Vector3(), CAMERA_RIGHT = new THREE.Vector3();
+function updateAttachment(item) {
+  // Runs for every attachment every frame, so the scratch vectors are module-level.
+  ATTACH_POINT.copy(item.node.getWorldPosition(ATTACH_POINT)); ATTACH_POINT.y += item.offset;
+  // A badge sits beside whatever tag sprite is currently shown, on the camera's right axis, so it never
+  // overlaps the tag text nor the bubble stacked above the head.
+  const beside = item.beside && item.beside();
+  if (beside) ATTACH_POINT.addScaledVector(CAMERA_RIGHT.set(1, 0, 0).applyQuaternion(camera.quaternion), beside.scale.x / 2 + item.sprite.scale.x / 2 + 0.05);
+  item.sprite.position.copy(item.parent.worldToLocal(ATTACH_POINT));
+}
 function chairLayout(chair, desk) {
   chair.updateWorldMatrix(true, true); desk.updateWorldMatrix(true, true);
   const bounds = new THREE.Box3().setFromObject(chair), centre = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
@@ -97,6 +106,101 @@ function chairLayout(chair, desk) {
   return { centre: new THREE.Vector3(centre.x, seatHit ? seatHit.point.y : bounds.min.y + size.y * 0.58, centre.z), facing };
 }
 const TYPING_BONES = ['UpperArm.L', 'LowerArm.L', 'UpperArm.R', 'LowerArm.R'];
+const ACTION_GLYPHS = { run: '▶', edit: '✎', read: '●', ask: '?' };
+// Action icons are square round badges with a redrawable canvas, so a new command rewrites the existing
+// texture instead of adding a node (a rebuild would replay every async furniture load for a one-character
+// change). The badge is drawn on its own 128x128 canvas so the glyph fills the disc instead of floating in
+// a wide bar, and it is placed beside the tag rather than over it.
+function actionSprite(kind) {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+  const texture = new THREE.CanvasTexture(c); texture.colorSpace = THREE.SRGBColorSpace; texture.userData.officeOwned = true;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(0.45, 0.45, 1);
+  sprite.userData.officeOwned = true;
+  sprite.userData.drawn = null;
+  sprite.userData.draw = (nextKind) => {
+    const glyph = ACTION_GLYPHS[nextKind];
+    // A quiet poll repeats the same kind: skip the canvas work and the texture re-upload.
+    if (nextKind === sprite.userData.drawn) { sprite.visible = !!glyph; return; }
+    sprite.userData.drawn = nextKind; sprite.visible = !!glyph; if (!glyph) return;
+    const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
+    x.fillStyle = 'rgba(55,148,255,.95)'; x.beginPath(); x.arc(64, 64, 60, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#ffffff'; x.font = '700 76px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(glyph, 64, 68, 100);
+    texture.needsUpdate = true;
+  };
+  sprite.userData.draw(kind);
+  return sprite;
+}
+// Tag sprites get the same redrawable-canvas treatment as the action badge: the second line carries the
+// live `Nm / Cm` clock, so every poll rewrites the texture in place instead of rebuilding the scene.
+function tagSprite(rows, scale) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = rows > 1 ? 144 : 96;
+  const texture = new THREE.CanvasTexture(c); texture.colorSpace = THREE.SRGBColorSpace; texture.userData.officeOwned = true;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.userData.officeOwned = true;
+  sprite.scale.set(3.6 * scale, (rows > 1 ? 1 : 0.68) * scale, 1);
+  sprite.userData.drawn = null;
+  // Returns false when the drawn string and colour are unchanged, so a quiet poll never re-uploads a texture.
+  sprite.userData.draw = (text, colour) => {
+    const lines = String(text == null ? '' : text).split('\n');
+    const signature = (colour || '') + '\n' + lines.join('\n');
+    if (signature === sprite.userData.drawn) return false;
+    sprite.userData.drawn = signature;
+    const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
+    x.fillStyle = rows > 1 ? 'rgba(9,13,18,.9)' : 'rgba(9,13,18,.88)'; x.fillRect(0, 0, c.width, c.height);
+    x.fillStyle = colour || '#ffffff'; x.font = rows > 1 ? '600 32px sans-serif' : '600 38px sans-serif';
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    lines.forEach((line, index) => x.fillText(line, 256, rows > 1 ? 42 + index * 50 : 50, 490));
+    texture.needsUpdate = true;
+    return true;
+  };
+  return sprite;
+}
+function personRoots() {
+  return activeState.pickables.map((node) => node.userData.personRoot)
+    .filter((root, position, all) => root && all.indexOf(root) === position);
+}
+// The badge rides beside whichever tag is visible (compact, or full while hovering/asking/failed).
+function visibleTag(object) {
+  const full = object.userData.tagFull, compact = object.userData.tagCompact;
+  if (full && full.visible) return full;
+  return compact && compact.visible ? compact : null;
+}
+// Apply one entry of scene.actionPatch's plan to a drawn person: glyph, tooltip and the live tag line/colour.
+function applyPatch(root, entry) {
+  root.userData.person = entry.person;
+  if (root.userData.actionIcon) root.userData.actionIcon.userData.draw(entry.kind);
+  if (root.userData.tagCompact) root.userData.tagCompact.userData.draw(entry.person.tag, entry.tagColour);
+  if (root.userData.tagFull) root.userData.tagFull.userData.draw(entry.person.tag + '\n' + entry.tagText, entry.tagColour);
+  root.userData.tooltip = entry.tooltip;
+  // The native title is normally refreshed on pointermove; when the hovered person's action ends while the
+  // cursor is still, the stale tooltip would otherwise stay until the mouse moves again.
+  if (activeState.hovered === root) canvas.title = entry.tooltip;
+}
+// Same key (rooms, people, seats, states): the poll only moved the action/clock forward, so patch the
+// sprites from the pure plan scene.actionPatch computes instead of rebuilding the scene.
+function refreshActions(model) {
+  const roots = new Map();
+  for (const root of personRoots()) {
+    const person = root.userData.person;
+    if (person && person.id != null && !roots.has(String(person.id))) roots.set(String(person.id), root);
+  }
+  const drawn = Array.from(roots.values()).map((root) => root.userData.person);
+  for (const entry of scenePolicy.actionPatch(model, drawn)) {
+    const root = roots.get(String(entry.id));
+    if (root) applyPatch(root, entry);
+  }
+  dirty = true;
+}
+function addIcon(state, group, object, data, head, topOffset) {
+  const icon = actionSprite(data.action && data.action.kind); group.add(icon);
+  // The badge shares the tag's height and sits to its right (see updateAttachment), so it never covers the
+  // tag text, the bubble or the green check stacked above the head.
+  state.attachments.push({ sprite: icon, node: head, parent: group, offset: 0.3, beside: () => visibleTag(object) });
+  updateAttachment(state.attachments[state.attachments.length - 1]);
+  object.userData.actionIcon = icon;
+  return topOffset;
+}
 async function addPerson(state, group, data, x, z, station) {
   const gltf = await loadModel('character'); let object; let mixer = null;
   if (gltf) {
@@ -122,20 +226,21 @@ async function addPerson(state, group, data, x, z, station) {
     }, { centre: targetLocal, facing: layout.facing });
   }
   object.userData.person = data; object.userData.focus = object.position.clone().add(new THREE.Vector3(0, 1, 0)); object.traverse((node) => { node.userData.personRoot = object; state.pickables.push(node); });
-  const elapsed = data.elapsedMs != null ? Math.floor(Number(data.elapsedMs) / 60000) : 0; const cap = data.capMinutes || data.capMin;
-  const second = [data.agent, data.model, data.effort].filter(Boolean).join(' · ') + ' · ' + elapsed + 'm' + (cap ? ' / ' + cap + 'm' : '');
   const head = findNode(object, ['Head_end', 'Head']) || object; const alwaysFull = data.state === 'asking' || data.state === 'failed';
-  const compactTag = label(data.tag, data.tagColour || data.colour, 'rgba(9,13,18,.88)', 0.42); const fullTag = label(data.tag + '\n' + second, data.tagColour || data.colour, 'rgba(9,13,18,.9)', 0.54);
+  const compactTag = tagSprite(1, 0.42); const fullTag = tagSprite(2, 0.54);
+  compactTag.userData.draw(data.tag, data.tagColour || data.colour);
+  fullTag.userData.draw(data.tag + '\n' + scenePolicy.tagLine(data), data.tagColour || data.colour);
   compactTag.visible = !alwaysFull; fullTag.visible = alwaysFull; group.add(compactTag, fullTag); object.userData.tagCompact = compactTag; object.userData.tagFull = fullTag; object.userData.tagAlwaysFull = alwaysFull;
   for (const sprite of [compactTag, fullTag]) { state.attachments.push({ sprite, node: head, parent: group, offset: 0.3 }); updateAttachment(state.attachments[state.attachments.length - 1]); }
   let topOffset = 1.12;
   // Just finished: green check above the head for the ~60 s the person lingers after "done".
   if (data.state === 'finished') { const check = label('✓', '#56d364', 'rgba(9,13,18,.92)', 0.86); group.add(check); state.attachments.push({ sprite: check, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); topOffset += 0.68; }
   if (data.bubble) { const bubble = label(data.bubble, '#3a2b00', 'rgba(255,216,102,.96)', 0.82); group.add(bubble); state.attachments.push({ sprite: bubble, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); topOffset += 0.68; }
-  if (data.action && data.action.kind) { const icon = label({ run: '▶', edit: '✎', read: '●', ask: '?' }[data.action.kind], '#ffffff', 'rgba(55,148,255,.9)', 0.55); group.add(icon); state.attachments.push({ sprite: icon, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); }
+  // Always attach the icon slot: the run may start acting after the scene was built, and the poll patches it.
+  topOffset = addIcon(state, group, object, data, head, topOffset);
   // Tooltip shares scene.js's sanitiser with the bubble, so both untrusted sinks strip control characters and
-  // newlines before the 60-character cap.
-  if (data.action && data.action.text) object.userData.tooltip = scenePolicy.shortText(data.tag + ' · ' + data.action.text, 60);
+  // newlines before the 60-character cap; the tag prefix is added outside that cap.
+  object.userData.tooltip = scenePolicy.actionTooltip(data);
 }
 async function addChair(group, x, z) {
   const chair = await furniture('chair', () => { const g = new THREE.Group(); const seat = box(0.62, 0.48, 0.62, 0x34495e); const back = box(0.62, 0.82, 0.12, 0x34495e); back.position.set(0, 0.83, 0.3); g.add(seat, back); return g; }); chair.position.set(x + chair.position.x, chair.position.y, z + chair.position.z); group.add(chair); return chair;
@@ -248,7 +353,16 @@ function requestRebuild(model) {
 
 function resize() { const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight); if (canvas.width !== Math.floor(w * renderer.getPixelRatio()) || canvas.height !== Math.floor(h * renderer.getPixelRatio())) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); dirty = true; } }
 window.addEventListener('resize', resize);
-window.addEventListener('message', (event) => { const message = event.data || {}; if (message.type === 'office') requestRebuild(message.scene); if (message.type === 'visible') { extensionVisible = !!message.value; dirty = true; } });
+window.addEventListener('message', (event) => {
+  const message = event.data || {};
+  if (message.type === 'office') {
+    // Same key: no structural change, so patch the action icons/tooltips instead of rebuilding the scene.
+    const incoming = message.scene;
+    if (incoming && incoming.key && incoming.key === currentKey) { refreshActions(incoming); return; }
+    requestRebuild(incoming);
+  }
+  if (message.type === 'visible') { extensionVisible = !!message.value; dirty = true; }
+});
 document.addEventListener('visibilitychange', () => { dirty = true; });
 controls.addEventListener('change', () => { dirty = true; });
 controls.addEventListener('start', () => { cameraFlight = null; controls.enabled = true; dirty = true; });

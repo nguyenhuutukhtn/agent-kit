@@ -25,7 +25,10 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
 - `agent-codex <ID> --resume <session-id> [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap.
 - `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
-- `agent-run <ID> [--minutes N] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
+- `agent-run <ID> [--minutes N] [--model M] [--effort E] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
+- `agent-run --model M`: record the model in the registry so the Office tag shows it; omitted when not passed.
+- `agent-run --effort E`: record the reasoning effort in the registry; omitted when not passed.
+- `agent-run --minutes N` also records `capMinutes`, which the Office prints as `<elapsed> / <cap>m`.
 - `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
 - `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
