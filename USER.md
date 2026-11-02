@@ -26,4 +26,5 @@
 - Never launch the next task while the current task is still running, awaiting PM review, or in a `-fix`;
   overlap with a cross-model review only when `Owns` are disjoint.
 - Stage exact owned paths only; never use `git add -A`, `git commit -a`, or broad path staging.
+- The PM may push task branches and `develop` without asking; never push or merge `main`, never merge PRs, no force-push.
 - The user handles subjective visual/device checks and reviews/merges the final PR or MR unless a brief says otherwise.

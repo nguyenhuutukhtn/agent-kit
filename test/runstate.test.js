@@ -83,3 +83,122 @@ test('dead runner is stale while live runner with dead pid and no runner stay ru
   assert.strictEqual(rs.state(Object.assign({}, base, { runner: process.pid, pid: 99999999 })).status, 'running');
   assert.strictEqual(rs.state(Object.assign({}, base, { pid: 99999999 })).status, 'running');
 });
+
+// Registry model/effort/capMinutes must reach the Office person unchanged; a registry written before the
+// keys existed must still produce a scene, with nulls instead of undefined holes.
+test('registry model effort capMinutes pass through, old registry without keys', () => {
+  const root = tmp(); process.env.AGENT_RUNS_DIR = root;
+  const a = make(root, 'FIELDS', 'running', { model: 'deepseek-v4.1-flash', effort: 'high', capMinutes: 45 });
+  fs.writeFileSync(path.join(a.dir, 'FIELDS.log'), '');
+  const old = make(root, 'OLD', 'running');
+  fs.writeFileSync(path.join(old.dir, 'OLD.log'), '');
+  const rs = require('../extension/runstate.js');
+  const byId = new Map(rs.readRuns().map((x) => [x.id, x]));
+  assert.strictEqual(byId.get('FIELDS').model, 'deepseek-v4.1-flash');
+  assert.strictEqual(byId.get('FIELDS').effort, 'high');
+  assert.strictEqual(byId.get('FIELDS').capMinutes, 45);
+  assert.deepStrictEqual([byId.get('OLD').model, byId.get('OLD').effort, byId.get('OLD').capMinutes], [null, null, null]);
+  assert.strictEqual(byId.get('OLD').action, null);
+});
+
+test('action mapping: cmd run, read-only cmd read, edit, pending ask', () => {
+  const root = tmp(); process.env.AGENT_RUNS_DIR = root;
+  const line = (item) => JSON.stringify({ type: 'item.completed', item });
+  const a = make(root, 'ACT-CMD', 'running');
+  fs.writeFileSync(path.join(a.dir, 'ACT-CMD.log'), line({ type: 'command_execution', command: 'npm test', exit_code: 0 }) + '\n');
+  const r = make(root, 'ACT-READ', 'running');
+  fs.writeFileSync(path.join(r.dir, 'ACT-READ.log'), line({ type: 'command_execution', command: 'rg -n openRun extension/scene.js', exit_code: 0 }) + '\n');
+  const e = make(root, 'ACT-EDIT', 'running');
+  fs.writeFileSync(path.join(e.dir, 'ACT-EDIT.log'), line({ type: 'file_change', changes: [{ path: 'extension/scene.js', kind: 'update' }] }) + '\n');
+  const q = make(root, 'ACT-ASK', 'running');
+  fs.writeFileSync(path.join(q.dir, 'ACT-ASK.log'), line({ type: 'command_execution', command: 'ls', exit_code: 0 }) + '\n');
+  fs.writeFileSync(path.join(q.dir, 'ACT-ASK.ask'), 'which branch?\n');
+  const rs = require('../extension/runstate.js');
+  const byId = new Map(rs.readRuns().map((x) => [x.id, x]));
+  assert.strictEqual(byId.get('ACT-CMD').action.kind, 'run');
+  assert.match(byId.get('ACT-CMD').action.text, /npm test/);
+  assert.strictEqual(byId.get('ACT-READ').action.kind, 'read');
+  assert.strictEqual(byId.get('ACT-EDIT').action.kind, 'edit');
+  assert.match(byId.get('ACT-EDIT').action.text, /scene\.js/);
+  // A question outranks the last command: the bubble is what the user must answer.
+  assert.deepStrictEqual(byId.get('ACT-ASK').action, { kind: 'ask', text: 'which branch?' });
+  // Same sanitiser/60-char cap as the bubble.
+  assert.strictEqual(byId.get('ACT-ASK').action.text.length <= 60, true);
+});
+
+// Read detection has to work for every agent, not just codex: deepcode/qwen/claude rows carry the tool
+// name (`$ shell {json}`, `$ run_shell_command {json}`, `$ Read /tmp/x`) instead of a leading shell verb.
+test('read detection covers deepcode, qwen and claude rows with the real formatters', () => {
+  const rs = require('../extension/runstate.js');
+  const deepcode = (command) => JSON.stringify({ role: 'assistant', content: '', messageParams: { tool_calls: [{ function: { name: 'shell', arguments: JSON.stringify({ command }) } }] } });
+  const qwen = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input }] } });
+  const claude = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input }] } });
+  const kindOf = (line, agent) => rs.analyseTail(line, agent).action;
+  // deepcode/glm: the verb lives inside the parsed `command` argument.
+  assert.strictEqual(kindOf(deepcode('cat README.md'), 'deepcode').kind, 'read');
+  assert.strictEqual(kindOf(deepcode('rg -n foo .'), 'glm').kind, 'read');
+  assert.strictEqual(kindOf(deepcode('npm test'), 'deepcode').kind, 'run');
+  // qwen: `$ run_shell_command {json}` takes the same parsed-command path.
+  assert.strictEqual(kindOf(qwen('run_shell_command', { command: 'rg -n foo .' }), 'qwen').kind, 'read');
+  assert.strictEqual(kindOf(qwen('run_shell_command', { command: 'npm test' }), 'qwen').kind, 'run');
+  // Long arguments are clipped by the formatters (`…`), so the JSON no longer parses: the verb still decides.
+  const longPath = 'a/very/long/path/'.repeat(20) + 'file.txt';
+  assert.strictEqual(kindOf(deepcode('cat ' + longPath), 'deepcode').kind, 'read');
+  assert.strictEqual(kindOf(deepcode('npm test -- ' + longPath), 'deepcode').kind, 'run');
+  assert.strictEqual(kindOf(qwen('run_shell_command', { command: 'cat ' + longPath }), 'qwen').kind, 'read');
+  // claude: read-only tool names map to read, editors to edit, Bash judges its own command.
+  assert.strictEqual(kindOf(claude('Read', { file_path: '/tmp/x' }), 'claude').kind, 'read');
+  assert.strictEqual(kindOf(claude('Grep', { pattern: 'openRun' }), 'claude').kind, 'read');
+  assert.strictEqual(kindOf(claude('Bash', { command: 'rg -n foo .' }), 'claude').kind, 'read');
+  assert.strictEqual(kindOf(claude('Bash', { command: 'npm test' }), 'claude').kind, 'run');
+  assert.strictEqual(kindOf(claude('Edit', { file_path: '/tmp/y' }), 'claude').kind, 'edit');
+  // Codex keeps working: the plain `$ verb …` form is judged by the verb regex.
+  assert.strictEqual(rs.actionKind('$ ls -la'), 'read');
+  assert.strictEqual(rs.actionKind('$ npm run build'), 'run');
+});
+
+test('capMinutes rejects non-numeric registry values', () => {
+  const rs = require('../extension/runstate.js');
+  for (const value of [true, false, 'abc', -5, 0, '', null, undefined, NaN, Infinity, [], {}]) {
+    assert.strictEqual(rs.capMinutesOf({ capMinutes: value }), null, 'capMinutes ' + JSON.stringify(value));
+  }
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: 45 }), 45);
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: 0.5 }), 0.5);
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: '30' }), 30);
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: ' 30 ' }), 30);
+  assert.strictEqual(rs.capMinutesOf({}), null);
+  assert.strictEqual(rs.capMinutesOf(null), null);
+});
+
+test('analyseTail formats the tail once and state() agrees with it', () => {
+  const root = tmp(); process.env.AGENT_RUNS_DIR = root;
+  const scene = require('../extension/scene.js');
+  const line = (item) => JSON.stringify({ type: 'item.completed', item });
+  const a = make(root, 'ONE-PASS', 'running');
+  const text = line({ type: 'agent_message', text: 'working on it' }) + '\n' + line({ type: 'command_execution', command: 'rg -n openRun extension/scene.js', exit_code: 0 }) + '\n';
+  fs.writeFileSync(path.join(a.dir, 'ONE-PASS.log'), text);
+  const rs = require('../extension/runstate.js');
+  // One row list feeds both values: no second formatter pass over the 64 KB tail.
+  const tail = rs.analyseTail(text, 'codex');
+  assert.strictEqual(tail.lastStep, '💬 working on it');
+  assert.deepStrictEqual([tail.action.kind, tail.action.text], ['read', '$ rg -n openRun extension/scene.js → exit 0']);
+  const state = rs.state(a.run);
+  assert.strictEqual(state.lastStep, tail.lastStep);
+  assert.deepStrictEqual(state.action, { kind: 'read', text: scene.shortText(tail.action.text, 60) });
+  // An ineligible run still reports no action at all.
+  assert.strictEqual(rs.state(Object.assign({}, a.run, { status: 'killed: cap', ended: '2020-01-01T00:00:00Z' })).action, null);
+});
+
+test('action text is sanitised and capped like the Office bubble', () => {
+  const rs = require('../extension/runstate.js');
+  const scene = require('../extension/scene.js');
+  const long = 'x'.repeat(200);
+  const action = rs.actionOf(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'echo a\nb\u0007' + long } }) + '\n', 'codex', null);
+  assert.strictEqual(action.kind, 'run');
+  assert.strictEqual(action.text.length, 60);
+  assert.strictEqual(action.text, scene.shortText(action.text, 60));
+  assert.doesNotMatch(action.text, /[\u0000-\u001f\u007f]/);
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: 0 }), null);
+  assert.strictEqual(rs.capMinutesOf({ capMinutes: '30' }), 30);
+});
+

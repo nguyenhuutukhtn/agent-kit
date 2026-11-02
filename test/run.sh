@@ -40,6 +40,25 @@ agent-run ROLE-BAD-AFTER --minutes 1 --role boss -- true >/dev/null 2>&1
 ok "agent-run invalid role after minutes exits 2" "$?" "2"
 /bin/bash "$HERE/bin/agent-qwen" QWEN-MISSING --role >/dev/null 2>&1
 ok "agent-qwen role needs a value" "$?" "2"
+# ---- registry activity: --model/--effort recorded only when passed, --minutes as capMinutes ----
+agent-run MODEL-EFFORT --minutes 7 --model review-model --effort high -- true >/dev/null
+ok "agent-run registry model" "$(field MODEL-EFFORT model)" "review-model"
+ok "agent-run registry effort" "$(field MODEL-EFFORT effort)" "high"
+ok "agent-run registry capMinutes" "$(field MODEL-EFFORT capMinutes)" "7"
+agent-run PLAIN -- true >/dev/null
+ok "agent-run registry omits empty model/effort" "$(python3 - "$AGENT_RUNS_DIR/PLAIN.run.json" <<'PY'
+import json, sys
+run = json.load(open(sys.argv[1]))
+print('|'.join(str(run.get(k, '<absent>')) for k in ('model', 'effort')) + '|' + str(run.get('capMinutes')))
+PY
+)" "<absent>|<absent>|20"
+ok "agent-run registry JSON valid with activity keys" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1])); print("ok")' "$AGENT_RUNS_DIR/MODEL-EFFORT.run.json")" "ok"
+agent-run EFFORT-ONLY --effort low -- true >/dev/null
+ok "agent-run effort without model keeps model absent" "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("effort"), "model" in r)' "$AGENT_RUNS_DIR/EFFORT-ONLY.run.json")" "low False"
+agent-run BAD-MODEL --model >/dev/null 2>&1
+ok "agent-run --model needs a value" "$?" "2"
+agent-run BAD-EFFORT --effort >/dev/null 2>&1
+ok "agent-run --effort needs a value" "$?" "2"
 # ---- OS notifier: best effort, config/env gates, and fake notify-send argv ----
 NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
@@ -290,6 +309,8 @@ ok "fresh Codex launcher exits 0 under /bin/bash" "$?" "0"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" ROLE-RESEARCH --role research --model test-model "role prompt" >/dev/null)
 ok "agent-codex role reaches registry" "$(field ROLE-RESEARCH role)" "research"
 ok "fresh Codex registry written" "$([[ -f "$AGENT_RUNS_DIR/FRESH.run.json" ]] && echo yes || echo no)" "yes"
+ok "codex registry model and effort" "$(field FRESH model)|$(field FRESH effort)" "test-model|medium"
+ok "codex registry capMinutes from --minutes default" "$(field FRESH capMinutes)" "20"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" AK-remote-fix --resume session-123 --model test-model --effort high --sandbox read-only "resume prompt" >/dev/null)
 ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
 ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.json" && ! -e "$AGENT_RUNS_DIR/session-123.run.json" ]] && echo yes || echo no)" "yes"
@@ -455,6 +476,8 @@ ok "deepseek registry agent" "$(field DS-NONE agent)" "deepcode"
 ok "deepseek argv" "$(grep -c '^argv=-x -p prompt' "$DEEP_LOG")" "2"
 ok "deepseek effort env" "$(grep -c '^DEEPCODE_REASONING_EFFORT=high$' "$DEEP_LOG")" "1"
 ok "deepseek model env" "$(grep -c '^DEEPCODE_MODEL=review-model$' "$DEEP_LOG")" "1"
+ok "deepseek registry model and effort" "$(field DS model)|$(field DS effort)" "review-model|high"
+ok "deepseek registry capMinutes" "$(field DS capMinutes)" "20"
 ok "deepseek new footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS.log")" "1"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-RESUME --resume resume-only "prompt" >/dev/null)
 ok "deepseek resume-only argv" "$(grep -c 'argv=-x -r resume-only -p prompt' "$DEEP_LOG")" "1"
@@ -469,8 +492,21 @@ ok "deepseek resume footer" "$(grep -c '^session: resume-id$' "$REPO/build/logs/
 ok "GLM preset" "$(grep -c '^DEEPCODE_MODEL=zai-org/glm-5.3-flash$' "$DEEP_LOG")" "1"
 ok "GLM worker env cleared" "$(tail -2 "$DEEP_LOG" | tr '\n' '|')" "agent-run=|agent-deepseek=|"
 ok "GLM registry agent" "$(field GLM agent)" "glm"
+ok "GLM registry keeps preset model" "$(field GLM model)" "zai-org/glm-5.3-flash"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-glm" GLM-OVERRIDE --model other "prompt" >/dev/null)
 ok "GLM model override" "$(grep -c '^DEEPCODE_MODEL=other$' "$DEEP_LOG")" "1"
+ok "GLM override reaches registry" "$(field GLM-OVERRIDE model)" "other"
+# Qwen records its --model in the registry and omits the key when not given.
+QWEN_BIN="$T/qwen-bin"; mkdir -p "$QWEN_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$T/qwen-argv.log" >"$QWEN_BIN/qwen"
+chmod +x "$QWEN_BIN/qwen"
+printf '[agents]\nallowed = ["deepseek", "glm", "qwen"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$QWEN_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-qwen" QWEN-MODEL --model qwen3.8-max "prompt" >/dev/null)
+ok "qwen model reaches registry" "$(field QWEN-MODEL model)" "qwen3.8-max"
+ok "qwen passes -m to the CLI" "$(grep -c ' -m qwen3.8-max ' "$T/qwen-argv.log")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$QWEN_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-qwen" QWEN-PLAIN "prompt" >/dev/null)
+ok "qwen omits model when not passed" "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("model" in r)' "$AGENT_RUNS_DIR/QWEN-PLAIN.run.json")" "False"
+printf '[agents]\nallowed = ["deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
 DEEP_EXIT=7; export DEEP_EXIT
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EXIT "prompt" >/dev/null); exit_status=$?
 ok "deepseek preserves exit" "$exit_status" "7"
