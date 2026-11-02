@@ -40,7 +40,7 @@ while [[ ! -f "$RES" ]]; do
         echo "agent-netcheck: no response within $((TIMEOUT + 30)) s" >&2
         exit 124
     fi
-    sleep 1
+    sleep 0.05
 done
 read -r STATUS <"$RES"
 [[ "$STATUS" =~ ^[0-9]+$ && "$STATUS" -le 255 ]] || { echo "agent-netcheck: malformed response" >&2; exit 2; }
