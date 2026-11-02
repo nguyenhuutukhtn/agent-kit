@@ -421,13 +421,15 @@ test('seat hip placement completes with a fake animated character', () => {
 });
 
 test('camera framing looks from the three-quarter front at the box centre', () => {
-  const frame = scene.cameraFrame({ min: { x: -6.5, y: 0, z: -5 }, max: { x: 21.5, y: 4.8, z: 8 } }, 1.6, 48, false);
+  const bounds = { min: { x: -6.5, y: 0, z: -5 }, max: { x: 21.5, y: 4.8, z: 8 } };
+  const frame = scene.cameraFrame(bounds, 1.6, 48, false), close = scene.cameraFrame(bounds, 1.6, 48, true);
   assert.deepStrictEqual(frame.target, { x: 7.5, y: 2.4, z: 1.5 });
   assert.ok(frame.position.x > frame.target.x && frame.position.y > frame.target.y && frame.position.z < frame.target.z);
   const look = { x: frame.target.x - frame.position.x, y: frame.target.y - frame.position.y, z: frame.target.z - frame.position.z };
   assert.ok(Math.abs((frame.position.x + look.x) - frame.target.x) < 1e-9);
   assert.ok(Math.abs((frame.position.y + look.y) - frame.target.y) < 1e-9);
   assert.ok(Math.abs((frame.position.z + look.z) - frame.target.z) < 1e-9);
+  assert.ok(close.distance < frame.distance);
 });
 
 test('renderer readiness becomes true after a successful scene swap', () => {
@@ -439,9 +441,11 @@ test('renderer readiness becomes true after a successful scene swap', () => {
   assert.doesNotMatch(source, /window\.office3dReady = true;\s*$/);
 });
 
-test('renderer reframes on room-set changes or growth and focus uses world coordinates', () => {
+test('renderer reframes on room-set, count or floor growth and focus uses world coordinates', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /nextRoomSet !== currentRoomSet \|\| model\.rooms\.length > currentRoomCount\) frameContent/);
+  assert.match(source, /const gridGrew = grid\.width > currentGridWidth \|\| grid\.depth > currentGridDepth/);
+  assert.match(source, /model\.rooms\.length > currentRoomCount \|\| gridGrew\)\) frameContent/);
+  assert.match(source, /controls\.maxDistance = Math\.max\(controls\.minDistance, frame\.distance \* 1\.2\)/);
   assert.match(source, /target\.parent\.localToWorld\(localPoint\)/);
   assert.match(source, /cameraFlight = null; controls\.enabled = true; disposeState/);
 });
@@ -532,8 +536,21 @@ test('bubble width follows text', () => {
 
 test('idle office stops rendering', () => {
   assert.strictEqual(scene.framePolicy({ visible: true, dirty: false, animating: false, now: 100, lastFrameAt: 0 }), 'skip');
-  assert.strictEqual(scene.mixerIsAnimating({ officeFrozen: true, _actions: [{ paused: false, timeScale: 1 }] }), false);
-  assert.strictEqual(scene.mixerIsAnimating({ _actions: [{ paused: true, timeScale: 1 }, { paused: false, timeScale: 0 }] }), false);
+  assert.strictEqual(scene.mixerIsAnimating({ officeAnimating: false }), false);
+  assert.strictEqual(scene.mixerIsAnimating({ officeAnimating: true }), true);
+});
+
+test('empty office renders once', () => {
+  assert.strictEqual(scene.renderGate({ built: true, framed: false }), true);
+  assert.strictEqual(scene.renderGate({ built: false, framed: false }), false);
+  assert.strictEqual(scene.framePolicy({ visible: scene.renderGate({ built: true, framed: false }), dirty: true }), 'render');
+});
+
+test('renderer owns lamps and animation state without three private fields', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8'), policy = fs.readFileSync(path.join(__dirname, '../extension/scene.js'), 'utf8');
+  assert.doesNotMatch(source, /failureLightPool/); assert.match(source, /failed && state\.failureLightCount < 2[^\n]*new THREE\.PointLight/);
+  assert.match(source, /mixer\.officeAnimating = !station/); assert.doesNotMatch(policy, /mixer\._actions/);
+  assert.match(source, /tag \? tag\.scale\.x \/ 2 : 0\) \+ bubble\.scale\.x \/ 2 \+ 0\.08/);
 });
 
 test('chair sits at the desk front', () => {
@@ -627,6 +644,15 @@ test('keyboard sits at the chair-side edge', async () => {
   const fixture = await realSeatedTypingFixture(), depth = fixture.keyboardBounds.max.z - fixture.keyboardBounds.min.z;
   const gap = fixture.deskBounds.max.z - (fixture.keyboard.keyboard.z + depth / 2);
   assert.ok(gap >= 0.06 && gap <= 0.15, String(gap));
+});
+
+test('fallback keyboard stays clear of the monitor', () => {
+  const desk = { minX: -1.125, maxX: 1.125, minZ: -0.41, maxZ: 0.41 };
+  const monitor = { minX: -0.36, maxX: 0.36, minZ: -0.04, maxZ: 0.04 };
+  const keyboard = { minX: -0.34, maxX: 0.34, minZ: -0.14, maxZ: 0.14 };
+  const plan = scene.deskAccessoryPlacement({ deskTopHeight: 0.72, deskFootprint: desk, monitorFootprint: monitor, keyboardFootprint: keyboard, seatX: 0 });
+  const minZ = plan.keyboard.z + keyboard.minZ, maxZ = plan.keyboard.z + keyboard.maxZ;
+  assert.ok(minZ >= monitor.maxZ + 0.03); assert.ok(maxZ <= desk.maxZ);
 });
 
 test('accessories stay on their desk in an offset room', async () => {

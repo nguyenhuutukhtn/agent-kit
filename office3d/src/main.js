@@ -36,8 +36,8 @@ function loadModel(key) {
 }
 
 let activeState = { root: new THREE.Group(), mixers: [], typing: [], attachments: [], pickables: [], hovered: null, failureLightCount: 0 }; world.add(activeState.root);
-let currentKey = '', currentRoomSet = '', currentRoomCount = 0, lastModel = null, buildNumber = 0;
-let dirty = true, hasFramed = false, extensionVisible = true, lastFrameAt = 0, previousFrameAt = 0;
+let currentKey = '', currentRoomSet = '', currentRoomCount = 0, currentGridWidth = 0, currentGridDepth = 0, lastModel = null, buildNumber = 0;
+let dirty = true, hasBuilt = false, hasFramed = false, extensionVisible = true, lastFrameAt = 0, previousFrameAt = 0;
 const clock = new THREE.Clock();
 const material = (colour) => new THREE.MeshStandardMaterial({ color: colour, roughness: 0.82, metalness: 0.03 });
 function box(w, h, d, colour) { const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material(colour)); mesh.position.y = h / 2; return mesh; }
@@ -95,7 +95,8 @@ function updateAttachment(item) {
     if (beside !== item.lastBeside) { item.lastBeside = beside; item.besideOffset = beside.scale.x / 2 + item.sprite.scale.x / 2 + 0.05; }
     ATTACH_POINT.addScaledVector(CAMERA_RIGHT.set(1, 0, 0).applyQuaternion(camera.quaternion), item.besideOffset);
   }
-  if (item.cameraSide) ATTACH_POINT.addScaledVector(CAMERA_RIGHT.set(1, 0, 0).applyQuaternion(camera.quaternion), item.cameraSide);
+  const cameraSide = typeof item.cameraSide === 'function' ? item.cameraSide() : item.cameraSide;
+  if (cameraSide) ATTACH_POINT.addScaledVector(CAMERA_RIGHT.set(1, 0, 0).applyQuaternion(camera.quaternion), cameraSide);
   item.sprite.position.copy(item.parent.worldToLocal(ATTACH_POINT));
 }
 const TYPING_BONES = scenePolicy.CHARACTER_BONES;
@@ -220,7 +221,6 @@ function addBlobShadow(group, x, z, width, depth) {
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), new THREE.MeshBasicMaterial({ map: blobTexture, transparent: true, depthWrite: false, opacity: 0.72 }));
   shadow.rotation.x = -Math.PI / 2; shadow.position.set(x, 0.005, z); shadow.renderOrder = 0; group.add(shadow); return shadow;
 }
-const failureLightPool = [new THREE.PointLight(0xff2028, 3, 4), new THREE.PointLight(0xff2028, 3, 4)];
 async function addPerson(state, group, data, x, z, station) {
   const gltf = await loadModel('character'); let object; let mixer = null;
   if (gltf) {
@@ -229,8 +229,8 @@ async function addPerson(state, group, data, x, z, station) {
     const seatedPlan = scenePolicy.workClipState(1, character); const clipName = station ? seatedPlan.clip : clips[data.pose];
     const clip = THREE.AnimationClip.findByName(gltf.animations, clipName || '');
     if (clip) {
-      mixer = new THREE.AnimationMixer(object); const action = mixer.clipAction(clip); action.play();
-      if (station) { const plan = scenePolicy.workClipState(clip.duration, character); action.time = plan.time; action.paused = true; action.setEffectiveTimeScale(plan.timeScale); mixer.officeFrozen = true; }
+      mixer = new THREE.AnimationMixer(object); mixer.officeAnimating = !station; const action = mixer.clipAction(clip); action.play();
+      if (station) { const plan = scenePolicy.workClipState(clip.duration, character); action.time = plan.time; action.paused = true; action.setEffectiveTimeScale(plan.timeScale); }
       mixer.update(0); state.mixers.push(mixer);
       if (station && data.pose === 'raiseHand') {
         const wave = THREE.AnimationClip.findByName(gltf.animations, clips.raiseHand || '');
@@ -272,7 +272,7 @@ async function addPerson(state, group, data, x, z, station) {
   let topOffset = 1.12;
   // Just finished: green check above the head for the ~60 s the person lingers after "done".
   if (data.state === 'finished') { const check = finishedSprite(); group.add(check); state.attachments.push({ sprite: check, node: head, parent: group, offset: topOffset }); updateAttachment(state.attachments[state.attachments.length - 1]); topOffset += 0.5; }
-  if (data.bubble) { const bubble = bubbleSprite(data.bubble); group.add(bubble); state.attachments.push({ sprite: bubble, node: head, parent: group, offset: 0.72, cameraSide: 1.05 }); updateAttachment(state.attachments[state.attachments.length - 1]); }
+  if (data.bubble) { const bubble = bubbleSprite(data.bubble); group.add(bubble); state.attachments.push({ sprite: bubble, node: head, parent: group, offset: 0.72, cameraSide: () => { const tag = visibleTag(object); return (tag ? tag.scale.x / 2 : 0) + bubble.scale.x / 2 + 0.08; } }); updateAttachment(state.attachments[state.attachments.length - 1]); }
   // Always attach the icon slot: the run may start acting after the scene was built, and the poll patches it.
   topOffset = addIcon(state, group, object, data, head, topOffset);
   // Tooltip shares scene.js's sanitiser with the bubble, so both untrusted sinks strip control characters and
@@ -311,7 +311,7 @@ async function addDesk(state, group, x, z, chairX, chairZ, failed, finished) {
   keyboard.position.set(accessories.keyboard.x, accessories.keyboard.y, accessories.keyboard.z); group.add(keyboard);
   const mouse = await furniture('mouse', () => { const g = new THREE.Group(); const item = box(0.12, 0.06, 0.2, 0x586577); g.add(item); return g; });
   mouse.position.set(accessories.mouse.x, accessories.mouse.y, accessories.mouse.z); group.add(mouse);
-  if (failed && state.failureLightCount < failureLightPool.length) { const lamp = failureLightPool[state.failureLightCount++]; lamp.position.set(x, 1.3, z); group.add(lamp); }
+  if (failed && state.failureLightCount < 2) { const lamp = new THREE.PointLight(0xff2028, 3, 4); state.failureLightCount++; lamp.position.set(x, 1.3, z); group.add(lamp); }
   if (finished) { const glow = new THREE.PointLight(0x3fd65f, 1.2, 3); glow.position.set(x, 1.3, z); group.add(glow); }
   return { desk, chair };
 }
@@ -358,7 +358,7 @@ function disposeState(state) {
   state.root.clear(); state.mixers.length = 0; state.typing.length = 0; state.attachments.length = 0; state.pickables.length = 0; state.hovered = null;
 }
 function structuralBounds(root) { const bounds = new THREE.Box3(); root.traverse((node) => { if (node.userData.frameBoundary) bounds.expandByObject(node); }); return bounds.isEmpty() ? new THREE.Box3().setFromObject(root) : bounds; }
-function frameContent(root, close) { const bounds = structuralBounds(root); const frame = scenePolicy.cameraFrame({ min: bounds.min, max: bounds.max }, camera.aspect || 1.6, camera.fov, close); const point = new THREE.Vector3(frame.target.x, frame.target.y, frame.target.z); camera.position.set(frame.position.x, frame.position.y, frame.position.z); controls.target.copy(point); camera.lookAt(point); controls.update(); hasFramed = true; dirty = true; }
+function frameContent(root, close) { const bounds = structuralBounds(root); const frame = scenePolicy.cameraFrame({ min: bounds.min, max: bounds.max }, camera.aspect || 1.6, camera.fov, close); const point = new THREE.Vector3(frame.target.x, frame.target.y, frame.target.z); camera.position.set(frame.position.x, frame.position.y, frame.position.z); controls.target.copy(point); controls.maxDistance = Math.max(controls.minDistance, frame.distance * 1.2); camera.lookAt(point); controls.update(); hasFramed = true; dirty = true; }
 async function rebuild(model) {
   if (!model) return; if (window.office3dDisposed) return; lastModel = model; if (!manifestLoaded || model.key === currentKey) return; const ticket = ++buildNumber;
   const candidate = { root: new THREE.Group(), mixers: [], typing: [], attachments: [], pickables: [], hovered: null, failureLightCount: 0 };
@@ -367,7 +367,8 @@ async function rebuild(model) {
   await makeLobby(candidate, model.lobby, layouts, model.overflowRooms);
   if (ticket !== buildNumber || window.office3dDisposed) { disposeState(candidate); return; }
   const previous = activeState, nextRoomSet = model.rooms.map((room) => room.id).sort().join('\n'); world.remove(previous.root); world.add(candidate.root); activeState = candidate;
-  currentKey = model.key; dirty = true; cameraFlight = null; controls.enabled = true; disposeState(previous); if (nextRoomSet !== currentRoomSet || model.rooms.length > currentRoomCount) frameContent(candidate.root, false); currentRoomSet = nextRoomSet; currentRoomCount = model.rooms.length; window.office3dReady = true;
+  const gridGrew = grid.width > currentGridWidth || grid.depth > currentGridDepth;
+  currentKey = model.key; dirty = true; cameraFlight = null; controls.enabled = true; disposeState(previous); if (model.rooms.length && (nextRoomSet !== currentRoomSet || model.rooms.length > currentRoomCount || gridGrew)) frameContent(candidate.root, false); hasBuilt = true; hasFramed = true; currentRoomSet = nextRoomSet; currentRoomCount = model.rooms.length; currentGridWidth = grid.width; currentGridDepth = grid.depth; window.office3dReady = true;
 }
 function disposeModelCache() {
   // Cached GLB sources are shared by every clone, so they outlive rebuilds; free them on webview unload.
@@ -422,7 +423,7 @@ canvas.addEventListener('click', (event) => { const start = pointerDown; pointer
 canvas.addEventListener('pointermove', (event) => { const rect = canvas.getBoundingClientRect(); const mouse = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1); const ray = new THREE.Raycaster(); ray.setFromCamera(mouse, camera); const hit = ray.intersectObjects(activeState.pickables, true)[0]; let root = hit && hit.object; while (root && !root.userData.person) root = root.parent; setHoveredPerson(root); canvas.title = root && root.userData.tooltip ? root.userData.tooltip : ''; });
 window.office3dFocus = (kind, index) => { const roots = activeState.pickables.map((node) => node.userData.personRoot).filter((root, position, all) => root && all.indexOf(root) === position); let targets = roots.filter((root) => root.userData.person && root.userData.person.state === kind); if (!targets.length && kind === 'failed') { activeState.root.traverse((node) => { if (node.userData.failed) targets.push(node); }); } if (!targets.length) return false; const target = targets[Math.abs(Number(index) || 0) % targets.length]; const localPoint = (target.userData.focus || target.position).clone(); const point = target.parent ? target.parent.localToWorld(localPoint) : localPoint; const offset = new THREE.Vector3(6, 6, -8); const distance = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length())); offset.setLength(distance); controls.enabled = false; cameraFlight = { started: performance.now(), from: camera.position.clone(), to: point.clone().add(offset), oldTarget: controls.target.clone(), target: point }; dirty = true; return true; };
 window.office3dFrameRoom = (id) => { let room = null; activeState.root.children.forEach((item) => { if (item.userData.roomId === id) room = item; }); if (!room) return false; frameContent(room, true); return true; };
-function animate(now) { if (window.office3dDisposed) return; requestAnimationFrame(animate); const visible = hasFramed && extensionVisible && document.visibilityState !== 'hidden' && canvas.style.display !== 'none'; const animating = activeState.typing.length > 0 || !!cameraFlight || activeState.mixers.some(scenePolicy.mixerIsAnimating); if (scenePolicy.framePolicy({ visible, animating, lastFrameAt, now, dirty }) === 'skip') return; resize(); const delta = previousFrameAt ? Math.min(0.1, (now - previousFrameAt) / 1000) : clock.getDelta(); previousFrameAt = now; for (const mixer of activeState.mixers) if (scenePolicy.mixerIsAnimating(mixer)) mixer.update(delta); for (const typing of activeState.typing) { const character = manifest.models.character || {}; const pose = scenePolicy.typingPose(now / 1000, typing.offset, character.typing); for (const bone of typing.bones) { const value = pose[bone.side][bone.lower ? 'lower' : 'upper']; bone.node.quaternion.copy(bone.base).multiply(TYPING_QUAT.setFromAxisAngle(ROTATION_AXIS_X, value)); } if (typing.head) typing.head.node.quaternion.copy(typing.head.base).multiply(TYPING_QUAT.setFromAxisAngle(ROTATION_AXIS_Y, pose.head)); } for (const item of activeState.attachments) updateAttachment(item); if (cameraFlight) { const t = Math.min(1, (now - cameraFlight.started) / 400), eased = t * (2 - t); camera.position.lerpVectors(cameraFlight.from, cameraFlight.to, eased); controls.target.lerpVectors(cameraFlight.oldTarget, cameraFlight.target, eased); if (t >= 1) { cameraFlight = null; controls.enabled = true; } } controls.update(); renderer.render(world, camera); lastFrameAt = now; dirty = false; }
+function animate(now) { if (window.office3dDisposed) return; requestAnimationFrame(animate); const visible = scenePolicy.renderGate({ built: hasBuilt, framed: hasFramed }) && extensionVisible && document.visibilityState !== 'hidden' && canvas.style.display !== 'none'; const animating = activeState.typing.length > 0 || !!cameraFlight || activeState.mixers.some(scenePolicy.mixerIsAnimating); if (scenePolicy.framePolicy({ visible, animating, lastFrameAt, now, dirty }) === 'skip') return; resize(); const delta = previousFrameAt ? Math.min(0.1, (now - previousFrameAt) / 1000) : clock.getDelta(); previousFrameAt = now; for (const mixer of activeState.mixers) if (scenePolicy.mixerIsAnimating(mixer)) mixer.update(delta); for (const typing of activeState.typing) { const character = manifest.models.character || {}; const pose = scenePolicy.typingPose(now / 1000, typing.offset, character.typing); for (const bone of typing.bones) { const value = pose[bone.side][bone.lower ? 'lower' : 'upper']; bone.node.quaternion.copy(bone.base).multiply(TYPING_QUAT.setFromAxisAngle(ROTATION_AXIS_X, value)); } if (typing.head) typing.head.node.quaternion.copy(typing.head.base).multiply(TYPING_QUAT.setFromAxisAngle(ROTATION_AXIS_Y, pose.head)); } for (const item of activeState.attachments) updateAttachment(item); if (cameraFlight) { const t = Math.min(1, (now - cameraFlight.started) / 400), eased = t * (2 - t); camera.position.lerpVectors(cameraFlight.from, cameraFlight.to, eased); controls.target.lerpVectors(cameraFlight.oldTarget, cameraFlight.target, eased); if (t >= 1) { cameraFlight = null; controls.enabled = true; } } controls.update(); renderer.render(world, camera); lastFrameAt = now; dirty = false; }
 requestAnimationFrame(animate);
 if (window.officeScene) requestRebuild(window.officeScene);
 window.office3dRefresh = () => { extensionVisible = true; dirty = true; };

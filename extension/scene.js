@@ -162,7 +162,10 @@ function deskAccessoryPlacement(input) {
   const seatX = Number(input.seatX || 0);
   const keyboardX = Math.max(desk.minX + (keyboard.maxX - keyboard.minX) / 2, Math.min(seatX, desk.maxX - (keyboard.maxX - keyboard.minX) / 2));
   const chairEdgeGap = Math.max(0.06, Math.min(0.15, Number(input.chairEdgeGap) || 0.06));
-  const keyboardZ = desk.maxZ - chairEdgeGap - (keyboard.maxZ - keyboard.minZ) / 2;
+  const keyboardDepth = keyboard.maxZ - keyboard.minZ;
+  const chairSideZ = desk.maxZ - chairEdgeGap - keyboardDepth / 2;
+  const monitorSideZ = monitor.maxZ + gap + keyboardDepth / 2;
+  const keyboardZ = Math.max(chairSideZ, monitorSideZ);
   const mouseX = keyboardX + (keyboard.maxX - keyboard.minX) / 2 + gap + (mouse.maxX - mouse.minX) / 2;
   const mouseZ = keyboardZ;
   return {
@@ -538,10 +541,13 @@ function framePolicy(input) {
   return 'skip';
 }
 
+function renderGate(input) {
+  input = input || {};
+  return !!input.built || !!input.framed;
+}
+
 function mixerIsAnimating(mixer) {
-  if (!mixer || mixer.officeFrozen) return false;
-  const actions = Array.isArray(mixer._actions) ? mixer._actions : [];
-  return actions.some((action) => action && action.enabled !== false && !action.paused && action.timeScale !== 0);
+  return !!(mixer && mixer.officeAnimating);
 }
 
 function chairSeatLayout(THREE, chair, desk) {
@@ -581,10 +587,10 @@ function cameraFrame(bounds, aspect, fovDegrees, close) {
   const width = Math.max(1, Number(max.x) - Number(min.x)), height = Math.max(1, Number(max.y) - Number(min.y)), depth = Math.max(1, Number(max.z) - Number(min.z));
   const vertical = Math.max(0.1, Number(fovDegrees || 48)) * Math.PI / 180; const ratio = Math.max(0.1, Number(aspect || 1));
   const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * ratio);
-  const distance = Math.max(width / (2 * Math.tan(horizontal / 2)), height / (2 * Math.tan(vertical / 2)), depth / (2 * Math.tan(vertical / 2))) * 1.15;
+  const distance = Math.max(width / (2 * Math.tan(horizontal / 2)), height / (2 * Math.tan(vertical / 2)), depth / (2 * Math.tan(vertical / 2))) * (close ? 1.05 : 1.15);
   const direction = { x: 0.65, y: 0.55, z: -1 }; const length = Math.hypot(direction.x, direction.y, direction.z);
   const position = { x: target.x + direction.x / length * distance, y: target.y + direction.y / length * distance, z: target.z + direction.z / length * distance };
-  return { position, target };
+  return { position, target, distance };
 }
 
 // Clicking a run dismisses its failure only when the state the user was looking at was already failed, so
@@ -604,7 +610,7 @@ function openRun(id, run, now, drawnState) {
 function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
 
 module.exports = {
-  assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
+  assetPlan, assetPlacement, buildScene, framePolicy, renderGate, openRun, resetSceneState, sanitizeText, shortText,
   seatTransform, placeSeatedCharacter, cameraFrame, typingPose, applyTypingReach, workClipState, layoutRoom, roomGrid, lobbyLayout, personSpot,
   tagLine, actionTooltip, actionPatch, ROOM_LAYOUT, ASSET_KEYS, CHARACTER_BONES, raiseHandTrack,
   deskAccessoryPlacement, bubbleSizing, mixerIsAnimating, chairSeatLayout, localBounds
