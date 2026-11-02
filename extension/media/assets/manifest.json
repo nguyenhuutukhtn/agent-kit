@@ -62,11 +62,17 @@
       "workTime": 0.98,
       "raiseHandTime": 0.35,
       "typing": {
-        "upper": 0.1,
-        "lower": 0.14,
+        "upper": 0.08,
+        "lower": 0.1,
         "head": 0.035,
         "hz": 2.2,
-        "phaseStep": 1.1
+        "phaseStep": 1.1,
+        "reach": {
+          "UpperArmR": [-1.177767, 0.012083, 0.869591],
+          "LowerArmR": [-0.522937, -0.536516, -0.204076],
+          "UpperArmL": [-2.428451, -0.067515, -1.178425],
+          "LowerArmL": [-0.997022, -1.675855, 0.035223]
+        }
       }
     }
   }

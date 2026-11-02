@@ -83,6 +83,21 @@ function shortText(value, limit) {
   return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '\u2026' : text;
 }
 
+function bubbleSizing(value, measuredWidths) {
+  const text = shortText(value, 60) || 'Waiting for you';
+  const lines = []; let remaining = text;
+  while (remaining && lines.length < 2) {
+    if (remaining.length <= 30) { lines.push(remaining); break; }
+    let cut = remaining.lastIndexOf(' ', 30); if (cut < 1) cut = 30;
+    lines.push(remaining.slice(0, cut)); remaining = remaining.slice(cut).trim();
+  }
+  const chars = Math.max.apply(null, lines.map((line) => line.length));
+  const widths = Array.isArray(measuredWidths) && measuredWidths.length === lines.length ? measuredWidths : lines.map((line) => line.length * 22);
+  const canvasWidth = Math.max(128, Math.ceil(Math.max.apply(null, widths) + 48)), canvasHeight = lines.length * 52 + 32;
+  const width = Math.min(1.8, 0.35 + chars * 0.055), height = width * canvasHeight / canvasWidth;
+  return { text, lines, width, height, canvasWidth, canvasHeight, aspect: canvasWidth / canvasHeight };
+}
+
 // Pure animation plans. The renderer supplies the manifest values, so tests and WebGL use exactly the
 // same amplitudes, frequency and frozen Sitting frame.
 function typingPose(seconds, index, typing) {
@@ -101,12 +116,39 @@ function typingPose(seconds, index, typing) {
   };
 }
 
+function applyTypingReach(THREE, root, typing) {
+  if (!THREE || !root || typeof root.traverse !== 'function') throw new TypeError('THREE and character root required');
+  const reach = typing && typing.reach || {}; const nodes = {};
+  root.traverse((node) => { if (Object.prototype.hasOwnProperty.call(reach, node.name)) nodes[node.name] = node; });
+  for (const name of Object.keys(reach)) {
+    const node = nodes[name], value = reach[name];
+    if (!node || !Array.isArray(value) || value.length !== 3) continue;
+    node.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(Number(value[0]) || 0, Number(value[1]) || 0, Number(value[2]) || 0, 'XYZ')));
+  }
+  root.updateWorldMatrix(true, true);
+  return nodes;
+}
+
 function boxBounds(value) {
   value = value || {};
   if (value.min && value.max) return { minX: Number(value.min.x), maxX: Number(value.max.x), minZ: Number(value.min.z), maxZ: Number(value.max.z) };
   if (Number.isFinite(Number(value.minX)) && Number.isFinite(Number(value.maxX)) && Number.isFinite(Number(value.minZ)) && Number.isFinite(Number(value.maxZ))) return value;
   const x = Number(value.x || 0), z = Number(value.z || 0), width = Number(value.width || 0), depth = Number(value.depth || 0);
   return { minX: x - width / 2, maxX: x + width / 2, minZ: z - depth / 2, maxZ: z + depth / 2 };
+}
+
+function localBounds(THREE, object, parent) {
+  if (!THREE || !object || !parent) throw new TypeError('THREE, object and parent required');
+  parent.updateWorldMatrix(true, true); object.updateWorldMatrix(true, true);
+  const inverse = new THREE.Matrix4().copy(parent.matrixWorld).invert(), bounds = new THREE.Box3(), corner = new THREE.Vector3(), matrix = new THREE.Matrix4();
+  object.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+    const box = node.geometry.boundingBox; if (!box) return;
+    matrix.multiplyMatrices(inverse, node.matrixWorld);
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) bounds.expandByPoint(corner.set(x, y, z).applyMatrix4(matrix));
+  });
+  return bounds;
 }
 
 // Accessory coordinates are pure and expressed in the same room space as the desk and seat. The small
@@ -119,13 +161,17 @@ function deskAccessoryPlacement(input) {
   const gap = Number.isFinite(Number(input.gap)) ? Number(input.gap) : 0.03;
   const seatX = Number(input.seatX || 0);
   const keyboardX = Math.max(desk.minX + (keyboard.maxX - keyboard.minX) / 2, Math.min(seatX, desk.maxX - (keyboard.maxX - keyboard.minX) / 2));
-  const keyboardZ = monitor.maxZ + gap + (keyboard.maxZ - keyboard.minZ) / 2;
+  const chairEdgeGap = Math.max(0.06, Math.min(0.15, Number(input.chairEdgeGap) || 0.06));
+  const keyboardDepth = keyboard.maxZ - keyboard.minZ;
+  const chairSideZ = desk.maxZ - chairEdgeGap - keyboardDepth / 2;
+  const monitorSideZ = monitor.maxZ + gap + keyboardDepth / 2;
+  const keyboardZ = Math.max(chairSideZ, monitorSideZ);
   const mouseX = keyboardX + (keyboard.maxX - keyboard.minX) / 2 + gap + (mouse.maxX - mouse.minX) / 2;
   const mouseZ = keyboardZ;
   return {
     keyboard: { x: keyboardX, y: Number(input.deskTopHeight || 0), z: keyboardZ },
     mouse: { x: mouseX, y: Number(input.deskTopHeight || 0), z: mouseZ },
-    desk, monitor, keyboardBounds: keyboard, mouseBounds: mouse
+    desk, monitor, keyboardBounds: keyboard, mouseBounds: mouse, chairEdgeGap
   };
 }
 
@@ -196,6 +242,25 @@ function layoutRoom(room) {
   const halfDepth = Math.ceil((extentZ + d.floorMargin) * 10) / 10;
   const floor = { minX: -halfWidth, maxX: halfWidth, minZ: -halfDepth, maxZ: halfDepth, width: halfWidth * 2, depth: halfDepth * 2, centre: { x: 0, z: 0 } };
   return { floor, footprints, stations: allStations, clusters, pm, pitches: { stationX: d.stationPitchX, stationZ: d.stationPitchZ, clusterX: d.clusterPitchX, pmZ: d.pmZ } };
+}
+
+function roomGrid(floors) {
+  const list = (floors || []).map((item) => item && item.floor || item).filter(Boolean);
+  const width = Math.max(1, ...list.map((floor) => Number(floor.width) || 0));
+  const depth = Math.max(1, ...list.map((floor) => Number(floor.depth) || 0));
+  const columns = Math.min(2, Math.max(1, list.length)); const rows = Math.max(1, Math.ceil(list.length / 2));
+  const positions = list.map((floor, index) => ({ x: index % 2 * (width + 2), z: Math.floor(index / 2) * (depth + 2) }));
+  return { width, depth, columns, rows, positions, minX: -width / 2, maxX: (columns - 1) * (width + 2) + width / 2, minZ: -depth / 2, maxZ: (rows - 1) * (depth + 2) + depth / 2 };
+}
+
+function lobbyLayout(floors) {
+  const grid = roomGrid(floors); const gap = 0.75, depth = 4.6, width = 6.4;
+  const centre = { x: (grid.minX + grid.maxX) / 2, z: grid.maxZ + gap + depth / 2 };
+  return {
+    grid, gap,
+    floor: { x: centre.x, z: centre.z, width, depth, minX: centre.x - width / 2, maxX: centre.x + width / 2, minZ: centre.z - depth / 2, maxZ: centre.z + depth / 2 },
+    board: { x: centre.x, z: centre.z + depth / 2 - 0.08, width: 5.4, height: 3.4 }
+  };
 }
 
 function seatEntries(prefix) {
@@ -476,6 +541,26 @@ function framePolicy(input) {
   return 'skip';
 }
 
+function renderGate(input) {
+  input = input || {};
+  return !!input.built || !!input.framed;
+}
+
+function mixerIsAnimating(mixer) {
+  return !!(mixer && mixer.officeAnimating);
+}
+
+function chairSeatLayout(THREE, chair, desk) {
+  if (!THREE || !chair || !desk) throw new TypeError('THREE, chair and desk required');
+  chair.updateWorldMatrix(true, true); desk.updateWorldMatrix(true, true);
+  const bounds = new THREE.Box3().setFromObject(chair), centre = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
+  const deskCentre = new THREE.Box3().setFromObject(desk).getCenter(new THREE.Vector3()); const facing = deskCentre.sub(centre).setY(0).normalize();
+  const probe = centre.clone().addScaledVector(facing, size.z * 0.16); probe.y = bounds.max.y + 0.2;
+  const hits = new THREE.Raycaster(probe, new THREE.Vector3(0, -1, 0), 0, size.y + 0.4).intersectObject(chair, true);
+  const seatHit = hits.find((hit) => hit.point.y < bounds.max.y - size.y * 0.18);
+  return { centre: new THREE.Vector3(centre.x, seatHit ? seatHit.point.y : bounds.min.y + size.y * 0.58, centre.z), facing };
+}
+
 function seatTransform(seat, hip) {
   seat = seat || {}; hip = hip || {};
   return {
@@ -502,10 +587,10 @@ function cameraFrame(bounds, aspect, fovDegrees, close) {
   const width = Math.max(1, Number(max.x) - Number(min.x)), height = Math.max(1, Number(max.y) - Number(min.y)), depth = Math.max(1, Number(max.z) - Number(min.z));
   const vertical = Math.max(0.1, Number(fovDegrees || 48)) * Math.PI / 180; const ratio = Math.max(0.1, Number(aspect || 1));
   const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * ratio);
-  const distance = Math.max(width / (2 * Math.tan(horizontal / 2)), height / (2 * Math.tan(vertical / 2)), depth / (2 * Math.tan(vertical / 2))) * (close ? 1.28 : 1.4);
+  const distance = Math.max(width / (2 * Math.tan(horizontal / 2)), height / (2 * Math.tan(vertical / 2)), depth / (2 * Math.tan(vertical / 2))) * (close ? 1.05 : 1.15);
   const direction = { x: 0.65, y: 0.55, z: -1 }; const length = Math.hypot(direction.x, direction.y, direction.z);
   const position = { x: target.x + direction.x / length * distance, y: target.y + direction.y / length * distance, z: target.z + direction.z / length * distance };
-  return { position, target };
+  return { position, target, distance };
 }
 
 // Clicking a run dismisses its failure only when the state the user was looking at was already failed, so
@@ -525,8 +610,8 @@ function openRun(id, run, now, drawnState) {
 function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
 
 module.exports = {
-  assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
-  seatTransform, placeSeatedCharacter, cameraFrame, typingPose, workClipState, layoutRoom, personSpot,
+  assetPlan, assetPlacement, buildScene, framePolicy, renderGate, openRun, resetSceneState, sanitizeText, shortText,
+  seatTransform, placeSeatedCharacter, cameraFrame, typingPose, applyTypingReach, workClipState, layoutRoom, roomGrid, lobbyLayout, personSpot,
   tagLine, actionTooltip, actionPatch, ROOM_LAYOUT, ASSET_KEYS, CHARACTER_BONES, raiseHandTrack,
-  deskAccessoryPlacement
+  deskAccessoryPlacement, bubbleSizing, mixerIsAnimating, chairSeatLayout, localBounds
 };
