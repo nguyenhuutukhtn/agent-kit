@@ -66,3 +66,12 @@
   the behaviour broken (AK-office3d-polish typing used `'UpperArm.L'` while the loaded GLB names the bone
   `UpperArmR`; AK-cleanup's post-count tests matched strings). Name the harness (fake module, real asset) in the
   brief and add a mutation to Verify that must make the test fail.
+- Scenario tests must assert their setup succeeded (`errors` empty except the tx under test) and that the state the
+  fix targets actually exists (e.g. the campaign balance). Otherwise a failed setup makes the test pass on old code
+  (BF-02: E2 test had no funds, every margin tx failed, assertions held vacuously).
+- Name-grep Verify is gameable by placeholders (BF-03 run 1, BF-04 run 1: `expect(true)` / dictionary-only asserts
+  under the right names). Also make Verify fail on `expect(true)`, require each named test in its named file, and
+  have the worker stash source changes and report which tests fail without them. PM spot-reads 3 tests before PASS.
+- UI Acceptance must name the component each test renders and the test file it lives in (table); Verify greps
+  each file for the test name and `render`. Otherwise workers test the formatter/dictionary instead of the screen
+  (BF-05 run 1: 8/11 hide tests only called `formatQty`). Hide/mask tests also assert the unhidden render shows the digits.
