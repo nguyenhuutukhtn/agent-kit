@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
+export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
+export AGENT_RUN_WATCHDOG_INTERVAL=0.05
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
@@ -18,6 +20,13 @@ PY
 FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
 field() { python3 -c "import json,sys;print(json.load(open('$AGENT_RUNS_DIR/$1.run.json'))['$2'])"; }
+wait_for_file() {
+    local path=$1 tries=0
+    while ((tries < 100)) && [[ ! -e "$path" ]]; do
+        tries=$((tries + 1)); sleep 0.01
+    done
+    [[ -e "$path" ]]
+}
 
 REPO="$(cd "$T" && mkdir repo && cd repo && git init -q && pwd -P)"
 mkdir "$REPO/sub"
@@ -64,7 +73,7 @@ NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
 chmod +x "$NOTIFY_BIN/notify-send"
 (cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "PR ready" "body" --url https://example.test >/dev/null)
-sleep 0.2
+wait_for_file "$NOTIFY_LOG"
 ok "notify-send argv" "$(cat "$NOTIFY_LOG")" "-a agent-kit PR ready body https://example.test"
 rm -f "$NOTIFY_LOG"
 (cd "$REPO" && AGENT_NOTIFY=0 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
@@ -100,7 +109,7 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$OSASCRIPT_LOG"\n' >"$NOTIF
 printf '[notify]\nos = true\nsound = false\n' >"$REPO/.agent-kit.toml"
 OSASCRIPT_LOG="$T/osascript.log"
 (cd "$REPO" && AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=darwin OSASCRIPT_LOG="$OSASCRIPT_LOG" PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$HERE/bin/agent-notify" $'Title\npart' $'Body\nline' >/dev/null)
-sleep 0.2
+wait_for_file "$OSASCRIPT_LOG"
 ok "macOS osascript argv" "$(cat "$OSASCRIPT_LOG")" '-e display notification "Body line" with title "Title part"'
 ok "macOS sound false" "$(grep -c 'sound name' "$OSASCRIPT_LOG" 2>/dev/null || true)" "0"
 rm -f "$REPO/.agent-kit.toml"
@@ -197,7 +206,6 @@ PY
 else
     echo "SKIP token sweep tests: /proc process environments unavailable"
 fi
-
 cd "$REPO" || exit 1
 agent-kit init >/dev/null; agent-kit init >/dev/null
 ok "one AGENTS.md block" "$(grep -c '<!-- agent-kit -->' AGENTS.md)" "1"
@@ -243,14 +251,14 @@ alive() { kill -0 "$1" 2>/dev/null && echo alive || echo dead; }
 rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
 agent-run SB -- bash -c 'sleep 60' >/dev/null 2>&1 &
 agent-run SP -- python3 -c 'import time; time.sleep(60)' >/dev/null 2>&1 &
-sleep 2
+for _ in {1..500}; do [[ -f "$AGENT_RUNS_DIR/SB.run.json" && -f "$AGENT_RUNS_DIR/SP.run.json" ]] && break; sleep 0.01; done
 PB="$(field SB pid)"; PP="$(field SP pid)"
 sleep 60 & REUSED=$!
 printf '{"id":"RU","pid":%s,"started":"2000-01-01T00:00:00+0000","status":"running"}\n' "$REUSED" >"$AGENT_RUNS_DIR/RU.run.json"
 printf '{"id":"NEG","pid":-1,"started":"2000-01-01T00:00:00+0000","status":"running"}\n' >"$AGENT_RUNS_DIR/NEG.run.json"
 echo 'junk' >"$AGENT_RUNS_DIR/JUNK.run.json"
 OUT="$(STOP 2>&1)"
-sleep 1
+for _ in {1..100}; do [[ "$(alive "$PB")" == dead && "$(alive "$PP")" == dead ]] && break; sleep 0.01; done
 ok "stop: bash worker dead" "$(alive "$PB")" "dead"
 ok "stop: python3 worker dead" "$(alive "$PP")" "dead"
 ok "stop: reused pid untouched" "$(alive "$REUSED")" "alive"
