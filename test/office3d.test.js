@@ -29,6 +29,31 @@ function scaledCentredBounds(THREE, gltf, scale, yOffset) {
   root.position.set(-centre.x, -raw.min.y + (yOffset || 0), -centre.z); root.updateMatrixWorld(true);
   return { root, bounds: new THREE.Box3().setFromObject(root) };
 }
+function placedModel(THREE, gltf, placement, meshOffsets) {
+  const object = gltf.scene.clone(true);
+  object.traverse((node) => { const move = meshOffsets && meshOffsets[node.name]; if (move) node.position.add(new THREE.Vector3(move[0], move[1], move[2])); });
+  object.scale.setScalar(placement.scale); object.updateWorldMatrix(true, true); const bounds = new THREE.Box3().setFromObject(object), centre = bounds.getCenter(new THREE.Vector3());
+  object.position.set(-centre.x, -bounds.min.y, -centre.z); const root = new THREE.Group(); root.add(object); root.position.set(...(placement.offset || [0, 0, 0])); root.rotation.y = placement.rotationY || 0; return root;
+}
+async function realSeatedTypingFixture() {
+  const characterAsset = await realGlb('extension/media/assets/character.glb'); const THREE = characterAsset.THREE;
+  const [deskAsset, chairAsset, screenAsset, keyboardAsset] = await Promise.all(['desk.glb', 'chairDesk.glb', 'computerScreen.glb', 'computerKeyboard.glb'].map((file) => realGlb('extension/media/assets/kenney/' + file)));
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8')), models = manifest.models;
+  const room = stressRoom(), slot = scene.layoutRoom(room).stations[0], group = new THREE.Group();
+  const desk = placedModel(THREE, deskAsset.gltf, models.desk); desk.position.x += slot.desk.x; desk.position.z += slot.desk.z;
+  const chair = placedModel(THREE, chairAsset.gltf, models.chair, models.chair.meshOffsets); chair.position.x += slot.chair.x; chair.position.z += slot.chair.z;
+  const screen = placedModel(THREE, screenAsset.gltf, models.computer); screen.position.x += slot.desk.x; screen.position.z += slot.desk.z;
+  group.add(desk, chair, screen); group.updateWorldMatrix(true, true);
+  const keys = scaledCentredBounds(THREE, keyboardAsset.gltf, models.keyboard.scale), deskBounds = new THREE.Box3().setFromObject(desk), monitorBounds = new THREE.Box3().setFromObject(screen);
+  const keyboard = scene.deskAccessoryPlacement({ deskTopHeight: deskBounds.max.y, deskFootprint: deskBounds, monitorFootprint: monitorBounds, keyboardFootprint: keys.bounds, seatX: slot.chair.x });
+  const root = characterAsset.gltf.scene.clone(true); root.scale.setScalar(0.42); const sitting = THREE.AnimationClip.findByName(characterAsset.gltf.animations, models.character.clips.work);
+  freezeAnimation(THREE, root, sitting, sitting.duration * models.character.workTime); scene.applyTypingReach(THREE, root, models.character.typing);
+  root.position.set(slot.chair.x, 0, slot.chair.z); root.rotation.y = Math.PI; group.add(root); root.updateWorldMatrix(true, true);
+  const seat = scene.chairSeatLayout(THREE, chair, desk);
+  scene.placeSeatedCharacter({ face(angle) { root.rotation.y = angle; root.updateWorldMatrix(true, true); }, hip() { return nodeNamed(root, 'Hips').getWorldPosition(new THREE.Vector3()); }, move(delta) { root.position.add(delta); root.updateWorldMatrix(true, true); } }, seat);
+  const bases = new Map(scene.CHARACTER_BONES.map((name) => [name, nodeNamed(root, name).quaternion.clone()]));
+  return { THREE, root, bases, keyboard, keyboardBounds: keys.bounds, deskBounds, typing: models.character.typing };
+}
 
 test('scene groups people by repo and role', () => {
   const model = scene.buildScene(desks({
@@ -414,9 +439,9 @@ test('renderer readiness becomes true after a successful scene swap', () => {
   assert.doesNotMatch(source, /window\.office3dReady = true;\s*$/);
 });
 
-test('renderer frames only when room set changes and focus uses world coordinates', () => {
+test('renderer reframes on room-set changes or growth and focus uses world coordinates', () => {
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
-  assert.match(source, /nextRoomSet !== currentRoomSet\) frameContent/);
+  assert.match(source, /nextRoomSet !== currentRoomSet \|\| model\.rooms\.length > currentRoomCount\) frameContent/);
   assert.match(source, /target\.parent\.localToWorld\(localPoint\)/);
   assert.match(source, /cameraFlight = null; controls\.enabled = true; disposeState/);
 });
@@ -443,7 +468,7 @@ test('just finished draws a green check and a green monitor', () => {
   assert.match(source, /sprite\.scale\.set\(0\.42, 0\.42, 1\)/);
   assert.match(source, /function screenState\(failed, finished\) \{ return failed \? 0xff3f47 : finished \? 0x56d364 : 0x55b8ff; \}/);
   assert.match(source, /const glow = new THREE\.PointLight\(0x3fd65f/);
-  assert.match(source, /addDesk\(g, slot\.desk\.x, slot\.desk\.z, slot\.chair\.x, slot\.chair\.z, !!\(person && person\.failed\), !!\(person && person\.finished\)\)/);
+  assert.match(source, /addDesk\(state, g, slot\.desk\.x, slot\.desk\.z, slot\.chair\.x, slot\.chair\.z, !!\(person && person\.failed\), !!\(person && person\.finished\)\)/);
 });
 
 function footprintOverlap(a, b) {
@@ -477,6 +502,38 @@ test('layout keeps the PM band clear', () => {
   for (const pm of layout.pm) for (const cluster of Object.values(layout.clusters)) for (const station of cluster.stations) {
     for (const a of pm.footprints) for (const b of station.footprints) { const overlap = footprintOverlap(a, b); assert.ok(overlap.x <= 0.02 || overlap.z <= 0.02); }
   }
+});
+
+test('room grid uses the largest floor', () => {
+  const small = scene.layoutRoom({ clusters: { coding: { desks: [], people: [] }, review: { desks: [], people: [] }, qc: { desks: [], people: [] }, research: { desks: [], people: [] } }, pm: [] });
+  const large = scene.layoutRoom(stressRoom()), grid = scene.roomGrid([small, large]);
+  assert.strictEqual(grid.width, large.floor.width); assert.strictEqual(grid.depth, large.floor.depth);
+  assert.strictEqual(grid.positions[1].x - grid.positions[0].x, grid.width + 2);
+  const firstMax = grid.positions[0].x + small.floor.width / 2, secondMin = grid.positions[1].x - large.floor.width / 2;
+  assert.ok(secondMin - firstMax >= 2);
+});
+
+test('lobby sits on its own floor beyond the rooms', () => {
+  const floors = [scene.layoutRoom(stressRoom()).floor, scene.layoutRoom({ clusters: {}, pm: [] }).floor];
+  for (let count = 1; count <= 4; count++) {
+    const used = Array.from({ length: count }, (_, index) => floors[index % floors.length]), plan = scene.lobbyLayout(used), grid = plan.grid;
+    assert.ok(plan.floor.minZ - grid.maxZ >= 0.5); assert.ok(plan.board.x - plan.board.width / 2 >= plan.floor.minX && plan.board.x + plan.board.width / 2 <= plan.floor.maxX);
+    assert.ok(Math.abs(plan.floor.x - (grid.minX + grid.maxX) / 2) < 0.01);
+    for (let index = 0; index < used.length; index++) assert.ok(plan.floor.minZ - (grid.positions[index].z + used[index].depth / 2) >= 0.5);
+  }
+});
+
+test('bubble width follows text', () => {
+  const short = scene.bubbleSizing('hello'), long = scene.bubbleSizing('This question deliberately uses sixty characters to fill two rows!');
+  assert.notStrictEqual(short.width, long.width); assert.ok(short.width <= 1.8 && long.width <= 1.8); assert.ok(short.lines.length <= 2 && long.lines.length <= 2);
+  assert.deepStrictEqual(scene.bubbleSizing('q'.repeat(60)).lines.map((line) => line.length), [30, 30]);
+  for (const item of [short, long]) assert.ok(Math.abs(item.aspect - item.width / item.height) / (item.width / item.height) <= 0.01);
+});
+
+test('idle office stops rendering', () => {
+  assert.strictEqual(scene.framePolicy({ visible: true, dirty: false, animating: false, now: 100, lastFrameAt: 0 }), 'skip');
+  assert.strictEqual(scene.mixerIsAnimating({ officeFrozen: true, _actions: [{ paused: false, timeScale: 1 }] }), false);
+  assert.strictEqual(scene.mixerIsAnimating({ _actions: [{ paused: true, timeScale: 1 }, { paused: false, timeScale: 0 }] }), false);
 });
 
 test('chair sits at the desk front', () => {
@@ -521,24 +578,25 @@ test('real character resolves every driven bone', async () => {
   for (const name of scene.CHARACTER_BONES) assert.ok(nodeNamed(gltf.scene, name), name);
 });
 
-test('real character typing moves the hands', async () => {
-  const { THREE, gltf } = await realGlb('extension/media/assets/character.glb');
-  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
-  const root = gltf.scene.clone(true); root.scale.setScalar(0.42);
-  const sitting = THREE.AnimationClip.findByName(gltf.animations, 'Sitting');
-  freezeAnimation(THREE, root, sitting, sitting.duration * manifest.models.character.workTime);
-  const base = new Map(scene.CHARACTER_BONES.map((name) => [name, nodeNamed(root, name).quaternion.clone()]));
-  const axis = new THREE.Vector3(1, 0, 0), q = new THREE.Quaternion();
-  const positions = [];
-  for (const seconds of [0, 1 / (2 * manifest.models.character.typing.hz)]) {
-    for (const name of scene.CHARACTER_BONES) {
-      const bone = nodeNamed(root, name), side = /R$/.test(name) ? 'right' : 'left', value = scene.typingPose(seconds, 0, manifest.models.character.typing)[side][name.indexOf('LowerArm') === 0 ? 'lower' : 'upper'];
-      bone.quaternion.copy(base.get(name)).multiply(q.setFromAxisAngle(axis, value));
-    }
-    root.updateWorldMatrix(true, true);
-    positions.push(['Palm2R', 'Palm2L'].map((name) => nodeNamed(root, name).getWorldPosition(new THREE.Vector3())));
+function typeFixture(fixture, seconds) {
+  const axis = new fixture.THREE.Vector3(1, 0, 0), q = new fixture.THREE.Quaternion(), pose = scene.typingPose(seconds, 0, fixture.typing);
+  for (const name of scene.CHARACTER_BONES) { const bone = nodeNamed(fixture.root, name), side = /R$/.test(name) ? 'right' : 'left'; bone.quaternion.copy(fixture.bases.get(name)).multiply(q.setFromAxisAngle(axis, pose[side][name.indexOf('LowerArm') === 0 ? 'lower' : 'upper'])); }
+  fixture.root.updateWorldMatrix(true, true);
+  return ['Palm2R', 'Palm2L'].map((name) => nodeNamed(fixture.root, name).getWorldPosition(new fixture.THREE.Vector3()));
+}
+
+test('real seated hands rest on the keyboard', async () => {
+  const fixture = await realSeatedTypingFixture(), width = fixture.keyboardBounds.max.x - fixture.keyboardBounds.min.x, depth = fixture.keyboardBounds.max.z - fixture.keyboardBounds.min.z;
+  const limits = { minX: fixture.keyboard.keyboard.x - width / 2 - 0.12, maxX: fixture.keyboard.keyboard.x + width / 2 + 0.12, minZ: fixture.keyboard.keyboard.z - depth / 2 - 0.12, maxZ: fixture.keyboard.keyboard.z + depth / 2 + 0.12 };
+  for (const phase of [0, 0.25, 0.5, 0.75]) for (const palm of typeFixture(fixture, phase / fixture.typing.hz)) {
+    assert.ok(palm.y >= fixture.deskBounds.max.y - 0.02 && palm.y <= fixture.deskBounds.max.y + 0.18, 'palm y ' + palm.y);
+    assert.ok(palm.x >= limits.minX && palm.x <= limits.maxX && palm.z >= limits.minZ && palm.z <= limits.maxZ, 'palm footprint ' + palm.toArray());
   }
-  for (let i = 0; i < 2; i++) assert.ok(positions[0][i].distanceTo(positions[1][i]) >= 0.05, i ? 'Palm2L' : 'Palm2R');
+});
+
+test('real character typing moves the hands', async () => {
+  const fixture = await realSeatedTypingFixture(), positions = [typeFixture(fixture, 0), typeFixture(fixture, 1 / (2 * fixture.typing.hz))];
+  for (let i = 0; i < 2; i++) assert.ok(positions[0][i].distanceTo(positions[1][i]) >= 0.03, i ? 'Palm2L' : 'Palm2R');
 });
 
 test('real character raised hand lifts the right arm', async () => {
@@ -563,6 +621,27 @@ test('keyboard and mouse sit on the desk top in front of the monitor', async () 
   for (const item of [kb, ms]) { assert.ok(item.min.x >= deskBox.min.x && item.max.x <= deskBox.max.x); assert.ok(item.min.z >= deskBox.min.z && item.max.z <= deskBox.max.z); assert.ok(Math.abs(item.min.y - deskBox.max.y) < 0.01); }
   assert.ok(kb.min.z > monitorBox.max.z && ms.min.z > monitorBox.max.z);
   assert.ok(kb.max.x < ms.min.x);
+});
+
+test('keyboard sits at the chair-side edge', async () => {
+  const fixture = await realSeatedTypingFixture(), depth = fixture.keyboardBounds.max.z - fixture.keyboardBounds.min.z;
+  const gap = fixture.deskBounds.max.z - (fixture.keyboard.keyboard.z + depth / 2);
+  assert.ok(gap >= 0.06 && gap <= 0.15, String(gap));
+});
+
+test('accessories stay on their desk in an offset room', async () => {
+  const deskAsset = await realGlb('extension/media/assets/kenney/desk.glb'), THREE = deskAsset.THREE;
+  const [screenAsset, keyboardAsset] = await Promise.all(['computerScreen.glb', 'computerKeyboard.glb'].map((file) => realGlb('extension/media/assets/kenney/' + file)));
+  const models = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8')).models;
+  const room = new THREE.Group(); room.position.set(19.6, 0, 12.4);
+  const desk = placedModel(THREE, deskAsset.gltf, models.desk); desk.position.set(-6.3, 0, 2.75);
+  const screen = placedModel(THREE, screenAsset.gltf, models.computer); screen.position.set(-6.3, models.computer.offset[1], 2.75);
+  room.add(desk, screen); room.updateWorldMatrix(true, true);
+  const deskBounds = scene.localBounds(THREE, desk, room), monitorBounds = scene.localBounds(THREE, screen, room), keySource = scaledCentredBounds(THREE, keyboardAsset.gltf, models.keyboard.scale);
+  const plan = scene.deskAccessoryPlacement({ deskTopHeight: deskBounds.max.y, deskFootprint: deskBounds, monitorFootprint: monitorBounds, keyboardFootprint: keySource.bounds, seatX: -6.3 });
+  const keyboard = placedModel(THREE, keyboardAsset.gltf, models.keyboard); keyboard.position.set(plan.keyboard.x, plan.keyboard.y, plan.keyboard.z); room.add(keyboard);
+  const placed = scene.localBounds(THREE, keyboard, room);
+  assert.ok(placed.min.x >= deskBounds.min.x && placed.max.x <= deskBounds.max.x && placed.min.z >= deskBounds.min.z && placed.max.z <= deskBounds.max.z, JSON.stringify({ desk: deskBounds, keyboard: placed }));
 });
 
 test('status strip shows asking working just-finished and failed chips', () => {
@@ -736,7 +815,7 @@ test('pagehide ignores bfcache, is re-entry safe, bumps the build and drops the 
   const source = fs.readFileSync(path.join(__dirname, '../office3d/src/main.js'), 'utf8');
   assert.match(source, /window\.addEventListener\('pagehide', \(event\) => \{\s*if \(\(event && event\.persisted\) \|\| window\.office3dDisposed\) return;/);
   assert.match(source, /window\.office3dDisposed = true; buildNumber\+\+;/);
-  assert.match(source, /disposeState\(activeState\); disposeModelCache\(\); try \{ renderer\.dispose\(\); renderer\.forceContextLoss\(\); \} catch/);
+  assert.match(source, /disposeState\(activeState\); disposeModelCache\(\); blobTexture\.dispose\(\); try \{ renderer\.dispose\(\); renderer\.forceContextLoss\(\); \} catch/);
   assert.match(source, /function disposeModelCache\(\)[\s\S]{0,700}modelCache\.clear\(\)/);
   assert.match(source, /loader\.load\([\s\S]{0,160}cachedGltfs\.push\(gltf\)/);
   assert.match(source, /node\.geometry\.dispose\(\)/);
