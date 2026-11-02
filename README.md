@@ -100,3 +100,5 @@ Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode 
 `agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges two hooks
 into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`.
 Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.
+The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
+`agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one.

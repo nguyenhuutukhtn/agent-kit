@@ -15,6 +15,9 @@ agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex 
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 ```
+Codex `--model` must be a full tier name: `gpt-5.6-luna` (cheap), `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-5.6-astra`
+(expensive, ask first). A bare `gpt-5.6` fails at once with `model_not_found` on a ChatGPT account.
+
 Pass `--role review` for AI code reviews, `--role qc` for writing and running tests, and `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab.
 Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
 `agent-ask <ID> "<question>"` when information is missing. Default cap 20 min; a loop watchdog also kills stuck runs.

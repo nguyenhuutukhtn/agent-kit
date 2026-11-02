@@ -2,7 +2,10 @@
 # Mirror-only Claude PM state hook. It never prints, blocks, or returns a decision.
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$RUNS" 2>/dev/null
-{ python3 -c '
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+CLAUDE_PROCS="$SCRIPT_DIR/../lib/claude_procs.py"
+[[ -f "$CLAUDE_PROCS" ]] || CLAUDE_PROCS="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/claude_procs.py"
+{ AGENT_KIT_CLAUDE_PROCS="$CLAUDE_PROCS" python3 -c '
 import fcntl, json, os, re, select, subprocess, sys, time, tempfile
 directory = sys.argv[1]
 def write(path, value):
@@ -30,8 +33,19 @@ try:
     sid = str(p.get("session_id") or "")[:8]
     if not re.match(r"^[A-Za-z0-9_-]{1,8}$", sid): sys.exit(0)
     if event == "SessionEnd":
-        try: os.unlink(os.path.join(directory, "pm-%s.state.json" % sid))
+        state_path = os.path.join(directory, "pm-%s.state.json" % sid)
+        try: os.unlink(state_path)
         except FileNotFoundError: pass
+        if os.environ.get("AGENT_KIT_SESSION_REAP", "1") != "0":
+            try:
+                helper = os.environ.get("AGENT_KIT_CLAUDE_PROCS")
+                if helper:
+                    out = subprocess.check_output([sys.executable, helper, "reap", "--pid", str(os.getppid())], stderr=subprocess.DEVNULL, text=True, timeout=5)
+                    if out.strip():
+                        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                        with open(os.path.join(directory, "session-end.log"), "a") as log:
+                            for line in out.splitlines(): log.write("%s %s %s\n" % (stamp, sid, line))
+            except (Exception, subprocess.TimeoutExpired): pass
         sys.exit(0)
     cwd = p.get("cwd") or os.getcwd()
     try:

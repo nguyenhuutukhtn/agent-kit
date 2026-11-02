@@ -292,6 +292,7 @@ ok "doctor deepseek MISSING line" "$(grep -Ec '^MISSING agent deepseek ' "$T/doc
 ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doctor.out")" "1"
 ok "doctor claude is WARN, never MISSING" "$(grep -Ec '^WARN agent claude ' "$T/doctor.out")|$(grep -Ec '^MISSING agent claude ' "$T/doctor.out")" "1|0"
 ok "doctor runs --version probe" "$(cat "$DOCTOR_LOG")" "--version"
+ok "doctor claude sessions line" "$(grep -Ec '^(ok|WARN) claude sessions [0-9]+ in this repo' "$T/doctor.out")" "1"
 
 # ---- launchers: agents.allowed enforcement and Codex fresh/resume registry ----
 printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
