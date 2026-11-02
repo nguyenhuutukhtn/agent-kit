@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] "<prompt>"
+# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] [--flutter] [--npm] "<prompt>"
 # Reviews: --sandbox read-only (findings only, verdict goes in the final message → build/logs/<ID>.out).
 set -uo pipefail
 RESUME=""
-ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; ROLE=""
+ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] [--flutter] [--npm] \"<prompt>\"}"; shift
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; FLUTTER=0; NPM=0; ROLE=""
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --gradle) GRADLE=1; shift; continue ;;
         --go) GO=1; shift; continue ;;
         --pnpm) PNPM=1; shift; continue ;;
+        --flutter) FLUTTER=1; shift; continue ;;
+        --npm) NPM=1; shift; continue ;;
         --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
         --resume|--model|--effort|--minutes|--sandbox)
             [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
@@ -38,6 +40,8 @@ footer() { # ID -> callback-channel text appended to every worker prompt
     ((GRADLE)) && printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
     ((GO)) && printf "\nFor Go, work offline: build as-is. If a dependency is missing from the cache, run agent-ask %s \"warm go <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
     ((PNPM)) && printf "\nFor pnpm, work offline: run pnpm install --offline. If a dependency is missing from the cache, run agent-ask %s \"warm pnpm <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
+    ((FLUTTER)) && printf "\nFor Flutter, work offline: run flutter pub get --offline. If a package is missing, run agent-ask %s \"warm flutter <dir relative to ROOT>\" and wait — never try the network." "$1"
+    ((NPM)) && printf "\nFor npm, work offline: run npm ci --offline. If a dependency is missing from the cache, run agent-ask %s \"warm npm <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
     -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$PRIVATE_OUT/result.out")
@@ -216,10 +220,10 @@ PY
     CODEX_ARGS+=(-c "shell_environment_policy.set.GRADLE_USER_HOME=\"$gradle_user_home\"" \
         -c "shell_environment_policy.set.GRADLE_RO_DEP_CACHE=\"$gradle_ro_cache\"")
 fi
-if ((GO || PNPM)); then
+if ((GO || PNPM || FLUTTER || NPM)); then
     [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: cache flags require --sandbox workspace-write" >&2; exit 2; }
     MISE_DIR=$(agent-kit config sandbox.mise_dir) || exit $?
-    TOOL_DIRS=(); GO_BIN=""; PNPM_BIN=""; NODE_BIN=""
+    TOOL_DIRS=(); GO_BIN=""; PNPM_BIN=""; NODE_BIN=""; FLUTTER_BIN=""; NPM_BIN=""; FLUTTER_SDK_COPY=""
     resolve_tool() {
         local tool path
         # mise first: a mise shim on PATH resolves by cwd and fails outside the mise project.
@@ -231,18 +235,11 @@ if ((GO || PNPM)); then
     }
     if ((GO)); then resolve_tool go || exit $?; GO_BIN=$RESOLVED; fi
     if ((PNPM)); then resolve_tool pnpm || exit $?; PNPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; fi
-    PATH_VALUE=$PATH; SEEN_DIRS=()
-    for tool_dir in ${TOOL_DIRS[@]+"${TOOL_DIRS[@]}"}; do
-        already=0; for seen_dir in ${SEEN_DIRS[@]+"${SEEN_DIRS[@]}"}; do [[ "$seen_dir" == "$tool_dir" ]] && already=1; done
-        if ((!already)); then SEEN_DIRS+=("$tool_dir"); PATH_VALUE="$tool_dir:$PATH_VALUE"; fi
-    done
-    cache_value() { "$@" 2>/dev/null || true; }
-    GO_MODCACHE=""; PNPM_STORE=""
-    ((GO)) && GO_MODCACHE=$(cache_value "$GO_BIN" env GOMODCACHE)
-    ((PNPM)) && PNPM_STORE=$(cache_value "$PNPM_BIN" store path)
-    [[ -n "$GO_MODCACHE" ]] || GO_MODCACHE="$HOME/go/pkg/mod"
-    [[ -n "$PNPM_STORE" ]] || PNPM_STORE="$HOME/.local/share/pnpm/store/v10"
-    BUILD_DIRS=(); ((GO)) && BUILD_DIRS+=(go-cache); ((PNPM)) && BUILD_DIRS+=(pnpm-cache)
+    if ((FLUTTER)); then
+        resolve_tool flutter || exit $?; FLUTTER_BIN=$RESOLVED
+    fi
+    if ((NPM)); then resolve_tool npm || exit $?; NPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; fi
+    BUILD_DIRS=(); ((GO)) && BUILD_DIRS+=(go-cache); ((PNPM)) && BUILD_DIRS+=(pnpm-cache); ((FLUTTER)) && BUILD_DIRS+=(pub-cache flutter-home); ((NPM)) && BUILD_DIRS+=(npm-cache)
     python3 - "$ROOT" "${BUILD_DIRS[@]}" <<'PY' || exit 2
 import os, sys
 root = sys.argv[1]
@@ -254,6 +251,26 @@ for path in [os.path.join(root, "build")] + [os.path.join(root, "build", name) f
     if not os.path.exists(path):
         os.mkdir(path, 0o755)
 PY
+    if ((FLUTTER)); then
+        FLUTTER_SDK_LIB="$SCRIPT_ROOT/lib/flutter-sdk.sh"
+        [[ -f "$FLUTTER_SDK_LIB" ]] || FLUTTER_SDK_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/flutter-sdk.sh"
+        [[ -f "$FLUTTER_SDK_LIB" ]] || { echo "agent-codex: flutter-sdk.sh not found" >&2; exit 2; }
+        # shellcheck source=../lib/flutter-sdk.sh
+        source "$FLUTTER_SDK_LIB"
+        flutter_sdk_prepare "$ROOT" "$FLUTTER_BIN" "agent-codex" || exit $?
+    fi
+    PATH_VALUE=$PATH; SEEN_DIRS=()
+    for tool_dir in ${TOOL_DIRS[@]+"${TOOL_DIRS[@]}"}; do
+        already=0; for seen_dir in ${SEEN_DIRS[@]+"${SEEN_DIRS[@]}"}; do [[ "$seen_dir" == "$tool_dir" ]] && already=1; done
+        if ((!already)); then SEEN_DIRS+=("$tool_dir"); PATH_VALUE="$tool_dir:$PATH_VALUE"; fi
+    done
+    ((FLUTTER)) && PATH_VALUE="$FLUTTER_SDK_COPY/bin:$PATH_VALUE"
+    cache_value() { "$@" 2>/dev/null || true; }
+    GO_MODCACHE=""; PNPM_STORE=""
+    ((GO)) && GO_MODCACHE=$(cache_value "$GO_BIN" env GOMODCACHE)
+    ((PNPM)) && PNPM_STORE=$(cache_value "$PNPM_BIN" store path)
+    [[ -n "$GO_MODCACHE" ]] || GO_MODCACHE="$HOME/go/pkg/mod"
+    [[ -n "$PNPM_STORE" ]] || PNPM_STORE="$HOME/.local/share/pnpm/store/v10"
     esc() { local value=$1; value=${value//\\/\\\\}; value=${value//\"/\\\"}; printf '%s' "$value"; }
     CODEX_ARGS+=(-c "shell_environment_policy.set.PATH=\"$(esc "$PATH_VALUE")\"")
     if ((GO)); then
@@ -275,8 +292,33 @@ PY
             -c "shell_environment_policy.set.npm_config_cache=\"$(esc "$ROOT/build/pnpm-cache")\""
         )
     fi
+    if ((FLUTTER)); then
+        CODEX_ARGS+=(
+            -c "shell_environment_policy.set.PUB_CACHE=\"$(esc "$ROOT/build/pub-cache")\""
+            -c 'shell_environment_policy.set.FLUTTER_SUPPRESS_ANALYTICS="true"'
+            -c "shell_environment_policy.set.XDG_CONFIG_HOME=\"$(esc "$ROOT/build/flutter-home")\""
+        )
+    fi
+    if ((NPM)); then
+        CODEX_ARGS+=(
+            -c "shell_environment_policy.set.npm_config_cache=\"$(esc "$ROOT/build/npm-cache")\""
+            -c 'shell_environment_policy.set.npm_config_offline="true"'
+            -c 'shell_environment_policy.set.npm_config_audit="false"'
+            -c 'shell_environment_policy.set.npm_config_fund="false"'
+            -c 'shell_environment_policy.set.npm_config_update_notifier="false"'
+            -c 'shell_environment_policy.set.npm_config_engine_strict="false"'
+        )
+    fi
     ((GO)) && [[ ! -d "$GO_MODCACHE" ]] && echo "agent-codex: Go cache missing; PM can run agent-kit warm go <dir>" >&2
     ((PNPM)) && [[ ! -d "$PNPM_STORE" ]] && echo "agent-codex: pnpm cache missing; PM can run agent-kit warm pnpm <dir>" >&2
+    cache_dir_empty() { python3 - "$1" <<'PY'
+import os, sys
+with os.scandir(sys.argv[1]) as entries:
+    raise SystemExit(1 if next(entries, None) is not None else 0)
+PY
+    }
+    ((FLUTTER)) && cache_dir_empty "$ROOT/build/pub-cache" && echo "agent-codex: Flutter pub cache empty; PM can run agent-kit warm flutter <dir>" >&2
+    ((NPM)) && cache_dir_empty "$ROOT/build/npm-cache" && echo "agent-codex: npm cache empty; PM can run agent-kit warm npm <dir>" >&2
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
