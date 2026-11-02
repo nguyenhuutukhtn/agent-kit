@@ -107,7 +107,7 @@ function chairLayout(chair, desk) {
   const seatHit = hits.find((hit) => hit.point.y < bounds.max.y - size.y * 0.18);
   return { centre: new THREE.Vector3(centre.x, seatHit ? seatHit.point.y : bounds.min.y + size.y * 0.58, centre.z), facing };
 }
-const TYPING_BONES = ['UpperArm.L', 'LowerArm.L', 'UpperArm.R', 'LowerArm.R'];
+const TYPING_BONES = scenePolicy.CHARACTER_BONES;
 const ROTATION_AXIS_X = new THREE.Vector3(1, 0, 0), ROTATION_AXIS_Y = new THREE.Vector3(0, 1, 0), TYPING_QUAT = new THREE.Quaternion();
 const ACTION_GLYPHS = { run: '▶', edit: '✎', read: '●', ask: '?' };
 // Action icons are square round badges with a redrawable canvas, so a new command rewrites the existing
@@ -225,7 +225,7 @@ async function addPerson(state, group, data, x, z, station) {
       if (station && data.pose === 'raiseHand') {
         const wave = THREE.AnimationClip.findByName(gltf.animations, clips.raiseHand || '');
         if (wave) {
-          const armTracks = wave.tracks.filter((track) => /(?:UpperArm|LowerArm)\.R(?:\.|$)/.test(track.name));
+          const armTracks = wave.tracks.filter((track) => scenePolicy.raiseHandTrack(track.name));
           const armClip = new THREE.AnimationClip('RaisedHand.R', wave.duration, armTracks); const raised = mixer.clipAction(armClip);
           raised.play(); raised.time = wave.duration * Math.max(0, Math.min(1, Number(character.raiseHandTime) || 0.35)); raised.paused = true; raised.setEffectiveTimeScale(0); mixer.update(0);
         }
@@ -290,6 +290,15 @@ async function addDesk(group, x, z, chairX, chairZ, failed, finished) {
   const computer = await furniture('computer', () => { const g = new THREE.Group(); const monitor = box(0.72, 0.48, 0.08, screenState(false, false)); monitor.position.set(0, 0.88, 0); g.add(monitor); return g; });
   if (screen) computer.add(monitorPanel(computer, failed, finished));
   computer.position.set(x + computer.position.x, computer.position.y, z + computer.position.z); group.add(computer);
+  desk.updateWorldMatrix(true, true); computer.updateWorldMatrix(true, true);
+  const deskBounds = new THREE.Box3().setFromObject(desk), monitorBounds = new THREE.Box3().setFromObject(computer);
+  const accessories = scenePolicy.deskAccessoryPlacement({
+    deskTopHeight: deskBounds.max.y, deskFootprint: deskBounds, monitorFootprint: monitorBounds, seatX: chairX
+  });
+  const keyboard = await furniture('keyboard', () => box(0.68, 0.06, 0.28, 0x586577));
+  keyboard.position.set(accessories.keyboard.x, accessories.keyboard.y, accessories.keyboard.z); group.add(keyboard);
+  const mouse = await furniture('mouse', () => { const g = new THREE.Group(); const item = box(0.12, 0.06, 0.2, 0x586577); g.add(item); return g; });
+  mouse.position.set(accessories.mouse.x, accessories.mouse.y, accessories.mouse.z); group.add(mouse);
   if (failed) { const lamp = new THREE.PointLight(0xff2028, 3, 4); lamp.position.set(x, 1.3, z); group.add(lamp); }
   if (finished) { const glow = new THREE.PointLight(0x3fd65f, 1.2, 3); glow.position.set(x, 1.3, z); group.add(glow); }
   return { desk, chair };

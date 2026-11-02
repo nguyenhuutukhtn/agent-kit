@@ -1,17 +1,73 @@
 {
   "models": {
-    "desk": { "file": "kenney/desk.glb", "scale": 2.4, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
-    "chair": { "file": "kenney/chairDesk.glb", "scale": 2.4, "rotationY": 3.141592653589793, "meshOffsets": { "chair": [-0.17, 0, 0.16] }, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
-    "computer": { "file": "kenney/computerScreen.glb", "scale": 1.4, "offset": [0, 0.91, 0], "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
-    "plant": { "file": "kenney/pottedPlant.glb", "scale": 2.4, "license": "CC0-1.0", "source": "Kenney Furniture Kit 2.0 (kenney.nl)" },
+    "desk": {
+      "file": "kenney/desk.glb",
+      "scale": 2.4,
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
+    "chair": {
+      "file": "kenney/chairDesk.glb",
+      "scale": 2.4,
+      "rotationY": 3.141592653589793,
+      "meshOffsets": {
+        "chair": [
+          -0.17,
+          0,
+          0.16
+        ]
+      },
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
+    "computer": {
+      "file": "kenney/computerScreen.glb",
+      "scale": 1.4,
+      "offset": [
+        0,
+        0.91,
+        0
+      ],
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
+    "keyboard": {
+      "file": "kenney/computerKeyboard.glb",
+      "scale": 2.4,
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
+    "mouse": {
+      "file": "kenney/computerMouse.glb",
+      "scale": 2.4,
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
+    "plant": {
+      "file": "kenney/pottedPlant.glb",
+      "scale": 2.4,
+      "license": "CC0-1.0",
+      "source": "Kenney Furniture Kit 2.0 (kenney.nl)"
+    },
     "character": {
       "file": "character.glb",
       "license": "CC0-1.0",
       "source": "RobotExpressive by Tomás Laulhé (Quaternius), modified by Don McCurdy; three.js r170 examples/models/gltf/RobotExpressive",
-      "clips": { "idle": "Idle", "work": "Sitting", "raiseHand": "Wave", "walk": "Walking" },
+      "clips": {
+        "idle": "Idle",
+        "work": "Sitting",
+        "raiseHand": "Wave",
+        "walk": "Walking"
+      },
       "workTime": 0.98,
       "raiseHandTime": 0.35,
-      "typing": { "upper": 0.1, "lower": 0.14, "head": 0.035, "hz": 2.2, "phaseStep": 1.1 }
+      "typing": {
+        "upper": 0.1,
+        "lower": 0.14,
+        "head": 0.035,
+        "hz": 2.2,
+        "phaseStep": 1.1
+      }
     }
   }
 }
