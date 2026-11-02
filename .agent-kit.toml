@@ -2,7 +2,7 @@
 forge = "github"
 base_branch = "main"
 branch_prefix = "task/"
-check = "node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh"
+check = "NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh"
 
 [pm]
 pm_dir = "docs"

@@ -368,11 +368,12 @@ function activate(context) {
     });
     if (child && child.stdin) child.stdin.end();
   }
+  function officePrKey(rows) { return JSON.stringify(rows); }
   function refreshOffice() {
     if (!officeVisible() || officeRefreshing) return;
     officeRefreshing = true;
     let runs; let pmStates; let userTurn; let repos;
-    let syncReady = false;
+    let syncReady = false; let syncPrKey;
     try {
       runs = runstate.readRuns(); pmStates = office.readPmStates(); userTurn = office.readUserTurn();
       repos = office.prRepos((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), runs, pmStates, userTurn);
@@ -381,11 +382,12 @@ function activate(context) {
       const now = Date.now();
       officeModel = office.buildOffice({ runs, pmStates, userTurn, prs: cachedPrs, now });
       officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) });
+      syncPrKey = officePrKey(cachedPrs);
       syncReady = true;
     } catch (e) { return; }
     finally { if (!syncReady) officeRefreshing = false; }
     let i = 0; const prs = [];
-    const finish = () => { try { const now = Date.now(); officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now }); officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) }); } finally { officeRefreshing = false; } };
+    const finish = () => { try { if (officePrKey(prs) !== syncPrKey) { const now = Date.now(); officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now }); officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) }); } } finally { officeRefreshing = false; } };
     const next = () => {
       if (i >= repos.length) { finish(); return; }
       const repo = repos[i++];
