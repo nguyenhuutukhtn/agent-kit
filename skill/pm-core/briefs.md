@@ -58,3 +58,11 @@
   `node --test` prints file names only (Node 22.2: even with `--test-reporter=spec`); run the file directly (`node <file>`,
   TAP with names) and grep `ok [0-9]* - <name>` plus no `not ok`. A worker that
   cannot satisfy Verify honestly asks the PM; renaming files to match a grep is a FIX.
+- Compare large outputs (bundles, fixtures, binary assets) by sha256 in tests, never with `deepStrictEqual` on the
+  buffers: a stale 700 KB bundle made Node allocate 6–9 GB and crashed Cursor. Run node suites with
+  `NODE_OPTIONS=--max-old-space-size=2048`.
+- Workers never run Chrome or other host-only visual tools (`office3d/shot.mjs`); the brief assigns host shots to the PM.
+- A test that greps the source (`assert.match(source, /…/)`) is not an Acceptance test for behaviour: it passes with
+  the behaviour broken (AK-office3d-polish typing used `'UpperArm.L'` while the loaded GLB names the bone
+  `UpperArmR`; AK-cleanup's post-count tests matched strings). Name the harness (fake module, real asset) in the
+  brief and add a mutation to Verify that must make the test fail.

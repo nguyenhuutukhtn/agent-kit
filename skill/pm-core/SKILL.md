@@ -121,5 +121,6 @@ PM state. Never reset with an unanswered question or unsaved decision. Before a 
 stop every background shell and wait loop the session started: in the Cursor extension, `/clear` leaves the old
 Claude process alive, and a finishing background task can wake an invisible PM. Wait loops wait on a PID
 (`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`); a plain `pgrep -f '<text>'`
-matches the loop's own command line and never ends. If a reset is useful, give a short reason
+matches the loop's own command line and never ends. One PM session owns a task: never Reload Window while the PM is mid-turn (old extension hosts keep the old
+session alive and it can launch duplicate workers). If a reset is useful, give a short reason
 and a one-line opening prompt that points to PM state and the active brief.
