@@ -33,18 +33,19 @@ try:
     sid = str(p.get("session_id") or "")[:8]
     if not re.match(r"^[A-Za-z0-9_-]{1,8}$", sid): sys.exit(0)
     if event == "SessionEnd":
-        try: os.unlink(os.path.join(directory, "pm-%s.state.json" % sid))
+        state_path = os.path.join(directory, "pm-%s.state.json" % sid)
+        try: os.unlink(state_path)
         except FileNotFoundError: pass
         if os.environ.get("AGENT_KIT_SESSION_REAP", "1") != "0":
             try:
                 helper = os.environ.get("AGENT_KIT_CLAUDE_PROCS")
                 if helper:
-                    out = subprocess.check_output([sys.executable, helper, "reap", "--pid", str(os.getppid())], stderr=subprocess.DEVNULL, text=True)
+                    out = subprocess.check_output([sys.executable, helper, "reap", "--pid", str(os.getppid())], stderr=subprocess.DEVNULL, text=True, timeout=3)
                     if out.strip():
                         stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                         with open(os.path.join(directory, "session-end.log"), "a") as log:
                             for line in out.splitlines(): log.write("%s %s %s\n" % (stamp, sid, line))
-            except Exception: pass
+            except (Exception, subprocess.TimeoutExpired): pass
         sys.exit(0)
     cwd = p.get("cwd") or os.getcwd()
     try:

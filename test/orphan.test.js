@@ -25,6 +25,13 @@ function makeFixture(dir) {
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, ':');
   const script = path.join(dir, 'claude');
+  const worker = path.join(dir, 'agent-run');
+  const detachedWorker = path.join(dir, 'background-worker');
+  const registryWorker = path.join(dir, 'registry-worker');
+  for (const name of [worker, detachedWorker, registryWorker]) {
+    fs.writeFileSync(name, '#!/usr/bin/env bash\necho "$$" >"$1/$3.pid"\nsleep "$2" & echo "$!" >"$1/$3-desc.pid"\nwait\n');
+    fs.chmodSync(name, 0o755);
+  }
   fs.writeFileSync(script, `#!/usr/bin/env bash
 set -u
 mode="\${1:-normal}"
@@ -43,6 +50,21 @@ if [[ "$mode" == normal ]]; then
   AGENT_RUNS_DIR="$runs" AGENT_KIT_SESSION_REAP="$reap" bash "$hook" <<<"$payload"
   echo done >"$runs/hook.done"
   wait "$root_pid" 2>/dev/null || true
+elif [[ "$mode" == worker ]]; then
+  bash -c 'source "$1" 2>/dev/null; setsid "${detachedWorker}" "$4" "$3" detached & echo "$!" >"$4/detached.pid"; "${worker}" "$4" 303 same & echo "$!" >"$4/same.pid"; "${registryWorker}" "$4" 304 registry & echo "$!" >"$4/registry.pid"; printf "{\\\"pid\\\":%s,\\\"runner\\\":%s,\\\"status\\\":\\\"running\\\"}\\n" "$(cat "$4/registry.pid")" "$(cat "$4/registry.pid")" >"$4/worker.run.json"; wait' bash "$marker" "${detachedWorker}" 302 "$runs" "${worker}" "${registryWorker}" &
+  root_pid="$!"
+  echo "$root_pid" >"$runs/root.pid"
+  sleep 301 &
+  echo "$!" >"$runs/sibling.pid"
+  for _ in $(seq 100); do [[ -s "$runs/registry-desc.pid" && -s "$runs/detached-desc.pid" && -s "$runs/same-desc.pid" ]] && break; sleep 0.02; done
+  AGENT_RUNS_DIR="$runs" AGENT_KIT_SESSION_REAP=1 bash "$hook" <<<"$payload"
+  echo done >"$runs/hook.done"
+  wait "$root_pid" 2>/dev/null || true
+elif [[ "$mode" == late ]]; then
+  while [[ ! -e "$runs/start-late" ]]; do sleep 0.01; done
+  bash -c 'source "$1" 2>/dev/null; sleep 300 & wait' bash "$marker" &
+  echo "$!" >"$runs/root.pid"
+  while :; do sleep 1; done
 elif [[ "$mode" == ancestor ]]; then
   bash -c 'source "$1" 2>/dev/null; sleep 300 & wait' bash "$marker" &
   echo "$!" >"$runs/other.pid"
@@ -109,6 +131,14 @@ test('reap without a claude ancestor does nothing', async () => {
     spawnSync('bash', ['-c', '( sleep 0.2; python3 "$1" reap --pid "$BASHPID"; echo "$?" >"$2" ) & exit 0', 'bash', PROCS, status], { stdio: 'ignore' });
     assert.ok(await waitFor(() => fs.existsSync(status) && fs.readFileSync(status, 'utf8').trim() !== '', 3000));
     assert.strictEqual(fs.readFileSync(status, 'utf8').trim(), '0'); assert.ok(alive(sleeper.pid));
+    const missing = spawnSync('python3', [PROCS, 'reap', '--pid', '999999999'], { encoding: 'utf8' });
+    assert.strictEqual(missing.status, 0); assert.strictEqual(missing.stdout, '');
+    const runs = path.join(dir, 'hook-runs'); fs.mkdirSync(runs);
+    const hookPayload = JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'nclaude12' });
+    spawnSync('bash', ['-c', '(setsid bash "$1" <<<"$2") & exit 0', 'bash', HOOK, hookPayload], { env: Object.assign({}, process.env, { AGENT_RUNS_DIR: runs, AGENT_KIT_SESSION_REAP: '1' }), stdio: 'ignore' });
+    assert.ok(await waitFor(() => fs.existsSync(path.join(runs, 'session-end.log')), 3000));
+    const lines = fs.readFileSync(path.join(runs, 'session-end.log'), 'utf8').trim().split('\n');
+    assert.strictEqual(lines.length, 1); assert.match(lines[0], / nclaude1 NOCLAUDE$/);
   } finally { try { process.kill(-sleeper.pid, 'SIGKILL'); } catch (e) {} }
 });
 
@@ -117,7 +147,10 @@ test('reap is off with AGENT_KIT_SESSION_REAP=0', async (t) => {
   const rootFile = path.join(f.runs, 'root.pid');
   assert.ok(await waitFor(() => fs.existsSync(rootFile)));
   const root = Number(fs.readFileSync(rootFile));
-  assert.ok(alive(root));
+  assert.ok(await waitFor(() => fs.existsSync(path.join(f.runs, 'hook.done'))));
+  const desc = Number(fs.readFileSync(path.join(f.runs, 'desc.pid')));
+  assert.ok(alive(root) && alive(desc));
+  assert.ok(!fs.existsSync(path.join(f.runs, 'session-end.log')));
 });
 
 test('reap logs killed shells', async (t) => {
@@ -127,6 +160,30 @@ test('reap logs killed shells', async (t) => {
   const root = Number(fs.readFileSync(rootFile));
   assert.ok(await waitFor(() => fs.existsSync(path.join(f.runs, 'session-end.log'))));
   assert.match(fs.readFileSync(path.join(f.runs, 'session-end.log'), 'utf8'), new RegExp(`abcdef12.*${root}`));
+});
+
+test('reap spares a worker launched from a background shell', async (t) => {
+  const f = startFixture('worker');
+  t.after(() => {
+    stop(f.child);
+    for (const name of ['detached', 'same', 'registry']) {
+      try { process.kill(-Number(fs.readFileSync(path.join(f.runs, name + '.pid'))), 'SIGKILL'); } catch (e) {}
+    }
+  });
+  assert.ok(await waitFor(() => fs.existsSync(path.join(f.runs, 'hook.done'))));
+  for (const name of ['detached', 'same', 'registry']) {
+    assert.ok(alive(Number(fs.readFileSync(path.join(f.runs, name + '.pid')))), name + ' worker survives');
+    assert.ok(alive(Number(fs.readFileSync(path.join(f.runs, name + '-desc.pid')))), name + ' descendant survives');
+  }
+  assert.ok(!alive(Number(fs.readFileSync(path.join(f.runs, 'root.pid')))));
+});
+
+test('reap skips shells started after the hook', async (t) => {
+  const f = startFixture('late'); t.after(() => stop(f.child));
+  const root = path.join(f.runs, 'root.pid'); const boundary = Date.now() / 1000 - 2;
+  fs.writeFileSync(path.join(f.runs, 'start-late'), ''); assert.ok(await waitFor(() => fs.existsSync(root)));
+  const result = spawnSync('python3', [PROCS, 'reap', '--pid', String(f.child.pid), '--not-before', String(boundary)], { encoding: 'utf8' });
+  assert.strictEqual(result.status, 0); assert.strictEqual(result.stdout, ''); assert.ok(alive(Number(fs.readFileSync(root))));
 });
 
 test('count lists claude processes by cwd', async (t) => {
@@ -139,4 +196,22 @@ test('count lists claude processes by cwd', async (t) => {
   const result = spawnSync('python3', [PROCS, 'count', '--cwd', dir], { encoding: 'utf8' });
   const pids = result.stdout.trim().split('\n').filter(Boolean).map((line) => Number(line.split(' ')[0]));
   assert.deepStrictEqual(pids.sort((x, y) => x - y), [a.pid, b.pid].sort((x, y) => x - y));
+});
+
+test('count reports unreadable process table', () => {
+  const python = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+  const result = spawnSync(python, [PROCS, 'count', '--cwd', process.cwd()], { env: Object.assign({}, process.env, { PATH: '/no-such-path' }), encoding: 'utf8' });
+  assert.strictEqual(result.status, 3); assert.strictEqual(result.stdout, '');
+});
+
+test('state file has no claude_pid', () => {
+  const dir = tmp();
+  const payload = JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'state1234', cwd: '/repo/one' });
+  const result = spawnSync('bash', ['-c', 'printf "%s\\n" "$1" | bash "$2"', 'bash', payload, HOOK], {
+    env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }),
+    encoding: 'utf8',
+  });
+  assert.strictEqual(result.status, 0);
+  const state = JSON.parse(fs.readFileSync(path.join(dir, 'pm-state123.state.json')));
+  assert.ok(!Object.prototype.hasOwnProperty.call(state, 'claude_pid'));
 });
