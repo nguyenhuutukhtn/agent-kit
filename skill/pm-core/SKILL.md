@@ -117,5 +117,9 @@ for security, state, or contract changes; otherwise medium.
 
 At the end of every reply, check whether to reset. Reset when context is large or compacted, a task has closed,
 the next topic is unrelated, or most context is now dead weight. First write all decisions and the next action to
-PM state. Never reset with an unanswered question or unsaved decision. If a reset is useful, give a short reason
+PM state. Never reset with an unanswered question or unsaved decision. Before a reset (`/clear` or a new session),
+stop every background shell and wait loop the session started: in the Cursor extension, `/clear` leaves the old
+Claude process alive, and a finishing background task can wake an invisible PM. Wait loops wait on a PID
+(`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`); a plain `pgrep -f '<text>'`
+matches the loop's own command line and never ends. If a reset is useful, give a short reason
 and a one-line opening prompt that points to PM state and the active brief.
