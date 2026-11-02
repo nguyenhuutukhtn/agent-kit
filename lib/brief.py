@@ -53,7 +53,7 @@ def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
     if strict_hotfix and hotfix not in ("yes", "no"):
         raise BriefError("Hotfix must be yes or no")
     base = found.get("Base", "")
-    base = re.sub(r"@[^@/]+$", "", base)
+    base = re.sub(r"(?<!/)@[^@/]+$", "", base)
     if base.startswith("origin/"):
         base = base[len("origin/") :]
     repos = []

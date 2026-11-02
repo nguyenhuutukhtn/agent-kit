@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const Module = require('module');
 const office = require('../extension/office.js');
 const runstate = require('../extension/runstate.js');
 
@@ -106,4 +107,90 @@ test('office run line includes elapsed minutes and pending question', () => {
   const script = officeHtml('n', 'csp').match(/<script[^>]*>([\s\S]*)<\/script>/)[1];
   assert.match(script, /elapsedMs/); assert.match(script, /pendingAsk\|\|x\.lastStep\|\|x\.status/);
   assert.match(script, /postMessage\(\{type:'ready'\}\)/);
+});
+
+function officeHarness(rows) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-extension-'));
+  const runs = path.join(root, 'runs'); const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(runs); fs.mkdirSync(workspace);
+  process.env.HOME = root; process.env.AGENT_RUNS_DIR = runs;
+  const commands = new Map(); const ghCalls = []; let panel;
+  const disposables = [];
+  const disposable = (fn) => ({ dispose: fn || (() => {}) });
+  const vscode = {
+    ViewColumn: { Beside: 2 }, StatusBarAlignment: { Left: 1 },
+    Uri: { file(fsPath) { return { fsPath }; }, joinPath(base, name) { return { fsPath: path.join(base.fsPath, name) }; }, parse(value) { return { scheme: String(value).split(':', 1)[0] }; } },
+    RelativePattern: class RelativePattern { constructor(base, glob) { this.base = base; this.glob = glob; } },
+    workspace: {
+      workspaceFolders: [{ uri: { fsPath: workspace } }],
+      getConfiguration() { return { get() { return 'none'; } }; },
+      createFileSystemWatcher() { return { onDidCreate() {}, onDidChange() {}, dispose() {} }; }
+    },
+    commands: { registerCommand(name, fn) { commands.set(name, fn); return disposable(() => commands.delete(name)); } },
+    window: {
+      createStatusBarItem() { return { show() {}, dispose() {} }; }, showInformationMessage() {}, showWarningMessage() { return Promise.resolve(); }, showErrorMessage() {}, showQuickPick() { return Promise.resolve(); },
+      createWebviewPanel() {
+        const messages = []; let viewState; let disposed;
+        panel = {
+          visible: true,
+          webview: { cspSource: 'vscode-webview:', asWebviewUri(uri) { return uri; }, postMessage(message) { messages.push(message); }, onDidReceiveMessage() {} },
+          reveal() {}, onDidDispose(fn) { disposed = fn; }, onDidChangeViewState(fn) { viewState = fn; },
+          messages, refresh() { viewState(); }, dispose() { if (disposed) disposed(); }
+        };
+        return panel;
+      },
+      registerWebviewViewProvider() { return disposable(); }
+    },
+    env: { openExternal() {} }
+  };
+  const childProcess = { execFile(file, args, options, callback) {
+    ghCalls.push({ file, args, options }); callback(null, JSON.stringify(rows)); return { stdin: { end() {} } };
+  } };
+  const originalLoad = Module._load;
+  const extensionFile = require.resolve('../extension/extension.js');
+  delete require.cache[extensionFile];
+  Module._load = function(request, parent, isMain) {
+    if (request === 'vscode') return vscode;
+    if (request === 'child_process') return childProcess;
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const extension = require('../extension/extension.js');
+    const context = { extensionUri: { fsPath: path.join(__dirname, '..', 'extension') }, subscriptions: disposables, globalState: { get() { return []; }, update() {} } };
+    extension.activate(context);
+    return { ghCalls, open() { commands.get('agentMonitor.openOffice')(); return panel; }, dispose() { for (const item of disposables) item.dispose(); if (panel) panel.dispose(); fs.rmSync(root, { recursive: true, force: true }); } };
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[extensionFile];
+  }
+}
+
+function withOfficeHarness(rows, check) {
+  const prior = { HOME: process.env.HOME, AGENT_RUNS_DIR: process.env.AGENT_RUNS_DIR };
+  const harness = officeHarness(rows);
+  try { check(harness); } finally {
+    harness.dispose();
+    if (prior.HOME === undefined) delete process.env.HOME; else process.env.HOME = prior.HOME;
+    if (prior.AGENT_RUNS_DIR === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior.AGENT_RUNS_DIR;
+  }
+}
+
+test('office refresh with all PRs cached posts once', () => {
+  withOfficeHarness([{ number: 7, title: 'cached PR', url: 'https://example.test/7' }], (harness) => {
+    const panel = harness.open(); // Cold refresh warms the cache.
+    assert.strictEqual(harness.ghCalls.length, 1);
+    panel.messages.length = 0;
+    panel.refresh();
+    assert.strictEqual(panel.messages.filter((m) => m.type === 'office').length, 1);
+  });
+});
+
+test('office refresh with a fresh PR change posts twice', () => {
+  withOfficeHarness([{ number: 8, title: 'fresh PR title', url: 'https://example.test/8' }], (harness) => {
+    const panel = harness.open();
+    const messages = panel.messages.filter((m) => m.type === 'office');
+    assert.strictEqual(harness.ghCalls.length, 1);
+    assert.strictEqual(messages.length, 2);
+    assert.match(JSON.stringify(messages[1]), /fresh PR title/);
+  });
 });

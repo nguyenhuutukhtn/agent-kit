@@ -125,6 +125,14 @@ git -C "$R3" switch -q develop
 branch_ok() { [[ $main_status == 1 && $dev_status == 0 && $(git -C "$R3" branch --show-current) == feat/X1 ]]; }
 result "start honors base branch and branch prefix" branch_ok
 
+# 3b. Repo-mode Base preserves a legal branch name containing @ after a slash.
+R3B=$(new_repo 'feature/@x' 'feature/@x')
+mkdir -p "$R3B/docs/tasks"; printf '# X-at — At branch\n\nBase: feature/@x\n\n## Goal\nG\n' >"$R3B/docs/tasks/X-at.md"
+git -C "$R3B" switch -q 'feature/@x'
+(cd "$R3B" && agent-task start X-at >"$T/start-at.out" 2>"$T/start-at.err"); at_status=$?
+at_ok() { [[ $at_status == 0 && $(git -C "$R3B" branch --show-current) == task/X-at ]]; }
+result "start and pr accept or clearly reject Base feature/@x" at_ok
+
 # 4/5. External brief, check output and attribution none.
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"
