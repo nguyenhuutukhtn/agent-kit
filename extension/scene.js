@@ -10,6 +10,14 @@ const SEATS = [{ x: -1.45, z: 0 }, { x: 1.45, z: 0 }, { x: -1.45, z: 2.15 }, { x
 const FINISH_LINGER_MS = 60 * 1000;
 const SEAT_GRACE_MS = 10 * 1000;
 const OPENED_TTL_MS = 30 * 60 * 1000;
+const ROOM_LAYOUT = Object.freeze({
+  deskWidth: 1.76, deskDepth: 1.34,
+  chairWidth: 1.06, chairDepth: 1.15,
+  personWidth: 0.90, personDepth: 0.90,
+  stationPitchX: 2.10, stationPitchZ: 2.75,
+  clusterPitchX: 4.20, pmZ: -4.00,
+  chairGap: 0.04, floorMargin: 0.52
+});
 // scope:id -> { index, seen }: the seat index a run id holds and when it was last seen on a desk.
 const seatSlots = new Map();
 // id -> last time the run was clicked or drawn: dismissed failures and their eviction clock.
@@ -73,10 +81,91 @@ function shortText(value, limit) {
   return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '\u2026' : text;
 }
 
-// Working pose: Sit clip plus a small per-frame arm oscillation (radians) for the given bone set.
-function typingPose(seconds, index) {
-  const phase = Number(seconds || 0) * 9 + Number(index || 0) * 1.1;
-  return { upper: Math.sin(phase) * 0.12, lower: Math.abs(Math.cos(phase)) * 0.16 };
+// Pure animation plans. The renderer supplies the manifest values, so tests and WebGL use exactly the
+// same amplitudes, frequency and frozen Sitting frame.
+function typingPose(seconds, index, typing) {
+  typing = typing || {};
+  const upper = Number.isFinite(Number(typing.upper)) ? Number(typing.upper) : 0.10;
+  const lower = Number.isFinite(Number(typing.lower)) ? Number(typing.lower) : 0.14;
+  const head = Number.isFinite(Number(typing.head)) ? Number(typing.head) : 0.035;
+  const hz = Number.isFinite(Number(typing.hz)) ? Number(typing.hz) : 2.2;
+  const phaseStep = Number.isFinite(Number(typing.phaseStep)) ? Number(typing.phaseStep) : 1.1;
+  const wave = Math.sin(Number(seconds || 0) * Math.PI * 2 * hz + Number(index || 0) * phaseStep);
+  const bend = Math.cos(Number(seconds || 0) * Math.PI * 2 * hz + Number(index || 0) * phaseStep);
+  return {
+    left: { upper: wave * upper, lower: bend * lower },
+    right: { upper: -wave * upper, lower: -bend * lower },
+    head: wave * head
+  };
+}
+
+function workClipState(duration, character) {
+  character = character || {};
+  const ratio = Math.max(0.9, Math.min(1, Number(character.workTime) || 0.98));
+  return { clip: character.clips && character.clips.work || 'Sitting', time: Math.max(0, Number(duration) || 0) * ratio, ratio, timeScale: 0 };
+}
+
+function footprint(kind, stationId, x, z, width, depth, extra) {
+  return Object.assign({
+    kind, stationId, x, z, width, depth,
+    minX: x - width / 2, maxX: x + width / 2,
+    minZ: z - depth / 2, maxZ: z + depth / 2
+  }, extra || {});
+}
+
+function seatIndex(seat) {
+  seat = seat || {};
+  const exact = SEATS.findIndex((item) => item.x === seat.x && item.z === seat.z);
+  return exact < 0 ? 0 : exact;
+}
+
+function personSpot(person, station) {
+  if (!station || !station.chair) throw new TypeError('station with chair required');
+  return { x: station.chair.x, z: station.chair.z, seated: true, pose: person && person.pose || 'work' };
+}
+
+// DOM-free room geometry. Every returned coordinate is in room world space; the renderer only adds the
+// room-grid translation. Stations own their desk/chair/person footprints, making collision tests direct.
+function layoutRoom(room) {
+  room = room || {}; const footprints = []; const clusters = {}; const allStations = [];
+  const d = ROOM_LAYOUT;
+  function station(id, group, role, person, index, deskX, deskZ, seat) {
+    const chairZ = deskZ + d.deskDepth / 2 + d.chairDepth / 2 + d.chairGap;
+    const desk = footprint('desk', id, deskX, deskZ, d.deskWidth, d.deskDepth, { group, role });
+    const chair = footprint('chair', id, deskX, chairZ, d.chairWidth, d.chairDepth, { group, role });
+    const entry = { id, group, role, index, seat, person: person || null, desk, chair };
+    const spot = personSpot(person, entry);
+    entry.personSpot = footprint('person', id, spot.x, spot.z, d.personWidth, d.personDepth, { group, role, seated: spot.seated });
+    entry.footprints = [desk, chair, entry.personSpot]; footprints.push(...entry.footprints); allStations.push(entry); return entry;
+  }
+  for (let roleIndex = 0; roleIndex < ROLES.length; roleIndex++) {
+    const role = ROLES[roleIndex], cluster = room.clusters && room.clusters[role] || {};
+    const seats = cluster.desks && cluster.desks.length ? cluster.desks : cluster.seats || [];
+    const originX = (roleIndex - (ROLES.length - 1) / 2) * d.clusterPitchX;
+    const stations = seats.map((seat) => {
+      const index = seatIndex(seat), x = originX + (index % 2 ? 0.5 : -0.5) * d.stationPitchX;
+      const z = Math.floor(index / 2) * d.stationPitchZ;
+      const person = (cluster.people || []).find((item) => item.seat && item.seat.x === seat.x && item.seat.z === seat.z);
+      return station(role + ':' + index, 'cluster', role, person, index, x, z, seat);
+    });
+    clusters[role] = {
+      role, origin: { x: originX, z: 0 }, stations,
+      floorLabel: footprint('floorLabel', 'label:' + role, originX, -1.25, 2.8, 0.7, { group: 'label', role })
+    };
+    footprints.push(clusters[role].floorLabel);
+  }
+  const pmPeople = Array.isArray(room.pm) ? room.pm : [];
+  const pm = pmPeople.map((person, index) => {
+    const x = (index - (pmPeople.length - 1) / 2) * d.stationPitchX;
+    return station('pm:' + index, 'pm', 'pm', person, index, x, d.pmZ, person.seat);
+  });
+  const boundsItems = footprints;
+  let extentX = 1, extentZ = 1;
+  for (const item of boundsItems) { extentX = Math.max(extentX, Math.abs(item.minX), Math.abs(item.maxX)); extentZ = Math.max(extentZ, Math.abs(item.minZ), Math.abs(item.maxZ)); }
+  const halfWidth = Math.ceil((extentX + d.floorMargin) * 10) / 10;
+  const halfDepth = Math.ceil((extentZ + d.floorMargin) * 10) / 10;
+  const floor = { minX: -halfWidth, maxX: halfWidth, minZ: -halfDepth, maxZ: halfDepth, width: halfWidth * 2, depth: halfDepth * 2, centre: { x: 0, z: 0 } };
+  return { floor, footprints, stations: allStations, clusters, pm, pitches: { stationX: d.stationPitchX, stationZ: d.stationPitchZ, clusterX: d.clusterPitchX, pmZ: d.pmZ } };
 }
 
 function seatEntries(prefix) {
@@ -313,6 +402,7 @@ function buildScene(desks, now) {
     .filter((entry) => entry.pm.length || ROLES.some((role) => entry.clusters[role].people.length || entry.clusters[role].desks.length))
     .sort((a, b) => a.id.localeCompare(b.id));
   const rooms = allRooms.slice(0, 6);
+  for (const entry of rooms) entry.pmDesk = entry.pm.length > 0;
   const running = [];
   for (const role of ROLES) for (const item of (byId.get(role) || { items: [] }).items || []) if (item && item.status === 'running') running.push(item);
   const counts = new Map();
@@ -406,5 +496,6 @@ function resetSceneState() { seatSlots.clear(); openedRuns.clear(); }
 
 module.exports = {
   assetPlan, assetPlacement, buildScene, framePolicy, openRun, resetSceneState, sanitizeText, shortText,
-  seatTransform, placeSeatedCharacter, cameraFrame, typingPose, tagLine, actionTooltip, actionPatch
+  seatTransform, placeSeatedCharacter, cameraFrame, typingPose, workClipState, layoutRoom, personSpot,
+  tagLine, actionTooltip, actionPatch, ROOM_LAYOUT
 };
