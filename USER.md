@@ -13,6 +13,8 @@
 - The PM chooses models/reviewers, launches workers, and performs reviews autonomously; summarize each launch in one line.
 - Cheap tiers may be launched without approval.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
+- Always ask before spawning Claude subagents (Sonnet/Opus via the Agent tool); "sub agent" means agent-kit
+  workers (DeepSeek/Codex) by default.
 - Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
 - After a `-fix` caused by the worker missing or breaking the brief, escalate one tier instead of retrying the same route;
   precise review findings keep the tier or drop to low. Also repair the brief guidance that failed.
