@@ -47,6 +47,45 @@ worktrees_dir = "wt"
 allowed = ["codex", "deepseek"]
 ~~~
 
+## Provider profiles
+
+`agent-deepseek <ID> --provider NAME` and `agent-codex <ID> --provider NAME` run the worker against a
+gateway instead of the default endpoint. The profile is a JSON file named after the provider:
+
+~~~
+${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json
+~~~
+
+`<name>` must match `^[a-z0-9][a-z0-9_-]*$`. The file holds:
+
+~~~json
+{
+  "base_url": "https://gateway.example.test/v1",
+  "codex_base_url": "https://gateway.example.test/codex/v1",
+  "api_key": "sk-FAKE-KEY-000000",
+  "model": "minimax/minimax-m3.1-flash"
+}
+~~~
+
+Only `api_key` is always required, plus `base_url` for deepseek and `codex_base_url` for codex. `model`
+is the default model when `--model` is not given. DeepSeek reads `DEEPCODE_BASE_URL` and
+`DEEPCODE_API_KEY` from the environment; Codex gets the endpoint through `model_provider`/`model_providers`
+arguments and reads the key from `AGENT_KIT_PROVIDER_KEY`.
+
+The key never reaches the worker through an argv: it is exported into the worker's environment only, so it
+never appears in a log, in the registry, in `<ID>.out` or in the usage line. A profile that is missing,
+unparsable, a symlink, not owned by the current user, readable or writable by group or other, or missing a
+required key is refused with exit 2 and `agent-<worker>: provider <name>: <reason>`; the worker never runs.
+Keep the profile private:
+
+~~~sh
+chmod 600 ~/.config/agent-kit/providers/gw.json
+~~~
+
+A resume without `--provider` keeps the provider of the first run (the registry field `provider`), so the
+worker talks to the same endpoint. The usage line then reports `provider=<name>` instead of the host from
+`~/.deepcode/settings.json` or `openai`.
+
 ## Offline toolchains
 
 Codex build/test workers can use `agent-codex --go`, `--pnpm`, `--flutter`, and `--npm` (combinable with each other and `--gradle`).

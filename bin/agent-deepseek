@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] "<prompt>"
+# agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] [--provider NAME] "<prompt>"
 set -uo pipefail
-ID="${1:?usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] \"<prompt>\"}"; shift
+ID="${1:?usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] [--provider NAME] \"<prompt>\"}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""; EFFORT_SET=""; MODEL_SET=""; MIN_SET=""
+RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""; EFFORT_SET=""; MODEL_SET=""; MIN_SET=""; PROVIDER=""
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
     [[ -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
@@ -13,6 +13,7 @@ while [[ "${1:-}" == --* ]]; do
         --effort) EFFORT="${2:-}"; EFFORT_SET=1; [[ "$EFFORT" == low || "$EFFORT" == high || "$EFFORT" == max ]] || { echo "invalid effort: $EFFORT" >&2; exit 2; };;
         --model) MODEL_ARG="${2:-}"; MODEL_SET=1;;
         --minutes) MIN="${2:-}"; MIN_SET=1;;
+        --provider) PROVIDER="${2:-}";;
         *) echo "unknown flag $1" >&2; exit 2;;
     esac
     shift 2
@@ -24,6 +25,8 @@ SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 USAGE="$SCRIPT_ROOT/lib/usage.py"
 [[ -f "$USAGE" ]] || USAGE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/usage.py"
+PROVIDER_HELPER="$SCRIPT_ROOT/lib/provider.py"
+[[ -f "$PROVIDER_HELPER" ]] || PROVIDER_HELPER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/provider.py"
 AGENT_NAME="${AGENT_DEEPSEEK_AGENT:-deepseek}"
 unset AGENT_DEEPSEEK_AGENT
 if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-$AGENT_NAME: not in agents.allowed for $ROOT" >&2; exit 3; fi
@@ -70,13 +73,20 @@ def text(key):
         return str(value)
     return ""
 
-print("\n".join(text(key) for key in ("model", "effort", "capMinutes")))
+print("\n".join(text(key) for key in ("model", "effort", "capMinutes", "provider")))
 PY
 )" || carried=""
-    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
-    if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]]; then MODEL_ARG="$carried_model"; fi
+    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; IFS= read -r carried_provider; } <<<"$carried"
+    if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]]; then MODEL_ARG="$carried_model"; MODEL_SET=1; fi
     if [[ -z "$EFFORT_SET" && ( "${carried_effort:-}" == low || "${carried_effort:-}" == high || "${carried_effort:-}" == max ) ]]; then EFFORT="$carried_effort"; fi
     if [[ -z "$MIN_SET" && "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then MIN="$((10#${carried_cap}))"; fi
+    # A resume without --provider keeps the provider of the first run, so the worker really talks to the
+    # same endpoint. The carried name is validated with the same regex as an explicit one.
+    if [[ -z "$PROVIDER" && -n "${carried_provider:-}" ]]; then
+        if [[ "$carried_provider" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then PROVIDER="$carried_provider"; else
+            echo "agent-deepseek: provider $carried_provider: invalid name" >&2; exit 2
+        fi
+    fi
     # Record the session's cumulative usage before the resume so the after-run line
     # can report only what this resume added. Failure here never blocks the run.
     if [[ -n "$RESUME" && -f "$USAGE" ]]; then
@@ -88,11 +98,27 @@ PY
         if [[ -z "$BEFORE_JSON" ]]; then rm -f "$RUNS/tmp/usage.$ID.before.$$" 2>/dev/null; fi
     fi
 fi
+# A provider profile supplies the endpoint and the key. The key only reaches the worker through the
+# environment: it is never an argv, a log line, a registry field or an output file.
+if [[ -n "$PROVIDER" ]]; then
+    provider_fields="$(python3 "$PROVIDER_HELPER" fields --name "$PROVIDER" --kind deepseek --label agent-deepseek)" || exit 2
+    eval "$provider_fields"
+    provider_base="${AGENT_KIT_PROVIDER_BASE_URL:-}"
+    provider_model="${AGENT_KIT_PROVIDER_MODEL:-}"
+    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL
+    provider_key="$(python3 "$PROVIDER_HELPER" key --name "$PROVIDER" --label agent-deepseek)" || exit 2
+    export DEEPCODE_BASE_URL="$provider_base"
+    export DEEPCODE_API_KEY="$provider_key"
+    unset provider_key provider_base
+    if [[ -z "$MODEL_SET" && -n "$provider_model" ]]; then MODEL_ARG="$provider_model"; fi
+    unset provider_model
+fi
 # deepcode reads only DEEPCODE_* from the environment (prefix stripped); bare names are cleared for clarity
 unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
 if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
+[[ -n "$PROVIDER" ]] && RUN_EXTRA+=(--provider "$PROVIDER")
 [[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
@@ -147,6 +173,7 @@ if [[ -f "$USAGE" ]]; then
     if [[ -n "$SESSION" ]]; then
         USAGE_ARGS=(--root "$ROOT" --session "$SESSION" --registry "$RUNS/$ID.run.json")
         [[ -n "$BEFORE_JSON" ]] && USAGE_ARGS+=(--before "$BEFORE_JSON")
+        [[ -n "$PROVIDER" ]] && USAGE_ARGS+=(--provider "$PROVIDER")
         usage_line="$(python3 "$USAGE" deepcode "${USAGE_ARGS[@]}" 2>/dev/null)" || usage_line=""
     fi
     [[ -n "$BEFORE_JSON" ]] && rm -f "$BEFORE_JSON" 2>/dev/null

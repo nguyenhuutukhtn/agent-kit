@@ -314,6 +314,7 @@ CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
 cat >"$CODEX_BIN/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CODEX_ARGV_LOG"
+printf 'AGENT_KIT_PROVIDER_KEY_LEN=%s\n' "${#AGENT_KIT_PROVIDER_KEY}" >>"$CODEX_ARGV_LOG"
 if [[ -n "${CODEX_TURN_LOG:-}" && -f "$CODEX_TURN_LOG" ]]; then cat "$CODEX_TURN_LOG"; fi
 if [[ -n "${CODEX_THREAD_ID:-}" ]]; then printf '{"type":"thread.started","thread_id":"%s"}\n' "$CODEX_THREAD_ID"; fi
 [[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true
@@ -472,7 +473,8 @@ printf '[agents]\nallowed = ["deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
 cat >"$DEEP_BIN/deepcode" <<'EOF'
 #!/usr/bin/env bash
 ARG_LOG="${*//$'\n'/ }"
-printf 'argv=%s\nDEEPCODE_REASONING_EFFORT=%s\nDEEPCODE_MODEL=%s\n' "$ARG_LOG" "${DEEPCODE_REASONING_EFFORT:-}" "${DEEPCODE_MODEL:-}" >>"$DEEP_LOG"
+# DEEPCODE_BASE_URL and the key length (never the key) prove which endpoint and key the worker really saw.
+printf 'argv=%s\nDEEPCODE_REASONING_EFFORT=%s\nDEEPCODE_MODEL=%s\nDEEPCODE_BASE_URL=%s\nDEEPCODE_API_KEY_LEN=%s\n' "$ARG_LOG" "${DEEPCODE_REASONING_EFFORT:-}" "${DEEPCODE_MODEL:-}" "${DEEPCODE_BASE_URL:-}" "${#DEEPCODE_API_KEY}" >>"$DEEP_LOG"
 if [[ "${FAKE_LEGACY:-}" == 1 ]]; then DIR="$HOME/.deepcode/projects/${PWD//\//-}"; else DIR="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.getcwd().encode()).hexdigest()[:16])')"; fi
 mkdir -p "$DIR"
 if [[ -n "${DEEP_SESSION_SETUP:-}" ]]; then eval "$DEEP_SESSION_SETUP"; else printf 'fake\n' >"$DIR/fake-session.jsonl"; fi
@@ -601,6 +603,34 @@ printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
 ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
 ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
+
+# ---- AK-provider: named provider profiles, the key only through the environment ----
+printf '[agents]\nallowed = ["codex", "deepseek"]\n' >"$REPO/.agent-kit.toml"
+PROVIDERS="$T/providers"; mkdir -p "$PROVIDERS"
+printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9","model":"prov-model"}' >"$PROVIDERS/gw.json"
+chmod 600 "$PROVIDERS/gw.json"
+export AGENT_KIT_PROVIDERS="$PROVIDERS"   # never the real profile directory
+python3 "$U_INDEX_PY" "$U_INDEX" 1000 - 900 50 20 3 m-x
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DS --provider gw "provider prompt" >/dev/null)
+ok "deepseek provider exports endpoint" "$(grep -c '^DEEPCODE_BASE_URL=https://gw.example.test/v1$' "$DEEP_LOG")|$(grep -c '^DEEPCODE_MODEL=prov-model$' "$DEEP_LOG")|$(field PV-DS provider)|$(field PV-DS model)|$(grep -c '^DEEPCODE_API_KEY_LEN=20$' "$DEEP_LOG")" "1|1|gw|prov-model|1"
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-CX --provider gw "provider codex prompt" >/dev/null)
+provider_argv="$(grep 'provider codex prompt' "$CODEX_ARGV_LOG")"
+ok "codex provider config args" "$([[ "$provider_argv" == *'model_provider=gw'* ]] && echo a1)|$([[ "$provider_argv" == *'model_providers.gw.base_url="https://gw.example.test/codex/v1"'* ]] && echo a2)|$([[ "$provider_argv" == *'model_providers.gw.env_key="AGENT_KIT_PROVIDER_KEY"'* ]] && echo a3)|$([[ "$provider_argv" == *' -m prov-model '* ]] && echo a4)|$(grep -c '^AGENT_KIT_PROVIDER_KEY_LEN=20$' "$CODEX_ARGV_LOG")" "a1|a2|a3|a4|1"
+chmod 644 "$PROVIDERS/gw.json"
+private_deep_before="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-PRIVATE --provider gw "prompt" >"$T/pv-private.out" 2>"$T/pv-private.err"); pv_private=$?
+chmod 600 "$PROVIDERS/gw.json"
+ok "provider profile must be private" "$pv_private|$(grep -c 'provider gw' "$T/pv-private.err")|$(( $(wc -l <"$DEEP_LOG") - private_deep_before ))" "2|1|0"
+private_codex_before="$(wc -l <"$CODEX_ARGV_LOG")"
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-UNKNOWN --provider nope "prompt" >"$T/pv-unknown.out" 2>"$T/pv-unknown.err"); pv_unknown=$?
+ok "unknown provider exits 2" "$pv_unknown|$(grep -c 'provider nope' "$T/pv-unknown.err")|$(( $(wc -l <"$CODEX_ARGV_LOG") - private_codex_before ))" "2|1|0"
+(cd "$REPO" && env CODEX_THREAD_ID=th-prov PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --provider gw "provider resume one" >/dev/null)
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --resume last "provider resume two" >/dev/null)
+ok "provider carried on resume" "$([[ "$(grep 'provider resume two' "$CODEX_ARGV_LOG")" == *'model_provider=gw'* ]] && echo carried)|$(field PV-RESUME provider)|$(grep -c '^AGENT_KIT_PROVIDER_KEY_LEN=20$' "$CODEX_ARGV_LOG")" "carried|gw|3"
+# Every provider run (fresh, codex, resume) is covered: the key is nowhere in the logs, the registry or the argv logs.
+ok "provider key never leaks" "$(grep -r sk-PROVIDER-SECRET-9 "$REPO/build/logs" "$AGENT_RUNS_DIR" "$DEEP_LOG" "$CODEX_ARGV_LOG" 2>/dev/null | wc -l)" "0"
+ok "usage line reports provider" "$(grep -c '^usage: model=m-x provider=gw requests=3 prompt=1000 cached=900 hit=90.0% miss=100 output=50 reasoning=20$' "$REPO/build/logs/PV-DS.out")" "1"
+rm -f "$U_INDEX"
 
 # ---- AK-resume: same ID, same log, registry restarted, no raw session handling ----
 printf '[agents]\nallowed = ["codex", "deepseek"]\n' >"$REPO/.agent-kit.toml"
