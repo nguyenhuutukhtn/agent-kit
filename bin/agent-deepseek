@@ -3,16 +3,16 @@
 set -uo pipefail
 ID="${1:?usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] \"<prompt>\"}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""
+RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""; EFFORT_SET=""; MODEL_SET=""; MIN_SET=""
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
     [[ -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
         --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; };;
         --resume) RESUME="${2:-}";;
-        --effort) EFFORT="${2:-}"; [[ "$EFFORT" == low || "$EFFORT" == high || "$EFFORT" == max ]] || { echo "invalid effort: $EFFORT" >&2; exit 2; };;
-        --model) MODEL_ARG="${2:-}";;
-        --minutes) MIN="${2:-}";;
+        --effort) EFFORT="${2:-}"; EFFORT_SET=1; [[ "$EFFORT" == low || "$EFFORT" == high || "$EFFORT" == max ]] || { echo "invalid effort: $EFFORT" >&2; exit 2; };;
+        --model) MODEL_ARG="${2:-}"; MODEL_SET=1;;
+        --minutes) MIN="${2:-}"; MIN_SET=1;;
         *) echo "unknown flag $1" >&2; exit 2;;
     esac
     shift 2
@@ -28,17 +28,66 @@ if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-
 footer() { printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"; }
 cd "$ROOT" || exit 2  # deepcode keys its session dir on cwd; lookup and the monitor use the toplevel
 STARTED_EPOCH="$(date +%s)"
+RESUME_REQUESTED="$RESUME"
+if [[ -n "$RESUME" ]]; then
+    if [[ "$RESUME" == last ]]; then
+        RESUME="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 -c '
+import re, sys
+pattern = re.compile(r"^[A-Za-z0-9._-]+$")
+last = ""
+for line in sys.stdin:
+    if not line.startswith("session: "):
+        continue
+    candidate = line[len("session: "):].strip()
+    if candidate and pattern.match(candidate):
+        last = candidate
+sys.stdout.write(last + "\n" if last else "")
+' || true)" || RESUME=""
+        if [[ -z "$RESUME" ]]; then echo "agent-deepseek: no session recorded for $ID" >&2; exit 2; fi
+    fi
+    # A resume without --model/--effort/--minutes reruns with the values the first run used, so the worker
+    # really gets them (environment, argv and cap) instead of only the registry label changing.
+    RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+    carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if not isinstance(record, dict):
+    record = {}
+
+def text(key):
+    value = record.get(key)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+print("\n".join(text(key) for key in ("model", "effort", "capMinutes")))
+PY
+)" || carried=""
+    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
+    if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]]; then MODEL_ARG="$carried_model"; fi
+    if [[ -z "$EFFORT_SET" && ( "${carried_effort:-}" == low || "${carried_effort:-}" == high || "${carried_effort:-}" == max ) ]]; then EFFORT="$carried_effort"; fi
+    if [[ -z "$MIN_SET" && "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then MIN="$((10#${carried_cap}))"; fi
+fi
 # deepcode reads only DEEPCODE_* from the environment (prefix stripped); bare names are cleared for clarity
 unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
 if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
+[[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 fi
 STATUS=$?
+# 75 means agent-run refused the resume (run still alive, unsafe log): nothing ran, so leave .log/.out untouched.
+[[ "$STATUS" == 75 ]] && exit 75
 append_killed_marker() {
     [[ "$STATUS" == 124 ]] || return 0
     local message

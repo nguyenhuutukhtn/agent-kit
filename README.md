@@ -20,13 +20,15 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
 - `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR or GitLab Draft MR, or clean up after merge. In workspace mode, one task ID can span multiple repositories with one worktree and linked MR per repository. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
-- `agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`.
+- `agent-deepseek <ID> [--resume SESSION|last] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`; `--resume last` reuses the newest `session:` id from `build/logs/<ID>.log` and exits 2 when there is none.
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
-- `agent-codex <ID> --resume <session-id> [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap.
+- `agent-codex <ID> [--resume <session-id>|last] [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap; `--resume last` reuses the `thread_id` from `build/logs/<ID>.log` and exits 2 when there is none.
+- A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and keeps the first run's model, effort, wall-clock cap, brief and role, plus the Codex sandbox and cache flags, unless this call overrides them. A refused resume (run still alive, unsafe log) exits 75 and changes no log, output or registry entry.
 - `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
-- `agent-run <ID> [--minutes N] [--model M] [--effort E] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry).
+- `agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry); `--append` keeps the existing log instead of truncating it.
 - `agent-run --model M`: record the model in the registry so the Office tag shows it; omitted when not passed.
+- `agent-run --sandbox S` / `--flags go,pnpm`: record the worker's sandbox and cache flags; omitted when not passed.
 - `agent-run --effort E`: record the reasoning effort in the registry; omitted when not passed.
 - `agent-run --minutes N` also records `capMinutes`, which the Office prints as `<elapsed> / <cap>m`.
 - `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
