@@ -317,6 +317,9 @@ printf '%s\n' "$*" >>"$CODEX_ARGV_LOG"
 printf 'AGENT_KIT_PROVIDER_KEY_LEN=%s\n' "${#AGENT_KIT_PROVIDER_KEY}" >>"$CODEX_ARGV_LOG"
 if [[ -n "${CODEX_TURN_LOG:-}" && -f "$CODEX_TURN_LOG" ]]; then cat "$CODEX_TURN_LOG"; fi
 if [[ -n "${CODEX_THREAD_ID:-}" ]]; then printf '{"type":"thread.started","thread_id":"%s"}\n' "$CODEX_THREAD_ID"; fi
+if [[ -n "${CODEX_FINAL_TEXT:-}" ]]; then # write the final message like codex -o, without a trailing newline
+    prev=""; for a in "$@"; do [[ "$prev" == -o ]] && printf '%s' "$CODEX_FINAL_TEXT" >"$a"; prev=$a; done
+fi
 [[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true
 EOF
 chmod +x "$CODEX_BIN/codex"
@@ -592,6 +595,8 @@ printf '%s\n' \
 cp "$REPO/build/logs/U-CX.out" "$T/cx-usage-first.out"
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":40,"cached_input_tokens":40,"output_tokens":4,"reasoning_output_tokens":0}}' >"$CX_TURNS"
 (cd "$REPO" && env CODEX_TURN_LOG="$CX_TURNS" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" U-CX --resume last --model test-model "usage p2" >/dev/null)
+(cd "$REPO" && env CODEX_FINAL_TEXT="final answer" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" U-CX-NL --model test-model "p" >/dev/null 2>&1)
+ok "codex usage line starts its own line" "$(grep -cx 'final answer' "$REPO/build/logs/U-CX-NL.out")|$(grep -c '^usage: ' "$REPO/build/logs/U-CX-NL.out")" "1|1"
 ok "codex usage sums turns after resume marker" "$(grep -c '^usage: model=test-model provider=openai requests=2 prompt=300 cached=200 hit=66.7% miss=100 output=30 reasoning=3$' "$T/cx-usage-first.out")|$(grep -c '^usage: model=test-model provider=openai requests=1 prompt=40 cached=40 hit=100.0% miss=0 output=4 reasoning=0$' "$REPO/build/logs/U-CX.out")" "1|1"
 rm -f "$U_INDEX"
 (cd "$REPO" && env HOME="$DEEP_HOME" DEEP_EXIT=3 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS-UNAVAIL "prompt" >/dev/null); usage_unavail=$?
@@ -606,29 +611,96 @@ ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
 
 # ---- AK-provider: named provider profiles, the key only through the environment ----
 printf '[agents]\nallowed = ["codex", "deepseek"]\n' >"$REPO/.agent-kit.toml"
-PROVIDERS="$T/providers"; mkdir -p "$PROVIDERS"
+PROVIDERS="$T/providers"; mkdir -p "$PROVIDERS"; chmod 700 "$PROVIDERS"
 printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9","model":"prov-model"}' >"$PROVIDERS/gw.json"
 chmod 600 "$PROVIDERS/gw.json"
+printf '{"base_url":"https://other.example.test/v1","codex_base_url":"https://other.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9","model":"other-model"}' >"$PROVIDERS/other.json"
+chmod 600 "$PROVIDERS/other.json"
 export AGENT_KIT_PROVIDERS="$PROVIDERS"   # never the real profile directory
+PIO="$T/provider-io"; mkdir -p "$PIO"      # every provider wrapper call captures stdout and stderr here
 python3 "$U_INDEX_PY" "$U_INDEX" 1000 - 900 50 20 3 m-x
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DS --provider gw "provider prompt" >/dev/null)
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DS --provider gw "provider prompt" >"$PIO/pv-ds.out" 2>"$PIO/pv-ds.err")
 ok "deepseek provider exports endpoint" "$(grep -c '^DEEPCODE_BASE_URL=https://gw.example.test/v1$' "$DEEP_LOG")|$(grep -c '^DEEPCODE_MODEL=prov-model$' "$DEEP_LOG")|$(field PV-DS provider)|$(field PV-DS model)|$(grep -c '^DEEPCODE_API_KEY_LEN=20$' "$DEEP_LOG")" "1|1|gw|prov-model|1"
-(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-CX --provider gw "provider codex prompt" >/dev/null)
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-CX --provider gw "provider codex prompt" >"$PIO/pv-cx.out" 2>"$PIO/pv-cx.err")
 provider_argv="$(grep 'provider codex prompt' "$CODEX_ARGV_LOG")"
 ok "codex provider config args" "$([[ "$provider_argv" == *'model_provider=gw'* ]] && echo a1)|$([[ "$provider_argv" == *'model_providers.gw.base_url="https://gw.example.test/codex/v1"'* ]] && echo a2)|$([[ "$provider_argv" == *'model_providers.gw.env_key="AGENT_KIT_PROVIDER_KEY"'* ]] && echo a3)|$([[ "$provider_argv" == *' -m prov-model '* ]] && echo a4)|$(grep -c '^AGENT_KIT_PROVIDER_KEY_LEN=20$' "$CODEX_ARGV_LOG")" "a1|a2|a3|a4|1"
 chmod 644 "$PROVIDERS/gw.json"
 private_deep_before="$(wc -l <"$DEEP_LOG")"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-PRIVATE --provider gw "prompt" >"$T/pv-private.out" 2>"$T/pv-private.err"); pv_private=$?
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-PRIVATE --provider gw "prompt" >"$PIO/pv-private.out" 2>"$PIO/pv-private.err"); pv_private=$?
 chmod 600 "$PROVIDERS/gw.json"
-ok "provider profile must be private" "$pv_private|$(grep -c 'provider gw' "$T/pv-private.err")|$(( $(wc -l <"$DEEP_LOG") - private_deep_before ))" "2|1|0"
+ok "provider profile must be private" "$pv_private|$(grep -c 'provider gw' "$PIO/pv-private.err")|$(( $(wc -l <"$DEEP_LOG") - private_deep_before ))" "2|1|0"
 private_codex_before="$(wc -l <"$CODEX_ARGV_LOG")"
-(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-UNKNOWN --provider nope "prompt" >"$T/pv-unknown.out" 2>"$T/pv-unknown.err"); pv_unknown=$?
-ok "unknown provider exits 2" "$pv_unknown|$(grep -c 'provider nope' "$T/pv-unknown.err")|$(( $(wc -l <"$CODEX_ARGV_LOG") - private_codex_before ))" "2|1|0"
-(cd "$REPO" && env CODEX_THREAD_ID=th-prov PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --provider gw "provider resume one" >/dev/null)
-(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --resume last "provider resume two" >/dev/null)
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-UNKNOWN --provider nope "prompt" >"$PIO/pv-unknown.out" 2>"$PIO/pv-unknown.err"); pv_unknown=$?
+ok "unknown provider exits 2" "$pv_unknown|$(grep -c 'provider nope' "$PIO/pv-unknown.err")|$(( $(wc -l <"$CODEX_ARGV_LOG") - private_codex_before ))" "2|1|0"
+(cd "$REPO" && env CODEX_THREAD_ID=th-prov PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --provider gw "provider resume one" >"$PIO/pv-resume1.out" 2>"$PIO/pv-resume1.err")
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-RESUME --resume last "provider resume two" >"$PIO/pv-resume2.out" 2>"$PIO/pv-resume2.err")
 ok "provider carried on resume" "$([[ "$(grep 'provider resume two' "$CODEX_ARGV_LOG")" == *'model_provider=gw'* ]] && echo carried)|$(field PV-RESUME provider)|$(grep -c '^AGENT_KIT_PROVIDER_KEY_LEN=20$' "$CODEX_ARGV_LOG")" "carried|gw|3"
-# Every provider run (fresh, codex, resume) is covered: the key is nowhere in the logs, the registry or the argv logs.
-ok "provider key never leaks" "$(grep -r sk-PROVIDER-SECRET-9 "$REPO/build/logs" "$AGENT_RUNS_DIR" "$DEEP_LOG" "$CODEX_ARGV_LOG" 2>/dev/null | wc -l)" "0"
+# A resume with another provider must not reuse the model of the first provider's profile.
+(cd "$REPO" && env CODEX_THREAD_ID=th-sw PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-SWITCH --provider gw "switch one" >"$PIO/pv-switch1.out" 2>"$PIO/pv-switch1.err")
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-SWITCH --resume last --provider other "switch two" >"$PIO/pv-switch2.out" 2>"$PIO/pv-switch2.err")
+switch_argv="$(grep 'switch two' "$CODEX_ARGV_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DSWITCH --provider gw "dswitch one" >"$PIO/pv-dswitch1.out" 2>"$PIO/pv-dswitch1.err")
+deep_switch_mark="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DSWITCH --resume last --provider other "dswitch two" >"$PIO/pv-dswitch2.out" 2>"$PIO/pv-dswitch2.err")
+deep_switch_tail="$(tail -n "+$((deep_switch_mark + 1))" "$DEEP_LOG")"
+ok "resume with other provider drops carried model" "$([[ "$switch_argv" == *'model_provider=other'* ]] && echo p1)|$([[ "$switch_argv" == *' -m other-model '* ]] && echo p2)|$([[ "$switch_argv" == *'prov-model'* ]] && echo leaked || echo clean)|$(printf '%s\n' "$deep_switch_tail" | grep -c '^DEEPCODE_MODEL=other-model$')|$(printf '%s\n' "$deep_switch_tail" | grep -c '^DEEPCODE_MODEL=prov-model$')" "p1|p2|clean|1|0"
+# A resume without --provider keeps the provider of the first run, so the worker gets the same endpoint.
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DSCARRY --provider gw "dcarry one" >"$PIO/pv-dcarry1.out" 2>"$PIO/pv-dcarry1.err")
+deep_carry_mark="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-DSCARRY --resume last "dcarry two" >"$PIO/pv-dcarry2.out" 2>"$PIO/pv-dcarry2.err")
+deep_carry_tail="$(tail -n "+$((deep_carry_mark + 1))" "$DEEP_LOG")"
+ok "deepseek provider carried on resume" "$(printf '%s\n' "$deep_carry_tail" | grep -c '^DEEPCODE_BASE_URL=https://gw.example.test/v1$')|$(printf '%s\n' "$deep_carry_tail" | grep -c '^DEEPCODE_MODEL=prov-model$')" "1|1"
+# Every provider run (fresh, codex, resume, refusals) is covered: the key is nowhere in the wrapper
+# output, the logs, the registry or the argv logs. The profiles directory itself holds the key and is
+# deliberately not scanned.
+leak_paths=("$PIO" "$REPO/build/logs" "$AGENT_RUNS_DIR" "$DEEP_LOG" "$CODEX_ARGV_LOG")
+leak_missing=""
+for leak_path in "${leak_paths[@]}"; do
+    [[ -e "$leak_path" ]] || leak_missing="$leak_missing $leak_path"
+done
+ok "provider key never leaks" "$(grep -r sk-PROVIDER-SECRET-9 "${leak_paths[@]}" 2>/dev/null | wc -l)|$([[ -z "$leak_missing" ]] && echo all-present || echo "missing:$leak_missing")" "0|all-present"
+# The key lines run with the shell trace off, so `bash -x` never prints the secret.
+(cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash -x "$HERE/bin/agent-codex" PV-XTRACE --provider gw "xtrace prompt" >"$PIO/pv-xtrace.out" 2>"$PIO/pv-xtrace.err")
+ok "provider key hidden from xtrace" "$(grep -c 'sk-PROVIDER-SECRET-9' "$PIO/pv-xtrace.err")|$(grep -c 'sk-PROVIDER-SECRET-9' "$PIO/pv-xtrace.out")" "0|0"
+# A bad provider name never reaches the worker.
+bad_names_before="$(wc -l <"$CODEX_ARGV_LOG")"
+bad_name_status=0; bad_name_msg=0; bad_index=0
+for bad_name in Bad ../x openai; do
+    bad_index=$((bad_index + 1))
+    (cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" "PV-BAD$bad_index" --provider "$bad_name" "prompt" >"$PIO/pv-bad.out" 2>"$PIO/pv-bad.err")
+    bad_status=$?
+    [[ "$bad_status" == 2 ]] || bad_name_status=1
+    grep -q 'invalid name\|reserved name' "$PIO/pv-bad.err" || bad_name_msg=1
+done
+ok "provider bad names refused" "$bad_name_status|$bad_name_msg|$(( $(wc -l <"$CODEX_ARGV_LOG") - bad_names_before ))" "0|0|0"
+# An unsafe profile never reaches the worker either.
+unsafe_dir="$T/providers-unsafe"; mkdir -p "$unsafe_dir"; chmod 700 "$unsafe_dir"
+printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9"}' >"$unsafe_dir/link.json"
+chmod 600 "$unsafe_dir/link.json"; ln -sf "$unsafe_dir/link.json" "$unsafe_dir/symlink.json"
+printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1"}' >"$unsafe_dir/nokey.json"
+chmod 600 "$unsafe_dir/nokey.json"
+printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9\n"}' >"$unsafe_dir/newline.json"
+chmod 600 "$unsafe_dir/newline.json"
+printf '{"base_url":"https://gw.example.test/v1","codex_base_url":"https://gw.example.test/codex/v1","api_key":"sk-PROVIDER-SECRET-9"}' >"$unsafe_dir/ok.json"
+chmod 600 "$unsafe_dir/ok.json"
+unsafe_group_dir="$T/providers-group"; mkdir -p "$unsafe_group_dir"; chmod 700 "$unsafe_group_dir"
+cp "$unsafe_dir/ok.json" "$unsafe_group_dir/ok.json"; chmod 600 "$unsafe_group_dir/ok.json"; chmod 775 "$unsafe_group_dir"
+unsafe_before="$(wc -l <"$CODEX_ARGV_LOG")"
+unsafe_status=0
+for unsafe_name in symlink nokey newline; do
+    (cd "$REPO" && env AGENT_KIT_PROVIDERS="$unsafe_dir" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" "PV-UNSAFE-$unsafe_name" --provider "$unsafe_name" "prompt" >"$PIO/pv-unsafe.out" 2>"$PIO/pv-unsafe.err")
+    [[ "$?" == 2 ]] || unsafe_status=1
+done
+(cd "$REPO" && env AGENT_KIT_PROVIDERS="$unsafe_group_dir" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" PV-UNSAFE-group --provider ok "prompt" >"$PIO/pv-unsafe.out" 2>"$PIO/pv-unsafe.err")
+[[ "$?" == 2 ]] || unsafe_status=1
+ok "provider unsafe profiles refused" "$unsafe_status|$(( $(wc -l <"$CODEX_ARGV_LOG") - unsafe_before ))" "0|0"
+# A refused provider leaves no usage snapshot behind.
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-SNAP --provider gw "snap one" >"$PIO/pv-snap1.out" 2>"$PIO/pv-snap1.err")
+chmod 644 "$PROVIDERS/gw.json"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" PV-SNAP --resume last --provider gw "snap two" >"$PIO/pv-snap2.out" 2>"$PIO/pv-snap2.err"); snap_status=$?
+chmod 600 "$PROVIDERS/gw.json"
+snap_left="$(find "$AGENT_RUNS_DIR/tmp" -name 'usage.PV-SNAP.before.*' 2>/dev/null | wc -l)"
+ok "provider refusal leaves no snapshot" "$snap_status|$snap_left" "2|0"
 ok "usage line reports provider" "$(grep -c '^usage: model=m-x provider=gw requests=3 prompt=1000 cached=900 hit=90.0% miss=100 output=50 reasoning=20$' "$REPO/build/logs/PV-DS.out")" "1"
 rm -f "$U_INDEX"
 

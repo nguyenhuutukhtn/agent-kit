@@ -16,8 +16,9 @@ agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepco
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 ```
 Add `--provider NAME` (codex/deepseek) to run against a gateway profile in
-`${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json` (mode 0600); the key stays in the
-worker's environment, never in an argv or a log, and a resume keeps the provider of the first run.
+`${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json` (mode 0600; the name must match
+`^[a-z0-9][a-z0-9_-]*$` and `openai`, `ollama` and `lmstudio` are reserved); the key stays in the worker's
+environment, never in an argv or a log, and a resume keeps the provider of the first run.
 Codex `--model` must be a full tier name: `gpt-5.6-luna` (cheap), `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-5.6-astra`
 (expensive, ask first). A bare `gpt-5.6` fails at once with `model_not_found` on a ChatGPT account.
 

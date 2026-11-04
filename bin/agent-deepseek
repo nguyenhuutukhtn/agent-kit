@@ -77,7 +77,6 @@ print("\n".join(text(key) for key in ("model", "effort", "capMinutes", "provider
 PY
 )" || carried=""
     { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; IFS= read -r carried_provider; } <<<"$carried"
-    if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]]; then MODEL_ARG="$carried_model"; MODEL_SET=1; fi
     if [[ -z "$EFFORT_SET" && ( "${carried_effort:-}" == low || "${carried_effort:-}" == high || "${carried_effort:-}" == max ) ]]; then EFFORT="$carried_effort"; fi
     if [[ -z "$MIN_SET" && "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then MIN="$((10#${carried_cap}))"; fi
     # A resume without --provider keeps the provider of the first run, so the worker really talks to the
@@ -87,31 +86,44 @@ PY
             echo "agent-deepseek: provider $carried_provider: invalid name" >&2; exit 2
         fi
     fi
-    # Record the session's cumulative usage before the resume so the after-run line
-    # can report only what this resume added. Failure here never blocks the run.
-    if [[ -n "$RESUME" && -f "$USAGE" ]]; then
-        mkdir -p "$RUNS/tmp" 2>/dev/null
-        BEFORE_JSON="$RUNS/tmp/usage.$ID.before.$$"
-        if ! python3 "$USAGE" snapshot --root "$ROOT" --session "$RESUME" --out "$BEFORE_JSON" 2>/dev/null; then
-            BEFORE_JSON=""
-        fi
-        if [[ -z "$BEFORE_JSON" ]]; then rm -f "$RUNS/tmp/usage.$ID.before.$$" 2>/dev/null; fi
-    fi
 fi
 # A provider profile supplies the endpoint and the key. The key only reaches the worker through the
 # environment: it is never an argv, a log line, a registry field or an output file.
 if [[ -n "$PROVIDER" ]]; then
-    provider_fields="$(python3 "$PROVIDER_HELPER" fields --name "$PROVIDER" --kind deepseek --label agent-deepseek)" || exit 2
-    eval "$provider_fields"
-    provider_base="${AGENT_KIT_PROVIDER_BASE_URL:-}"
-    provider_model="${AGENT_KIT_PROVIDER_MODEL:-}"
-    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL
-    provider_key="$(python3 "$PROVIDER_HELPER" key --name "$PROVIDER" --label agent-deepseek)" || exit 2
-    export DEEPCODE_BASE_URL="$provider_base"
-    export DEEPCODE_API_KEY="$provider_key"
-    unset provider_key provider_base
-    if [[ -z "$MODEL_SET" && -n "$provider_model" ]]; then MODEL_ARG="$provider_model"; fi
-    unset provider_model
+    provider_xtrace=""
+    case "$-" in *x*) provider_xtrace="x" ;; esac
+    { set +x; } 2>/dev/null
+    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL AGENT_KIT_PROVIDER_KEY
+    provider_env="$(python3 "$PROVIDER_HELPER" env --name "$PROVIDER" --kind deepseek --label agent-deepseek)"
+    provider_status=$?
+    if [[ "$provider_status" == 0 ]]; then
+        eval "$provider_env"
+        provider_base="${AGENT_KIT_PROVIDER_BASE_URL:-}"
+        provider_model="${AGENT_KIT_PROVIDER_MODEL:-}"
+        export DEEPCODE_BASE_URL="$provider_base"
+        export DEEPCODE_API_KEY="$AGENT_KIT_PROVIDER_KEY"
+    fi
+    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL AGENT_KIT_PROVIDER_KEY provider_env
+    if [[ -n "$provider_xtrace" ]]; then { set -x; } 2>/dev/null; fi
+    [[ "$provider_status" == 0 ]] || exit 2
+fi
+# The model of the first run belongs to the provider of the first run: it is carried only when the
+# effective provider is the carried one (an empty provider counts as its own provider). With another
+# provider the new profile's model (or the wrapper default) applies instead.
+if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]] && [[ "$PROVIDER" == "${carried_provider:-}" ]]; then
+    MODEL_ARG="$carried_model"; MODEL_SET=1
+elif [[ -z "$MODEL_SET" && -n "${provider_model:-}" ]]; then
+    MODEL_ARG="$provider_model"; MODEL_SET=1
+fi
+# Record the session's cumulative usage before the resume so the after-run line
+# can report only what this resume added. Failure here never blocks the run.
+if [[ -n "$RESUME" && -f "$USAGE" ]]; then
+    mkdir -p "$RUNS/tmp" 2>/dev/null
+    BEFORE_JSON="$RUNS/tmp/usage.$ID.before.$$"
+    if ! python3 "$USAGE" snapshot --root "$ROOT" --session "$RESUME" --out "$BEFORE_JSON" 2>/dev/null; then
+        BEFORE_JSON=""
+    fi
+    if [[ -z "$BEFORE_JSON" ]]; then rm -f "$RUNS/tmp/usage.$ID.before.$$" 2>/dev/null; fi
 fi
 # deepcode reads only DEEPCODE_* from the environment (prefix stripped); bare names are cleared for clarity
 unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL

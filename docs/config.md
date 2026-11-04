@@ -56,7 +56,8 @@ gateway instead of the default endpoint. The profile is a JSON file named after 
 ${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json
 ~~~
 
-`<name>` must match `^[a-z0-9][a-z0-9_-]*$`. The file holds:
+`<name>` must match `^[a-z0-9][a-z0-9_-]*$`; `openai`, `ollama` and `lmstudio` are reserved and refused.
+The file holds:
 
 ~~~json
 {
@@ -73,14 +74,21 @@ is the default model when `--model` is not given. DeepSeek reads `DEEPCODE_BASE_
 arguments and reads the key from `AGENT_KIT_PROVIDER_KEY`.
 
 The key never reaches the worker through an argv: it is exported into the worker's environment only, so it
-never appears in a log, in the registry, in `<ID>.out` or in the usage line. A profile that is missing,
+never appears in a log, in the registry, in `<ID>.out` or in the usage line. A deepcode worker reads the key
+from its own environment (`DEEPCODE_API_KEY`), never from a file or an argument. A profile that is missing,
 unparsable, a symlink, not owned by the current user, readable or writable by group or other, or missing a
 required key is refused with exit 2 and `agent-<worker>: provider <name>: <reason>`; the worker never runs.
-Keep the profile private:
+Keep the profile private: every group/other permission bit must be unset (use 0600), and the providers
+directory must be owned by the current user and must not be group/other-writable:
 
 ~~~sh
 chmod 600 ~/.config/agent-kit/providers/gw.json
+chmod 700 ~/.config/agent-kit/providers
 ~~~
+
+Never run the wrappers under `bash -x` when a provider key is configured: the key lines run with the shell
+trace off, so the secret is not printed, but an xtrace of the whole session is still the wrong place for a
+live key.
 
 A resume without `--provider` keeps the provider of the first run (the registry field `provider`), so the
 worker talks to the same endpoint. The usage line then reports `provider=<name>` instead of the host from
