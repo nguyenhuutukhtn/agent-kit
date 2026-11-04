@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run a worker agent with a live log, a wall-clock cap, a loop watchdog and a global run registry.
-#   agent-run <ID> [--minutes N] [--model M] [--effort E] -- <command...>
+#   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] -- <command...>
+# --append keeps the existing log (resume marker, no truncation) and carries brief/role/model/effort.
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
 # The registry also records model/effort/capMinutes so the Office can show the run at a glance.
 set -uo pipefail
@@ -50,7 +51,7 @@ os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
 
-USAGE="usage: agent-run <ID> [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--brief FILE] -- <command...>"
+USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
@@ -59,8 +60,10 @@ ROLE=""
 BRIEF_ARG=""
 MODEL=""
 EFFORT=""
+APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
+        --append) APPEND=1; shift ;;
         --role) ROLE="${2:-}"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --minutes) MINUTES="${2:-}"; [[ -n "$MINUTES" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --model) MODEL="${2:-}"; [[ -n "$MODEL" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
@@ -74,6 +77,28 @@ done
 
 CWD="${AGENT_RUN_ROOT:-}"
 [[ -n "$CWD" ]] || { echo "agent-run: missing resolved root" >&2; exit 2; }
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+# --append resuming a known run reuses the metadata the first run recorded; explicit flags still win.
+if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
+    carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if not isinstance(record, dict):
+    record = {}
+print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
+                 for key in ("brief", "role", "model", "effort")))
+PY
+)" || carried=""
+    { IFS= read -r carried_brief; IFS= read -r carried_role; IFS= read -r carried_model; IFS= read -r carried_effort; } <<<"$carried"
+    if [[ -z "$BRIEF_ARG" && -n "${carried_brief:-}" && -f "$carried_brief" ]]; then BRIEF_ARG="$carried_brief"; fi
+    if [[ -z "$ROLE" && ( "${carried_role:-}" == coding || "${carried_role:-}" == review || "${carried_role:-}" == qc || "${carried_role:-}" == research ) ]]; then ROLE="$carried_role"; fi
+    if [[ -z "$MODEL" && -n "${carried_model:-}" ]]; then MODEL="$carried_model"; fi
+    if [[ -z "$EFFORT" && -n "${carried_effort:-}" ]]; then EFFORT="$carried_effort"; fi
+fi
 # Resolve this script through any symlink chain (relative targets against the link's
 # directory), so a copied, absolute-symlink or relative-symlink install finds lib.
 src=${BASH_SOURCE[0]}
@@ -94,7 +119,6 @@ SCRIPT_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
 CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
-RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 REAL_HOME=$HOME
 AGENT_RUN_TOKEN=$(python3 -c 'import os; print(os.urandom(24).hex())')
 mkdir -p "$RUNS" "$RUNS/tmp"
@@ -356,19 +380,36 @@ AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
 unset AGENT_RUN_AGENT
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
-python3 - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "$@" <<'PY' &
-import os, stat, sys
-name, root, token, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-try:
-    os.unlink(name, dir_fd=9)
-except FileNotFoundError:
-    pass
-flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-descriptor = os.open(name, flags, 0o600, dir_fd=9)
-metadata = os.fstat(descriptor)
-if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-    os.close(descriptor)
-    raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
+# With --append (resume) the same descriptor is reopened O_APPEND, never unlinked,
+# and gets one resume marker before the worker starts.
+python3 - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$@" <<'PY' &
+import os, stat, sys, time
+name, root, token, append, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+if append:
+    # O_NONBLOCK: a FIFO planted at the log path must be refused, not block the launcher.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(name, flags, 0o600, dir_fd=9)
+    except OSError as exc:
+        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}: {exc}")
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        os.close(descriptor)
+        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
+    os.set_blocking(descriptor, True)
+    marker = "--- agent-run resume %s ---\n" % time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    os.write(descriptor, marker.encode("utf-8", "replace"))
+else:
+    try:
+        os.unlink(name, dir_fd=9)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(name, flags, 0o600, dir_fd=9)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        os.close(descriptor)
+        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
 os.dup2(descriptor, 1)
 os.dup2(descriptor, 2)
 if descriptor not in (1, 2):

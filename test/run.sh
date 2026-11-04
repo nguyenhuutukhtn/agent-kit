@@ -310,7 +310,12 @@ ok "agents.allowed rejects deepseek" "$disallowed_status" "3"
 ok "agents.allowed rejection creates no registry" "$([[ -e "$AGENT_RUNS_DIR/DISALLOWED.run.json" ]] && echo yes || echo no)" "no"
 
 CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$CODEX_ARGV_LOG"\n[[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true\n' >"$CODEX_BIN/codex"
+cat >"$CODEX_BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CODEX_ARGV_LOG"
+if [[ -n "${CODEX_THREAD_ID:-}" ]]; then printf '{"type":"thread.started","thread_id":"%s"}\n' "$CODEX_THREAD_ID"; fi
+[[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true
+EOF
 chmod +x "$CODEX_BIN/codex"
 CODEX_ARGV_LOG="$T/codex-argv.log"; export CODEX_ARGV_LOG
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" FRESH --model test-model --effort medium --sandbox read-only "fresh prompt" >/dev/null)
@@ -546,6 +551,44 @@ printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
 ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
 ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
+
+# ---- AK-resume: same ID, same log, registry restarted, no raw session handling ----
+printf '[agents]\nallowed = ["codex", "deepseek"]\n' >"$REPO/.agent-kit.toml"
+printf 'inherit brief\n' >"$T/resume-inherit-brief.md"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-KEEP "p1" >/dev/null)
+rs_keep_pid="$(field RS-KEEP pid)"; rs_keep_started_before="$(field RS-KEEP started)"
+sleep 1
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-KEEP --resume last "p2" >/dev/null)
+rs_keep_log="$REPO/build/logs/RS-KEEP.log"
+ok "resume keeps prior log lines" "$(grep -c -- '-x -p p1' "$rs_keep_log")|$(grep -c '^--- agent-run resume ' "$rs_keep_log")|$(grep -c -- '-x -r fake-session -p p2' "$rs_keep_log")" "1|1|1"
+rs_keep_started="$(field RS-KEEP started)"; rs_keep_pid_after="$(field RS-KEEP pid)"
+ok "resume registry restarts and ends" "$([[ "$rs_keep_started" != "$rs_keep_started_before" ]] && echo new-started)|$([[ "$rs_keep_pid_after" != "$rs_keep_pid" ]] && echo new-pid)|$(field RS-KEEP status)" "new-started|new-pid|exit 0"
+
+deep_argv_before="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-NONE --resume last "p" >/dev/null 2>"$T/resume-none.err"); rs_none_status=$?
+ok "resume last without session exits 2" "$rs_none_status|$(cat "$T/resume-none.err")|$(( $(wc -l <"$DEEP_LOG") - deep_argv_before ))" "2|agent-deepseek: no session recorded for RS-NONE|0"
+
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --role review --model inherited-model "p1" >/dev/null)
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --resume last "p2" >/dev/null)
+(cd "$REPO" && agent-run RS-BRIEF --brief "$T/resume-inherit-brief.md" -- true >/dev/null)
+(cd "$REPO" && agent-run RS-BRIEF --append -- true >/dev/null)
+ok "resume inherits brief and role" "$(field RS-INHERIT role)|$(field RS-INHERIT model)|$(field RS-BRIEF brief)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/RS-INHERIT.log")" "review|inherited-model|$REPO/build/logs/RS-BRIEF.brief.md|1"
+
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "old-marker-fresh" >/dev/null)
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "new-marker" >/dev/null)
+ok "fresh run still truncates log" "$(grep -c 'old-marker-fresh' "$REPO/build/logs/RS-FRESH.log")|$(grep -c 'new-marker' "$REPO/build/logs/RS-FRESH.log")" "0|1"
+
+printf 'resume link sentinel\n' >"$T/resume-link-target"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LINK "p1" >/dev/null)
+rm -f "$REPO/build/logs/RS-LINK.log"
+ln -s "$T/resume-link-target" "$REPO/build/logs/RS-LINK.log"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LINK --resume fake-session "p2" >"$T/resume-link.out" 2>"$T/resume-link.err"); rs_link_status=$?
+ok "resume refuses symlinked log" "$([[ $rs_link_status -ne 0 ]] && echo refused)|$(cat "$T/resume-link-target")" "refused|resume link sentinel"
+
+(cd "$REPO" && CODEX_THREAD_ID=th-123 PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX --model test-model "cx p1" >/dev/null)
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX --resume last --sandbox read-only --model test-model "cx p2" >/dev/null)
+rs_cx_status=$?
+ok "codex resume last uses thread id" "$([[ $rs_cx_status -eq 0 ]] && echo exit-0)|$(grep -c ' resume th-123 ' "$CODEX_ARGV_LOG")|$(grep -c '"thread_id":"th-123"' "$REPO/build/logs/RS-CX.log")|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/RS-CX.log")" "exit-0|1|1|1"
 
 # ---- AK-ws: non-git workspace root, nested repos and worktrees ----
 WS="$T/workspace"; mkdir -p "$WS/svc/a/sub" "$WS/svc/b" "$WS/svc/notes" "$WS/wt"

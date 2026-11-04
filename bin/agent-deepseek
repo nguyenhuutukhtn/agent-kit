@@ -34,6 +34,20 @@ if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
 if [[ -n "$RESUME" ]]; then
+    RUN_EXTRA+=(--append)
+    if [[ "$RESUME" == last ]]; then
+        RESUME="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 -c '
+import sys
+last = ""
+for line in sys.stdin:
+    if line.startswith("session: "):
+        last = line[len("session: "):].strip()
+sys.stdout.write(last + "\n" if last else "")
+')" || RESUME=""
+        if [[ -z "$RESUME" ]]; then echo "agent-deepseek: no session recorded for $ID" >&2; exit 2; fi
+    fi
+fi
+if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"

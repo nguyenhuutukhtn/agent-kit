@@ -43,9 +43,15 @@ tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 
 ## Intervene (lightest first)
 1. `agent-tell <ID> "<correction>"`: lands in the inbox; the worker reads it at its next checkpoint.
-2. `agent-stop`, then resume the same session with a correction: codex `codex exec … resume <session> "<msg>"`
-   (flags before `exec`'s subcommand; `resume` accepts only `-c`), deepcode `deepcode -x -r <session-id> -p "<msg>"`.
-   Session ids: codex `thread_id` in the first log line; deepcode = file name in `~/.deepcode/projects/<cwd with / → ->/`.
+2. `agent-stop`, then resume the same session under its own ID:
+   `agent-deepseek <ID> --resume last "<msg>"` / `agent-codex <ID> --resume last "<msg>"` (same ID and flags as the
+   first launch). The wrapper reads the session id from `<ID>.log` (deepcode `session:` line, codex `thread_id`) and
+   relaunches through `agent-run --append`, so the tab keeps one log (old lines kept, a resume marker appended), the
+   registry returns to `running` with the new pid and then `exit N`, and exit notifications fire again. Carry the
+   first launch's `--model`/`--effort`/`--role` (or `--minutes`) so the resume does not silently drop them; they are
+   inherited from the registry only when the wrapper does not pass them itself.
+   A raw CLI resume (`codex exec … resume <session>`, `deepcode -r <session> -p`) bypasses the registry, tab and
+   notifications: the run stays `exit 0`, the tab shows it as failed, and no completion notification fires.
 3. `agent-stop` and write a `-fix` brief for a fresh run when the worker went off the rails.
 `agent-stop` kills every codex/deepcode/qwen worker, not just one, so use it when you are the only launcher.
 

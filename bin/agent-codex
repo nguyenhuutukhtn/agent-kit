@@ -28,6 +28,23 @@ if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: n
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+if [[ "$RESUME" == last ]]; then
+    RESUME="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 -c '
+import json, sys
+last = ""
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(event, dict) and event.get("type") == "thread.started":
+        thread = event.get("thread_id")
+        if isinstance(thread, str) and thread:
+            last = thread
+sys.stdout.write(last + "\n" if last else "")
+')" || RESUME=""
+    if [[ -z "$RESUME" ]]; then echo "agent-codex: no session recorded for $ID" >&2; exit 2; fi
+fi
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$RUNS/tmp" || exit 1
 PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-codex.$ID.XXXXXX")" || exit 1
@@ -322,7 +339,7 @@ PY
 fi
 [[ -n "$RESUME" ]] && CODEX_ARGS+=(resume "$RESUME")
 CODEX_ARGS+=("$1$(footer "$ID")")
-RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" -- codex)
+RUN_ARGS=("$ID"); [[ -n "$RESUME" ]] && RUN_ARGS+=(--append); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" -- codex)
 agent-run "${RUN_ARGS[@]}" "${CODEX_ARGS[@]}"
 STATUS=$?
 [[ -f "$PRIVATE_OUT/result.out" ]] || : >"$PRIVATE_OUT/result.out"
