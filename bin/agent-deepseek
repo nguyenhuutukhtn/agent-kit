@@ -22,12 +22,16 @@ ROOT="$(agent-kit root)" || exit $?
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+USAGE="$SCRIPT_ROOT/lib/usage.py"
+[[ -f "$USAGE" ]] || USAGE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/usage.py"
 AGENT_NAME="${AGENT_DEEPSEEK_AGENT:-deepseek}"
 unset AGENT_DEEPSEEK_AGENT
 if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-$AGENT_NAME: not in agents.allowed for $ROOT" >&2; exit 3; fi
 footer() { printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"; }
 cd "$ROOT" || exit 2  # deepcode keys its session dir on cwd; lookup and the monitor use the toplevel
 STARTED_EPOCH="$(date +%s)"
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+BEFORE_JSON=""
 RESUME_REQUESTED="$RESUME"
 if [[ -n "$RESUME" ]]; then
     if [[ "$RESUME" == last ]]; then
@@ -73,6 +77,16 @@ PY
     if [[ -z "$MODEL_SET" && -n "${carried_model:-}" ]]; then MODEL_ARG="$carried_model"; fi
     if [[ -z "$EFFORT_SET" && ( "${carried_effort:-}" == low || "${carried_effort:-}" == high || "${carried_effort:-}" == max ) ]]; then EFFORT="$carried_effort"; fi
     if [[ -z "$MIN_SET" && "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then MIN="$((10#${carried_cap}))"; fi
+    # Record the session's cumulative usage before the resume so the after-run line
+    # can report only what this resume added. Failure here never blocks the run.
+    if [[ -n "$RESUME" && -f "$USAGE" ]]; then
+        mkdir -p "$RUNS/tmp" 2>/dev/null
+        BEFORE_JSON="$RUNS/tmp/usage.$ID.before.$$"
+        if ! python3 "$USAGE" snapshot --root "$ROOT" --session "$RESUME" --out "$BEFORE_JSON" 2>/dev/null; then
+            BEFORE_JSON=""
+        fi
+        if [[ -z "$BEFORE_JSON" ]]; then rm -f "$RUNS/tmp/usage.$ID.before.$$" 2>/dev/null; fi
+    fi
 fi
 # deepcode reads only DEEPCODE_* from the environment (prefix stripped); bare names are cleared for clarity
 unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
@@ -87,7 +101,10 @@ else
 fi
 STATUS=$?
 # 75 means agent-run refused the resume (run still alive, unsafe log): nothing ran, so leave .log/.out untouched.
-[[ "$STATUS" == 75 ]] && exit 75
+if [[ "$STATUS" == 75 ]]; then
+    [[ -n "$BEFORE_JSON" ]] && rm -f "$BEFORE_JSON" 2>/dev/null
+    exit 75
+fi
 append_killed_marker() {
     [[ "$STATUS" == 124 ]] || return 0
     local message
@@ -123,4 +140,17 @@ PY
 if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.log" || exit 3; fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
 append_killed_marker || exit 3
+# One usage line per run (deepcode keeps usage in the session index); a resume
+# reports only its delta. Collection must never change the wrapper's exit status.
+if [[ -f "$USAGE" ]]; then
+    usage_line=""
+    if [[ -n "$SESSION" ]]; then
+        USAGE_ARGS=(--root "$ROOT" --session "$SESSION" --registry "$RUNS/$ID.run.json")
+        [[ -n "$BEFORE_JSON" ]] && USAGE_ARGS+=(--before "$BEFORE_JSON")
+        usage_line="$(python3 "$USAGE" deepcode "${USAGE_ARGS[@]}" 2>/dev/null)" || usage_line=""
+    fi
+    [[ -n "$BEFORE_JSON" ]] && rm -f "$BEFORE_JSON" 2>/dev/null
+    [[ -n "$usage_line" ]] || usage_line="usage: unavailable (no session)"
+    printf '%s\n' "$usage_line" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
+fi
 exit "$STATUS"

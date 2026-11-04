@@ -314,6 +314,7 @@ CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
 cat >"$CODEX_BIN/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CODEX_ARGV_LOG"
+if [[ -n "${CODEX_TURN_LOG:-}" && -f "$CODEX_TURN_LOG" ]]; then cat "$CODEX_TURN_LOG"; fi
 if [[ -n "${CODEX_THREAD_ID:-}" ]]; then printf '{"type":"thread.started","thread_id":"%s"}\n' "$CODEX_THREAD_ID"; fi
 [[ "${CODEX_KILLED:-}" == 1 ]] && sleep 30 || true
 EOF
@@ -333,7 +334,7 @@ resume_argv="$(grep ' resume session-123 ' "$CODEX_ARGV_LOG")"
 ok "resume argv has -s before resume session id" "$([[ "$resume_argv" == *" -s read-only "*" resume session-123 "* ]] && echo yes || echo no)" "yes"
 (cd "$REPO" && env CODEX_KILLED=1 PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" CX-KILLED --minutes 0 "killed prompt" >/dev/null); codex_killed_status=$?
 ok "codex killed status" "$codex_killed_status" "124"
-ok "codex killed marker" "$(tail -1 "$REPO/build/logs/CX-KILLED.out")" "KILLED: wall-clock cap 0m reached"
+ok "codex killed marker" "$(grep -c '^KILLED: wall-clock cap 0m reached$' "$REPO/build/logs/CX-KILLED.out")" "1"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" CX-KILLED "normal prompt" >/dev/null)
 ok "codex stale marker ignored" "$(grep -c '^KILLED: ' "$REPO/build/logs/CX-KILLED.out")" "0"
 GRADLE_TEST_HOME="$T/gradle-home"
@@ -536,7 +537,7 @@ unset DEEP_SESSION_SETUP
 ok "deepseek picks footer-matching session" "$(grep '^session:' "$REPO/build/logs/DS-PICK.out")" "session: own-session"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=124 DEEP_SESSION_SETUP='printf "deep\\n"; sleep 30' /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED --minutes 0 "prompt" >/dev/null); deep_killed_status=$?
 ok "deepseek killed status" "$deep_killed_status" "124"
-ok "deepseek killed marker" "$(tail -1 "$REPO/build/logs/DS-KILLED.out")" "KILLED: wall-clock cap 0m reached"
+ok "deepseek killed marker" "$(grep -c '^KILLED: wall-clock cap 0m reached$' "$REPO/build/logs/DS-KILLED.out")" "1"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED "normal" >/dev/null)
 ok "deepseek stale marker ignored" "$(grep -c '^KILLED: ' "$REPO/build/logs/DS-KILLED.out")" "0"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" BAD --effort medium prompt >/dev/null 2>&1); ok "medium rejected" "$?" "2"
@@ -545,6 +546,54 @@ mkdir -p "$REPO/sub"
 ok "deepseek from subdir footers" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-SUB.out")" "1"
 (cd "$REPO" && env HOME="$DEEP_HOME" FAKE_LEGACY=1 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-LEGACY "prompt" >/dev/null)
 ok "deepseek legacy session footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-LEGACY.out")" "1"
+
+# ---- AK-usage: one usage line per run, from the session index or codex log ----
+printf '[agents]\nallowed = ["codex", "deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
+U_INDEX_PY="$T/usage-index.py"
+cat >"$U_INDEX_PY" <<'PY'
+import json, sys
+path, prompt, direct, cached, completion, reasoning, reqs, model = sys.argv[1:9]
+usage = {"prompt_tokens": int(prompt), "completion_tokens": int(completion),
+         "prompt_tokens_details": {"cached_tokens": int(cached)},
+         "completion_tokens_details": {"reasoning_tokens": int(reasoning)}}
+if direct != "-":
+    usage["prompt_cache_hit_tokens"] = int(direct)
+entry = {"id": "fake-session", "usage": usage, "usagePerModel": {model: {"total_reqs": int(reqs)}}}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"version": 1, "entries": [entry]}, handle)
+PY
+U_INDEX="$DEEP_HOME/.deepcode/projects/$(basename "$REPO")-$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$REPO")/sessions-index.json"
+mkdir -p "$(dirname "$U_INDEX")" "$DEEP_HOME/.deepcode"
+printf '{"env":{"BASE_URL":"https://api.example.test/v1","API_KEY":"sk-SECRET-123"}}' >"$DEEP_HOME/.deepcode/settings.json"
+python3 "$U_INDEX_PY" "$U_INDEX" 1000 - 900 50 20 3 m-x
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS "prompt" >/dev/null)
+ok "deepseek usage line from session index" "$(grep -c '^usage: model=m-x provider=api.example.test requests=3 prompt=1000 cached=900 hit=90.0% miss=100 output=50 reasoning=20$' "$REPO/build/logs/U-DS.out")" "1"
+ok "usage never leaks api key" "$(grep -r sk-SECRET-123 "$REPO/build/logs" "$AGENT_RUNS_DIR" 2>/dev/null | wc -l)" "0"
+ok "registry records usage" "$(python3 -c "import json;print(json.load(open('$AGENT_RUNS_DIR/U-DS.run.json'))['usage']['cached'])")" "900"
+python3 "$U_INDEX_PY" "$U_INDEX" 1000 700 900 50 20 3 m-x
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS-DIRECT "prompt" >/dev/null)
+ok "deepseek direct cache fields win" "$(grep -c '^usage: model=m-x provider=api.example.test requests=3 prompt=1000 cached=700 hit=70.0% miss=300 output=50 reasoning=20$' "$REPO/build/logs/U-DS-DIRECT.out")" "1"
+python3 "$U_INDEX_PY" "$U_INDEX" 1000 - 900 50 20 3 m-x
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS-RESUME "p1" >/dev/null)
+# The fake bumps the same entry during the resume, so the resume must report only its delta.
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" U_INDEX="$U_INDEX" U_INDEX_PY="$U_INDEX_PY" \
+    DEEP_SESSION_SETUP='python3 "$U_INDEX_PY" "$U_INDEX" 1600 - 1500 80 30 5 m-x' \
+    /bin/bash "$HERE/bin/agent-deepseek" U-DS-RESUME --resume last "p2" >/dev/null)
+ok "deepseek resume usage is delta" "$(grep -c '^usage: model=m-x provider=api.example.test requests=2 prompt=600 cached=600 hit=100.0% miss=0 output=30 reasoning=10$' "$REPO/build/logs/U-DS-RESUME.out")" "1"
+CX_TURNS="$T/cx-turns.json"
+printf '%s\n' \
+    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"cache_write_input_tokens":0,"output_tokens":10,"reasoning_output_tokens":1}}' \
+    '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":150,"cache_write_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":2}}' >"$CX_TURNS"
+(cd "$REPO" && env CODEX_TURN_LOG="$CX_TURNS" CODEX_THREAD_ID=th-usage PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" U-CX --model test-model "usage p1" >/dev/null)
+# A fresh/resumed codex run publishes its own <ID>.out, so keep this run's report
+# before the resume replaces it.
+cp "$REPO/build/logs/U-CX.out" "$T/cx-usage-first.out"
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":40,"cached_input_tokens":40,"output_tokens":4,"reasoning_output_tokens":0}}' >"$CX_TURNS"
+(cd "$REPO" && env CODEX_TURN_LOG="$CX_TURNS" PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" U-CX --resume last --model test-model "usage p2" >/dev/null)
+ok "codex usage sums turns after resume marker" "$(grep -c '^usage: model=test-model provider=openai requests=2 prompt=300 cached=200 hit=66.7% miss=100 output=30 reasoning=3$' "$T/cx-usage-first.out")|$(grep -c '^usage: model=test-model provider=openai requests=1 prompt=40 cached=40 hit=100.0% miss=0 output=4 reasoning=0$' "$REPO/build/logs/U-CX.out")" "1|1"
+rm -f "$U_INDEX"
+(cd "$REPO" && env HOME="$DEEP_HOME" DEEP_EXIT=3 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS-UNAVAIL "prompt" >/dev/null); usage_unavail=$?
+ok "usage unavailable keeps exit status" "$usage_unavail|$(grep -c '^usage: unavailable (' "$REPO/build/logs/U-DS-UNAVAIL.out")" "3|1"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" DANGLING --resume >/dev/null 2>&1); ok "dangling flag rejected" "$?" "2"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" EMPTY --resume "" prompt >/dev/null 2>&1); ok "empty flag rejected" "$?" "2"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" 'bad/id' prompt >/dev/null 2>&1); ok "bad ID rejected" "$?" "2"
