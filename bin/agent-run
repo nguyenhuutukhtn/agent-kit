@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run a worker agent with a live log, a wall-clock cap, a loop watchdog and a global run registry.
 #   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] -- <command...>
-# --append keeps the existing log (resume marker, no truncation) and carries brief/role/model/effort.
+# --append keeps the existing log (resume marker, no truncation) and carries brief/role; model, effort and the cap
+# are carried by the wrappers, which know whether a value was explicit or just the default.
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
 # The registry also records model/effort/capMinutes so the Office can show the run at a glance.
 set -uo pipefail
@@ -78,7 +79,9 @@ done
 CWD="${AGENT_RUN_ROOT:-}"
 [[ -n "$CWD" ]] || { echo "agent-run: missing resolved root" >&2; exit 2; }
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-# --append resuming a known run reuses the metadata the first run recorded; explicit flags still win.
+# --append resuming a known run reuses the brief and role the first run recorded; explicit flags still win.
+# Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
+# explicit, so they read them from the registry and pass real values down to the worker.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
     carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
 import json, sys
@@ -90,17 +93,35 @@ except (OSError, ValueError):
 if not isinstance(record, dict):
     record = {}
 print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
-                 for key in ("brief", "role", "model", "effort")))
+                 for key in ("brief", "role")))
 PY
 )" || carried=""
-    { IFS= read -r carried_brief; IFS= read -r carried_role; IFS= read -r carried_model; IFS= read -r carried_effort; } <<<"$carried"
+    { IFS= read -r carried_brief; IFS= read -r carried_role; } <<<"$carried"
     if [[ -z "$BRIEF_ARG" && -n "${carried_brief:-}" && -f "$carried_brief" ]]; then BRIEF_ARG="$carried_brief"; fi
     if [[ -z "$ROLE" && ( "${carried_role:-}" == coding || "${carried_role:-}" == review || "${carried_role:-}" == qc || "${carried_role:-}" == research ) ]]; then ROLE="$carried_role"; fi
-    if [[ -z "$MODEL" && -n "${carried_model:-}" ]]; then MODEL="$carried_model"; fi
-    if [[ -z "$EFFORT" && -n "${carried_effort:-}" ]]; then EFFORT="$carried_effort"; fi
 fi
-# Resolve this script through any symlink chain (relative targets against the link's
-# directory), so a copied, absolute-symlink or relative-symlink install finds lib.
+# A resume must never restart a run that is still alive: that would overwrite the registry entry the live
+# worker and its watchdog still own. Checked before the log is opened, so a refusal leaves the log untouched.
+if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
+    live_pid="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if not isinstance(record, dict) or record.get("status") != "running":
+    raise SystemExit(0)
+pid = record.get("pid")
+if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
+    print(pid)
+PY
+)" || live_pid=""
+    if [[ -n "${live_pid:-}" ]] && kill -0 "$live_pid" 2>/dev/null; then
+        echo "agent-run: $ID is still running (pid $live_pid)" >&2
+        exit 2
+    fi
+fi
 src=${BASH_SOURCE[0]}
 if [[ $src != /* ]]; then
     if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
@@ -373,7 +394,8 @@ fi
 BRIEF_COPY=""
 if [[ -n "$BRIEF" ]]; then
     BRIEF_COPY="$LOGS/$ID.brief.md"
-    safe_create_copy "$BRIEF" "$BRIEF_COPY" || exit $?
+    # A carried brief is already our own snapshot; copying it onto itself would unlink the source first.
+    if [[ "$BRIEF" != "$BRIEF_COPY" ]]; then safe_create_copy "$BRIEF" "$BRIEF_COPY" || exit $?; fi
 fi
 
 AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"

@@ -568,6 +568,20 @@ deep_argv_before="$(wc -l <"$DEEP_LOG")"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-NONE --resume last "p" >/dev/null 2>"$T/resume-none.err"); rs_none_status=$?
 ok "resume last without session exits 2" "$rs_none_status|$(cat "$T/resume-none.err")|$(( $(wc -l <"$DEEP_LOG") - deep_argv_before ))" "2|agent-deepseek: no session recorded for RS-NONE|0"
 
+# A resume without --model/--effort/--minutes must run the worker with the first run's values, not the defaults.
+printf 'session: good-1\nsession: \nsession: bad/id\n' >"$REPO/build/logs/RS-EMPTY.log"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-EMPTY --resume last "p" >/dev/null)
+ok "resume last skips empty session line" "$(grep -c -- '-x -r good-1 ' "$REPO/build/logs/RS-EMPTY.out")" "1"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-M --model m1 --effort high --minutes 7 "p1" >/dev/null)
+deep_resume_mark="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-M --resume last "p2" >/dev/null)
+deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
+ok "resume reuses first-run model and effort" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=m1$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=high$')|$(field RS-M capMinutes)" "1|1|7"
+deep_resume_mark="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-M --resume last --model m2 "p3" >/dev/null)
+deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
+ok "resume flag overrides carried model" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=m2$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=high$')" "1|1"
+
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --role review --model inherited-model "p1" >/dev/null)
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --resume last "p2" >/dev/null)
 (cd "$REPO" && agent-run RS-BRIEF --brief "$T/resume-inherit-brief.md" -- true >/dev/null)
@@ -583,12 +597,33 @@ printf 'resume link sentinel\n' >"$T/resume-link-target"
 rm -f "$REPO/build/logs/RS-LINK.log"
 ln -s "$T/resume-link-target" "$REPO/build/logs/RS-LINK.log"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LINK --resume fake-session "p2" >"$T/resume-link.out" 2>"$T/resume-link.err"); rs_link_status=$?
-ok "resume refuses symlinked log" "$([[ $rs_link_status -ne 0 ]] && echo refused)|$(cat "$T/resume-link-target")" "refused|resume link sentinel"
+ok "resume refuses symlinked log" "$([[ $rs_link_status -ne 0 ]] && echo refused)|$(cat "$T/resume-link-target")|$(grep -c 'refusing unsafe worker log' "$T/resume-link.err")" "refused|resume link sentinel|1"
+
+# A live run must not be restarted under itself: the registry, log and pid stay untouched.
+sleep 30 & rs_live_pid=$!
+python3 - "$AGENT_RUNS_DIR/RS-LIVE.run.json" "$rs_live_pid" "$REPO" <<'PY'
+import json, sys
+path, pid, root = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+record = {"id": "RS-LIVE", "agent": "deepcode", "pid": pid, "runner": pid, "cwd": root,
+          "started": "2000-01-01T00:00:00+0000", "log": root + "/build/logs/RS-LIVE.log",
+          "status": "running", "capMinutes": 20}
+open(path, "w", encoding="utf-8").write(json.dumps(record) + "\n")
+PY
+printf 'live log sentinel\n' >"$REPO/build/logs/RS-LIVE.log"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LIVE --resume some-id "p" >/dev/null 2>"$T/resume-live.err"); rs_live_status=$?
+ok "resume refuses running run" "$rs_live_status|$(grep -c 'still running' "$T/resume-live.err")|$(cat "$REPO/build/logs/RS-LIVE.log")|$(field RS-LIVE pid)" "2|1|live log sentinel|$rs_live_pid"
+kill "$rs_live_pid" 2>/dev/null; wait "$rs_live_pid" 2>/dev/null
 
 (cd "$REPO" && CODEX_THREAD_ID=th-123 PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX --model test-model "cx p1" >/dev/null)
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX --resume last --sandbox read-only --model test-model "cx p2" >/dev/null)
 rs_cx_status=$?
 ok "codex resume last uses thread id" "$([[ $rs_cx_status -eq 0 ]] && echo exit-0)|$(grep -c ' resume th-123 ' "$CODEX_ARGV_LOG")|$(grep -c '"thread_id":"th-123"' "$REPO/build/logs/RS-CX.log")|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/RS-CX.log")" "exit-0|1|1|1"
+
+(cd "$REPO" && CODEX_THREAD_ID=th-cm PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CM --model gpt-x --effort high --minutes 9 --sandbox read-only "cm p1" >/dev/null)
+rs_cm_mark="$(wc -l <"$CODEX_ARGV_LOG")"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CM --resume last --sandbox read-only "cm p2" >/dev/null)
+rs_cm_argv="$(tail -n "+$((rs_cm_mark + 1))" "$CODEX_ARGV_LOG")"
+ok "codex resume reuses first-run model and effort" "$([[ "$rs_cm_argv" == *' -m gpt-x '* ]] && echo model)|$([[ "$rs_cm_argv" == *'model_reasoning_effort=high'* ]] && echo effort)|$(field RS-CM capMinutes)" "model|effort|9"
 
 # ---- AK-ws: non-git workspace root, nested repos and worktrees ----
 WS="$T/workspace"; mkdir -p "$WS/svc/a/sub" "$WS/svc/b" "$WS/svc/notes" "$WS/wt"

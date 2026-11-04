@@ -24,7 +24,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
 - `agent-codex <ID> [--resume <session-id>|last] [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap; `--resume last` reuses the `thread_id` from `build/logs/<ID>.log` and exits 2 when there is none.
-- A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and carries the recorded brief/role/model/effort over when the wrapper does not pass them.
+- A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and keeps the first run's brief, role, model, effort and wall-clock cap unless this call overrides them. It refuses with exit 2 while the run is still alive.
 - `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
 - `agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry); `--append` keeps the existing log instead of truncating it.
 - `agent-run --model M`: record the model in the registry so the Office tag shows it; omitted when not passed.
