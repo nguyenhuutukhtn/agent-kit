@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] [--flutter] [--npm] "<prompt>"
+# agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--provider NAME] [--gradle] [--go] [--pnpm] [--flutter] [--npm] "<prompt>"
 # Reviews: --sandbox read-only (findings only, verdict goes in the final message → build/logs/<ID>.out).
 set -uo pipefail
 RESUME=""
-ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--gradle] [--go] [--pnpm] [--flutter] [--npm] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; FLUTTER=0; NPM=0; ROLE=""
+ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--provider NAME] [--gradle] [--go] [--pnpm] [--flutter] [--npm] \"<prompt>\"}"; shift
+MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; FLUTTER=0; NPM=0; ROLE=""; PROVIDER=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0; SANDBOX_SET=0; CACHE_SET=0
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
@@ -14,7 +14,7 @@ while [[ "${1:-}" == --* ]]; do
         --flutter) FLUTTER=1; CACHE_SET=1; shift; continue ;;
         --npm) NPM=1; CACHE_SET=1; shift; continue ;;
         --role) [[ $# -ge 2 ]] || { echo "missing value for --role" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role: $ROLE" >&2; exit 2; }; shift 2; continue ;;
-        --resume|--model|--effort|--minutes|--sandbox)
+        --resume|--model|--effort|--minutes|--sandbox|--provider)
             [[ $# -ge 2 && -n "$2" ]] || { echo "missing value for $1" >&2; exit 2; }
             case "$1" in
                 --resume) RESUME="$2";;
@@ -22,6 +22,7 @@ while [[ "${1:-}" == --* ]]; do
                 --effort) EFFORT="$2"; EFFORT_SET=1;;
                 --minutes) MIN="$2"; MIN_SET=1;;
                 --sandbox) SANDBOX="$2"; SANDBOX_SET=1;;
+                --provider) PROVIDER="$2";;
             esac ;;
         *) echo "unknown flag $1"; exit 2 ;;
     esac
@@ -37,6 +38,8 @@ SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 USAGE="$SCRIPT_ROOT/lib/usage.py"
 [[ -f "$USAGE" ]] || USAGE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/usage.py"
+PROVIDER_HELPER="$SCRIPT_ROOT/lib/provider.py"
+[[ -f "$PROVIDER_HELPER" ]] || PROVIDER_HELPER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/provider.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 if [[ -n "$RESUME" ]]; then
     if [[ "$RESUME" == last ]]; then
@@ -77,11 +80,10 @@ def text(key):
         return str(value)
     return ""
 
-print("\n".join(text(key) for key in ("model", "effort", "capMinutes", "sandbox", "flags")))
+print("\n".join(text(key) for key in ("model", "effort", "capMinutes", "sandbox", "flags", "provider")))
 PY
 )" || carried=""
-    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; IFS= read -r carried_sandbox; IFS= read -r carried_flags; } <<<"$carried"
-    if ((!MODEL_SET)) && [[ -n "${carried_model:-}" ]]; then MODEL="$carried_model"; fi
+    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; IFS= read -r carried_sandbox; IFS= read -r carried_flags; IFS= read -r carried_provider; } <<<"$carried"
     case " minimal low medium high xhigh " in
         *" ${carried_effort:-} "*) if ((!EFFORT_SET)) && [[ -n "${carried_effort:-}" ]]; then EFFORT="$carried_effort"; fi ;;
     esac
@@ -104,12 +106,48 @@ PY
         done
         IFS=$carried_ifs
     fi
+# A resume without --provider keeps the provider of the first run, so the worker really talks to the
+# same endpoint. The carried name is validated with the same regex as an explicit one.
+if [[ -z "$PROVIDER" && -n "${carried_provider:-}" ]]; then
+    if [[ "$carried_provider" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then PROVIDER="$carried_provider"; else
+        echo "agent-codex: provider $carried_provider: invalid name" >&2; exit 2
+    fi
+fi
 fi
 mkdir -p "$RUNS/tmp" || exit 1
 PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-codex.$ID.XXXXXX")" || exit 1
 chmod 700 "$PRIVATE_OUT"
 cleanup_out() { rm -rf "$PRIVATE_OUT"; }
 trap cleanup_out EXIT
+# A provider profile supplies the gateway endpoint and the key. The key only reaches the worker through
+# the environment (AGENT_KIT_PROVIDER_KEY, read by codex through env_key): it is never an argv, a log
+# line, a registry field or an output file.
+if [[ -n "$PROVIDER" ]]; then
+    provider_xtrace=""
+    case "$-" in *x*) provider_xtrace="x" ;; esac
+    { set +x; } 2>/dev/null
+    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL AGENT_KIT_PROVIDER_KEY
+    provider_env="$(python3 "$PROVIDER_HELPER" env --name "$PROVIDER" --kind codex --label agent-codex)"
+    provider_status=$?
+    if [[ "$provider_status" == 0 ]]; then
+        eval "$provider_env"
+        provider_base="${AGENT_KIT_PROVIDER_BASE_URL:-}"
+        provider_model="${AGENT_KIT_PROVIDER_MODEL:-}"
+        export AGENT_KIT_PROVIDER_KEY
+    fi
+    unset AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL
+    unset provider_env
+    if [[ -n "$provider_xtrace" ]]; then { set -x; } 2>/dev/null; fi
+    [[ "$provider_status" == 0 ]] || exit 2
+fi
+# The model of the first run belongs to the provider of the first run: it is carried only when the
+# effective provider is the carried one (an empty provider counts as its own provider). With another
+# provider the new profile's model (or the wrapper default) applies instead.
+if ((!MODEL_SET)) && [[ -n "${carried_model:-}" ]] && [[ "$PROVIDER" == "${carried_provider:-}" ]]; then
+    MODEL="$carried_model"; MODEL_SET=1
+elif ((!MODEL_SET)) && [[ -n "${provider_model:-}" ]]; then
+    MODEL="$provider_model"; MODEL_SET=1
+fi
 
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
@@ -121,6 +159,16 @@ footer() { # ID -> callback-channel text appended to every worker prompt
 }
 CODEX_ARGS=(exec --json -m "$MODEL" -c "model_reasoning_effort=$EFFORT" \
     -c model_reasoning_summary=detailed -s "$SANDBOX" -o "$PRIVATE_OUT/result.out")
+if [[ -n "$PROVIDER" ]]; then
+    CODEX_ARGS+=(
+        -c "model_provider=$PROVIDER"
+        -c "model_providers.$PROVIDER.name=\"$PROVIDER\""
+        -c "model_providers.$PROVIDER.base_url=\"$provider_base\""
+        -c "model_providers.$PROVIDER.env_key=\"AGENT_KIT_PROVIDER_KEY\""
+        -c "model_providers.$PROVIDER.wire_api=\"responses\""
+    )
+fi
+unset provider_base provider_model
 if [[ $MODE == workspace ]]; then
     CODEX_ARGS+=(--skip-git-repo-check)
 fi
@@ -406,6 +454,7 @@ CACHE_FLAGS=""
 ((NPM)) && CACHE_FLAGS="${CACHE_FLAGS:+$CACHE_FLAGS,}npm"
 RUN_ARGS=("$ID"); [[ -n "$RESUME" ]] && RUN_ARGS+=(--append); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
 RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" --sandbox "$SANDBOX")
+[[ -n "$PROVIDER" ]] && RUN_ARGS+=(--provider "$PROVIDER")
 [[ -n "$CACHE_FLAGS" ]] && RUN_ARGS+=(--flags "$CACHE_FLAGS")
 RUN_ARGS+=(-- codex)
 agent-run "${RUN_ARGS[@]}" "${CODEX_ARGS[@]}"
@@ -413,6 +462,8 @@ STATUS=$?
 # 75 means agent-run refused the resume (run still alive, unsafe log): the worker never ran, so write no output.
 [[ "$STATUS" == 75 ]] && exit 75
 [[ -f "$PRIVATE_OUT/result.out" ]] || : >"$PRIVATE_OUT/result.out"
+# codex -o writes the final message without a trailing newline; end it so appended lines (usage, KILLED) stay separate.
+[[ -s "$PRIVATE_OUT/result.out" && -n "$(tail -c 1 "$PRIVATE_OUT/result.out")" ]] && printf '\n' >>"$PRIVATE_OUT/result.out"
 python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" || {
     echo "agent-codex: refusing to publish $ID.out" >&2
     exit 3
@@ -428,8 +479,10 @@ fi
 # (after the last resume marker). The log goes through safefile read into stdin;
 # collection must never change the wrapper's exit status.
 if [[ -f "$USAGE" ]]; then
+    USAGE_ARGS=(--log - --model "$MODEL" --registry "$RUNS/$ID.run.json")
+    [[ -n "$PROVIDER" ]] && USAGE_ARGS+=(--provider "$PROVIDER")
     usage_line="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null \
-        | python3 "$USAGE" codex --log - --model "$MODEL" --registry "$RUNS/$ID.run.json" 2>/dev/null)" || usage_line=""
+        | python3 "$USAGE" codex "${USAGE_ARGS[@]}" 2>/dev/null)" || usage_line=""
     [[ -n "$usage_line" ]] || usage_line="usage: unavailable (no log)"
     printf '%s\n' "$usage_line" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
 fi

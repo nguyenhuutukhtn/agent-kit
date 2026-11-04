@@ -184,7 +184,8 @@ def cmd_deepcode(args):
         if entry is None:
             raise ValueError("session not found")
         prompt, cached, output, reasoning, requests, model = numbers_from_entry(entry)
-        provider = base_url_provider()
+        # A provider profile names the endpoint, so it wins over the deepcode settings host.
+        provider = args.provider or base_url_provider()
         if args.before:
             try:
                 before = load_json(args.before)
@@ -258,11 +259,12 @@ def cmd_codex(args):
             output += int_of(usage.get("output_tokens"))
             reasoning += int_of(usage.get("reasoning_output_tokens"))
             requests += 1
-        print(line_of(args.model, "openai", requests, prompt, cached, output, reasoning))
+        provider = args.provider or "openai"
+        print(line_of(args.model, provider, requests, prompt, cached, output, reasoning))
     except Exception as exc:  # noqa: BLE001
         return unavailable(short_reason(exc))
     if args.registry:
-        merge_registry(args.registry, registry_usage(args.model, "openai", requests,
+        merge_registry(args.registry, registry_usage(args.model, provider, requests,
                                                      prompt, cached, output, reasoning))
     return 0
 
@@ -284,6 +286,7 @@ def main():
     deep.add_argument("--session", required=True)
     deep.add_argument("--before")
     deep.add_argument("--registry")
+    deep.add_argument("--provider", default="")
     deep.set_defaults(func=cmd_deepcode)
 
     snap = sub.add_parser("snapshot")
@@ -296,6 +299,7 @@ def main():
     code.add_argument("--log", required=True)
     code.add_argument("--model", default="")
     code.add_argument("--registry")
+    code.add_argument("--provider", default="")
     code.set_defaults(func=cmd_codex)
 
     args = parser.parse_args()

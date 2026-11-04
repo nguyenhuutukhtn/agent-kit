@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run a worker agent with a live log, a wall-clock cap, a loop watchdog and a global run registry.
-#   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] -- <command...>
+#   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] [--provider P] -- <command...>
 # --append keeps the existing log (resume marker, no truncation) and carries brief/role; model, effort and the cap
 # are carried by the wrappers, which know whether a value was explicit or just the default.
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
-# The registry also records model/effort/capMinutes so the Office can show the run at a glance.
+# The registry also records model/effort/capMinutes/provider so the Office can show the run at a glance.
 set -uo pipefail
 
 # Open build/logs before the shell continuation starts, then inherit the trusted
@@ -52,7 +52,7 @@ os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
 
-USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--brief FILE] -- <command...>"
+USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--provider P] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
@@ -64,6 +64,7 @@ MODEL=""
 EFFORT=""
 SANDBOX=""
 FLAGS=""
+PROVIDER=""
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
@@ -74,6 +75,7 @@ while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
         --effort) EFFORT="${2:-}"; [[ -n "$EFFORT" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --sandbox) SANDBOX="${2:-}"; [[ -n "$SANDBOX" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --flags) FLAGS="${2:-}"; [[ -n "$FLAGS" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --provider) PROVIDER="${2:-}"; [[ -n "$PROVIDER" ]] || { echo "$USAGE" >&2; exit 2; }; [[ "$PROVIDER" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --brief) BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         *) echo "$USAGE" >&2; exit 2 ;;
     esac
@@ -496,10 +498,11 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local effort=""; [[ -n "$EFFORT" ]] && effort=",\"effort\":\"$(json_esc "$EFFORT")\""
     local sandbox=""; [[ -n "$SANDBOX" ]] && sandbox=",\"sandbox\":\"$(json_esc "$SANDBOX")\""
     local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
+    local provider=""; [[ -n "$PROVIDER" ]] && provider=",\"provider\":\"$(json_esc "$PROVIDER")\""
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$capMinutes" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$capMinutes" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running
