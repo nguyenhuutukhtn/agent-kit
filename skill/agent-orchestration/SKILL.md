@@ -48,8 +48,10 @@ tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
    session id from `<ID>.log` (deepcode `session:` line, codex `thread_id`) and relaunches through
    `agent-run --append`, so the tab keeps one log (old lines kept, a resume marker appended), the registry returns
    to `running` with the new pid and then `exit N`, and exit notifications fire again. A resume keeps the first
-   run's model, effort, wall-clock cap, brief and role unless this call passes new ones, so the worker really runs
-   with them; it is refused (exit 2) while the run is still alive.
+   run's model, effort, wall-clock cap, brief and role unless this call passes new ones, and for Codex also its
+   sandbox and cache flags (`--go`, `--pnpm`, …), so the worker really runs with them. A refused resume (the run
+   is still alive, or the log is unsafe) exits 75 and changes nothing: no log line, no `<ID>.out`, no registry
+   entry.
    A raw CLI resume (`codex exec … resume <session>`, `deepcode -r <session> -p`) bypasses the registry, tab and
    notifications: the run stays `exit 0`, the tab shows it as failed, and no completion notification fires.
 3. `agent-stop` and write a `-fix` brief for a fresh run when the worker went off the rails.

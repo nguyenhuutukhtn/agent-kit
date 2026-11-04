@@ -52,15 +52,18 @@ os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
 
-USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--brief FILE] -- <command...>"
+USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MINUTES=20
 ROLE=""
 BRIEF_ARG=""
+BRIEF_CARRIED=""
 MODEL=""
 EFFORT=""
+SANDBOX=""
+FLAGS=""
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
@@ -69,6 +72,8 @@ while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
         --minutes) MINUTES="${2:-}"; [[ -n "$MINUTES" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --model) MODEL="${2:-}"; [[ -n "$MODEL" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --effort) EFFORT="${2:-}"; [[ -n "$EFFORT" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --sandbox) SANDBOX="${2:-}"; [[ -n "$SANDBOX" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --flags) FLAGS="${2:-}"; [[ -n "$FLAGS" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --brief) BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         *) echo "$USAGE" >&2; exit 2 ;;
     esac
@@ -97,7 +102,11 @@ print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
 PY
 )" || carried=""
     { IFS= read -r carried_brief; IFS= read -r carried_role; } <<<"$carried"
-    if [[ -z "$BRIEF_ARG" && -n "${carried_brief:-}" && -f "$carried_brief" ]]; then BRIEF_ARG="$carried_brief"; fi
+    # A carried brief is only trusted as a plain regular file: a symlink recorded earlier (or planted since) is
+    # ignored, because the snapshot copy would otherwise follow it into an arbitrary target.
+    if [[ -z "$BRIEF_ARG" && -n "${carried_brief:-}" && -f "$carried_brief" && ! -L "$carried_brief" ]]; then
+        BRIEF_ARG="$carried_brief"; BRIEF_CARRIED=1
+    fi
     if [[ -z "$ROLE" && ( "${carried_role:-}" == coding || "${carried_role:-}" == review || "${carried_role:-}" == qc || "${carried_role:-}" == research ) ]]; then ROLE="$carried_role"; fi
 fi
 # A resume must never restart a run that is still alive: that would overwrite the registry entry the live
@@ -119,7 +128,7 @@ PY
 )" || live_pid=""
     if [[ -n "${live_pid:-}" ]] && kill -0 "$live_pid" 2>/dev/null; then
         echo "agent-run: $ID is still running (pid $live_pid)" >&2
-        exit 2
+        exit 75
     fi
 fi
 src=${BASH_SOURCE[0]}
@@ -394,8 +403,8 @@ fi
 BRIEF_COPY=""
 if [[ -n "$BRIEF" ]]; then
     BRIEF_COPY="$LOGS/$ID.brief.md"
-    # A carried brief is already our own snapshot; copying it onto itself would unlink the source first.
-    if [[ "$BRIEF" != "$BRIEF_COPY" ]]; then safe_create_copy "$BRIEF" "$BRIEF_COPY" || exit $?; fi
+    # A brief carried from the registry is already our own snapshot; copying it would unlink the source first.
+    if [[ -z "$BRIEF_CARRIED" ]]; then safe_create_copy "$BRIEF" "$BRIEF_COPY" || exit $?; fi
 fi
 
 AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
@@ -413,11 +422,14 @@ if append:
     try:
         descriptor = os.open(name, flags, 0o600, dir_fd=9)
     except OSError as exc:
-        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}: {exc}")
+        # 75 (EX_TEMPFAIL) tells the wrapper this resume was refused, not that the worker ran and failed.
+        print(f"agent-run: refusing unsafe worker log build/logs/{name}: {exc}", file=sys.stderr)
+        raise SystemExit(75)
     metadata = os.fstat(descriptor)
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
         os.close(descriptor)
-        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
+        print(f"agent-run: refusing unsafe worker log build/logs/{name}: not a plain file", file=sys.stderr)
+        raise SystemExit(75)
     os.set_blocking(descriptor, True)
     marker = "--- agent-run resume %s ---\n" % time.strftime("%Y-%m-%dT%H:%M:%S%z")
     os.write(descriptor, marker.encode("utf-8", "replace"))
@@ -482,10 +494,12 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     # Model/effort are omitted when not passed; capMinutes records the wall-clock cap the watchdog enforces.
     local model=""; [[ -n "$MODEL" ]] && model=",\"model\":\"$(json_esc "$MODEL")\""
     local effort=""; [[ -n "$EFFORT" ]] && effort=",\"effort\":\"$(json_esc "$EFFORT")\""
+    local sandbox=""; [[ -n "$SANDBOX" ]] && sandbox=",\"sandbox\":\"$(json_esc "$SANDBOX")\""
+    local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$capMinutes" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$capMinutes" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

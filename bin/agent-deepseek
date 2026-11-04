@@ -80,24 +80,14 @@ if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
 [[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
-log_digest() {
-    python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null \
-        | python3 -c 'import hashlib, sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null
-}
-RESUME_LOG_BEFORE=""
-if [[ -n "$RESUME_REQUESTED" ]]; then RESUME_LOG_BEFORE="$(log_digest)"; fi
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 fi
 STATUS=$?
-# A resume agent-run refused (for example an already-live run) never opened the log: leave both the log and
-# .out untouched, so the refusal is not recorded as a new session.
-if [[ -n "$RESUME_REQUESTED" && "$STATUS" != 124 ]]; then
-    RESUME_LOG_AFTER="$(log_digest)"
-    if [[ -n "$RESUME_LOG_AFTER" && "$RESUME_LOG_AFTER" == "$RESUME_LOG_BEFORE" ]]; then exit "$STATUS"; fi
-fi
+# 75 means agent-run refused the resume (run still alive, unsafe log): nothing ran, so leave .log/.out untouched.
+[[ "$STATUS" == 75 ]] && exit 75
 append_killed_marker() {
     [[ "$STATUS" == 124 ]] || return 0
     local message

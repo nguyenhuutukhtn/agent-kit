@@ -20,6 +20,7 @@ PY
 FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
 field() { python3 -c "import json,sys;print(json.load(open('$AGENT_RUNS_DIR/$1.run.json'))['$2'])"; }
+digest() { python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
 wait_for_file() {
     local path=$1 tries=0
     while ((tries < 100)) && [[ ! -e "$path" ]]; do
@@ -597,9 +598,9 @@ printf 'resume link sentinel\n' >"$T/resume-link-target"
 rm -f "$REPO/build/logs/RS-LINK.log"
 ln -s "$T/resume-link-target" "$REPO/build/logs/RS-LINK.log"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LINK --resume fake-session "p2" >"$T/resume-link.out" 2>"$T/resume-link.err"); rs_link_status=$?
-ok "resume refuses symlinked log" "$([[ $rs_link_status -ne 0 ]] && echo refused)|$(cat "$T/resume-link-target")|$(grep -c 'refusing unsafe worker log' "$T/resume-link.err")" "refused|resume link sentinel|1"
+ok "resume symlinked log exits 75" "$rs_link_status|$(cat "$T/resume-link-target")" "75|resume link sentinel"
 
-# A live run must not be restarted under itself: the registry, log and pid stay untouched.
+# A live run must not be restarted under itself: the registry, log, .out and pid stay untouched.
 sleep 30 & rs_live_pid=$!
 python3 - "$AGENT_RUNS_DIR/RS-LIVE.run.json" "$rs_live_pid" "$REPO" <<'PY'
 import json, sys
@@ -610,8 +611,26 @@ record = {"id": "RS-LIVE", "agent": "deepcode", "pid": pid, "runner": pid, "cwd"
 open(path, "w", encoding="utf-8").write(json.dumps(record) + "\n")
 PY
 printf 'live log sentinel\n' >"$REPO/build/logs/RS-LIVE.log"
+printf 'live out sentinel\n' >"$REPO/build/logs/RS-LIVE.out"
+rs_live_registry_before="$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LIVE --resume some-id "p" >/dev/null 2>"$T/resume-live.err"); rs_live_status=$?
-ok "resume refuses running run" "$rs_live_status|$(grep -c 'still running' "$T/resume-live.err")|$(cat "$REPO/build/logs/RS-LIVE.log")|$(field RS-LIVE pid)" "2|1|live log sentinel|$rs_live_pid"
+ok "resume refuses running run" "$rs_live_status|$(grep -c 'still running' "$T/resume-live.err")|$(cat "$REPO/build/logs/RS-LIVE.log")|$(field RS-LIVE pid)" "75|1|live log sentinel|$rs_live_pid"
+ok "deepseek resume refused leaves outputs" "$(cat "$REPO/build/logs/RS-LIVE.out")|$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")" "live out sentinel|$rs_live_registry_before"
+
+# The same refusal through agent-codex: 75, and no .out/.log/registry rewrite.
+python3 - "$AGENT_RUNS_DIR/RS-CX-LIVE.run.json" "$rs_live_pid" "$REPO" <<'PY'
+import json, sys
+path, pid, root = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+record = {"id": "RS-CX-LIVE", "agent": "codex", "pid": pid, "runner": pid, "cwd": root,
+          "started": "2000-01-01T00:00:00+0000", "log": root + "/build/logs/RS-CX-LIVE.log",
+          "status": "running", "capMinutes": 20, "sandbox": "read-only"}
+open(path, "w", encoding="utf-8").write(json.dumps(record) + "\n")
+PY
+printf 'codex live log sentinel\n' >"$REPO/build/logs/RS-CX-LIVE.log"
+printf 'codex live out sentinel\n' >"$REPO/build/logs/RS-CX-LIVE.out"
+rs_cx_live_registry_before="$(digest "$AGENT_RUNS_DIR/RS-CX-LIVE.run.json")"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX-LIVE --resume x "p" >/dev/null 2>"$T/resume-cx-live.err"); rs_cx_live_status=$?
+ok "codex resume refused leaves outputs" "$rs_cx_live_status|$(cat "$REPO/build/logs/RS-CX-LIVE.out")|$(cat "$REPO/build/logs/RS-CX-LIVE.log")|$(digest "$AGENT_RUNS_DIR/RS-CX-LIVE.run.json")" "75|codex live out sentinel|codex live log sentinel|$rs_cx_live_registry_before"
 kill "$rs_live_pid" 2>/dev/null; wait "$rs_live_pid" 2>/dev/null
 
 (cd "$REPO" && CODEX_THREAD_ID=th-123 PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX --model test-model "cx p1" >/dev/null)
@@ -624,6 +643,27 @@ rs_cm_mark="$(wc -l <"$CODEX_ARGV_LOG")"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CM --resume last --sandbox read-only "cm p2" >/dev/null)
 rs_cm_argv="$(tail -n "+$((rs_cm_mark + 1))" "$CODEX_ARGV_LOG")"
 ok "codex resume reuses first-run model and effort" "$([[ "$rs_cm_argv" == *' -m gpt-x '* ]] && echo model)|$([[ "$rs_cm_argv" == *'model_reasoning_effort=high'* ]] && echo effort)|$(field RS-CM capMinutes)" "model|effort|9"
+
+# A resumed review must keep its read-only sandbox instead of coming back writable.
+(cd "$REPO" && CODEX_THREAD_ID=th-sb PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-SB --sandbox read-only --minutes 9 "sb p1" >/dev/null)
+rs_sb_mark="$(wc -l <"$CODEX_ARGV_LOG")"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-SB --resume last "sb p2" >/dev/null)
+rs_sb_argv="$(tail -n "+$((rs_sb_mark + 1))" "$CODEX_ARGV_LOG")"
+ok "codex resume keeps read-only sandbox" "$([[ "$rs_sb_argv" == *' -s read-only '* ]] && echo sandbox)|$(field RS-SB sandbox)|$(field RS-SB capMinutes)" "sandbox|read-only|9"
+
+# Cache flags are part of the run too: a resumed run without --go must stay offline-ready.
+GO_FAKE="$T/go-fake"; mkdir -p "$GO_FAKE" "$T/go-cache"
+printf '#!/usr/bin/env bash\nif [[ "$1" == env && "$2" == GOMODCACHE ]]; then echo "$GO_CACHE"; fi\n' >"$GO_FAKE/go"
+chmod +x "$GO_FAKE/go"
+(cd "$REPO" && CODEX_THREAD_ID=th-fl PATH="$GO_FAKE:$CODEX_BIN:$HERE/bin:/usr/bin:/bin" GO_CACHE="$T/go-cache" /bin/bash "$HERE/bin/agent-codex" RS-FL --go "fl p1" >/dev/null)
+rs_fl_mark="$(wc -l <"$CODEX_ARGV_LOG")"
+(cd "$REPO" && PATH="$GO_FAKE:$CODEX_BIN:$HERE/bin:/usr/bin:/bin" GO_CACHE="$T/go-cache" /bin/bash "$HERE/bin/agent-codex" RS-FL --resume last "fl p2" >/dev/null)
+rs_fl_argv="$(tail -n "+$((rs_fl_mark + 1))" "$CODEX_ARGV_LOG")"
+rs_fl_cache=""; rs_fl_offline=""
+rs_fl_want='GOMODCACHE="'"$T"'/go-cache"'
+[[ "$rs_fl_argv" == *"$rs_fl_want"* ]] && rs_fl_cache=cache
+[[ "$rs_fl_argv" == *'GOPROXY="off"'* ]] && rs_fl_offline=offline
+ok "codex resume keeps cache flags" "$(field RS-FL flags)|$rs_fl_cache|$rs_fl_offline" "go|cache|offline"
 
 # ---- AK-ws: non-git workspace root, nested repos and worktrees ----
 WS="$T/workspace"; mkdir -p "$WS/svc/a/sub" "$WS/svc/b" "$WS/svc/notes" "$WS/wt"
