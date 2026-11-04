@@ -35,6 +35,8 @@ if ! agent-kit config agents.allowed | grep -qx codex; then echo "agent-codex: n
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+USAGE="$SCRIPT_ROOT/lib/usage.py"
+[[ -f "$USAGE" ]] || USAGE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/usage.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 if [[ -n "$RESUME" ]]; then
     if [[ "$RESUME" == last ]]; then
@@ -421,5 +423,14 @@ if [[ "$STATUS" == 124 ]]; then
     if [[ -n "$killed_message" ]]; then
         printf 'KILLED: %s\n' "$killed_message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
     fi
+fi
+# One usage line per run: sum the turn.completed usages of this run's log segment
+# (after the last resume marker). The log goes through safefile read into stdin;
+# collection must never change the wrapper's exit status.
+if [[ -f "$USAGE" ]]; then
+    usage_line="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null \
+        | python3 "$USAGE" codex --log - --model "$MODEL" --registry "$RUNS/$ID.run.json" 2>/dev/null)" || usage_line=""
+    [[ -n "$usage_line" ]] || usage_line="usage: unavailable (no log)"
+    printf '%s\n' "$usage_line" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
 fi
 exit "$STATUS"

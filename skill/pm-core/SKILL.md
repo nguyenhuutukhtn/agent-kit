@@ -49,7 +49,8 @@ If a mapping or decision is missing, ask the user; do not infer it from another 
 4. Run `agent-task start <ID>` for GitHub or GitLab, then launch and monitor the worker. Use the
    `agent-orchestration` skill for launch, callback, monitoring, and intervention mechanics.
 5. At task end, the worker reruns the brief's Verify, updates `STATUS.md` and `token_log.md` with its quota delta,
-   leaves all changes uncommitted, and reports using [the report template](templates/report.md).
+   leaves all changes uncommitted, and reports using [the report template](templates/report.md). Copy the
+   `usage:` line from the last `build/logs/<ID>.out` into the token_log "Quota delta" column instead of `unknown`.
 6. After a passing review, stage exact owned paths only; never use `git add -A` or broad commit shortcuts.
 7. When waiting on a user decision, call `agent-notify "Decision needed" "<short question>"` (the user-turn notification). Run `agent-task pr <ID>` and submit reviewer findings through `agent-review`; the user removes Draft status. The PM gives the final verdict, then the user reviews the final PR or MR.
 8. After the user merges every PR or MR for the task, run `agent-task done <ID>`. Do not merge, rebase, or manipulate a company
