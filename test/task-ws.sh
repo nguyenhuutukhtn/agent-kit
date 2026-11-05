@@ -401,6 +401,62 @@ chmod +x "$FAKEBIN/git"
 rm "$FAKEBIN/git"
 result "workspace done refuses a clean branch moved after preflight" sh -c 'test "$1" = 1 && test -d "$2" && test -f "$3" && grep -q "apps/a worktree HEAD changed after preflight" "$4"' sh "$changed_tip" "$dwt" "$WS/build/tasks/D1.json" "$T/d1-changed.err"
 
+# A stacked task: its base task/<other> exists only until that MR merges, then the branch is deleted on origin.
+stacked_task() { # ID -> prints the worktree
+    local task=$1 inner="task/STACK-$1"
+    git -C "$WS/apps/a" fetch -q origin dev
+    git -C "$WS/apps/a" branch -f "$inner" origin/dev >/dev/null 2>&1
+    git -C "$WS/apps/a" push -q origin "$inner" >/dev/null 2>&1
+    printf '%s\n' "# $task — Stacked" "Repo: apps/a · Base: $inner" '' '## Goal' 'G' '' '## Acceptance' 'A' >"$WS/docs/tasks/$task.md"
+    (cd "$WS" && agent-task start "$task" >/dev/null 2>"$T/$task-start.err")
+    printf '%s\n' "$WS/wt/apps.a@task-$task"
+}
+drop_stacked_base() { # ID: the base MR merged into dev and origin deleted the task branch
+    local inner="task/STACK-$1"
+    git --git-dir="$WS/origins/apps-a.git" update-ref -d "refs/heads/$inner"
+    git -C "$WS/apps/a" update-ref -d "refs/remotes/origin/$inner" 2>/dev/null || true
+    git -C "$WS/apps/a" branch -D "$inner" >/dev/null 2>&1 || true
+}
+
+spwt=$(stacked_task SP)
+printf 'stacked change\n' >"$spwt/stacked.txt"; git -C "$spwt" add stacked.txt; git -C "$spwt" commit -qm stacked
+drop_stacked_base SP
+git -C "$spwt" fetch -q origin dev
+: >"$GH_LOG"; unset GH_STATE GH_URL GH_HEAD
+(cd "$WS" && agent-task pr SP >"$T/sp-pr-hint.out" 2>"$T/sp-pr-hint.err"); sp_pr_hint=$?
+sp_hint_ok() { [[ $sp_pr_hint == 1 ]] && grep -q 'if the base MR was merged and deleted, rerun with --base <branch>' "$T/sp-pr-hint.err"; }
+result "stacked pr without --base names the retarget flag" sp_hint_ok
+(cd "$WS" && agent-task pr SP --base dev >"$T/sp-pr.out" 2>"$T/sp-pr.err"); sp_pr=$?
+sp_base=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base"])' "$WS/build/tasks/SP.json")
+sp_rewrite_ok() { [[ $sp_pr == 0 && $sp_base == dev ]] && grep -q -- '--base dev --head task/SP' "$GH_LOG"; }
+result "stacked pr --base retargets and rewrites the recorded base" sp_rewrite_ok
+git -C "$spwt" push -q origin task/SP:dev
+(cd "$WS" && agent-task done SP >"$T/sp-done.out" 2>"$T/sp-done.err"); sp_done=$?
+result "stacked done accepts the retargeted base" sh -c 'test "$1" = 0 && test ! -e "$2" && test ! -e "$3"' sh "$sp_done" "$spwt" "$WS/build/tasks/SP.json"
+
+sdwt=$(stacked_task SD)
+printf 'stacked change\n' >"$sdwt/stacked.txt"; git -C "$sdwt" add stacked.txt; git -C "$sdwt" commit -qm stacked
+git -C "$sdwt" push -q origin task/SD task/SD:dev
+drop_stacked_base SD
+git -C "$sdwt" fetch -q origin dev
+(cd "$WS" && agent-task done SD >"$T/sd-hint.out" 2>"$T/sd-hint.err"); sd_hint=$?
+sd_hint_ok() {
+    [[ $sd_hint == 1 && -d $sdwt && -f $WS/build/tasks/SD.json ]] &&
+    grep -q 'refusing: cannot fetch apps/a origin/task/STACK-SD; if the base MR was merged and deleted, rerun with --base <branch>' "$T/sd-hint.err"
+}
+result "done fails with hint without --base" sd_hint_ok
+sd_bad_parent=$(status_of bash -c 'cd "$1" && agent-task done SD --base ../bad' sh "$WS")
+sd_bad_dash=$(status_of bash -c 'cd "$1" && agent-task done SD --base -x' sh "$WS")
+sd_bad_star=$(status_of bash -c 'cd "$1" && agent-task start SD --base dev' sh "$WS")
+sd_bad_ok() {
+    [[ $sd_bad_parent == 2 && $sd_bad_dash == 2 && $sd_bad_star == 2 && -d $sdwt && -f $WS/build/tasks/SD.json ]] &&
+    [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base"])' "$WS/build/tasks/SD.json") == task/STACK-SD ]]
+}
+result "base flag rejects bad name" sd_bad_ok
+(cd "$WS" && agent-task done SD --base dev >"$T/sd-done.out" 2>"$T/sd-done.err"); sd_done=$?
+sd_done_ok() { [[ $sd_done == 0 && ! -e $sdwt && ! -e $WS/build/tasks/SD.json ]]; }
+result "done --base overrides deleted stacked base" sd_done_ok
+
 # Repo mode honors Base from the brief for start, PR, and done; Repo is rejected.
 R="$T/repo-mode"; RB="$T/repo-mode.git"
 git init -q --bare "$RB"; git init -q -b main "$R"
@@ -446,5 +502,23 @@ repo_mode_ok() {
 }
 result "repo mode reads only Base, starts at distinct dev, and rejects Repo" repo_mode_ok
 result "repo-mode temporary brief is removed after metadata failure" test "$repo_temp_failure,$repo_temp_count" = 2,0
+
+# Repo mode: --base wins over the brief's Base for that call and is not persisted anywhere.
+printf '%s\n' '# R4 — Override' 'Base: dev' '## Goal' >"$R/docs/tasks/R4.md"
+(cd "$R" && agent-task start R4 >/dev/null 2>"$T/repo-override-start.err"); repo_override_start=$?
+printf 'override change\n' >"$R/override.txt"; git -C "$R" add override.txt; git -C "$R" commit -qm override
+: >"$GH_LOG"; unset GH_STATE GH_URL GH_HEAD
+(cd "$R" && agent-task pr R4 --base main >/dev/null 2>"$T/repo-override-pr.err"); repo_override_pr=$?
+# done switches to the base and pulls it, so main needs an upstream like the fixture's dev.
+git -C "$R" branch --set-upstream-to=origin/main main >/dev/null 2>&1
+git -C "$R" push -q origin task/R4:main
+(cd "$R" && agent-task done R4 --base main >/dev/null 2>"$T/repo-override-done.err"); repo_override_done=$?
+repo_override_ok() {
+    [[ $repo_override_start == 0 && $repo_override_pr == 0 && $repo_override_done == 0 ]] &&
+    grep -q -- '--base main --head task/R4' "$GH_LOG" && ! grep -q -- '--base dev --head task/R4' "$GH_LOG" &&
+    ! git -C "$R" show-ref --verify --quiet refs/heads/task/R4
+}
+result "repo-mode --base overrides the brief base for pr and done" repo_override_ok
+git -C "$R" switch -q dev
 
 exit "$FAIL"

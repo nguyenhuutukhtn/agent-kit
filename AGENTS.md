@@ -13,4 +13,5 @@
 If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
 - Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
 - Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
+- After `agent-ask`, keep working on other steps; do not end the run because a question is open.
 <!-- /agent-kit -->

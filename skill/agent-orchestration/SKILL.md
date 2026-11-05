@@ -26,8 +26,12 @@ Pass `--role review` for AI code reviews, `--role qc` for writing and running te
 Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
 `agent-ask <ID> "<question>"` when information is missing. Default cap 20 min; a loop watchdog also kills stuck runs.
 When the PM session lives in an editor panel, detach the launch so a window reload does not kill the worker:
+`mkdir -p build/logs` first (the shell may start in a fresh clone with no `build/`), then
 `setsid nohup agent-codex … </dev/null >build/logs/<ID>.launch 2>&1 &` (macOS has no `setsid`: `nohup … &` then
-`disown`). A detached run sends no exit notification; wait on the registry status leaving `running` instead.
+`disown`). Read the launch line with
+`until [ -s build/logs/<ID>.launch ]; do sleep 0.2; done; cat build/logs/<ID>.launch` — an empty file means the
+wrapper has not printed yet, and reading it too early looks like a failed launch.
+A detached run sends no exit notification; wait on the registry status leaving `running` instead.
 A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
