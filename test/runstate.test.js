@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const childProcess = require('child_process');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'runstate-'));
 const make = (root, id, status, extra) => {
@@ -82,6 +83,27 @@ test('dead runner is stale while live runner with dead pid and no runner stay ru
   assert.strictEqual(rs.state(Object.assign({}, base, { runner: 99999999 })).status, 'stale');
   assert.strictEqual(rs.state(Object.assign({}, base, { runner: process.pid, pid: 99999999 })).status, 'running');
   assert.strictEqual(rs.state(Object.assign({}, base, { pid: 99999999 })).status, 'running');
+});
+
+test('shell and node derive the same status', () => {
+  const root = tmp(); process.env.AGENT_RUNS_DIR = root;
+  const cases = [
+    ['PAR-LIVE', 'running', process.pid],
+    ['PAR-DEAD', 'running', 99999999],
+    ['PAR-NONE', 'running', undefined],
+    ['PAR-EXIT', 'exit 0', 99999999],
+    ['PAR-STR-DEAD', 'running', '99999999'],
+    ['PAR-STR-JUNK', 'running', 'abc']
+  ];
+  const rs = require('../extension/runstate.js');
+  const script = path.join(__dirname, '..', 'lib', 'runstatus.py');
+  for (const [id, status, runner] of cases) {
+    const made = make(root, id, status, runner === undefined ? {} : { runner });
+    const result = childProcess.spawnSync('python3', [script, id], { env: Object.assign({}, process.env, { AGENT_RUNS_DIR: root }), encoding: 'utf8' });
+    assert.strictEqual(result.status, 0, result.error && result.error.message);
+    const shell = result.stdout.trim();
+    assert.strictEqual(shell, id + ' ' + rs.state(made.run).status);
+  }
 });
 
 // Registry model/effort/capMinutes must reach the Office person unchanged; a registry written before the
