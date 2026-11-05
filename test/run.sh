@@ -41,6 +41,63 @@ agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
+# ---- derived run status and status waiter ----
+mkdir -p "$REPO/build/logs"
+(sleep 0) & status_dead_runner=$!; wait "$status_dead_runner"
+status_write() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import json, os, sys
+run_id, status, runner = sys.argv[1:]
+record = {'id': run_id, 'cwd': os.environ['REPO'], 'status': status}
+if runner != 'none': record['runner'] = int(runner)
+with open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w') as handle:
+    json.dump(record, handle)
+PY
+}
+export REPO
+status_write STATUS-LIVE running "$$"
+ok "status running with live runner" "$(agent-status STATUS-LIVE)" "STATUS-LIVE running"
+status_write STATUS-STALE running "$status_dead_runner"
+ok "status stale when runner dead" "$(agent-status STATUS-STALE)" "STATUS-STALE stale"
+status_write STATUS-EXIT 'exit 0' none
+ok "status exit passes through" "$(agent-status STATUS-EXIT)" "STATUS-EXIT exit 0"
+status_write STATUS-ASK running "$$"
+printf 'question\n' > "$REPO/build/logs/STATUS-ASK.ask"
+python3 - "$REPO/build/logs/STATUS-ASK.ask" <<'PY'
+import os, sys, time
+now = time.time(); os.utime(sys.argv[1], (now, now))
+PY
+ok "status asking when ask newer than answer" "$(agent-status STATUS-ASK)" "STATUS-ASK running asking"
+agent-run STATUS-WAIT -- bash -c 'sleep 0.2' >/dev/null
+ok "status wait returns on exit 0" "$(agent-status STATUS-WAIT --wait)" "STATUS-WAIT exit 0"
+status_write STATUS-WAIT-STALE running "$status_dead_runner"
+(agent-status STATUS-WAIT-STALE --wait >"$T/status-stale.out" 2>&1); status_wait_stale=$?
+ok "status wait exits 1 on stale" "$status_wait_stale|$(cat "$T/status-stale.out")" "1|STATUS-WAIT-STALE stale"
+status_write STATUS-WAIT-TIMEOUT running "$$"
+(agent-status STATUS-WAIT-TIMEOUT --wait --minutes 0.001 >"$T/status-timeout.out" 2>&1); status_wait_timeout=$?
+ok "status wait times out with 3" "$status_wait_timeout|$(cat "$T/status-timeout.out")" "3|"
+status_write STATUS-STOP-STALE running 99999999
+(agent-stop STATUS-STOP-STALE >"$T/status-stop.out" 2>&1); status_stop=$?
+status_stop_seen="$(agent-status STATUS-STOP-STALE)"
+ok "agent-stop skips stale run" "$status_stop|$status_stop_seen" "1|STATUS-STOP-STALE stale"
+status_write STATUS-RESUME-STALE running "$status_dead_runner"
+agent-run STATUS-RESUME-STALE --append -- true >/dev/null
+ok "resume allowed on stale run" "$(field STATUS-RESUME-STALE status)" "exit 0"
+# Installed launchers have bin/ and lib/ in separate prefixes; verify the local-lib fallback.
+INSTALLED_BIN="$T/installed-bin"; INSTALLED_LIB="$T/installed-lib"; INSTALLED_RUNS="$T/installed-runs"
+mkdir -p "$INSTALLED_BIN" "$INSTALLED_LIB" "$INSTALLED_RUNS"
+cp "$HERE/bin/agent-status" "$HERE/bin/agent-stop" "$INSTALLED_BIN/"
+cp "$HERE"/lib/* "$INSTALLED_LIB/"
+python3 - "$INSTALLED_RUNS" <<'PY'
+import json, os, sys
+for run_id in ('INSTALLED-STATUS', 'INSTALLED-STOP'):
+    json.dump({'id': run_id, 'cwd': os.environ['REPO'], 'status': 'running', 'runner': 99999999, 'pid': 99999},
+              open(os.path.join(sys.argv[1], run_id + '.run.json'), 'w'))
+PY
+installed_status=$(AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-status" INSTALLED-STATUS)
+(AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-stop" INSTALLED-STOP >"$T/installed-stop.out" 2>&1); installed_stop=$?
+installed_stop_seen="$(AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-status" INSTALLED-STOP)"
+ok "installed copy finds runstatus lib" "$installed_status|$installed_stop|$installed_stop_seen" "INSTALLED-STATUS stale|1|INSTALLED-STOP stale"
 agent-run ROLE-QC --role qc -- true >/dev/null
 ok "agent-run role qc registry" "$(field ROLE-QC role)" "qc"
 agent-run ROLE-REVIEW --role review -- true >/dev/null

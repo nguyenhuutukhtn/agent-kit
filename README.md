@@ -37,6 +37,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
 - `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
+- `agent-status <ID> [--wait [--minutes N]]`: print the derived run status, or wait for it to leave `running` (including detecting a stale launcher).
 - `agent-watch <ID>`, `agent-stop`, `agent-port-stop <port>` (kill a dev server left listening on a port), `agent-fake <ID>` (quota-free test run), `agent-kit init`.
 
 ## Layout

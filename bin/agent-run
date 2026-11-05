@@ -6,6 +6,9 @@
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
 # The registry also records model/effort/capMinutes/provider so the Office can show the run at a glance.
 set -uo pipefail
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
+[[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 
 # Open build/logs before the shell continuation starts, then inherit the trusted
 # descriptor as fd 9. This avoids validating a path and reopening it later.
@@ -114,14 +117,17 @@ fi
 # A resume must never restart a run that is still alive: that would overwrite the registry entry the live
 # worker and its watchdog still own. Checked before the log is opened, so a refusal leaves the log untouched.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
-    live_pid="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+    live_pid="$(python3 - "$RUNS/$ID.run.json" "$RUNSTATUS_LIB" <<'PY'
 import json, sys
+import os
+sys.path.insert(0, sys.argv[2])
+from runstatus import derive
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         record = json.load(handle)
 except (OSError, ValueError):
     record = None
-if not isinstance(record, dict) or record.get("status") != "running":
+if not isinstance(record, dict) or derive(record) != "running":
     raise SystemExit(0)
 pid = record.get("pid")
 if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:

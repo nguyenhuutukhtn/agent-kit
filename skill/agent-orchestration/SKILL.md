@@ -31,7 +31,7 @@ When the PM session lives in an editor panel, detach the launch so a window relo
 `disown`). Read the launch line with
 `until [ -s build/logs/<ID>.launch ]; do sleep 0.2; done; cat build/logs/<ID>.launch` — an empty file means the
 wrapper has not printed yet, and reading it too early looks like a failed launch.
-A detached run sends no exit notification; wait on the registry status leaving `running` instead.
+A detached run sends no exit notification; use `agent-status <ID> --wait` in a background shell or Monitor. A dead launcher is reported as `stale`.
 A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
@@ -47,6 +47,7 @@ tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 - A line in `.ask` is a worker question: reply with `agent-answer <ID> "<answer>"`; `agent-asking <ID>` shows what is pending.
 - Do not grep the worker log for `ASK-PM:`: a worker that merely reads a file containing that string fires a false alarm.
 - Monitors expire: re-arm while the run is alive. Also rely on the background launch's own exit notification.
+- For a simple completion wait, run `agent-status <ID> --wait` (optionally `--minutes N`); it returns success only for `exit 0` or `done`, and reports a killed or `stale` run as failed.
 - Read `<ID>.out` / the final message when it ends; read the log tail only on failure. `agent-watch <ID>` follows the log.
 
 ## Intervene (lightest first)

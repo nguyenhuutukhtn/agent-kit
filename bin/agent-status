@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -uo pipefail
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
+[[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+ID="${1:-}"
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+shift || true
+WAIT=""; MINUTES=60
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --wait) WAIT=1; shift ;;
+        --minutes)
+            MINUTES="${2:-}"
+            python3 - "$MINUTES" <<'PY'
+import math, sys
+try:
+    value = float(sys.argv[1])
+except (ValueError, IndexError):
+    raise SystemExit(1)
+raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)
+PY
+            [[ $? -eq 0 ]] || { echo "bad minutes: $MINUTES" >&2; exit 2; }
+            shift 2 ;;
+        *) echo "usage: agent-status <ID> [--wait [--minutes N]]" >&2; exit 2 ;;
+    esac
+done
+if [[ -z "$WAIT" ]]; then
+    python3 "$RUNSTATUS_LIB/runstatus.py" "$ID"
+    exit $?
+fi
+deadline=$(python3 -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
+while :; do
+    line="$(python3 "$RUNSTATUS_LIB/runstatus.py" "$ID")" || exit 2
+    status="${line#"$ID "}"
+    status="${status% asking}"
+    if [[ "$status" != running ]]; then
+        echo "$line"
+        [[ "$status" == "exit 0" || "$status" == done ]] && exit 0
+        exit 1
+    fi
+    now=$(python3 -c 'import time; print(time.monotonic())')
+    python3 - "$now" "$deadline" <<'PY'
+import sys
+raise SystemExit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)
+PY
+    [[ $? -eq 0 ]] && exit 3
+    sleep 2
+done
