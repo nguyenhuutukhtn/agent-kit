@@ -88,3 +88,6 @@
 - A task that adds or changes anything under `bin/` or `lib/` needs one test that runs a COPY laid out like `install.sh`
   (bin dir with no sibling `lib/`, libs found through `AGENT_KIT_LIB`); tests from the repo checkout hide a broken
   installed layout (AK-facts run 1: `agent-stop`/`agent-status` would have failed with ImportError after install).
+- A worker report that says "tests passed" proves nothing about new tests (AK-pnpm11: luna wrote none of the 10 named tests and
+  reported green on the old suite). The PM greps the named tests in the suite output before reading anything else, and a missing
+  name is a `-fix` one tier up; the brief tells the worker to paste that grep result into its report.

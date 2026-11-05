@@ -74,6 +74,95 @@ pnpm_argv=$(cat "$CODEX_LOG")
 ok "pnpm store" "$([[ "$pnpm_argv" == *"npm_config_store_dir=\"$PNPM_STORE\""* ]] && echo yes || echo no)" yes
 ok "pnpm offline" "$([[ "$pnpm_argv" == *'npm_config_offline="true"'* ]] && echo yes || echo no)" yes
 ok "pnpm engine-strict off" "$([[ "$pnpm_argv" == *'npm_config_engine_strict="false"'* ]] && echo yes || echo no)" yes
+
+# Pinned Node/pnpm must be found in mise's install tree even when neither the
+# PATH nor `mise which` can resolve them.
+PICK_REPO="$T/pick-repo"; PICK_DATA="$T/pick-mise"; PICK_BIN="$T/pick-bin"
+mkdir -p "$PICK_REPO" "$PICK_BIN" \
+    "$PICK_DATA/installs/node/22.2.0/bin" \
+    "$PICK_DATA/installs/node/24.15.0/bin" \
+    "$PICK_DATA/installs/node/24.21.0/bin" \
+    "$PICK_DATA/installs/pnpm/10.33.2" \
+    "$PICK_DATA/installs/pnpm/11.24.0"
+(cd "$PICK_REPO" && git init -q)
+printf '[agents]\nallowed = ["codex"]\n' >"$PICK_REPO/.agent-kit.toml"
+printf '24\n' >"$PICK_REPO/.nvmrc"
+printf '{"packageManager":"pnpm@11.24.0","engines":{"node":">=24","pnpm":">=11"}}\n' >"$PICK_REPO/package.json"
+for node_version in 22.2.0 24.15.0 24.21.0; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$PICK_DATA/installs/node/$node_version/bin/node"
+    chmod +x "$PICK_DATA/installs/node/$node_version/bin/node"
+done
+cat >"$PICK_DATA/installs/pnpm/10.33.2/pnpm" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then echo 10.33.2; fi
+if [[ "$1" == store && "$2" == path ]]; then echo "$PNPM_REPORTED"; fi
+SH
+cat >"$PICK_DATA/installs/pnpm/11.24.0/pnpm" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then echo 11.24.0; exit 0; fi
+if [[ "$1" == fetch ]]; then
+    printf '%s\n' "$*" >>"$PNPM_WARM_LOG"
+    exit "${PNPM_EXIT:-0}"
+fi
+SH
+cat >"$PICK_BIN/mise" <<'SH'
+#!/usr/bin/env bash
+echo 'mise: pnpm is a mise bin however it is not currently active' >&2
+exit 1
+SH
+chmod +x "$PICK_DATA/installs/pnpm/10.33.2/pnpm" "$PICK_DATA/installs/pnpm/11.24.0/pnpm" "$PICK_BIN/mise"
+pick_node() { MISE_DATA_DIR="$PICK_DATA" /bin/bash -c 'source "$1"; toolpick_node "$2"' _ "$HERE/lib/toolpick.sh" "$1"; }
+pick_pnpm() { MISE_DATA_DIR="$PICK_DATA" /bin/bash -c 'source "$1"; toolpick_pnpm "$2"' _ "$HERE/lib/toolpick.sh" "$1"; }
+ok "toolpick node from .nvmrc" "$(pick_node "$PICK_REPO")" "$PICK_DATA/installs/node/24.21.0/bin/node"
+printf '2\n' >"$PICK_REPO/.nvmrc"
+pick_node "$PICK_REPO" >/dev/null 2>&1; prefix_status=$?
+ok "toolpick node prefix not substring" "$prefix_status" 1
+printf '24\n' >"$PICK_REPO/.nvmrc"
+ok "toolpick pnpm exact packageManager" "$(pick_pnpm "$PICK_REPO")" "$PICK_DATA/installs/pnpm/11.24.0/pnpm"
+printf '{"engines":{"node":">=24","pnpm":">=11"}}\n' >"$PICK_REPO/package.json"
+ok "toolpick pnpm engines fallback" "$(pick_pnpm "$PICK_REPO")" "$PICK_DATA/installs/pnpm/11.24.0/pnpm"
+MISSING_DATA="$T/missing-mise"; mkdir -p "$MISSING_DATA/installs/node"
+MISE_DATA_DIR="$MISSING_DATA" /bin/bash -c 'source "$1"; toolpick_node "$2"' _ "$HERE/lib/toolpick.sh" "$PICK_REPO" >/dev/null 2>&1; missing_pick=$?
+ok "toolpick nothing installed" "$missing_pick" 1
+printf '{"packageManager":"pnpm@11.24.0","engines":{"node":">=24","pnpm":">=11"}}\n' >"$PICK_REPO/package.json"
+: >"$CODEX_LOG"
+(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" MISE_DATA_DIR="$PICK_DATA" PNPM_REPORTED="$PNPM_REPORTED" /bin/bash "$HERE/bin/agent-codex" CACHE-PNPM11 --pnpm prompt >/dev/null 2>&1); pnpm11_launch=$?
+pnpm11_argv=$(cat "$CODEX_LOG")
+ok "codex pnpm11 PATH first" "$pnpm11_launch:$([[ "$pnpm11_argv" == *"PATH=\"$PICK_DATA/installs/node/24.21.0/bin:$PICK_DATA/installs/pnpm/11.24.0:"* ]] && echo yes || echo no)" "0:yes"
+ok "codex pnpm11 store" "$([[ "$pnpm11_argv" == *"npm_config_store_dir=\"$PICK_REPO/build/pnpm-store\""* && "$pnpm11_argv" == *'npm_config_verify_deps_before_run="false"'* ]] && echo yes || echo no)" yes
+printf '{"packageManager":"pnpm@10.33.2","engines":{"node":">=24","pnpm":">=10"}}\n' >"$PICK_REPO/package.json"
+: >"$CODEX_LOG"
+(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" MISE_DATA_DIR="$PICK_DATA" PNPM_REPORTED="$PNPM_REPORTED" /bin/bash "$HERE/bin/agent-codex" CACHE-PNPM10 --pnpm prompt >/dev/null 2>&1); pnpm10_launch=$?
+pnpm10_argv=$(cat "$CODEX_LOG")
+ok "codex pnpm10 store unchanged" "$pnpm10_launch:$([[ "$pnpm10_argv" == *"npm_config_store_dir=\"$PNPM_STORE\""* && "$pnpm10_argv" == *"$PICK_DATA/installs/pnpm/10.33.2:"* && "$pnpm10_argv" != *"installs/pnpm/11.24.0"* ]] && echo yes || echo no)" "0:yes"
+printf '{"packageManager":"pnpm@11.24.0","engines":{"node":">=24","pnpm":">=11"}}\n' >"$PICK_REPO/package.json"
+touch "$PICK_REPO/pnpm-lock.yaml"
+: >"$PNPM_WARM_LOG"
+(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" MISE_DATA_DIR="$PICK_DATA" /bin/bash "$HERE/bin/agent-kit" warm pnpm . >/dev/null 2>&1); warm_pnpm11=$?
+ok "warm pnpm11 uses mise-free pick" "$warm_pnpm11:$(cat "$PNPM_WARM_LOG")" "0:fetch --store-dir $PICK_REPO/build/pnpm-store"
+INSTALLED_BIN="$T/installed-bin"; INSTALLED_LIB="$T/installed-lib"; mkdir -p "$INSTALLED_BIN" "$INSTALLED_LIB"
+cp "$HERE/bin/agent-codex" "$HERE/bin/agent-kit" "$INSTALLED_BIN/"
+cp "$HERE"/lib/* "$INSTALLED_LIB/"
+: >"$CODEX_LOG"
+(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$INSTALLED_BIN:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" AGENT_KIT_LIB="$INSTALLED_LIB" MISE_DATA_DIR="$PICK_DATA" /bin/bash "$INSTALLED_BIN/agent-codex" CACHE-PNPM11-INSTALLED --pnpm prompt >/dev/null 2>&1); installed_pick=$?
+installed_argv=$(cat "$CODEX_LOG")
+ok "toolpick installed copy" "$installed_pick:$([[ "$installed_argv" == *"npm_config_store_dir=\"$PICK_REPO/build/pnpm-store\""* ]] && echo yes || echo no)" "0:yes"
+TOOLPICK_SNAPSHOT="$T/toolpick.sh"; cp "$HERE/lib/toolpick.sh" "$TOOLPICK_SNAPSHOT"
+python3 - "$HERE/lib/toolpick.sh" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    text = handle.read()
+old = "if best is None or candidate > best[0]:"
+if text.count(old) != 1:
+    raise SystemExit(2)
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text.replace(old, "if best is None:"))
+PY
+mutated_node=$(pick_node "$PICK_REPO")
+cp "$TOOLPICK_SNAPSHOT" "$HERE/lib/toolpick.sh"
+ok "toolpick mutation check" "$([ "$mutated_node" != "$PICK_DATA/installs/node/24.21.0/bin/node" ] && echo yes || echo no):$(cmp -s "$TOOLPICK_SNAPSHOT" "$HERE/lib/toolpick.sh" && echo yes || echo no)" "yes:yes"
+: >"$PNPM_WARM_LOG"
 : >"$CODEX_LOG"
 (cd "$REPO" && env "${COMMON[@]}" /bin/bash "$HERE/bin/agent-codex" CACHE-FLUTTER --flutter prompt >/dev/null 2>&1); flutter_launch=$?
 flutter_argv=$(cat "$CODEX_LOG")
