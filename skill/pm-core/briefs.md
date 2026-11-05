@@ -75,3 +75,13 @@
 - UI Acceptance must name the component each test renders and the test file it lives in (table); Verify greps
   each file for the test name and `render`. Otherwise workers test the formatter/dictionary instead of the screen
   (BF-05 run 1: 8/11 hide tests only called `formatQty`). Hide/mask tests also assert the unhidden render shows the digits.
+- UI briefs carry a `Reuse` header line naming the shared components the worker must use, so the worker builds states
+  and navigation from existing pieces instead of hand-rolling them.
+- Workers have no network: when a task adds a dependency, the PM installs it (exact version) before launch and the
+  brief says never to run `pnpm install`/`add` (a forced install wipes shared node_modules).
+- Deleting CSS rules as "unused": Verify must run a whole-word class grep over all source files (`grep -rnw '<class>'
+  <src> --include='*.tsx' --include='*.ts'`) for every deleted selector and fail on any hit; a PM survey grep is not
+  proof (TD-3: PM's broken grep marked `.updated` unused and the worker deleted a live balance-card rule).
+- Codex workers cannot write `.git` (sandbox blocks `index.lock`): never ask for `git stash` checks; ask for a
+  hand-revert of one named wiring instead. Codex low effort ends its turn early on L-size briefs (UX-11: two ~2 min
+  turns, each "not done"): give an ordered Do list with a hard exit condition ("turn ends only when <cmd> is green").

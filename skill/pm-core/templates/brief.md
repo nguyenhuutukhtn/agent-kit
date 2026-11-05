@@ -1,5 +1,6 @@
 # <ID> — <title>
 Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Device check: <user (default) or agent (one scripted command)>
+Reuse: <UI tasks only — shared components the worker must use>
 Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.md, token_log.md) are always implied — say so> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
 <!-- workspace mode only: Repo: <path>[, <path>…] · Base: <branch> · Hotfix: no · Version: <row> — remove the comment markers to use -->
 
@@ -20,6 +21,10 @@ Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.m
 - <Concrete behavior or value, with its test where appropriate.>
 
 ## Verify
+
+Done = every command below passes. Lint/type/test failures in files the worker changed are the worker's to fix (no
+disable comments) and never a reason for `partial`; `partial` is only for an external blocker raised with the callback.
+Write the report at the start and update it after each Do item, so a time cap never loses the summary.
 
 ```sh
 <Commands that print evidence and exit non-zero on mismatch.>
