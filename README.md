@@ -20,6 +20,8 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
 - `agent-task start|pr|done <ID> [--base <branch>]`: start a configured task branch, create/update its GitHub PR or GitLab Draft MR, or clean up after merge. `--base` overrides the brief/recorded base for that call (workspace mode also records it) and names the branch a stacked MR must be retargeted to once its base MR was merged and deleted. In workspace mode, one task ID can span multiple repositories with one worktree and linked MR per repository. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes. Stacked MRs get no CI until they are retargeted to the branch their base landed in.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
+- `agent-review --route <ID> <findings-file> [--minutes N]`: send precise review findings to a running worker or resume its last session.
+- `agent-route <ID> <findings-file> [--minutes N]`: route precise review findings without posting a review.
 - `agent-deepseek <ID> [--resume SESSION|last] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`; `--resume last` reuses the newest `session:` id from `build/logs/<ID>.log` and exits 2 when there is none.
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
