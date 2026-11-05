@@ -98,9 +98,12 @@ worker talks to the same endpoint. The usage line then reports `provider=<name>`
 
 Codex build/test workers can use `agent-codex --go`, `--pnpm`, `--flutter`, and `--npm` (combinable with each other and `--gradle`).
 These flags resolve host toolchains from `PATH` or mise in `sandbox.mise_dir` (default `.`), prepend them to
-the worker `PATH`, and configure offline caches. Go uses `GOMODCACHE`, `GOPROXY=off`, `GOFLAGS=-mod=mod`, and
-`build/go-cache`; pnpm uses its store plus `build/pnpm-cache` with `install --offline` and `engine-strict=false`
-(the standalone pnpm binary cannot probe `node` inside the sandbox and falls back to its embedded Node).
+the worker `PATH`, and configure offline caches. Node pins come from `.nvmrc`, `.node-version`, or the lower bound
+in `package.json` `engines.node`; pnpm pins come from an exact `packageManager` value or the lower bound in
+`engines.pnpm`. Go uses `GOMODCACHE`, `GOPROXY=off`, `GOFLAGS=-mod=mod`, and `build/go-cache`; pnpm uses its
+store plus `build/pnpm-cache` with `install --offline` and `engine-strict=false` (the standalone pnpm binary
+cannot probe `node` inside the sandbox and falls back to its embedded Node). With pnpm 11 or newer, the store is
+isolated at `build/pnpm-store` because pnpm's SQLite index cannot be opened in the shared read-only host store.
 Flutter copies the resolved host SDK into `build/flutter-sdk/<version>` because Flutter writes SDK stamps and locks;
 the worker uses that private copy, `build/pub-cache`, and `build/flutter-home`. The copy is reused, so disk cost is
 one complete SDK copy per Flutter version per ROOT. npm uses `build/npm-cache`, disables audit/fund/update notices,
@@ -108,6 +111,7 @@ and runs offline. With `--npm --pnpm`, both package-manager settings remain acti
 
 Missing dependencies are warmed by the PM with `agent-kit warm go|pnpm|flutter|npm <dir>`; Go warms its module cache directly,
 while the other commands work in temporary `build/warm/<tool>.XXXXXX` directories, so the requested repo is never modified.
+Run `agent-kit warm pnpm <dir>` once for each repository using pnpm 11 or newer to populate `build/pnpm-store`.
 Flutter copies the project except `.git`, `build`, and `.dart_tool`, then runs `flutter --version` and
 `flutter pub get --enforce-lockfile`; npm copies only `package.json`, its lock file, and optional `.npmrc`, then runs
 `npm ci --ignore-scripts --no-audit --no-fund`. Flutter requires `pubspec.lock`; npm requires `package-lock.json` or

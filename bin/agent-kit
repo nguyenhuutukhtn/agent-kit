@@ -61,14 +61,32 @@ print(candidate)
 PY
 ) || { echo "agent-kit warm: directory must be inside ROOT" >&2; exit 2; }
     mise_dir=$(python3 "$LIB/config.py" sandbox.mise_dir) || exit $?
-    warm_path=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which "$warm_tool" 2>/dev/null || true)
+    TOOLPICK_LIB="$HERE/lib/toolpick.sh"
+    [[ -f "$TOOLPICK_LIB" ]] || TOOLPICK_LIB="$LIB/toolpick.sh"
+    [[ -f "$TOOLPICK_LIB" ]] || { echo "agent-kit warm: toolpick.sh not found" >&2; exit 2; }
+    # shellcheck source=../lib/toolpick.sh
+    source "$TOOLPICK_LIB"
+    warm_path=""
+    if [[ "$warm_tool" == node || "$warm_tool" == pnpm ]]; then
+        if [[ "$warm_tool" == node ]]; then warm_path=$(toolpick_node "$warm_target" 2>/dev/null || toolpick_node "$ROOT/$mise_dir" 2>/dev/null || true); fi
+        if [[ "$warm_tool" == pnpm ]]; then warm_path=$(toolpick_pnpm "$warm_target" 2>/dev/null || toolpick_pnpm "$ROOT/$mise_dir" 2>/dev/null || true); fi
+    fi
+    [[ -n "$warm_path" ]] || warm_path=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which "$warm_tool" 2>/dev/null || true)
     [[ -n "$warm_path" ]] || warm_path=$(command -v "$warm_tool" 2>/dev/null || true)
     [[ -n "$warm_path" ]] || { echo "agent-kit warm: $warm_tool not found (PATH or mise in $ROOT/$mise_dir)" >&2; exit 2; }
+    warm_pnpm11=0; warm_store=""
+    if [[ "$warm_tool" == pnpm ]]; then
+        warm_pnpm_major=$("$warm_path" --version 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\..*/\1/p' | head -1)
+        if (( ${warm_pnpm_major:-0} >= 11 )); then
+            warm_pnpm11=1; warm_store="$ROOT/build/pnpm-store"
+        fi
+    fi
     warm_tmp=""
     cleanup_warm() { [[ -z "$warm_tmp" ]] || rm -rf "$warm_tmp"; }
     trap cleanup_warm EXIT
     if [[ "$warm_tool" == pnpm || "$warm_tool" == flutter || "$warm_tool" == npm ]]; then
         warm_dirs=(warm)
+        ((warm_pnpm11)) && warm_dirs+=(pnpm-store)
         [[ "$warm_tool" == flutter ]] && warm_dirs+=(pub-cache flutter-home)
         [[ "$warm_tool" == npm ]] && warm_dirs+=(npm-cache)
         python3 - "$ROOT" "${warm_dirs[@]}" <<'PY' || { echo "agent-kit warm: refusing unsafe build cache directory" >&2; exit 2; }
@@ -89,8 +107,10 @@ PY
             cp "$warm_target/pnpm-lock.yaml" "$warm_tmp/pnpm-lock.yaml"
             [[ ! -f "$warm_target/pnpm-workspace.yaml" ]] || cp "$warm_target/pnpm-workspace.yaml" "$warm_tmp/pnpm-workspace.yaml"
             [[ ! -f "$warm_target/.npmrc" ]] || cp "$warm_target/.npmrc" "$warm_tmp/.npmrc"
-            warm_node=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which node 2>/dev/null || command -v node 2>/dev/null || true)
+            warm_node=$(toolpick_node "$warm_target" 2>/dev/null || toolpick_node "$ROOT/$mise_dir" 2>/dev/null || true)
+            [[ -n "$warm_node" ]] || warm_node=$(cd "$ROOT/$mise_dir" 2>/dev/null && mise which node 2>/dev/null || command -v node 2>/dev/null || true)
             warm_args=(fetch); warm_env=()
+            ((warm_pnpm11)) && warm_args+=(--store-dir "$warm_store")
             [[ -z "$warm_node" ]] || warm_env=(PATH="$(dirname "$warm_node"):$PATH")
         elif [[ "$warm_tool" == flutter ]]; then
             [[ -f "$warm_target/pubspec.lock" ]] || { echo "agent-kit warm flutter: pubspec.lock is required" >&2; exit 2; }

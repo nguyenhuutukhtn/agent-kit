@@ -347,23 +347,36 @@ fi
 if ((GO || PNPM || FLUTTER || NPM)); then
     [[ "$SANDBOX" == workspace-write ]] || { echo "agent-codex: cache flags require --sandbox workspace-write" >&2; exit 2; }
     MISE_DIR=$(agent-kit config sandbox.mise_dir) || exit $?
+    TOOLPICK_LIB="$SCRIPT_ROOT/lib/toolpick.sh"
+    [[ -f "$TOOLPICK_LIB" ]] || TOOLPICK_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/toolpick.sh"
+    [[ -f "$TOOLPICK_LIB" ]] || { echo "agent-codex: toolpick.sh not found" >&2; exit 2; }
+    # shellcheck source=../lib/toolpick.sh
+    source "$TOOLPICK_LIB"
     TOOL_DIRS=(); GO_BIN=""; PNPM_BIN=""; NODE_BIN=""; FLUTTER_BIN=""; NPM_BIN=""; FLUTTER_SDK_COPY=""
     resolve_tool() {
         local tool path
+        tool=$1; path=""
+        if [[ "$tool" == node ]]; then path=$(toolpick_node "$ROOT/$MISE_DIR" 2>/dev/null || true); fi
+        if [[ "$tool" == pnpm ]]; then path=$(toolpick_pnpm "$ROOT/$MISE_DIR" 2>/dev/null || true); fi
         # mise first: a mise shim on PATH resolves by cwd and fails outside the mise project.
-        tool=$1; path=$(cd "$ROOT/$MISE_DIR" 2>/dev/null && mise which "$tool" 2>/dev/null || true)
+        if [[ -z "$path" ]]; then path=$(cd "$ROOT/$MISE_DIR" 2>/dev/null && mise which "$tool" 2>/dev/null || true); fi
         [[ -n "$path" ]] || path=$(command -v "$tool" 2>/dev/null || true)
         [[ -n "$path" ]] || { echo "agent-codex: $tool not found (PATH or mise in $ROOT/$MISE_DIR)" >&2; exit 2; }
         TOOL_DIRS+=("$(dirname "$path")")
         RESOLVED=$path
     }
     if ((GO)); then resolve_tool go || exit $?; GO_BIN=$RESOLVED; fi
-    if ((PNPM)); then resolve_tool pnpm || exit $?; PNPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; fi
+    if ((PNPM)); then resolve_tool pnpm || exit $?; PNPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; echo "agent-codex: using node $NODE_BIN, pnpm $PNPM_BIN" >&2; fi
     if ((FLUTTER)); then
         resolve_tool flutter || exit $?; FLUTTER_BIN=$RESOLVED
     fi
     if ((NPM)); then resolve_tool npm || exit $?; NPM_BIN=$RESOLVED; resolve_tool node || exit $?; NODE_BIN=$RESOLVED; fi
-    BUILD_DIRS=(); ((GO)) && BUILD_DIRS+=(go-cache); ((PNPM)) && BUILD_DIRS+=(pnpm-cache); ((FLUTTER)) && BUILD_DIRS+=(pub-cache flutter-home); ((NPM)) && BUILD_DIRS+=(npm-cache)
+    cache_value() { "$@" 2>/dev/null || true; }
+    PNPM_MAJOR=""
+    ((PNPM)) && PNPM_MAJOR=$(cache_value "$PNPM_BIN" --version 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\..*/\1/p' | head -1)
+    BUILD_DIRS=(); ((GO)) && BUILD_DIRS+=(go-cache); ((PNPM)) && BUILD_DIRS+=(pnpm-cache)
+    ((PNPM && ${PNPM_MAJOR:-0} >= 11)) && BUILD_DIRS+=(pnpm-store)
+    ((FLUTTER)) && BUILD_DIRS+=(pub-cache flutter-home); ((NPM)) && BUILD_DIRS+=(npm-cache)
     python3 - "$ROOT" "${BUILD_DIRS[@]}" <<'PY' || exit 2
 import os, sys
 root = sys.argv[1]
@@ -389,10 +402,11 @@ PY
         if ((!already)); then SEEN_DIRS+=("$tool_dir"); PATH_VALUE="$tool_dir:$PATH_VALUE"; fi
     done
     ((FLUTTER)) && PATH_VALUE="$FLUTTER_SDK_COPY/bin:$PATH_VALUE"
-    cache_value() { "$@" 2>/dev/null || true; }
     GO_MODCACHE=""; PNPM_STORE=""
     ((GO)) && GO_MODCACHE=$(cache_value "$GO_BIN" env GOMODCACHE)
-    ((PNPM)) && PNPM_STORE=$(cache_value "$PNPM_BIN" store path)
+    if ((PNPM && ${PNPM_MAJOR:-0} >= 11)); then PNPM_STORE="$ROOT/build/pnpm-store"; else
+        ((PNPM)) && PNPM_STORE=$(cache_value "$PNPM_BIN" store path)
+    fi
     [[ -n "$GO_MODCACHE" ]] || GO_MODCACHE="$HOME/go/pkg/mod"
     [[ -n "$PNPM_STORE" ]] || PNPM_STORE="$HOME/.local/share/pnpm/store/v10"
     esc() { local value=$1; value=${value//\\/\\\\}; value=${value//\"/\\\"}; printf '%s' "$value"; }
@@ -414,6 +428,7 @@ PY
             -c 'shell_environment_policy.set.npm_config_package_import_method="copy"'
             -c 'shell_environment_policy.set.npm_config_engine_strict="false"'
             -c "shell_environment_policy.set.npm_config_cache=\"$(esc "$ROOT/build/pnpm-cache")\""
+            -c 'shell_environment_policy.set.npm_config_verify_deps_before_run="false"'
         )
     fi
     if ((FLUTTER)); then
@@ -434,13 +449,19 @@ PY
         )
     fi
     ((GO)) && [[ ! -d "$GO_MODCACHE" ]] && echo "agent-codex: Go cache missing; PM can run agent-kit warm go <dir>" >&2
-    ((PNPM)) && [[ ! -d "$PNPM_STORE" ]] && echo "agent-codex: pnpm cache missing; PM can run agent-kit warm pnpm <dir>" >&2
     cache_dir_empty() { python3 - "$1" <<'PY'
 import os, sys
 with os.scandir(sys.argv[1]) as entries:
     raise SystemExit(1 if next(entries, None) is not None else 0)
 PY
     }
+    if ((PNPM)); then
+        if (( ${PNPM_MAJOR:-0} >= 11 )); then
+            cache_dir_empty "$PNPM_STORE" && echo "agent-codex: pnpm store empty; PM can run agent-kit warm pnpm <dir>" >&2
+        elif [[ ! -d "$PNPM_STORE" ]]; then
+            echo "agent-codex: pnpm cache missing; PM can run agent-kit warm pnpm <dir>" >&2
+        fi
+    fi
     ((FLUTTER)) && cache_dir_empty "$ROOT/build/pub-cache" && echo "agent-codex: Flutter pub cache empty; PM can run agent-kit warm flutter <dir>" >&2
     ((NPM)) && cache_dir_empty "$ROOT/build/npm-cache" && echo "agent-codex: npm cache empty; PM can run agent-kit warm npm <dir>" >&2
 fi
