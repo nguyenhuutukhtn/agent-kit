@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${1:-} == --route ]]; then
+    route_src=${BASH_SOURCE[0]}
+    while [[ -L $route_src ]]; do
+        route_target=$(readlink "$route_src")
+        case $route_target in /*) route_src=$route_target ;; *) route_src=$(dirname "$route_src")/$route_target ;; esac
+    done
+    script_dir=$(cd -P "$(dirname "$route_src")" && pwd)
+    exec "$script_dir/agent-route" "$@"
+fi
 [[ $# -ge 2 ]] || { echo "usage: agent-review <PR> <findings-file> [--reviewer NAME]" >&2; exit 2; }
 pr=$1 findings=$2 reviewer=Codex; shift 2
 if [[ ${1:-} == --reviewer && $# -eq 2 ]]; then reviewer=$2; shift 2; fi

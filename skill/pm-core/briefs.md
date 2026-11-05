@@ -85,3 +85,6 @@
 - Codex workers cannot write `.git` (sandbox blocks `index.lock`): never ask for `git stash` checks; ask for a
   hand-revert of one named wiring instead. Codex low effort ends its turn early on L-size briefs (UX-11: two ~2 min
   turns, each "not done"): give an ordered Do list with a hard exit condition ("turn ends only when <cmd> is green").
+- A task that adds or changes anything under `bin/` or `lib/` needs one test that runs a COPY laid out like `install.sh`
+  (bin dir with no sibling `lib/`, libs found through `AGENT_KIT_LIB`); tests from the repo checkout hide a broken
+  installed layout (AK-facts run 1: `agent-stop`/`agent-status` would have failed with ImportError after install).

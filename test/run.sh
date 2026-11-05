@@ -1038,4 +1038,71 @@ MISSING_HELPER="$T/missing-helper"; mkdir -p "$MISSING_HELPER/bin" "$MISSING_HEL
 (cd "$T/no-root" && AGENT_KIT_LIB="$MISSING_HELPER/lib" /bin/bash "$MISSING_HELPER/bin/agent-ask" X --inbox >"$T/missing-helper.out" 2>"$T/missing-helper.err"); missing_helper=$?
 ok "callback reports missing root helper" "$missing_helper|$(cat "$T/missing-helper.err")" "2|agent-ask: cannot resolve run root"
 
+# ---- AK-route: precise findings route to the recorded worker ----
+ROUTE_TOOLS="$T/route-tools"; mkdir -p "$ROUTE_TOOLS"
+cat >"$ROUTE_TOOLS/agent-codex" <<'EOF'
+#!/usr/bin/env bash
+printf 'codex\n' >>"$ROUTE_LOG"
+printf 'pwd=%s\n' "$PWD" >>"$ROUTE_LOG"
+for arg in "$@"; do printf 'arg=%s\n' "$arg" >>"$ROUTE_LOG"; done
+EOF
+cat >"$ROUTE_TOOLS/agent-deepseek" <<'EOF'
+#!/usr/bin/env bash
+printf 'deepseek\n' >>"$ROUTE_LOG"
+for arg in "$@"; do printf 'arg=%s\n' "$arg" >>"$ROUTE_LOG"; done
+EOF
+cat >"$ROUTE_TOOLS/agent-tell" <<'EOF'
+#!/usr/bin/env bash
+printf 'tell\n' >>"$ROUTE_LOG"
+printf 'id=%s\nmsg=%s\n' "$1" "$2" >>"$ROUTE_LOG"
+EOF
+chmod 755 "$ROUTE_TOOLS"/agent-*
+ROUTE_ROOT="$T/route-root"; mkdir -p "$ROUTE_ROOT/build/logs"
+printf 'src/app.js:7 — use the named fix\n' >"$T/route-findings.md"
+route_record() { python3 - "$1" "$2" "$3" "$ROUTE_ROOT" "${4:-99999999}" <<'PY'
+import json, os, sys
+run_id, agent, status, root, runner = sys.argv[1:]
+json.dump({'id': run_id, 'agent': agent, 'status': status, 'runner': int(runner), 'cwd': root}, open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w'))
+PY
+}
+export ROUTE_LOG="$T/route.log"
+route_record ROUTE-CODEX codex 'exit 1'
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-review --route ROUTE-CODEX "$T/route-findings.md" --minutes 7 >/dev/null)
+ok "route resumes codex with findings" "$(head -1 "$ROUTE_LOG")|$(grep -c 'arg=--resume' "$ROUTE_LOG")|$(grep -c 'src/app.js:7 — use the named fix' "$ROUTE_LOG")" "codex|1|1"
+route_record ROUTE-DEEP deepcode 'exit 1'
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-DEEP "$T/route-findings.md" >/dev/null)
+ok "route resumes deepcode via agent-deepseek" "$(grep -c '^deepseek$' "$ROUTE_LOG")" "1"
+route_record ROUTE-LIVE codex running $$
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-LIVE "$T/route-findings.md" >"$T/route-live.out")
+ok "route running run goes to inbox" "$(cat "$T/route-live.out")|$(grep -c '^tell$' "$ROUTE_LOG")" "routed to inbox of running ROUTE-LIVE|1"
+route_record ROUTE-STALE codex running
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-STALE "$T/route-findings.md" >/dev/null)
+ok "route stale run resumes" "$(grep -c '^codex$' "$ROUTE_LOG")" "2"
+printf 'not a finding\n' >"$T/route-bad.md"
+(cd "$ROUTE_ROOT" && agent-route ROUTE-CODEX "$T/route-bad.md" >/dev/null 2>&1); route_bad_findings=$?
+ok "route refuses findings without path:line" "$route_bad_findings" "3"
+route_record ROUTE-UNKNOWN qwen 'exit 1'
+(cd "$ROUTE_ROOT" && agent-route ROUTE-UNKNOWN "$T/route-findings.md" >/dev/null 2>&1); route_unknown=$?
+ok "route refuses unknown agent" "$route_unknown" "4"
+(cd "$ROUTE_ROOT" && agent-route 'bad/id' "$T/route-findings.md" >/dev/null 2>&1); route_id=$?
+ok "route bad ID refused" "$route_id" "2"
+printf 'src/a.js:1 — $(touch %s) "quoted"\n' "$T/route-pwned" >"$T/route-quoted.md"
+route_record ROUTE-QUOTED codex 'exit 1'
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-QUOTED "$T/route-quoted.md" >/dev/null)
+ok "route findings stay one argument" "$([[ ! -e "$T/route-pwned" ]] && grep -c '$(touch' "$ROUTE_LOG")" "1"
+ok "route saves findings copy" "$(find "$ROUTE_ROOT/build/logs" -name 'ROUTE-CODEX.route.*.md' | wc -l | tr -d ' ')" "1"
+INSTALLED_ROUTE_BIN="$T/installed-route-bin"; INSTALLED_ROUTE_LIB="$T/installed-route-lib"; mkdir -p "$INSTALLED_ROUTE_BIN" "$INSTALLED_ROUTE_LIB"
+cp "$HERE/bin/agent-route" "$HERE/bin/agent-review" "$INSTALLED_ROUTE_BIN/"; cp "$HERE"/lib/* "$INSTALLED_ROUTE_LIB/"
+route_record ROUTE-INSTALLED codex 'exit 1'
+(cd "$ROUTE_ROOT" && AGENT_KIT_LIB="$INSTALLED_ROUTE_LIB" PATH="$ROUTE_TOOLS:$INSTALLED_ROUTE_BIN:$PATH" agent-review --route ROUTE-INSTALLED "$T/route-findings.md" >/dev/null)
+ok "route installed copy finds lib" "$(grep -c '^codex$' "$ROUTE_LOG")" "4"
+
+route_record ROUTE-CWD codex 'exit 1'
+(cd "$T" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-CWD "$T/route-findings.md" >/dev/null)
+ok "route resumes from the recorded directory" "$(tail -n +1 "$ROUTE_LOG" | grep -c "^pwd=$(cd -P "$ROUTE_ROOT" && pwd)\$")" "$(grep -c '^codex$' "$ROUTE_LOG")"
+SYM_ROUTE_BIN="$T/sym-route-bin"; mkdir -p "$SYM_ROUTE_BIN"; ln -s "$HERE/bin/agent-review" "$SYM_ROUTE_BIN/agent-review"
+route_record ROUTE-SYM codex 'exit 1'
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$SYM_ROUTE_BIN:$PATH" agent-review --route ROUTE-SYM "$T/route-findings.md" >/dev/null)
+ok "route works through a symlinked agent-review" "$(grep -c 'Review findings for ROUTE-SYM' "$ROUTE_LOG")" "1"
+
 exit $FAIL

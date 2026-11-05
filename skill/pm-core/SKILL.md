@@ -151,6 +151,9 @@ and repair the reusable brief guidance. Escalate one tier only when the worker m
 asked; when review findings are precise and name the fix, keep the tier or drop to low. Review effort is high only
 for security, state, or contract changes; otherwise medium.
 
+Precise `path:line` findings with a named fix go through `agent-review --route <ID> <findings-file>` and keep the
+tier. A design decision or tier escalation goes through a PM `-fix` brief instead.
+
 Early quit escalation: a worker that ends twice with `partial` while checks are red escalates one tier, not after
 six runs. An L task starts on the stronger cheap setting or is split into M tasks.
 
