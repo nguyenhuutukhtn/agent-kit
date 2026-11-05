@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -uo pipefail
+# agent-port-stop <port>: stop the process(es) LISTENING on TCP <port> (a dev server left behind by a worker).
+# The PM shell is never a candidate: the script's own pid and its ancestors are refused before anything is killed.
+PORT="${1:-}"
+[[ -n $PORT ]] || { echo "usage: agent-port-stop <port>" >&2; exit 2; }
+[[ $PORT =~ ^[0-9]{1,5}$ ]] || { echo "bad port: $PORT" >&2; exit 2; }
+command -v lsof >/dev/null 2>&1 || { echo "agent-port-stop: lsof not found; cannot find the listener on port $PORT" >&2; exit 1; }
+
+pids=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | sort -u)
+[[ -n ${pids//[[:space:]]/} ]] || { echo "nothing is listening on port $PORT" >&2; exit 1; }
+
+# Build the protected set: this shell and every ancestor up to init.
+protected=" $$"
+walker=$$
+while :; do
+    parent=$(ps -o ppid= -p "$walker" 2>/dev/null | tr -d '[:space:]')
+    [[ -n $parent ]] || break
+    ((parent > 1)) || break
+    protected+=" $parent"
+    walker=$parent
+done
+
+refuse=0
+for pid in $pids; do
+    [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)) || { echo "refusing: unexpected pid '$pid' on port $PORT" >&2; refuse=1; continue; }
+    for guard in $protected; do
+        if [[ $pid == "$guard" ]]; then
+            echo "refusing: pid $pid listening on port $PORT is this shell or one of its ancestors" >&2
+            refuse=1
+        fi
+    done
+done
+((refuse == 0)) || exit 3
+
+for pid in $pids; do kill -TERM "$pid" 2>/dev/null; done
+for ((tick=0; tick<50; tick++)); do
+    alive=
+    for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive="$alive $pid"; done
+    [[ -z $alive ]] && break
+    sleep 0.1
+done
+for pid in $alive; do kill -KILL "$pid" 2>/dev/null; done
+if [[ -n ${alive:-} ]]; then
+    sleep 0.2
+    for pid in $alive; do
+        kill -0 "$pid" 2>/dev/null && { echo "failed to stop pid $pid on port $PORT" >&2; exit 1; }
+    done
+fi
+for pid in $pids; do echo "stopped pid $pid on port $PORT"; done

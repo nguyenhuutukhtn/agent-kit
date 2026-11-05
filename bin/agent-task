@@ -1,9 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start|pr|done <ID>" >&2; exit 2; }
-[[ $# -eq 2 ]] || usage
+usage() { echo "usage: agent-task start <ID> | pr|done <ID> [--base <branch>]" >&2; exit 2; }
+[[ $# -ge 2 ]] || usage
 action=$1 id=$2
+shift 2
+base_override=
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --base)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --base needs a branch name" >&2; exit 2; }
+            base_override=$2; shift 2 ;;
+        *) usage ;;
+    esac
+done
+[[ $action == start || $action == pr || $action == done ]] || usage
+[[ -z $base_override || $action != start ]] || { echo "agent-task: start does not take --base" >&2; exit 2; }
+# Same alphabet as every other branch input: no option-like name, no parent traversal.
+valid_base() {
+    [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $1 != -* ]] && [[ $1 != *..* ]]
+}
+[[ -z $base_override ]] || valid_base "$base_override" || { echo "bad base: $base_override" >&2; exit 2; }
 [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $id" >&2; exit 2; }
 
 root_info=$(agent-kit root --both) || exit $?
@@ -88,6 +105,12 @@ load_forge() {
 }
 base=$(config repo.base_branch)
 prefix=$(config repo.branch_prefix)
+# A stacked task's base task/<other> is deleted when its MR merges; without --base that looks like a broken base.
+merged_base_hint() {
+    local failed_base=$1
+    [[ -z $base_override && $failed_base == task/* ]] || return 0
+    printf '%s' '; if the base MR was merged and deleted, rerun with --base <branch>'
+}
 branch="$prefix$id"
 briefs=$(config pm.briefs_dir)
 brief_path="$briefs/$id.md"
@@ -307,6 +330,27 @@ PY
     return 0
 }
 
+workspace_state_base() {
+    local new_base=$1
+    python3 - "$ws_state" "$new_base" <<'PY'
+import json, os, sys
+path, new_base = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as handle:
+        value = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(2)
+if not isinstance(value, dict):
+    raise SystemExit(2)
+value["base"] = new_base
+temporary = path + ".tmp." + str(os.getpid())
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(value, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
+}
+
 workspace_load_state() {
     local rows row repo_rel worktree expected_worktree
     workspace_safe_dirs || return $?
@@ -316,6 +360,11 @@ workspace_load_state() {
         ws_hotfix=$(state_field "$ws_state" hotfix) && ws_version=$(state_field "$ws_state" version) &&
         ws_branch=$(state_field "$ws_state" branch) || { echo "invalid task state: $ws_state" >&2; return 1; }
     [[ $ws_id == "$id" && $ws_branch == "$branch" ]] || { echo "invalid task state: $ws_state" >&2; return 1; }
+    # --base overrides the stored base and is recorded, so a retry and a later done agree with this call.
+    if [[ -n $base_override && $base_override != "$ws_base" ]]; then
+        workspace_state_base "$base_override" || { echo "invalid task state: $ws_state" >&2; return 1; }
+    fi
+    if [[ -n $base_override ]]; then ws_base=$base_override; fi
     rows=$(python3 - "$ws_state" <<'PY'
 import json, sys
 try:
@@ -408,7 +457,20 @@ workspace_pr_task() {
         [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: MR for ${ws_repos[i]} is $pr_state" >&2; return 1; }
         pr_states+=("$pr_state")
     done
+    # A stacked base is short-lived: refresh it (or refuse with the --base hint) instead of trusting a stale ref.
+    if [[ $ws_base == task/* ]]; then
+        for ((i=0; i<${#ws_repos[@]}; i++)); do
+            if ! git -C "${ws_worktrees[i]}" fetch --quiet origin "$ws_base"; then
+                echo "refusing: cannot fetch ${ws_repos[i]} origin/$ws_base$(merged_base_hint "$ws_base")" >&2
+                return 1
+            fi
+        done
+    fi
     for ((i=0; i<${#ws_repos[@]}; i++)); do
+        if ! git -C "${ws_worktrees[i]}" rev-parse --verify --quiet "origin/$ws_base^{commit}" >/dev/null; then
+            echo "refusing: missing origin/$ws_base for ${ws_repos[i]}$(merged_base_hint "$ws_base")" >&2
+            return 1
+        fi
         ahead=$(git -C "${ws_worktrees[i]}" rev-list --count "origin/$ws_base..HEAD")
         if ((ahead == 0)); then echo "skip ${ws_repos[i]}: no commits ahead of origin/$ws_base" >&2; continue; fi
         pr_repos+=("${ws_repos[i]}"); pr_worktrees+=("${ws_worktrees[i]}"); participant_count=$((participant_count + 1))
@@ -461,7 +523,10 @@ workspace_done_task() {
             workspace_worktree_matches "$repo_abs" "$worktree" "$ws_branch" || { echo "refusing: invalid worktree for $repo_rel: $worktree" >&2; issue=true; continue; }
             [[ -z $(git -C "$worktree" status --porcelain) ]] || { echo "refusing: working tree is dirty: $repo_rel" >&2; issue=true; }
         fi
-        if ! git -C "$repo_abs" fetch origin "$ws_base"; then echo "refusing: cannot fetch $repo_rel origin/$ws_base" >&2; issue=true; continue; fi
+        if ! git -C "$repo_abs" fetch origin "$ws_base"; then
+            echo "refusing: cannot fetch $repo_rel origin/$ws_base$(merged_base_hint "$ws_base")" >&2
+            issue=true; continue
+        fi
         merged=false
         git -C "$repo_abs" merge-base --is-ancestor "$tip" "origin/$ws_base" 2>/dev/null && merged=true
         if [[ $merged == false ]]; then
@@ -520,6 +585,8 @@ apply_repo_headers_file() {
     [[ -z $header_repo ]] || { echo "Repo: is for workspace mode" >&2; return 2; }
     header_base=$(repo_brief_value "$header_file" Base) || return $?
     if [[ -n $header_base ]]; then base=$header_base; fi
+    # --base wins over the brief for this call; it is never persisted in repo mode.
+    if [[ -n $base_override ]]; then base=$base_override; fi
 }
 
 apply_repo_headers_text() {
@@ -725,8 +792,11 @@ done_task() {
     fi
     local tip merged=false
     tip=$(git rev-parse "$branch")
-    git switch "$base"
-    git pull --ff-only
+    git switch "$base" || { echo "refusing: cannot switch to base branch $base$(merged_base_hint "$base")" >&2; exit 1; }
+    if ! git pull --ff-only; then
+        echo "refusing: cannot fetch origin/$base$(merged_base_hint "$base")" >&2
+        exit 1
+    fi
     git fetch --prune
     if git merge-base --is-ancestor "$branch" "origin/$base" 2>/dev/null; then
         merged=true

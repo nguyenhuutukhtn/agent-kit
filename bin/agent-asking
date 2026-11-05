@@ -4,12 +4,30 @@ SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 # agent-asking <ID>: what is the worker waiting for, if anything?
+# A stopped or resumed worker can leave a stale <ID>.ask behind; an <ID>.answer at least as new as the ask means
+# that question was already answered, so report "(not waiting)" instead of a question nobody is waiting on.
 ID="${1:?usage: agent-asking <ID>}"
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-asking: cannot resolve run root" >&2; exit 2; fi
 ROOT="$(agent_run_root "$ID")"
 [[ -n "$ROOT" ]] || { echo "agent-asking: cannot resolve run root" >&2; exit 2; }
+ask_mtime=$(python3 "$SAFEFILE" --root "$ROOT" mtime "$ID.ask" 2>/dev/null) || {
+    status=$?
+    if [[ $status == 1 ]]; then
+        echo "(not waiting)"
+        exit 0
+    fi
+    exit "$status"
+}
+answer_mtime=$(python3 "$SAFEFILE" --root "$ROOT" mtime "$ID.answer" 2>/dev/null) || {
+    status=$?
+    [[ $status == 1 ]] || exit "$status"
+}
+if [[ -n "${answer_mtime:-}" && $answer_mtime -ge $ask_mtime ]]; then
+    echo "(not waiting)"
+    exit 0
+fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID.ask" 2>/dev/null || {
     status=$?
     if [[ $status == 1 ]]; then

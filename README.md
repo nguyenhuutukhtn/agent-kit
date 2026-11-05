@@ -18,7 +18,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
 - Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
-- `agent-task start|pr|done <ID>`: start a configured task branch, create/update its GitHub PR or GitLab Draft MR, or clean up after merge. In workspace mode, one task ID can span multiple repositories with one worktree and linked MR per repository. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes.
+- `agent-task start|pr|done <ID> [--base <branch>]`: start a configured task branch, create/update its GitHub PR or GitLab Draft MR, or clean up after merge. `--base` overrides the brief/recorded base for that call (workspace mode also records it) and names the branch a stacked MR must be retargeted to once its base MR was merged and deleted. In workspace mode, one task ID can span multiple repositories with one worktree and linked MR per repository. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes. Stacked MRs get no CI until they are retargeted to the branch their base landed in.
 - `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
 - `agent-deepseek <ID> [--resume SESSION|last] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`; `--resume last` reuses the newest `session:` id from `build/logs/<ID>.log` and exits 2 when there is none.
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
@@ -37,7 +37,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
 - `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
-- `agent-watch <ID>`, `agent-stop`, `agent-fake <ID>` (quota-free test run), `agent-kit init`.
+- `agent-watch <ID>`, `agent-stop`, `agent-port-stop <port>` (kill a dev server left listening on a port), `agent-fake <ID>` (quota-free test run), `agent-kit init`.
 
 ## Layout
 - Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`.

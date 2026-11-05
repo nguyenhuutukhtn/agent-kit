@@ -95,6 +95,37 @@ def write_file(directory, name):
     atomic_write(directory, name, sys.stdin.buffer.read)
 
 
+def mtime_file(directory, name):
+    try:
+        fd = open_file(directory, name, os.O_RDONLY)
+    except FileNotFoundError:
+        raise SystemExit(1)
+    try:
+        print(os.fstat(fd).st_mtime_ns)
+    finally:
+        os.close(fd)
+    return 0
+
+
+def remove_file(directory, name):
+    name = name_arg(name)
+    try:
+        metadata = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        raise SystemExit(1)
+    if stat.S_ISLNK(metadata.st_mode):
+        refuse(name, "symlink")
+    if not stat.S_ISREG(metadata.st_mode):
+        refuse(name, "not a regular file")
+    if metadata.st_nlink != 1:
+        refuse(name, "hardlink (link count is not 1)")
+    try:
+        os.unlink(name, dir_fd=directory)
+    except OSError as exc:
+        refuse(name, str(exc))
+    return 0
+
+
 def atomic_write(directory, name, reader):
     name = name_arg(name)
     try:
@@ -210,7 +241,7 @@ def tail_file(directory, name):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
-    parser.add_argument("operation", choices=("read", "append", "write", "publish", "tail"))
+    parser.add_argument("operation", choices=("read", "append", "write", "publish", "tail", "mtime", "remove"))
     parser.add_argument("names", nargs="+")
     args = parser.parse_args()
     directory = logs_fd(os.path.abspath(args.root))
@@ -225,6 +256,10 @@ def main():
             publish(directory, args.names[0], args.names[1])
         elif args.operation == "tail" and len(args.names) == 1:
             tail_file(directory, args.names[0])
+        elif args.operation == "mtime" and len(args.names) == 1:
+            mtime_file(directory, args.names[0])
+        elif args.operation == "remove" and len(args.names) == 1:
+            remove_file(directory, args.names[0])
         else:
             parser.error("wrong number of operation arguments")
     finally:

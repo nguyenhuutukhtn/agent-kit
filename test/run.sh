@@ -3,6 +3,9 @@
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
 export AGENT_RUN_WATCHDOG_INTERVAL=0.05
+# Python's locale coercion injects LC_CTYPE when LANG is unset, which would make the netcheck env test depend on
+# the caller's shell; pin a locale so the scrubbed environment is the same everywhere.
+export LANG="${LANG:-C.UTF-8}"
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
@@ -210,6 +213,8 @@ fi
 cd "$REPO" || exit 1
 agent-kit init >/dev/null; agent-kit init >/dev/null
 ok "one AGENTS.md block" "$(grep -c '<!-- agent-kit -->' AGENTS.md)" "1"
+ok "init block tells the worker to keep going after agent-ask" \
+    "$(grep -cxF -- '- After `agent-ask`, keep working on other steps; do not end the run because a question is open.' AGENTS.md)" "1"
 ok "one gitignore line" "$(grep -cx 'build/logs/' .gitignore)" "1"
 agent-tell X hello >/dev/null
 ok "inbox read once" "$(agent-ask X --inbox)|$(agent-ask X --inbox)" "hello|(no new notes)"
@@ -238,6 +243,39 @@ ok "agent-asking absent returns not waiting" "$asking_missing_status|$asking_mis
 printf 'publish fallback\n' >"$T/publish-source"
 SAFEFILE_FORCE_COPY=1 python3 "$HERE/lib/safefile.py" --root "$REPO" publish "$T/publish-source" SAFE.publish
 ok "safefile publish forced copy" "$(cat "$REPO/build/logs/SAFE.publish")|$([[ -e "$T/publish-source" ]] && echo source-kept || echo source-removed)" "publish fallback|source-removed"
+ln -s "$T/safe-target" "$REPO/build/logs/SAFE-MTIME.ask"
+python3 "$HERE/lib/safefile.py" --root "$REPO" mtime SAFE-MTIME.ask >/dev/null 2>&1; safe_mtime_sym=$?
+ok "safefile mtime refuses a symlink" "$safe_mtime_sym|$(cat "$T/safe-target")" "3|safe sentinel"
+ln -s "$T/safe-target" "$REPO/build/logs/SAFE-REMOVE.ask"
+python3 "$HERE/lib/safefile.py" --root "$REPO" remove SAFE-REMOVE.ask >/dev/null 2>&1; safe_remove_sym=$?
+ok "safefile remove refuses a symlink and keeps the target" "$safe_remove_sym|$(cat "$T/safe-target")|$([[ -L $REPO/build/logs/SAFE-REMOVE.ask ]] && echo kept)" "3|safe sentinel|kept"
+python3 "$HERE/lib/safefile.py" --root "$REPO" remove SAFE-ABSENT.ask >/dev/null 2>&1
+ok "safefile remove of an absent file -> exit 1" "$?" "1"
+
+# ---- A: a stopped worker's stale ask must not look like a live question ----
+# A worker that died before seeing its answer cannot remove the ask; the newer answer proves it was answered.
+printf 'old question\n' >"$REPO/build/logs/ASK-OLD.ask"
+printf 'its answer\n' >"$REPO/build/logs/ASK-OLD.answer"
+python3 - "$REPO/build/logs/ASK-OLD.ask" "$REPO/build/logs/ASK-OLD.answer" <<'PY'
+import os, sys
+os.utime(sys.argv[1], ns=(1_000_000_000, 1_000_000_000))
+os.utime(sys.argv[2], ns=(1_000_000_500, 1_000_000_500))
+PY
+asking_old=$(agent-asking ASK-OLD 2>/dev/null); asking_old_status=$?
+ok "asking ignores ask older than answer" "$asking_old_status|$asking_old" "0|(not waiting)"
+printf 'old answer\n' >"$REPO/build/logs/ASK-NEW.answer"
+printf 'fresh question\n' >"$REPO/build/logs/ASK-NEW.ask"
+python3 - "$REPO/build/logs/ASK-NEW.answer" "$REPO/build/logs/ASK-NEW.ask" <<'PY'
+import os, sys
+os.utime(sys.argv[1], ns=(1_000_000_000, 1_000_000_000))
+os.utime(sys.argv[2], ns=(1_000_000_500, 1_000_000_500))
+PY
+asking_new=$(agent-asking ASK-NEW 2>/dev/null); asking_new_status=$?
+ok "asking reports fresh ask" "$asking_new_status|$asking_new" "0|fresh question"
+printf 'question to retire\n' >"$REPO/build/logs/ASK-RM.ask"
+answer_rm=$(agent-answer ASK-RM "the reply" 2>/dev/null); answer_rm_status=$?
+ok "agent-answer removes ask" "$answer_rm_status|$answer_rm|$(cat "$REPO/build/logs/ASK-RM.answer")|$([[ -e $REPO/build/logs/ASK-RM.ask ]] && echo ask-kept || echo ask-gone)" \
+    "0|answered|the reply|ask-gone"
 
 # ---- install-user: creates, backs up and includes USER.md exactly once ----
 CLAUDE_MD="$T/claude config/CLAUDE.md"
@@ -271,6 +309,50 @@ STOP NOPE >/dev/null 2>&1; ok "stop ID missing -> exit 1" "$?" "1"
 STOP ../x >/dev/null 2>&1; ok "stop bad ID -> exit 2" "$?" "2"
 agent-run ../x -- true >/dev/null 2>&1; ok "run bad ID -> exit 2" "$?" "2"
 kill "$REUSED" 2>/dev/null; wait 2>/dev/null
+
+# ---- agent-port-stop: kill a listener, refuse bad ports and our own ancestors ----
+PORT_STOP="$HERE/bin/agent-port-stop"
+port_file="$T/port-stop-port"; listener_file="$T/port-stop-pid"
+rm -f "$port_file" "$listener_file"
+python3 - "$port_file" "$listener_file" <<'PY' &
+import socket, sys, time
+sock = socket.socket()
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 0)); sock.listen(1)
+open(sys.argv[1], "w").write(str(sock.getsockname()[1]))
+open(sys.argv[2], "w").write(str(__import__("os").getpid()))
+time.sleep(60)
+PY
+LISTENER_JOB=$!
+for _ in {1..200}; do [[ -s $port_file && -s $listener_file ]] && break; sleep 0.01; done
+kill_port=$(cat "$port_file"); listener_pid=$(cat "$listener_file")
+"$PORT_STOP" "$kill_port" >"$T/port-stop.out" 2>&1; port_stop_status=$?
+for _ in {1..100}; do kill -0 "$listener_pid" 2>/dev/null || break; sleep 0.01; done
+port_stop_alive=$(alive "$listener_pid")
+ok "port-stop kills listener" "$port_stop_status|$port_stop_alive|$(grep -c "stopped pid $listener_pid on port $kill_port" "$T/port-stop.out")" "0|dead|1"
+wait "$LISTENER_JOB" 2>/dev/null
+"$PORT_STOP" abc >/dev/null 2>&1; bad_alpha=$?
+"$PORT_STOP" 123456 >/dev/null 2>&1; bad_long=$?
+"$PORT_STOP" '' >/dev/null 2>&1; bad_empty=$?
+ok "port-stop rejects bad port" "$bad_alpha|$bad_long|$bad_empty" "2|2|2"
+ancestor_file="$T/port-stop-ancestor.port"
+python3 - "$ancestor_file" "$PORT_STOP" <<'PY' &
+import os, socket, subprocess, sys, time
+sock = socket.socket()
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 0)); sock.listen(1)
+open(sys.argv[1], "w").write(str(sock.getsockname()[1]))
+result = subprocess.run([sys.argv[2], open(sys.argv[1]).read().strip()], capture_output=True, text=True)
+open(sys.argv[1] + ".status", "w").write(str(result.returncode) + "\n" + result.stderr)
+time.sleep(30)
+PY
+ANCESTOR_JOB=$!
+for _ in {1..200}; do [[ -s $ancestor_file.status ]] && break; sleep 0.01; done
+ancestor_status=$(head -n 1 "$ancestor_file.status")
+ancestor_said=$(grep -c 'is this shell or one of its ancestors' "$ancestor_file.status")
+kill -0 "$ANCESTOR_JOB" 2>/dev/null && ancestor_alive=alive || ancestor_alive=dead
+kill "$ANCESTOR_JOB" 2>/dev/null; wait "$ANCESTOR_JOB" 2>/dev/null
+ok "port-stop refuses own ancestor" "$ancestor_status|$ancestor_said|$ancestor_alive" "3|1|alive"
 
 # ---- install.sh: share layout and Remote-SSH extension destination ----
 INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0"

@@ -11,4 +11,11 @@ RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-answer: cannot resolve run root" >&2; exit 2; fi
 ROOT="$(agent_run_root "$ID")"
 [[ -n "$ROOT" ]] || { echo "agent-answer: cannot resolve run root" >&2; exit 2; }
-printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.answer" && echo answered
+printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.answer" || exit $?
+# The worker removes its own .ask once it sees the answer; a stopped worker cannot, and a stale ask would make
+# agent-asking report an already answered question. An absent ask (exit 1) is normal; an unsafe one is left alone
+# and reported, because the answer itself was delivered.
+python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null
+status=$?
+[[ $status == 0 || $status == 1 ]] || echo "agent-answer: could not remove $ID.ask (exit $status)" >&2
+echo answered
