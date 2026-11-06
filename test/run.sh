@@ -1140,7 +1140,7 @@ AGY_STATE="$T/agy-state.json"
 export AGY_STATE
 cat >"$AGY_BIN/agy" <<'EOF'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 state_path = os.environ["AGY_STATE"]
 records = []
 if os.path.exists(state_path):
@@ -1209,6 +1209,10 @@ if os.environ.get("AGY_DENIED") == "1" or os.environ.get("AGY_DENY_NORESULT") ==
     if os.environ.get("AGY_DENY_NORESULT") == "1":
         raise SystemExit(0)
     print('{"event":"result","result":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","status":"SUCCESS","response":"","duration_seconds":3.465297764,"num_turns":1,"usage":{"input_tokens":7470,"output_tokens":45,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":7515},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}')
+    if os.environ.get("AGY_HOLD") == "1":
+        # Stay alive past the wall-clock cap after the denial was logged, so agent-run kills the run.
+        sys.stdout.flush()
+        time.sleep(30)
     raise SystemExit(0)
 if os.environ.get("AGY_NO_RESULT") == "1":
     print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response"}}))
@@ -1284,6 +1288,9 @@ wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-4-argon-medium|--level|ok"
 (cd "$REPO" && env AGY_NO_RESULT=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-NORESULT "prompt" >/dev/null); agy_verdict_noresult=$?
 ok "agy no result pm line" "$agy_verdict_noresult|$(grep -c ' worker exit 1$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm" || true)" "1|1|0"
+# A run killed at its cap keeps the killed: status and exit 124 even though the log holds a denial.
+(cd "$REPO" && env AGY_DENIED=1 AGY_HOLD=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-CAP-KILL --minutes 0 --auto-resume 0 "prompt" >/dev/null 2>&1); agy_cap_kill=$?
+ok "agy cap kill keeps killed status" "$agy_cap_kill|$(field AGY-CAP-KILL status | cut -c1-7)|$(grep -c ' worker killed: wall-clock cap 0m reached$' "$REPO/build/logs/AGY-CAP-KILL.pm")|$(grep -c ' worker killed' "$REPO/build/logs/AGY-CAP-KILL.pm")" "124|killed:|1|1"
 
 
 (cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --auto-resume 0 --preset worktree --pnpm "prompt" >/dev/null); agy_denied_status=$?

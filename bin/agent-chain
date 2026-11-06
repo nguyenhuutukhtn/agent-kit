@@ -40,7 +40,7 @@ safe_write() { python3 "$SAFEFILE" --root "$ROOT" write "$1"; }
 safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
 VERIFY_FILE=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify.XXXXXX") || exit 2
 DECISIONS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.decisions.XXXXXX") || exit 2
-trap 'rm -f "$VERIFY_FILE" "$DECISIONS" "${FIX_STAT:-/dev/null}" "${FIX_INDEX:-/dev/null}"; rm -rf "$PRIVATE"' EXIT
+trap 'rm -f "$VERIFY_FILE" "$DECISIONS"; for f in "${FIX_STAT:-}" "${FIX_INDEX:-}"; do if [[ -n $f ]]; then rm -f "$f"; fi; done; rm -rf "$PRIVATE"' EXIT
 python3 - "$BRIEF" "$VERIFY_FILE" "$DECISIONS" <<'PY'
 import re, sys
 s = open(sys.argv[1], encoding='utf-8').read()

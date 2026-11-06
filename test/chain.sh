@@ -89,4 +89,10 @@ reset_case; REVIEWER=minimax; run_chain; name='chain reviewer argv'; check argv_
 reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex task-review --model gpt-6-luna --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
+# The EXIT trap must not remove /dev/null when FIX_STAT/FIX_INDEX were never set: a brief without
+# a Verify block fails after the trap is installed and still leaves /dev/null alone.
+trap_clean() { [[ $code -eq 2 && -c /dev/null ]] && ! grep -Fq 'cannot remove' "$T/trap.err"; }
+printf 'no verify block\n' > brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>"$T/trap.err"; code=$?
+name='chain trap leaves /dev/null alone'; check trap_clean
 exit "$failed"

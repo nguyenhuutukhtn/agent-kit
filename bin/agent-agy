@@ -127,7 +127,7 @@ if [[ -n "$EFFORT" ]]; then
         *) echo "agent-agy: invalid effort: $EFFORT" >&2; exit 2 ;;
     esac
 fi
-if [[ ! "$MIN" =~ ^[0-9]+$ ]] || ((10#$MIN <= 0)); then
+if [[ ! "$MIN" =~ ^[0-9]+$ ]]; then
     echo "agent-agy: invalid minutes: $MIN" >&2
     exit 2
 fi
@@ -560,7 +560,7 @@ raise SystemExit(0 if found_result else 1)
     break
 done
 
-if [[ -f "$PRIVATE_OUT/blocked" ]] || (( resumes_used > 0 )); then
+if [[ "$RUN_STATUS" != 124 && ( -f "$PRIVATE_OUT/blocked" || resumes_used -gt 0 ) ]]; then
     python3 - "$RUNS/$ID.run.json" "$PRIVATE_OUT/blocked" "$resumes_used" "$MIN" <<'PYBLOCK'
 import json, os, stat, sys, tempfile
 path, detail, resumes, minutes = sys.argv[1:]
@@ -589,7 +589,9 @@ finally:
             pass
 PYBLOCK
 fi
-if [[ -f "$PRIVATE_OUT/blocked" ]]; then
+if [[ "$RUN_STATUS" == 124 ]]; then
+    STATUS=124       # killed at the cap: keep agent-run's killed: status and code
+elif [[ -f "$PRIVATE_OUT/blocked" ]]; then
     STATUS=5
 fi
 if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
