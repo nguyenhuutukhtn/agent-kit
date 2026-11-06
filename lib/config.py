@@ -37,8 +37,9 @@ DEFAULTS = {
     "workspace.repos": [],
     "workspace.worktrees_dir": "wt",
     "workspace.setup": "",
+    "agy.allow": [],
 }
-ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos"}
+ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow"}
 BOOL_KEYS = {"notify.os", "notify.sound"}
 ENUMS = {
     "repo.forge": {"github", "gitlab"},
@@ -281,6 +282,8 @@ def load(root: str, mode: str) -> dict:
             if key in ENUMS and value not in ENUMS[key]:
                 choices = ", ".join(sorted(ENUMS[key]))
                 raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
+            if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in value):
+                raise ConfigError(f"{path}:{number}: agy.allow: empty or control character in rule")
             if key == "sandbox.mise_dir":
                 if os.path.isabs(value) or ".." in value.split(os.sep):
                     raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT")

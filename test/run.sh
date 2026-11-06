@@ -1162,9 +1162,27 @@ if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
         with open(fixture, "r", encoding="utf-8") as handle:
             sys.stdout.write(handle.read())
     raise SystemExit(0)
-if os.environ.get("AGY_DENIED") == "1":
-    print(r'''{"event":"step_update","step_update":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.074145471,"tool_info":{"name":"run_command","parameters":{"CommandLine":"sed -n 1p README.md"},"error":{"type":"TOOL_ERROR","message":"permission check failed for unsandboxed \"sed -n 1p README.md\": user denied permission to run command:\nsed -n 1p README.md\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}}}''')
+if os.environ.get("AGY_DENY_DONE") == "1" and "--conversation" not in sys.argv:
+    print('{"event":"step_update","step_update":{"conversation_id":"400eacc9-bc1e-4ace-ba40-576f5dcbe252","step_index":89,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"bash -n bin/agent-agy"}}}}')
+    print('{"event":"step_update","step_update":{"conversation_id":"400eacc9-bc1e-4ace-ba40-576f5dcbe252","step_index":89,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.065138266,"tool_info":{"name":"run_command","parameters":{"CommandLine":"bash -n bin/agent-agy"}}}}')
     print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.')
+    print('{"event":"result","result":{"conversation_id":"400eacc9-bc1e-4ace-ba40-576f5dcbe252","status":"SUCCESS","response":"","duration_seconds":542.874822545,"num_turns":2,"usage":{"input_tokens":244312,"output_tokens":57770,"thinking_tokens":47271,"cache_read_tokens":2533943,"total_tokens":302082},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}')
+    raise SystemExit(0)
+if os.environ.get("AGY_DENY_OTHER") == "1":
+    print(json.dumps({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "stale command"}}}}))
+    print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "other_tool"}}))
+    print('jetski: no output produced')
+    print(json.dumps({"event": "result", "result": {"conversation_id": "4e14eebf-6024-4fed-b2d8-2a7cc0c4a947", "denied_actions": [{"action": "other"}]}}))
+    raise SystemExit(0)
+seq = os.environ.get("AGY_DENY_SEQ", "").split(",") if os.environ.get("AGY_DENY_SEQ") else []
+command = seq[len(records)-1] if len(records) <= len(seq) else "sed -n 1p README.md"
+if os.environ.get("AGY_DENIED") == "1" or os.environ.get("AGY_DENY_NORESULT") == "1" or (os.environ.get("AGY_DENY_FIRST") == "1" and "--conversation" not in sys.argv) or len(records) <= len(seq):
+    if os.environ.get("AGY_DENY_FIRST") == "1":
+        print(json.dumps({"event": "step_update", "step_update": {"state": "DONE", "usage": {"input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 3, "thinking_tokens": 1}}}))
+    print(r'''{"event":"step_update","step_update":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.074145471,"tool_info":{"name":"run_command","parameters":{"CommandLine":"sed -n 1p README.md"},"error":{"type":"TOOL_ERROR","message":"permission check failed for unsandboxed \"sed -n 1p README.md\": user denied permission to run command:\nsed -n 1p README.md\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}}}'''.replace("sed -n 1p README.md", command))
+    print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.')
+    if os.environ.get("AGY_DENY_NORESULT") == "1":
+        raise SystemExit(0)
     print('{"event":"result","result":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","status":"SUCCESS","response":"","duration_seconds":3.465297764,"num_turns":1,"usage":{"input_tokens":7470,"output_tokens":45,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":7515},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}')
     raise SystemExit(0)
 if os.environ.get("AGY_NO_RESULT") == "1":
@@ -1232,7 +1250,7 @@ ok "agy launcher rejects unsafe allow" "$agy_bada1|$agy_bada2|$([[ -e "$AGY_STAT
 AGY_TEST_BIN="$T/agy-test-bin"; mkdir -p "$AGY_TEST_BIN"
 cp "$HERE/bin/agent-agy" "$HERE/bin/agent-run" "$AGY_TEST_BIN/"
 rm -f "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED "prompt" >/dev/null); agy_verdict_blocked=$?
+(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED --auto-resume 0 "prompt" >/dev/null); agy_verdict_blocked=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-4-argon-medium|--level|warn"
 rm -f "$EXIT_NOTIFY_LOG"
@@ -1243,7 +1261,7 @@ ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 
 ok "agy no result pm line" "$agy_verdict_noresult|$(grep -c ' worker exit 1$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm" || true)" "1|1|0"
 
 
-(cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --preset worktree --pnpm "prompt" >/dev/null); agy_denied_status=$?
+(cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --auto-resume 0 --preset worktree --pnpm "prompt" >/dev/null); agy_denied_status=$?
 ok "agy denied exits blocked" "$agy_denied_status|$(field AGY-DENIED status)|$(grep -c 'blocked: sed -n 1p README.md' "$REPO/build/logs/AGY-DENIED.out")|$(PATH="$HERE/bin:$PATH" agent-status AGY-DENIED | grep -c 'blocked: sed -n 1p README.md')" "5|blocked: sed -n 1p README.md|1|1"
 agy_preset_check="$(python3 - "$AGY_STATE" <<'PYPRESET'
 import json, sys
@@ -1260,6 +1278,87 @@ ok "agy preset rules and preamble" "$agy_preset_check" "ok"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --resume last "resume" >/dev/null 2>"$T/agy-denied-resume.err"); agy_denied_resume=$?
 ok "agy denied resume reports command" "$agy_denied_resume|$(grep -c 'agent-agy: previous run denied: sed -n 1p README.md' "$T/agy-denied-resume.err")" "0|1"
 ok "agy clean resume ignores earlier denial" "$agy_denied_resume|$(field AGY-DENIED status)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-DENIED.log")|$(grep -c 'blocked:' "$REPO/build/logs/AGY-DENIED.out")" "0|exit 0|1|0"
+
+# Auto-resume scenarios each start with an empty call log.
+agy_calls() { python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[1]))) if os.path.exists(sys.argv[1]) else 0)' "$AGY_STATE"; }
+rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-FIRST "prompt" >/dev/null); ar=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ar_args="$(python3 - "$AGY_STATE" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1]))[1]['argv']
+print('ok' if a[a.index('--conversation')+1]=='4e14eebf-6024-4fed-b2d8-2a7cc0c4a947' and 'sed -n 1p README.md' in a[1] and 'Edit with file tools' in a[1] and 'agent-ask AGY-AUTO-FIRST --inbox' in a[1] else 'bad')
+PY
+)"
+ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-4-argon-medium|--level|ok|exit 0|20|1|1"
+AGY_REFUSE_BIN="$T/agy-refuse-bin"; mkdir -p "$AGY_REFUSE_BIN"
+cat >"$AGY_REFUSE_BIN/agent-run" <<'EOF'
+#!/usr/bin/env bash
+if [[ -f "$AGY_STATE" ]]; then exit 75; fi
+exec "$AGY_REAL_RUN" "$@"
+EOF
+chmod +x "$AGY_REFUSE_BIN/agent-run"
+rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGY_REAL_RUN="$HERE/bin/agent-run" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_REFUSE_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" AGENT_KIT_LIB="$INSTALLED_LIB" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REFUSE "prompt" >/dev/null); ar=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ok "agy auto-resume refused resume keeps verdict" "$ar|$(field AGY-AUTO-REFUSE status)|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-AUTO-REFUSE.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')" "5|blocked: sed -n 1p README.md|1|1"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_DONE=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-DONE "prompt" >/dev/null); ar=$?
+ar_done="$(python3 - "$AGY_STATE" <<'PYDONE'
+import json,sys
+a=json.load(open(sys.argv[1]))[1]['argv']
+print('ok' if 'bash -n bin/agent-agy' in a[1] else 'bad')
+PYDONE
+)"
+ok "agy auto-resume names done-state denial" "$ar|$(agy_calls)|$(grep -c ' worker blocked: bash -n bin/agent-agy (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-DONE.pm")|$ar_done" "0|2|1|ok"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_OTHER=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-OTHER --auto-resume 0 "prompt" >/dev/null); ar=$?
+ok "agy non-command denial ignores earlier command" "$ar|$(field AGY-OTHER status)" "5|blocked: denied action (command unknown)"
+rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REPEAT "prompt" >/dev/null); ar=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ok "agy auto-resume stops on repeat denial" "$ar|$(agy_calls)|$(field AGY-AUTO-REPEAT status)|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')" "5|2|blocked: sed -n 1p README.md|1"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_SEQ='cmd one,cmd two,cmd three,cmd four' PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-CAP "prompt" >/dev/null); ar=$?
+ok "agy auto-resume caps at limit" "$ar|$(agy_calls)|$(grep -c ' (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-CAP.pm")|$(grep -c ' (auto-resume 2/2)$' "$REPO/build/logs/AGY-AUTO-CAP.pm")|$(tail -1 "$REPO/build/logs/AGY-AUTO-CAP.pm" | sed 's/^.* worker/worker/')" "5|3|1|1|worker blocked: cmd three"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-OFF --auto-resume 0 "prompt" >/dev/null); ar=$?
+ok "agy auto-resume off" "$ar|$(agy_calls)" "5|1"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_NORESULT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-NOCID "prompt" >/dev/null); ar=$?
+ok "agy auto-resume needs conversation" "$ar|$(agy_calls)" "5|1"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_FIRST=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-TIME1 --minutes 1 "prompt" >/dev/null 2>"$T/agy-time.err"); ar=$?
+ar_time="$ar|$(agy_calls)|$(grep -c 'auto-resume skipped: under 2 min left' "$T/agy-time.err")"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_DENY_FIRST=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-TIME20 --minutes 20 "prompt" >/dev/null); ar=$?
+ar_timeout="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))[1]["argv"]; print(a[a.index("--print-timeout")+1])' "$AGY_STATE")"
+case "$ar_timeout" in 19m|20m) ar_timeout=ok;; esac
+ok "agy auto-resume time budget" "$ar_time|$ar|$(agy_calls)|$ar_timeout" "5|1|1|0|2|ok"
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-BAD1 --auto-resume x "prompt" >/dev/null 2>&1); ar1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-AUTO-BAD2 --auto-resume 6 "prompt" >/dev/null 2>&1); ar2=$?
+ok "agy auto-resume rejects bad value" "$ar1|$ar2|$(agy_calls)" "2|2|0"
+printf '[agents]\nallowed = ["codex", "agy"]\n[agy]\nallow = ["npm test", "make check"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-CONFIG "prompt" >/dev/null); ar=$?
+ar_config="$(cd "$REPO" && PATH="$HERE/bin:$PATH" agent-kit config agy.allow | tr '\n' '|')"
+ar_rules="$(python3 - "$AGY_STATE" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1]))[-1]['argv']; rules=json.loads(a[a.index('--settings')+1])['permissions']['allow']
+print('ok' if 'command(npm test)' in rules and 'command(make check)' in rules else 'bad')
+PY
+)"
+ok "agy config allow rules" "$ar|$ar_config|$ar_rules" "0|npm test|make check||ok"
+printf '[agents]\nallowed = ["codex", "agy"]\n[agy]\nallow = ["a; b"]\n' >"$REPO/.agent-kit.toml"
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-CONFIG-BAD "prompt" >/dev/null 2>&1); ar=$?
+printf '[agents]\nallowed = ["codex", "agy"]\n[agy]\nallow = ["a\\nb"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-CONFIG-NEWLINE "prompt" >/dev/null 2>&1); ar_newline=$?
+printf '[agents]\nallowed = ["codex", "agy"]\n[agy]\nallow = [""]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-CONFIG-EMPTY "prompt" >/dev/null 2>&1); ar_empty=$?
+(cd "$REPO" && PATH="$HERE/bin:$PATH" agent-kit config --dump >/dev/null 2>&1); ar_dump=$?
+ok "agy config allow rejects unsafe" "$ar|$ar_newline|$ar_empty|$ar_dump|$(agy_calls)" "2|2|2|2|0"
+printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
 
 (cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-FLAGS --model gemini-3.8-flash-high --effort high --minutes 15 --role review --allow "npm test" "headless prompt" >/dev/null); agy_flags_status=$?
 agy_flags_check="$(python3 - "$AGY_STATE" <<'PY'
@@ -1326,7 +1425,7 @@ agy_res_count_after="$(python3 -c 'import json,sys; print(len(json.load(open(sys
 ok "agy launcher resume last" "$agy_res_status|$agy_res_conv|$agy_nores_status|$((agy_res_count_after - agy_res_count_before))" "0|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|2|0"
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES1 --resume not-a-uuid "p" >/dev/null 2>&1); agy_badres1=$?
-(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES2 --resume 11111111-2222-3333-4444-55555555555Z "p" >/dev/null 2>&1); agy_badres2=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES2 --resume ------------------------------------ "p" >/dev/null 2>&1); agy_badres2=$?
 agy_res_count_bad="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
 ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad - agy_res_count_after))" "2|2|0"
 
@@ -1415,7 +1514,7 @@ cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED --model gpt-oss-120b-medium "installed prompt" >/dev/null); agy_inst_status=$?
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" --quota >"$T/installed-quota.out"); agy_inst_quota_status=$?
 if (( agy_inst_quota_status != 0 )) || ! cmp -s "$T/installed-quota.out" "$AGY_FIXTURE"; then agy_inst_status=1; fi
-(cd "$REPO" && env AGY_DENIED=1 AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED-DENIED "installed prompt" >/dev/null); agy_inst_denied=$?
+(cd "$REPO" && env AGY_DENIED=1 AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED-DENIED --auto-resume 0 "installed prompt" >/dev/null); agy_inst_denied=$?
 ok "agy installed denied" "$agy_inst_denied|$(field AGY-INSTALLED-DENIED status)" "5|blocked: sed -n 1p README.md"
 ok "agy installed blocked pm line" "$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-INSTALLED-DENIED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-INSTALLED-DENIED.pm" || true)" "1|0"
 ok "agy launcher installed copy" "$agy_inst_status|$([[ ! -e "$T/lib" ]] && echo nolib)|$(tail -1 "$REPO/build/logs/AGY-INSTALLED.out")" "0|nolib|usage: model=gpt-oss-120b-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35"
