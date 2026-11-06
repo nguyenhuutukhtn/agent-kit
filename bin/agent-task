@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> | pr|done <ID> [--base <branch>]" >&2; exit 2; }
+usage() { echo "usage: agent-task start|check <ID> | pr|done <ID> [--base <branch>]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
@@ -14,8 +14,8 @@ while [[ $# -gt 0 ]]; do
         *) usage ;;
     esac
 done
-[[ $action == start || $action == pr || $action == done ]] || usage
-[[ -z $base_override || $action != start ]] || { echo "agent-task: start does not take --base" >&2; exit 2; }
+[[ $action == start || $action == check || $action == pr || $action == done ]] || usage
+[[ -z $base_override || $action != start && $action != check ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 # Same alphabet as every other branch input: no option-like name, no parent traversal.
 valid_base() {
     [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $1 != -* ]] && [[ $1 != *..* ]]
@@ -561,6 +561,7 @@ workspace_done_task() {
 
 if [[ $mode == workspace ]]; then
     case $action in
+        check) echo "agent-task: check is single-repo only" >&2; exit 2 ;;
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;
@@ -633,6 +634,53 @@ section() {
     '
 }
 
+check_task() {
+    [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
+    local check_cmd check_status=0 clean_before head stamp_tmp rel brief_commit
+    if [[ $(inside_repo "$brief_path") == yes ]]; then
+        rel=${brief_path#"$root"/}
+        brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
+        if [[ -n $brief_commit ]]; then apply_repo_headers_text "$(git show "$brief_commit:$rel")"; fi
+    elif [[ -f $brief_path ]]; then
+        apply_repo_headers_file "$brief_path"
+    fi
+    check_cmd=$(config repo.check)
+    # An old result must never survive an attempted check.
+    python3 "$safe_file" --root "$root" remove "$id.check.json" 2>/dev/null || true
+    if [[ -z $check_cmd ]]; then echo "agent-task: repo.check is empty"; return 0; fi
+    # Tracked files only (pr uses the same rule): tests may create untracked caches such as __pycache__.
+    clean_before=$(git status --porcelain --untracked-files=no)
+    head=$(git rev-parse HEAD)
+    # Open safely before starting the check, and keep the descriptor for streaming.
+    python3 "$safe_file" --root "$root" write "$id.check.txt" </dev/null || return 1
+    run_repo_check "$root" "$base" "$check_cmd" 2>&1 | python3 -B -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
+directory = safe.logs_fd(sys.argv[2])
+fd = safe.open_file(directory, sys.argv[3], os.O_WRONLY | os.O_TRUNC)
+with os.fdopen(fd, "wb") as out:
+    while True:
+        data = os.read(0, 8192)
+        if not data: break
+        out.write(data); out.flush(); sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
+os.close(directory)
+' "$safe_file" "$root" "$id.check.txt" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
+    # A check that regenerates files must run inside pr, which commits them; never reuse it.
+    if [[ -z $clean_before && -z $(git status --porcelain --untracked-files=no) && $(git rev-parse HEAD) == "$head" && -z $(config repo.regen_paths) ]]; then
+        stamp_tmp=$(mktemp)
+        python3 - "$head" "$check_status" "$check_cmd" >"$stamp_tmp" <<'PYCODE'
+import datetime, json, sys
+json.dump(dict(head=sys.argv[1], status=int(sys.argv[2]), command=sys.argv[3], finished=datetime.datetime.now(datetime.timezone.utc).isoformat()), sys.stdout)
+print()
+PYCODE
+        python3 "$safe_file" --root "$root" write "$id.check.json" <"$stamp_tmp" || { rm -f "$stamp_tmp"; return 1; }
+        rm -f "$stamp_tmp"
+    else
+        echo "agent-task: tree not clean; check not reusable" >&2
+    fi
+    return "$check_status"
+}
+
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "refusing: working tree is dirty" >&2; exit 1; }
@@ -675,7 +723,20 @@ pr_task() {
 
     check_cmd=$(config repo.check)
     check_file=$(mktemp); trap "rm -f '$check_file'" EXIT
-    if [[ -n $check_cmd ]]; then run_repo_check "$root" "$base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?; fi
+    if [[ -n $check_cmd ]]; then
+        if ((${#regen_paths[@]} == 0)) && [[ -z $(git status --porcelain --untracked-files=no) ]] &&
+            python3 "$safe_file" --root "$root" read "$id.check.json" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    stamp = json.load(sys.stdin)
+    sys.exit(0 if type(stamp.get("status")) is int and stamp["status"] == 0 and stamp.get("head") == sys.argv[1] and stamp.get("command") == sys.argv[2] else 1)
+except (ValueError, AttributeError): sys.exit(1)
+' "$(git rev-parse HEAD)" "$check_cmd" && python3 "$safe_file" --root "$root" read "$id.check.txt" >"$check_file" 2>/dev/null; then
+            echo "agent-task: reusing check from $(git rev-parse --short HEAD)" >&2
+        else
+            run_repo_check "$root" "$base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?
+        fi
+    fi
 
     # NUL-delimited and -uall: keep non-ASCII/space paths intact and expand a
     # wholly untracked directory into its files so regen_paths can match.
@@ -812,6 +873,7 @@ done_task() {
 
 case $action in
     start) start_task ;;
+    check) check_task ;;
     pr) pr_task ;;
     done) done_task ;;
     *) usage ;;
