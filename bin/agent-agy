@@ -273,9 +273,10 @@ RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --launcher agent-agy)
 [[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
 RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
 
-AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
 STATUS=$?
 [[ "$STATUS" == 75 ]] && exit 75
+RUN_STATUS=$STATUS
 
 has_result=0
 if (python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null || true) | python3 -c '
@@ -407,5 +408,23 @@ PYBLOCK
 fi
 if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
     STATUS=1
+fi
+if [[ "$RUN_STATUS" != 124 ]]; then
+    if [[ "$STATUS" == 5 && -f "$PRIVATE_OUT/blocked" ]]; then
+        verdict="worker $(cat "$PRIVATE_OUT/blocked")"
+        title="$ID $verdict"
+        level=warn
+    else
+        verdict="worker exit $STATUS"
+        title="$ID exit $STATUS"
+        level=warn
+        [[ "$STATUS" == 0 ]] && level=ok
+    fi
+    printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$verdict" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
+    notifier="$SCRIPT_ROOT/bin/agent-notify"
+    if [[ ! -x "$notifier" ]]; then notifier=$(command -v agent-notify 2>/dev/null) || notifier=""; fi
+    if [[ -n "$notifier" ]]; then
+        "$notifier" "$title" "agent-agy/$MODEL" --level "$level" </dev/null >/dev/null 2>&1 &
+    fi
 fi
 exit "$STATUS"

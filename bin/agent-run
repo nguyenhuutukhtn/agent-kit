@@ -69,6 +69,7 @@ SANDBOX=""
 FLAGS=""
 PROVIDER=""
 LAUNCHER=""
+WRAPPER_VERDICT="${AGENT_RUN_WRAPPER_VERDICT:-}"; unset AGENT_RUN_WRAPPER_VERDICT  # caller-only; never leaks to the worker
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
@@ -734,7 +735,9 @@ fi
 wait "$NETWATCH" 2>/dev/null
 sweep_token
 write_run "exit $STATUS" "$(date +%Y-%m-%dT%H:%M:%S%z)"
-pm_note "worker exit $STATUS"
-if [[ "$STATUS" == 0 ]]; then exit_notify "$STATUS" ok; else exit_notify "$STATUS" warn; fi
+if [[ "$WRAPPER_VERDICT" != 1 ]]; then
+    pm_note "worker exit $STATUS"
+    if [[ "$STATUS" == 0 ]]; then exit_notify "$STATUS" ok; else exit_notify "$STATUS" warn; fi
+fi
 echo "$ID: exit $STATUS"
 exit "$STATUS"
