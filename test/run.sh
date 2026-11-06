@@ -107,6 +107,11 @@ chmod +x "$EXIT_NOTIFY_BIN/agent-notify"
 (cd "$REPO" && AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" EXIT-NOTIFY --launcher agent-codex --model test-model -- true >/dev/null); exit_notify_status=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "installed worker exit notification" "$exit_notify_status|$(cat "$EXIT_NOTIFY_LOG")|$(grep -c ' worker exit 0$' "$REPO/build/logs/EXIT-NOTIFY.pm")" "0|EXIT-NOTIFY exit 0|agent-codex/test-model|--level|ok|1"
+rm -f "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && AGENT_RUN_WRAPPER_VERDICT=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" WRAPPER-VERDICT -- true >/dev/null)
+wrapper_notes=0
+[[ -f "$REPO/build/logs/WRAPPER-VERDICT.pm" ]] && wrapper_notes=$(grep -c 'worker exit' "$REPO/build/logs/WRAPPER-VERDICT.pm" || true)
+ok "agent-run wrapper verdict skips exit note" "$(field WRAPPER-VERDICT status)|$wrapper_notes|$([[ -e "$EXIT_NOTIFY_LOG" ]] && echo push || echo no-push)" "exit 0|0|no-push"
 ok "installed copy finds runstatus lib" "$installed_status|$installed_stop|$installed_stop_seen" "INSTALLED-STATUS stale|1|INSTALLED-STOP stale"
 agent-run ROLE-QC --role qc -- true >/dev/null
 ok "agent-run role qc registry" "$(field ROLE-QC role)" "qc"
@@ -1224,6 +1229,20 @@ ok "agy launcher refuses model outside pattern" "$agy_badm1|$agy_badm2|$([[ -e "
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BAD-ALLOW2 --allow 'a; b' "p" >/dev/null 2>&1); agy_bada2=$?
 ok "agy launcher rejects unsafe allow" "$agy_bada1|$agy_bada2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
 
+AGY_TEST_BIN="$T/agy-test-bin"; mkdir -p "$AGY_TEST_BIN"
+cp "$HERE/bin/agent-agy" "$HERE/bin/agent-run" "$AGY_TEST_BIN/"
+rm -f "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED "prompt" >/dev/null); agy_verdict_blocked=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-4-argon-medium|--level|warn"
+rm -f "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-CLEAN "prompt" >/dev/null); agy_verdict_clean=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-4-argon-medium|--level|ok"
+(cd "$REPO" && env AGY_NO_RESULT=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-NORESULT "prompt" >/dev/null); agy_verdict_noresult=$?
+ok "agy no result pm line" "$agy_verdict_noresult|$(grep -c ' worker exit 1$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm" || true)" "1|1|0"
+
+
 (cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --preset worktree --pnpm "prompt" >/dev/null); agy_denied_status=$?
 ok "agy denied exits blocked" "$agy_denied_status|$(field AGY-DENIED status)|$(grep -c 'blocked: sed -n 1p README.md' "$REPO/build/logs/AGY-DENIED.out")|$(PATH="$HERE/bin:$PATH" agent-status AGY-DENIED | grep -c 'blocked: sed -n 1p README.md')" "5|blocked: sed -n 1p README.md|1|1"
 agy_preset_check="$(python3 - "$AGY_STATE" <<'PYPRESET'
@@ -1398,6 +1417,7 @@ cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
 if (( agy_inst_quota_status != 0 )) || ! cmp -s "$T/installed-quota.out" "$AGY_FIXTURE"; then agy_inst_status=1; fi
 (cd "$REPO" && env AGY_DENIED=1 AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED-DENIED "installed prompt" >/dev/null); agy_inst_denied=$?
 ok "agy installed denied" "$agy_inst_denied|$(field AGY-INSTALLED-DENIED status)" "5|blocked: sed -n 1p README.md"
+ok "agy installed blocked pm line" "$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-INSTALLED-DENIED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-INSTALLED-DENIED.pm" || true)" "1|0"
 ok "agy launcher installed copy" "$agy_inst_status|$([[ ! -e "$T/lib" ]] && echo nolib)|$(tail -1 "$REPO/build/logs/AGY-INSTALLED.out")" "0|nolib|usage: model=gpt-oss-120b-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35"
 
 exit $FAIL
