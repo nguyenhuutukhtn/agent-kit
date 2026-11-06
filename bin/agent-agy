@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] "<prompt>"
+# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"
 # agent-agy --quota
 set -uo pipefail
-USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] "<prompt>"'
+USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"'
 
 read_quota() {
     local mode="${1:-parse}"
@@ -65,7 +65,7 @@ ID="${1:?$USAGE}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MODEL="gemini-4-argon-medium"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
-ALLOW_CLAUDE=0; MIN_QUOTA=20
+ALLOW_CLAUDE=0; MIN_QUOTA=20; PRESET=""; PNPM=0
 EXTRA_ALLOW=()
 while [[ "${1:-}" == --* ]]; do
     if [[ "$1" == "--allow-claude" ]]; then
@@ -73,6 +73,7 @@ while [[ "${1:-}" == --* ]]; do
         shift
         continue
     fi
+    if [[ "$1" == "--pnpm" ]]; then PNPM=1; shift; continue; fi
     [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
         --model) MODEL="$2"; MODEL_SET=1 ;;
@@ -82,6 +83,7 @@ while [[ "${1:-}" == --* ]]; do
         --role) ROLE="$2" ;;
         --resume) RESUME="$2" ;;
         --allow) EXTRA_ALLOW+=("$2") ;;
+        --preset) PRESET="$2" ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -130,6 +132,14 @@ if [[ -n "$RESUME" && "$RESUME" != last ]]; then
     [[ "$RESUME" =~ ^[0-9a-f-]{36}$ ]] || { echo "agent-agy: invalid conversation id: $RESUME" >&2; exit 2; }
 fi
 
+[[ -z "$PRESET" || "$PRESET" == worktree ]] || { echo "agent-agy: invalid preset: $PRESET" >&2; exit 2; }
+if [[ "$PRESET" == worktree ]]; then
+    EXTRA_ALLOW+=("git branch --show-current" "git rev-parse" "find" "sed -n" "rg" "grep -rn" "pwd")
+fi
+if (( PNPM )); then
+    EXTRA_ALLOW+=("pnpm run verify" "pnpm run test" "pnpm run typecheck" "pnpm run lint" "pnpm run format" "pnpm exec vitest" "pnpm exec prettier" "bash scripts/check.sh")
+fi
+
 SETTINGS_JSON="$(python3 -c '
 import json, sys
 bad = set("*\r\n&;|$`><")
@@ -157,6 +167,16 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 
 if [[ -n "$RESUME" ]]; then
     if [[ "$RESUME" == last ]]; then
+        python3 - "$RUNS/$ID.run.json" <<'PYRESUME'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        status = json.load(f).get("status", "")
+    if isinstance(status, str) and status.startswith("blocked:"):
+        print("agent-agy: previous run denied: " + status[len("blocked:"):].strip(), file=sys.stderr)
+except (OSError, ValueError, AttributeError):
+    pass
+PYRESUME
         RESUME="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c '
 import json, re, sys
 pattern = re.compile(r"^[0-9a-f-]{36}$")
@@ -239,7 +259,9 @@ footer() {
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
 }
 
-AGY_ARGS=(-p "$1$(footer "$ID")" --model "$MODEL")
+AGY_ARGS=(-p "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run \`agent-ask\`.
+
+$1$(footer "$ID")" --model "$MODEL")
 [[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
 AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${MIN}m" --settings "$SETTINGS_JSON")
 [[ -n "$RESUME" ]] && AGY_ARGS+=(--conversation "$RESUME")
@@ -257,9 +279,9 @@ STATUS=$?
 
 has_result=0
 if (python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null || true) | python3 -c '
-import json, sys
+import json, re, sys
 
-out_path, model = sys.argv[1], sys.argv[2]
+out_path, model, blocked_path = sys.argv[1:]
 raw_lines = sys.stdin.buffer.read().splitlines()
 marker = b"--- agent-run resume "
 for idx in range(len(raw_lines) - 1, -1, -1):
@@ -275,9 +297,14 @@ def int_of(val):
 requests = prompt = cached = output = reasoning = 0
 found_result = False
 response_text = ""
+denied = False
+denied_result = False
+commands = []
 
 for raw in raw_lines:
     raw = raw.strip()
+    if b"jetski: no output produced" in raw:
+        denied = True
     if not raw.startswith(b"{"):
         continue
     try:
@@ -290,6 +317,14 @@ for raw in raw_lines:
     if not isinstance(step, dict):
         step = event.get("step") if isinstance(event.get("step"), dict) else event
     state = step.get("state")
+    if state == "ERROR":
+        info = step.get("tool_info")
+        error = info.get("error") if isinstance(info, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        if isinstance(message, str):
+            match = re.search(r"unsandboxed \"(.*?)\": user denied", message, re.DOTALL)
+            if match and len(commands) < 3:
+                commands.append(" ".join(match.group(1).splitlines())[:200])
     usage = step.get("usage")
     if state == "DONE" and isinstance(usage, dict):
         requests += 1
@@ -301,6 +336,8 @@ for raw in raw_lines:
         res = event.get("result")
         if isinstance(res, dict):
             found_result = True
+            actions = res.get("denied_actions")
+            denied_result = denied_result or isinstance(actions, list) and bool(actions) and all(isinstance(action, dict) for action in actions)
             resp = res.get("response")
             response_text = resp if isinstance(resp, str) else ""
         elif "response" in event:
@@ -308,21 +345,31 @@ for raw in raw_lines:
             resp = event.get("response")
             response_text = resp if isinstance(resp, str) else ""
 
+blocked = denied or denied_result
+if blocked:
+    detail = ", ".join(commands) if commands else "denied action (command unknown)"
+    with open(blocked_path, "w", encoding="utf-8") as f:
+        f.write("blocked: " + detail)
+
 with open(out_path, "w", encoding="utf-8") as handle:
     if not found_result:
         handle.write("agy: no result event\n")
+        if blocked:
+            handle.write("blocked: " + detail + "\n")
     else:
         if response_text:
             handle.write(response_text)
             if not response_text.endswith("\n"):
                 handle.write("\n")
+        if blocked:
+            handle.write("blocked: " + detail + "\n")
         handle.write(
             f"usage: model={model} provider=google requests={requests} "
             f"prompt={prompt} cached={cached} output={output} reasoning={reasoning}\n"
         )
 
 raise SystemExit(0 if found_result else 1)
-' "$PRIVATE_OUT/result.out" "$MODEL"
+' "$PRIVATE_OUT/result.out" "$MODEL" "$PRIVATE_OUT/blocked"
 then
     has_result=1
 fi
@@ -331,6 +378,33 @@ python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" |
     echo "agent-agy: refusing to publish $ID.out" >&2
     exit 3
 }
+if [[ -f "$PRIVATE_OUT/blocked" ]]; then
+    python3 - "$RUNS/$ID.run.json" "$PRIVATE_OUT/blocked" <<'PYBLOCK'
+import json, os, stat, sys, tempfile
+path, detail = sys.argv[1:]
+tmp = None
+try:
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    with open(path, encoding="utf-8") as f:
+        record = json.load(f)
+    with open(detail, encoding="utf-8") as f:
+        record["status"] = f.read()
+    fd, tmp = tempfile.mkstemp(prefix=".agy-status-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(record, f)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+except (OSError, ValueError, TypeError, KeyError):
+    print("agent-agy: could not record blocked status", file=sys.stderr)
+finally:
+    if tmp is not None:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+PYBLOCK
+    STATUS=5
+fi
 if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
     STATUS=1
 fi
