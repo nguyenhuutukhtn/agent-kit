@@ -49,6 +49,8 @@ allowed = ["codex", "deepseek"]
 
 ## Provider profiles
 
+Run registry entries may include `launcher`, supplied automatically by the four agent wrappers. The monitor and Office display `launcher/model` when a model is known (for example `agent-codex/minimax-m3.1`); otherwise they display the launcher and append `@provider` only when that provider is not the launcher's default. Older entries without `launcher` keep their existing agent label.
+
 `agent-deepseek <ID> --provider NAME` and `agent-codex <ID> --provider NAME` run the worker against a
 gateway instead of the default endpoint. The profile is a JSON file named after the provider:
 

@@ -18,21 +18,30 @@ function readUserTurn() { const x = jsonFile(path.join(directory(), 'user-turn.j
 function repo(cwd) { return path.basename(String(cwd || '').replace(/[\\/]$/, '')) || '(unknown)'; }
 function runItem(run, now) {
   const elapsed = run.ended ? now - new Date(run.ended).getTime() : now - new Date(run.started).getTime();
-  return Object.assign({}, run, { repo: repo(run.cwd), elapsedMs: Math.max(0, elapsed) });
+  return Object.assign({}, run, { repo: repo(run.cwd), label: runstate.workerLabel(run), elapsedMs: Math.max(0, elapsed) });
+}
+function transcriptExists(run) {
+  try { return typeof run.log === 'string' && fs.statSync(run.log).isFile(); } catch (e) { return false; }
 }
 function buildOffice(input) {
   input = input || {}; const now = input.now || Date.now(); const runs = Array.isArray(input.runs) ? input.runs : [];
   const desks = ['pm', 'coding', 'review', 'qc', 'research'].map((id) => ({ id, title: id === 'pm' ? 'PM' : id === 'review' ? 'Review' : id === 'qc' ? 'QC' : id[0].toUpperCase() + id.slice(1), icon: id === 'pm' ? '🧭' : id === 'coding' ? '💻' : id === 'review' ? '🔎' : id === 'qc' ? '🧪' : '📚', state: 'idle', items: [] }));
+  const pm = (input.pmStates || []).filter((s) => s && s.updated && now - new Date(s.updated).getTime() < PM_MAX_AGE);
+  const attributedRuns = runs.flatMap((run) => {
+    if (run.agent !== 'claude' || !run.sessionId) return [run];
+    const ownPm = pm.find((state) => state.session === run.sessionId);
+    if (ownPm) return [run];
+    return !pm.some((state) => state.session) && transcriptExists(run) ? [run] : [];
+  });
   for (const desk of desks.slice(1)) {
-    const items = runs.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));
+    const items = attributedRuns.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));
     desk.items = items;
     const running = items.filter((r) => r.status === 'running');
     if (running.some((r) => r.pendingAsk)) desk.state = 'asking';
     else if (running.length) desk.state = 'working';
     else if (items.length && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
   }
-  const pm = input.pmStates || [];
-  desks[0].items = pm.filter((s) => s.updated && now - new Date(s.updated).getTime() < PM_MAX_AGE).map((s) => {
+  desks[0].items = pm.map((s) => {
     const itemRepo = repo(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
     return Object.assign({}, s, { repo: itemRepo, state, title: itemRepo + ' · ' + state + ' · ' + Math.floor(age / 60000) + 'm ago' });
   });

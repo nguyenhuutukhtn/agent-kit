@@ -317,7 +317,7 @@ function tagLine(person) {
   person = person || {};
   const elapsed = Math.floor(Number(person.elapsedMs || 0) / 60000);
   const cap = person.capMinutes || person.capMin;
-  return [person.agent, person.model, person.effort].filter(Boolean).join(' · ')
+  return [person.label || person.agent, person.model, person.effort].filter(Boolean).join(' · ')
     + ' · ' + elapsed + 'm' + (cap ? ' / ' + cap + 'm' : '');
 }
 
@@ -368,6 +368,7 @@ function person(item, kind, seat, failed, finished) {
     id: kind === 'pm' ? 'pm:' + String(item.id || item.started || item.repo || '(unknown)') : item.id,
     kind,
     agent,
+    label: kind === 'pm' ? 'pm' : item.label || item.agent,
     colour: COLOURS[agent] || '#8b949e',
     tagColour: waiting ? '#ffd866' : cap && elapsed >= cap * 0.8 ? '#f0883e' : COLOURS[agent] || '#8b949e',
     tag: kind === 'pm' ? 'PM' : item.id,

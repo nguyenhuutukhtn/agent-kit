@@ -16,6 +16,17 @@ const { shortText } = require('./scene.js');
 const RUNS_DIR = process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs');
 function runsDir() { return process.env.AGENT_RUNS_DIR || RUNS_DIR; }
 
+function workerLabel(run) {
+  run = run || {};
+  const agent = typeof run.agent === 'string' && run.agent ? run.agent : 'unknown';
+  const launcher = typeof run.launcher === 'string' && run.launcher ? run.launcher : agent;
+  const model = typeof run.model === 'string' && run.model ? run.model : '';
+  if (model) return launcher + '/' + model;
+  const provider = typeof run.provider === 'string' && run.provider ? run.provider : '';
+  const defaults = { codex: 'openai', 'agent-codex': 'openai', deepcode: 'deepseek', 'agent-deepseek': 'deepseek', qwen: 'qwen', 'agent-qwen': 'qwen', agy: 'google', 'agent-agy': 'google' };
+  return launcher + (provider && provider !== defaults[launcher] ? '@' + provider : '');
+}
+
 function isSafeRepoLogPath(file, root) {
   const logs = path.join(root, 'build', 'logs');
   if (path.dirname(file) !== logs || !path.basename(file)) return false;
@@ -261,7 +272,7 @@ function state(run, options) {
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
   const ask = eligible ? pendingAsk(root, run.id) : null;
   const tail = analyseTail(text, run.agent);
-  return { id: run.id, agent: run.agent, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
+  return { id: run.id, agent: run.agent, launcher: typeof run.launcher === 'string' ? run.launcher : null, provider: typeof run.provider === 'string' ? run.provider : null, label: workerLabel(run), role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
     ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
     model: typeof run.model === 'string' && run.model ? run.model : null,
     effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
@@ -300,4 +311,4 @@ function diff(prev, next) {
   return events;
 }
 
-module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, diff, sameRun, pendingAsk, analyseTail, lastStep, lastAction, actionOf, actionKind, capMinutesOf, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile, isPidAlive };
+module.exports = { RUNS_DIR, readRuns, readRegistry, state, roleOf, workerLabel, diff, sameRun, pendingAsk, analyseTail, lastStep, lastAction, actionOf, actionKind, capMinutesOf, isSafeRepoLogPath, readSafeRepoLog, deepcodeFile, isPidAlive };
