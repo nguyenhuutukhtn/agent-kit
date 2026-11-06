@@ -112,3 +112,5 @@ into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent
 Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.
 The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
 `agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one.
+
+`agent-chain ID --brief path --reviewer deepseek -- agent-codex ID "prompt"` runs the coder, brief verification, one read-only cross review and at most one routed fix. It writes a summary and wakes the PM, who still gives the final verdict.

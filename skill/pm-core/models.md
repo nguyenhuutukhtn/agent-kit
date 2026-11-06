@@ -20,6 +20,7 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 
 | Model | Task | Result | Quota cost | Lesson |
 | --- | --- | --- | --- | --- |
+| gpt-6.1-terra medium | AK-chain (M, coder) | all Do items, 27 checks, mutation; 127-line script, correct Verify cap (`communicate`), route failure handled | PM: tests skip many brief assertions (exit codes, no-route, <10 s, leftover process, `agent-codex OTHER-ID`), unnamed argv check; DeepSeek found the same plus 6 real code gaps (stale `.out` accepted as verdict, raw writes vs safefile); Codex applied 25/26 before its usage limit | 611k in (97% cached) / 8.2k out, 1 request, 16 min | Brief: list each assertion per named test as a checklist; Codex satisfies names, not clauses. |
 | gpt-6.1-terra medium | AK-check-once (S, coder) | all Do items, 6 named tests + mutation | PM fix of a brief gap: `-uall` clean-tree rule never fired (tests create `__pycache__`), regen_paths reuse hole; +2 tests | 2.52M in (96.5% cached) / 9.3k out, one request | Brief: when gating on a clean tree, say tracked-only and run the gate against the real repo once. |
 | gpt-5.6-terra medium | AK-labels (M, coder) | all Do items; 1 PM fix (rooms split per session, brief was ambiguous) | 4.98M in (96.5% cached) / 18.8k out | State the room model explicitly in Office briefs. |
 | gpt-6.1-terra medium | AK-labels review (read-only) | 3 precise findings, 1 real production bug (`state()` dropped `sessionId`/`log`, filter was dead) | 266k in (85% cached) / 1.2k out, about 3 min | First 6.1 sample: cheap and sharp as a reviewer; try it as coder next (STATUS backlog). |
@@ -40,6 +41,28 @@ Routing guidance (update as rows are added):
 - Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
   (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
 - Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.
+
+## Muse Code (Meta, `muse` 1.4.14, API key, pay-per-token; trial 2026-11-06, no launcher yet)
+
+Headless: `muse exec --json --effort <e> --max-model-steps N --no-foreign-personal-context [--disable-write]`. JSONL records carry
+`payload_type`; `run.usage` has per-model tokens, `run.terminal.completed` has the final text. Approval judge + OS sandbox are on by
+default (network via proxy; `curl` was allowed). Without `--no-foreign-personal-context` it loads the user's Claude Code rules.
+Untrusted workspaces skip AGENTS.md (`--trust-workspace` loads it). Model ran as `muse-spark-1.3-contributor`.
+
+Routing (user decision 2026-11-06, Muse is currently cheap): prefer Muse over Codex as the coder for S/M code tasks.
+- Always follow with a cross-family review (Codex luna or DeepSeek) that targets I/O, pipes, and error and failure paths. In AK-chain, Muse's
+  tests were stronger than Codex's, but its code had a pipe deadlock and an ignored failure exit.
+- Keep Codex terra for contract, state, or timing work until Muse has a reviewed row on such a task.
+- Personal repos only, unless the user confirms contributor-mode data sharing for a company repo.
+- Until `bin/agent-muse` exists (AK-muse step 2), run it by hand: `muse exec --json --effort medium --no-foreign-personal-context
+  --trust-workspace "<prompt>" > build/logs/<ID>.muse.jsonl`. The run has no registry entry, no `agent-ask`, and no
+  wall-clock cap, so wrap it in a 45 min wait loop. Shipping AK-muse first is the cheaper path.
+
+| Model | Task | Result | Quota cost | Lesson |
+| --- | --- | --- | --- | --- |
+| muse-spark-1.3 medium | review of PR #48 final diff (read-only) | PASS, 0 findings, 3.4 min | 560k in (455k cached) / 16k out, 10 calls | Clean code gives no signal; seed known bugs. |
+| muse-spark-1.3 medium | review of PR #48 with 4 seeded bugs (stderr in allow rules, exit 75, repeat-denial bypass, budget math) | 4/4 seeded bugs with exact fixes, +5 minor real nits, 2 DESIGN noise; 34 s | 169k in (113k cached) / 6.7k out, 4 calls | Strong, fast reviewer; better signal/noise than DeepSeek flash on AK-agy-autoresume (15 min cap, needed resume). Next: coder trial on an S task. |
+| muse-spark-1.3 medium | AK-chain (M, coder, parallel comparison with Codex terra; scratch worktree, not shipped) | 13/13 named tests, mutation done, 12 min. Tests assert nearly every brief clause (order, empty call log, <10 s, no leftover process). Code 428 lines: Verify reads the stdout pipe only after exit (deadlocks on >64 KB output until the cap), does not skip `#` lines, ignores agent-route failure, dead second `do_route` written only to make the mutation meaningful | 5.52M in (97% cached) / 51k out, 53 calls | Best test writer so far; code needs review for I/O and error paths. Good candidate to write tests or review tests. |
 
 ## Gateway fallback
 

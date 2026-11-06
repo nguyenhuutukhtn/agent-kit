@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -uo pipefail
+usage() { echo 'usage: agent-chain ID --brief path --reviewer deepseek|minimax|codex:model [options] -- coder command' >&2; exit 2; }
+[[ $# -gt 0 ]] || usage
+ID=$1; shift
+[[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
+BRIEF= REVIEWER= EFFORT=low REVIEW_MIN=15 VERIFY_MIN=20 FIX_MIN=20
+while [[ $# -gt 0 && $1 != -- ]]; do
+    [[ $# -ge 2 ]] || usage
+    case $1 in
+        --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2 ;; --review-effort) EFFORT=$2 ;;
+        --review-minutes) REVIEW_MIN=$2 ;; --verify-minutes) VERIFY_MIN=$2 ;; --fix-minutes) FIX_MIN=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[[ $# -ge 3 && $1 == -- ]] || usage
+shift
+case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usage ;; esac
+[[ $2 == "$ID" && -n $BRIEF ]] || usage
+BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
+[[ -f $BRIEF ]] || usage
+case $REVIEWER in deepseek|minimax) ;; codex:*) [[ -n ${REVIEWER#codex:} ]] || usage ;; *) usage ;; esac
+[[ $EFFORT == low || $EFFORT == high ]] || usage
+for n in "$REVIEW_MIN" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
+(( REVIEW_MIN >= 4 )) || usage
+if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
+    python3 -c 'import math,sys; v=float(sys.argv[1]); sys.exit(not math.isfinite(v) or v <= 0)' "$AGENT_CHAIN_VERIFY_SECONDS" 2>/dev/null || usage
+fi
+ROOT=$(agent-kit root) || exit 2
+cd "$ROOT" || exit 2
+[[ -f $BRIEF ]] || usage
+mkdir -p build/logs
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f $SAFEFILE ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+PRIVATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-chain.XXXXXX") || exit 2
+LOG=$PRIVATE/log FINDINGS=$PRIVATE/findings OUT=build/logs/$ID-review.out
+safe_write() { python3 "$SAFEFILE" --root "$ROOT" write "$1"; }
+safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
+VERIFY_FILE=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify.XXXXXX") || exit 2
+DECISIONS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.decisions.XXXXXX") || exit 2
+trap 'rm -f "$VERIFY_FILE" "$DECISIONS" "${FIX_STAT:-/dev/null}" "${FIX_INDEX:-/dev/null}"; rm -rf "$PRIVATE"' EXIT
+python3 - "$BRIEF" "$VERIFY_FILE" "$DECISIONS" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+m = re.search(r'^## Verify\s*$', s, re.M)
+if not m: sys.exit(2)
+section = re.split(r'^## ', s[m.end():], maxsplit=1, flags=re.M)[0]
+b = re.search(r'^```sh\s*\n(.*?)^```\s*$', section, re.M | re.S)
+if not b: sys.exit(2)
+open(sys.argv[2], 'w', encoding='utf-8').write(b.group(1))
+d = re.search(r'^## Decisions\s*\n.*?(?=^## |\Z)', s, re.M | re.S)
+open(sys.argv[3], 'w', encoding='utf-8').write(d.group(0) if d else '')
+PY
+[[ $? -eq 0 ]] || usage
+: > "$LOG"; : > "$FINDINGS"
+safe_write "$ID.chain.log" < "$LOG" || exit 6
+safe_write "$ID.chain.md" < /dev/null || exit 6
+safe_write "$ID.chain-findings.txt" < "$FINDINGS" || exit 6
+STATE= VERDICT=none REVIEW_CMD=none CODER_EXIT=not-run
+printf -v CODER_CMD '%q ' "$@"
+finish() {
+    safe_write "$ID.chain.log" < "$LOG" || true
+    safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; cat "$LOG"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
+    level=warn; [[ $STATE == READY* ]] && level=ok
+    agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
+    safe_write "$ID.chain.log" < "$LOG" || true
+    [[ $STATE == READY* ]] && exit 0
+    exit 6
+}
+verify() {
+    python3 - "$VERIFY_FILE" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" <<'PY'
+import os, signal, subprocess, sys, time
+path, minutes, log, override = sys.argv[1:]
+duration = float(override) if override else int(minutes)*60
+deadline = time.monotonic() + duration
+with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as out:
+ for raw in src:
+  line = raw.rstrip('\n')
+  if not line.strip() or line.lstrip().startswith('#'): continue
+  remaining = deadline - time.monotonic()
+  if remaining <= 0: code, data = 124, 'deadline expired\n'
+  else:
+   p = subprocess.Popen(['bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+   try: data, _ = p.communicate(timeout=remaining); code = p.returncode
+   except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
+   data = data.decode('utf-8', 'replace')
+  out.write('Verify %s: %s\n' % ('PASS' if code == 0 else 'FAIL', line))
+  if code:
+   out.write(''.join(data.splitlines(keepends=True)[-20:])); out.flush()
+   print(line); sys.exit(1)
+PY
+}
+tree() { { git status --porcelain; git diff | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }; }
+"$@" >>"$LOG" 2>&1; CODER_EXIT=$?
+if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
+FAILED=$(verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
+BASE_BRANCH=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }
+BASE=$(git merge-base HEAD "origin/$BASE_BRANCH") || { STATE='NEEDS-PM: cannot determine review base'; finish; }
+PROMPT="Brief: $BRIEF
+review git diff $BASE and the untracked files in git status --short; read-only, no experiments, no edits; finish within $((REVIEW_MIN - 3)) minutes.
+$(if [[ -s $DECISIONS ]]; then printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS"; fi)
+One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX."
+case $REVIEWER in
+ deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN" "$PROMPT") ;;
+ minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+ codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+esac
+printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
+if [[ -e $OUT || -L $OUT ]]; then
+    python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
+fi
+BEFORE=$(tree)
+"${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+[[ $(tree) == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
+VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+if [[ $VERDICT == none ]]; then
+    RESUME=last
+    if [[ $REVIEWER == deepseek ]]; then RESUME=$(sed -n 's/^session: //p' "$OUT" 2>/dev/null | tail -1); RESUME=${RESUME:-last}; fi
+    RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
+    if [[ -n $RESUME ]]; then
+        if [[ $REVIEWER == deepseek ]]; then agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
+    fi
+    [[ $(tree) == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+    VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+fi
+[[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
+if [[ $VERDICT == PASS ]]; then STATE=READY; finish; fi
+python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | sed -nE '/^(.+):([0-9]+) — (.+)$/p' > "$FINDINGS"
+safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { STATE='NEEDS-PM: route failed'; finish; }
+if grep -q '^DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
+[[ -s $FINDINGS ]] || { STATE='NEEDS-PM: FIX without precise findings'; finish; }
+FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+rm -f "$FIX_INDEX" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+GIT_INDEX_FILE="$FIX_INDEX" git read-tree HEAD || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+GIT_INDEX_FILE="$FIX_INDEX" git add -A || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+agent-route "$ID" "build/logs/$ID.chain-findings.txt" --minutes "$FIX_MIN" >>"$LOG" 2>&1 || { STATE='NEEDS-PM: route failed'; finish; }
+agent-status "$ID" --wait >>"$LOG" 2>&1 || { STATE='NEEDS-PM: fix failed'; finish; }
+GIT_INDEX_FILE="$FIX_INDEX" git diff --stat > "$FIX_STAT" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+FAILED=$(verify) || { STATE="NEEDS-PM: verify failed after fix: $FAILED"; finish; }
+STATE='READY (1 fix round)'; finish
