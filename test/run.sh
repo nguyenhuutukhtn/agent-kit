@@ -1105,4 +1105,150 @@ route_record ROUTE-SYM codex 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$SYM_ROUTE_BIN:$PATH" agent-review --route ROUTE-SYM "$T/route-findings.md" >/dev/null)
 ok "route works through a symlinked agent-review" "$(grep -c 'Review findings for ROUTE-SYM' "$ROUTE_LOG")" "1"
 
+# ---- AK-agy: Antigravity CLI launcher, SSH unset, allow rules, models, resume, usage ----
+chmod +x "$HERE/bin/agent-agy"
+AGY_BIN="$T/agy-bin"; mkdir -p "$AGY_BIN"
+AGY_STATE="$T/agy-state.json"
+export AGY_STATE
+cat >"$AGY_BIN/agy" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+state_path = os.environ["AGY_STATE"]
+records = []
+if os.path.exists(state_path):
+    try:
+        records = json.load(open(state_path, encoding="utf-8"))
+    except Exception:
+        records = []
+records.append({
+    "argv": sys.argv[1:],
+    "ssh": {k: os.environ.get(k) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK")},
+})
+with open(state_path, "w", encoding="utf-8") as handle:
+    json.dump(records, handle)
+if os.environ.get("AGY_NO_RESULT") == "1":
+    print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response"}}))
+    raise SystemExit(int(os.environ.get("AGY_EXIT", "0")))
+cid = os.environ.get("AGY_CONV_ID", "11111111-2222-3333-4444-555555555555")
+resp = os.environ.get("AGY_RESP", "Final agy answer")
+print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "usage": {"input_tokens": 999, "output_tokens": 999, "thinking_tokens": 999, "cache_read_tokens": 999}}}))
+print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 1, "state": "DONE", "step_type": "agent_response", "usage": {"input_tokens": 100, "output_tokens": 30, "thinking_tokens": 10, "cache_read_tokens": 80}}}))
+print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 3, "state": "DONE", "step_type": "agent_response", "usage": {"input_tokens": 250, "output_tokens": 70, "thinking_tokens": 25, "cache_read_tokens": 200}}}))
+print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": resp}}))
+EOF
+chmod +x "$AGY_BIN/agy"
+
+printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOALLOW "prompt" >"$T/agy-noallow.out" 2>"$T/agy-noallow.err"); agy_noallow=$?
+ok "agy launcher needs agents.allowed" "$agy_noallow|$(grep -c 'agent-agy: not in agents.allowed' "$T/agy-noallow.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "3|1|norun"
+
+printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE --model claude-opus-5-5-high "p" >"$T/agy-claude.out" 2>"$T/agy-claude.err"); agy_claude=$?
+ok "agy launcher refuses claude models" "$agy_claude|$(grep -c 'claude models are reserved for the PM' "$T/agy-claude.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|1|norun"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADM1 --model gemini-4-argon-ultra "p" >/dev/null 2>&1); agy_badm1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADM2 --model gpt-4o "p" >/dev/null 2>&1); agy_badm2=$?
+ok "agy launcher refuses model outside pattern" "$agy_badm1|$agy_badm2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BAD-ALLOW1 --allow 'rm -rf *' "p" >/dev/null 2>&1); agy_bada1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BAD-ALLOW2 --allow 'a; b' "p" >/dev/null 2>&1); agy_bada2=$?
+ok "agy launcher rejects unsafe allow" "$agy_bada1|$agy_bada2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
+
+(cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-FLAGS --model gemini-3.8-flash-high --effort high --minutes 15 --role review --allow "npm test" "headless prompt" >/dev/null); agy_flags_status=$?
+agy_flags_check="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+rec = json.load(open(sys.argv[1], encoding="utf-8"))[-1]
+argv = rec["argv"]
+def val(flag):
+    i = argv.index(flag)
+    return argv[i + 1]
+has_p = argv[0] == "-p" and argv[1].startswith("headless prompt\n\nBefore each major step run: agent-ask AGY-FLAGS --inbox")
+flags_ok = (
+    has_p
+    and val("--model") == "gemini-3.8-flash-high"
+    and val("--effort") == "high"
+    and val("--mode") == "accept-edits"
+    and val("--output-format") == "stream-json"
+    and val("--print-timeout") == "15m"
+)
+print("ok" if flags_ok else f"bad:{argv}")
+PY
+)"
+ok "agy launcher passes headless flags" "$agy_flags_status|$agy_flags_check|$(field AGY-FLAGS agent)|$(field AGY-FLAGS model)|$(field AGY-FLAGS effort)|$(field AGY-FLAGS capMinutes)|$(field AGY-FLAGS role)" "0|ok|agy|gemini-3.8-flash-high|high|15|review"
+
+agy_ssh_check="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+ssh = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["ssh"]
+print("|".join("unset" if ssh.get(k) is None else str(ssh.get(k)) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK")))
+PY
+)"
+ok "agy launcher unsets SSH vars" "$agy_ssh_check" "unset|unset|unset|unset"
+
+agy_allow_check="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
+settings = json.loads(argv[argv.index("--settings") + 1])
+allow = settings["permissions"]["allow"]
+expected = [
+    f"command({w})" for w in [
+        "git status", "git diff", "git log", "git show", "git ls-files",
+        "ls", "cat", "head", "tail", "wc", "grep",
+        "agent-ask", "agent-status", "node --test",
+        "bash test/run.sh", "bash test/forge.sh", "bash test/cache.sh",
+        "bash test/task-ws.sh", "bash test/gitlab.sh",
+        "npm test",
+    ]
+]
+no_star = all("*" not in item for item in allow)
+print("ok" if allow == expected and no_star else f"bad:{allow}")
+PY
+)"
+ok "agy launcher passes allow rules" "$agy_allow_check" "ok"
+
+(cd "$REPO" && env AGY_CONV_ID="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RES "first turn" >/dev/null)
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RES --resume last "second turn" >/dev/null); agy_res_status=$?
+agy_res_conv="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
+print(argv[argv.index("--conversation") + 1] if "--conversation" in argv else "missing")
+PY
+)"
+agy_res_count_before="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NORES --resume last "no turn" >/dev/null 2>&1); agy_nores_status=$?
+agy_res_count_after="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
+ok "agy launcher resume last" "$agy_res_status|$agy_res_conv|$agy_nores_status|$((agy_res_count_after - agy_res_count_before))" "0|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|2|0"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES1 --resume not-a-uuid "p" >/dev/null 2>&1); agy_badres1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES2 --resume 11111111-2222-3333-4444-55555555555Z "p" >/dev/null 2>&1); agy_badres2=$?
+agy_res_count_bad="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
+ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad - agy_res_count_after))" "2|2|0"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-OUT "out prompt" >/dev/null)
+agy_out_lines="$(tr '\n' '|' <"$REPO/build/logs/AGY-OUT.out")"
+ok "agy launcher writes out and usage" "$agy_out_lines" "Final agy answer|usage: model=gemini-4-argon-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35|"
+
+AGY_PWN="$T/agy-pwned"
+agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-PROMPT "$agy_tricky_prompt" >/dev/null)
+agy_prompt_check="$(python3 - "$AGY_STATE" "$agy_tricky_prompt" <<'PY'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
+want = sys.argv[2] + "\n\nBefore each major step run: agent-ask AGY-PROMPT --inbox (new notes = instructions).\nMissing information? Run: agent-ask AGY-PROMPT \"<question>\" and use its answer instead of guessing."
+print("ok" if argv[0] == "-p" and argv[1] == want and argv[2] == "--model" else f"bad:{argv[:3]}")
+PY
+)"
+ok "agy launcher prompt stays one argument" "$agy_prompt_check|$([[ -e "$AGY_PWN" ]] && echo pwned || echo safe)" "ok|safe"
+
+(cd "$REPO" && env AGY_NO_RESULT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NORESULT "crash prompt" >/dev/null 2>&1); agy_noresult_status=$?
+ok "agy launcher no result event fails" "$([[ $agy_noresult_status -ne 0 ]] && echo nonzero || echo zero)|$(cat "$REPO/build/logs/AGY-NORESULT.out")" "nonzero|agy: no result event"
+
+INSTALLED_AGY_BIN="$T/installed-agy-bin"; INSTALLED_AGY_LIB="$T/installed-agy-lib"
+mkdir -p "$INSTALLED_AGY_BIN" "$INSTALLED_AGY_LIB"
+cp "$HERE/bin/agent-agy" "$INSTALLED_AGY_BIN/agent-agy"
+chmod +x "$INSTALLED_AGY_BIN/agent-agy"
+rm -rf "$HERE/lib/__pycache__"
+cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
+(cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED --model gpt-oss-120b-medium "installed prompt" >/dev/null); agy_inst_status=$?
+ok "agy launcher installed copy" "$agy_inst_status|$([[ ! -e "$T/lib" ]] && echo nolib)|$(tail -1 "$REPO/build/logs/AGY-INSTALLED.out")" "0|nolib|usage: model=gpt-oss-120b-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35"
+
 exit $FAIL

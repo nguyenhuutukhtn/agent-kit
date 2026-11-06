@@ -9,4 +9,4 @@ pm_dir = "docs"
 briefs_dir = "docs/tasks"
 
 [agents]
-allowed = ["codex", "deepseek", "glm", "qwen", "claude"]
+allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude"]
