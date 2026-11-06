@@ -39,6 +39,9 @@ printf '# T9\n\n## Goal\nTest brief\n' > "$REPO/docs/tasks/T9.md"
 cd "$REPO/sub" || exit 1
 agent-run T -- bash -c 'echo hi' >/dev/null
 ok "exit 0 status" "$(field T status)" "exit 0"
+ok "worker exit 0 inbox once" "$(grep -c ' worker exit 0$' "$REPO/build/logs/T.pm")" "1"
+agent-run EXIT-FAIL -- bash -c 'exit 3' >/dev/null; exit_fail=$?
+ok "worker exit 3 preserves status and inbox" "$exit_fail|$(grep -c ' worker exit 3$' "$REPO/build/logs/EXIT-FAIL.pm")" "3|1"
 ok "cwd = git toplevel" "$(field T cwd)" "$REPO"
 ok "log in toplevel" "$(cat "$REPO/build/logs/T.log")" "hi"
 # ---- derived run status and status waiter ----
@@ -97,6 +100,13 @@ PY
 installed_status=$(AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-status" INSTALLED-STATUS)
 (AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-stop" INSTALLED-STOP >"$T/installed-stop.out" 2>&1); installed_stop=$?
 installed_stop_seen="$(AGENT_RUNS_DIR="$INSTALLED_RUNS" AGENT_KIT_LIB="$INSTALLED_LIB" "$INSTALLED_BIN/agent-status" INSTALLED-STOP)"
+cp "$HERE/bin/agent-run" "$INSTALLED_BIN/agent-run"
+EXIT_NOTIFY_BIN="$T/exit-notify-bin"; EXIT_NOTIFY_LOG="$T/exit-notify.log"; mkdir -p "$EXIT_NOTIFY_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >>"$EXIT_NOTIFY_LOG"\n' >"$EXIT_NOTIFY_BIN/agent-notify"
+chmod +x "$EXIT_NOTIFY_BIN/agent-notify"
+(cd "$REPO" && AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" EXIT-NOTIFY --launcher agent-codex --model test-model -- true >/dev/null); exit_notify_status=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+ok "installed worker exit notification" "$exit_notify_status|$(cat "$EXIT_NOTIFY_LOG")|$(grep -c ' worker exit 0$' "$REPO/build/logs/EXIT-NOTIFY.pm")" "0|EXIT-NOTIFY exit 0|agent-codex/test-model|--level|ok|1"
 ok "installed copy finds runstatus lib" "$installed_status|$installed_stop|$installed_stop_seen" "INSTALLED-STATUS stale|1|INSTALLED-STOP stale"
 agent-run ROLE-QC --role qc -- true >/dev/null
 ok "agent-run role qc registry" "$(field ROLE-QC role)" "qc"
@@ -225,6 +235,7 @@ PY
 printf 'killed sentinel\n' >"$T/killed-target"
 ln -s "$T/killed-target" "$REPO/build/logs/TK.killed"
 agent-run TK --minutes 0 -- bash -c 'sleep 30' >/dev/null
+ok "worker killed inbox once" "$(grep -c ' worker killed: wall-clock cap 0m reached$' "$REPO/build/logs/TK.pm")" "1"
 ok "cap kills" "$(field TK status | cut -c1-7)" "killed:"
 ok "killed symlink not followed" "$(cat "$T/killed-target")" "killed sentinel"
 
@@ -607,12 +618,12 @@ printf 'sentinel\n' >"$T/pm-target"
 ln -s "$T/pm-target" "$REPO/build/logs/NET-PMSYM.pm"
 printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && agent-run NET-PMSYM -- agent-netcheck NET-PMSYM missing >"$T/pm-sym.out" 2>"$T/pm-sym.err"); pm_sym=$?
-ok "pm symlink not followed" "$pm_sym|$(cat "$T/pm-target")|$(grep -c 'refusing append' "$T/pm-sym.err")" "126|sentinel|2"
+ok "pm symlink not followed" "$pm_sym|$(cat "$T/pm-target")|$(grep -c 'refusing append' "$T/pm-sym.err")" "126|sentinel|3"
 printf 'hardlink sentinel\n' >"$T/pm-hard-target"
 ln "$T/pm-hard-target" "$REPO/build/logs/NET-PMHARD.pm"
 printf '[sandbox]\nnet_checks = ["live|test/net-live.py|test/net-live.py|5"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && agent-run NET-PMHARD -- agent-netcheck NET-PMHARD missing >"$T/pm-hard.out" 2>"$T/pm-hard.err"); pm_hard=$?
-ok "pm hardlink not written" "$pm_hard|$(cat "$T/pm-hard-target")|$(grep -c 'refusing append' "$T/pm-hard.err")" "126|hardlink sentinel|2"
+ok "pm hardlink not written" "$pm_hard|$(cat "$T/pm-hard-target")|$(grep -c 'refusing append' "$T/pm-hard.err")" "126|hardlink sentinel|3"
 
 # ---- DeepSeek flags, session footer, GLM preset, and allowlist ----
 DEEP_HOME="$T/deep-home"; DEEP_BIN="$T/deep-bin"; mkdir -p "$DEEP_HOME" "$DEEP_BIN"
@@ -913,6 +924,9 @@ printf 'live log sentinel\n' >"$REPO/build/logs/RS-LIVE.log"
 printf 'live out sentinel\n' >"$REPO/build/logs/RS-LIVE.out"
 rs_live_registry_before="$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LIVE --resume some-id "p" >/dev/null 2>"$T/resume-live.err"); rs_live_status=$?
+exit_notify_before="$(wc -l <"$EXIT_NOTIFY_LOG" | tr -d ' ')"
+(cd "$REPO" && AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" RS-LIVE --append -- true >/dev/null 2>&1); exit_resume_status=$?
+ok "refused resume has no worker exit inbox or notification" "$exit_resume_status|$([[ -e "$REPO/build/logs/RS-LIVE.pm" ]] && echo present || echo absent)|$(( $(wc -l <"$EXIT_NOTIFY_LOG" | tr -d ' ') - exit_notify_before ))" "75|absent|0"
 ok "resume refuses running run" "$rs_live_status|$(grep -c 'still running' "$T/resume-live.err")|$(cat "$REPO/build/logs/RS-LIVE.log")|$(field RS-LIVE pid)" "75|1|live log sentinel|$rs_live_pid"
 ok "deepseek resume refused leaves outputs" "$(cat "$REPO/build/logs/RS-LIVE.out")|$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")" "live out sentinel|$rs_live_registry_before"
 
