@@ -1168,6 +1168,31 @@ if os.environ.get("AGY_DENY_DONE") == "1" and "--conversation" not in sys.argv:
     print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.')
     print('{"event":"result","result":{"conversation_id":"400eacc9-bc1e-4ace-ba40-576f5dcbe252","status":"SUCCESS","response":"","duration_seconds":542.874822545,"num_turns":2,"usage":{"input_tokens":244312,"output_tokens":57770,"thinking_tokens":47271,"cache_read_tokens":2533943,"total_tokens":302082},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}')
     raise SystemExit(0)
+if os.environ.get("AGY_FIXTURE_REPLAY"):
+    mode = os.environ.get("AGY_FIXTURE_MODE", "")
+    with open(os.environ["AGY_FIXTURE_REPLAY"], "r", encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    skip = 0
+    if mode == "noask":
+        skip = 2
+    elif mode == "answered":
+        lines = [line.replace("NO ANSWER within 15 minutes", "ANSWER: yes, prefix with cd") for line in lines]
+    elif mode == "askcmd":
+        sys.stdout.write("\n".join(lines[:2]) + "\n")
+        print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "35d694ae-7e8f-4582-b0b5-53f58429eb75", "step_index": 165, "state": "ERROR", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "sed -n 1p README.md"}, "error": {"type": "TOOL_ERROR", "message": 'permission check failed for unsandboxed "sed -n 1p README.md": user denied permission to run command:\nsed -n 1p README.md\nDo not attempt to circumvent this denial by rephrasing the command.'}}}}))
+        print('jetski: no output produced')
+        print(json.dumps({"event": "result", "result": {"conversation_id": "35d694ae-7e8f-4582-b0b5-53f58429eb75", "status": "SUCCESS", "response": "", "denied_actions": [{"action": "command", "display_name": "RunCommand"}]}}))
+        raise SystemExit(0)
+    elif mode == "emptystep":
+        sys.stdout.write("\n".join(lines[5:7]) + "\n")
+        print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "35d694ae-7e8f-4582-b0b5-53f58429eb75", "step_index": 164, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file"}}}))
+        sys.stdout.write(lines[7] + "\n")
+        raise SystemExit(0)
+    if not skip:
+        sys.stdout.write("\n".join(lines) + "\n")
+    else:
+        sys.stdout.write("\n".join(lines[skip:]) + "\n")
+    raise SystemExit(0)
 if os.environ.get("AGY_DENY_OTHER") == "1":
     print(json.dumps({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "stale command"}}}}))
     print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "other_tool"}}))
@@ -1275,6 +1300,20 @@ print('ok')
 PYPRESET
 )"
 ok "agy preset rules and preamble" "$agy_preset_check" "ok"
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-GITC-PRESET --preset worktree --auto-resume 0 "prompt" >/dev/null)
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-GITC-PLAIN --auto-resume 0 "prompt" >/dev/null)
+agy_gitc_check="$(python3 - "$AGY_STATE" <<'PYGITC'
+import json, sys
+records = json.load(open(sys.argv[1], encoding="utf-8"))
+with_preset = records[-2]["argv"]
+without = records[-1]["argv"]
+with_prompt = with_preset[with_preset.index("-p") + 1]
+without_prompt = without[without.index("-p") + 1]
+print("ok" if "Do not run `git -C`; " in with_prompt and "Do not run `git -C`" not in without_prompt else "bad")
+PYGITC
+)"
+ok "agy worktree preset forbids git -C" "$agy_gitc_check" "ok"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --resume last "resume" >/dev/null 2>"$T/agy-denied-resume.err"); agy_denied_resume=$?
 ok "agy denied resume reports command" "$agy_denied_resume|$(grep -c 'agent-agy: previous run denied: sed -n 1p README.md' "$T/agy-denied-resume.err")" "0|1"
 ok "agy clean resume ignores earlier denial" "$agy_denied_resume|$(field AGY-DENIED status)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-DENIED.log")|$(grep -c 'blocked:' "$REPO/build/logs/AGY-DENIED.out")" "0|exit 0|1|0"
@@ -1291,6 +1330,13 @@ print('ok' if a[a.index('--conversation')+1]=='4e14eebf-6024-4fed-b2d8-2a7cc0c4a
 PY
 )"
 ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-4-argon-medium|--level|ok|exit 0|20|1|1"
+agy_resume_prompt="$(python3 - "$AGY_STATE" <<'PYRESUMEPROMPT'
+import json, sys
+a = json.load(open(sys.argv[1]))[1]['argv']
+print('ok' if 'Your last action was denied by policy:' in a[a.index('-p') + 1] and 'Your last shell command was denied by policy' not in a[a.index('-p') + 1] else 'bad')
+PYRESUMEPROMPT
+)"
+ok "agy resume prompt says action" "$agy_resume_prompt" "ok"
 AGY_REFUSE_BIN="$T/agy-refuse-bin"; mkdir -p "$AGY_REFUSE_BIN"
 cat >"$AGY_REFUSE_BIN/agent-run" <<'EOF'
 #!/usr/bin/env bash
@@ -1313,7 +1359,32 @@ PYDONE
 ok "agy auto-resume names done-state denial" "$ar|$(agy_calls)|$(grep -c ' worker blocked: bash -n bin/agent-agy (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-DONE.pm")|$ar_done" "0|2|1|ok"
 rm -f "$AGY_STATE"
 (cd "$REPO" && env AGY_DENY_OTHER=1 PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-OTHER --auto-resume 0 "prompt" >/dev/null); ar=$?
-ok "agy non-command denial ignores earlier command" "$ar|$(field AGY-OTHER status)" "5|blocked: denied action (command unknown)"
+ok "agy non-command denial ignores earlier command" "$ar|$(field AGY-OTHER status)" "5|blocked: denied other"
+AGY_ASK_FIXTURE="$HERE/test/fixtures/agy-ask-noanswer.jsonl"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=noask PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-READFILE --auto-resume 0 "prompt" >/dev/null); ar=$?
+ok "agy read_file denial names path" "$ar|$(field AGY-READFILE status)|$(grep -c 'blocked: denied read_file: ~/.config/mise/config.toml' "$REPO/build/logs/AGY-READFILE.out")|$(tail -1 "$REPO/build/logs/AGY-READFILE.pm" | sed 's/^.* worker/worker/')" "5|blocked: denied read_file: ~/.config/mise/config.toml|1|worker blocked: denied read_file: ~/.config/mise/config.toml"
+rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" OTP-0-fix3 "prompt" >/dev/null); ar=$?
+wait_for_file "$EXIT_NOTIFY_LOG" || true
+agy_ask_q='Should verify commands be prefixed with cd wt/web-app@task-OTP-0/web-app && or run directly?'
+ok "agy unanswered ask status" "$ar|$(agy_calls)|$(field OTP-0-fix3 status)|$(grep -cF "asked, no answer: $agy_ask_q" "$REPO/build/logs/OTP-0-fix3.out")|$(tail -1 "$REPO/build/logs/OTP-0-fix3.pm" | sed 's/^[^ ]* //' | cut -c1-31)|$(cut -d'|' -f1 "$EXIT_NOTIFY_LOG")" "5|1|asked, no answer: $agy_ask_q|1|worker asked, no answer: Should|OTP-0-fix3 worker asked, no answer: $agy_ask_q"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTP-0-fix3 "prompt" >/dev/null); agy_ask_resume_status="$(field OTP-0-fix3 status)"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTP-0-fix3 --resume last "yes, prefix with cd" >/dev/null 2>"$T/agy-ask-resume.err"); ar=$?
+ok "agy resume last names unanswered ask" "$agy_ask_resume_status|$ar|$(grep -cF "agent-agy: previous run asked, no answer: $agy_ask_q" "$T/agy-ask-resume.err")" "asked, no answer: $agy_ask_q|0|1"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=askcmd PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTP-0-fix3 "prompt" >/dev/null); ar=$?
+ok "agy ask with command denial no resume" "$ar|$(agy_calls)|$(field OTP-0-fix3 status)" "5|1|blocked: sed -n 1p README.md (asked, no answer: $agy_ask_q)"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=emptystep PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-EMPTY-STEP --auto-resume 0 "prompt" >/dev/null); ar=$?
+ok "agy denied path survives empty step" "$ar|$(field AGY-EMPTY-STEP status)" "5|blocked: denied read_file: ~/.config/mise/config.toml"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTHER-ID "prompt" >/dev/null); ar=$?
+ok "agy ask for other ID ignored" "$ar|$(field OTHER-ID status)" "5|blocked: denied read_file: ~/.config/mise/config.toml"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=answered PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTP-0-fix3 --auto-resume 0 "prompt" >/dev/null); ar=$?
+ok "agy ask answered not flagged" "$ar|$(field OTP-0-fix3 status)" "5|blocked: denied read_file: ~/.config/mise/config.toml"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
 (cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REPEAT "prompt" >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true

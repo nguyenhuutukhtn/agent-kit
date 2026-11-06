@@ -187,7 +187,9 @@ import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
         status = json.load(f).get("status", "")
-    if isinstance(status, str) and status.startswith("blocked:"):
+    if isinstance(status, str) and status.startswith("asked, no answer:"):
+        print("agent-agy: previous run asked, no answer: " + status[len("asked, no answer:"):].strip(), file=sys.stderr)
+    elif isinstance(status, str) and status.startswith("blocked:"):
         print("agent-agy: previous run denied: " + status[len("blocked:"):].strip(), file=sys.stderr)
 except (OSError, ValueError, AttributeError):
     pass
@@ -274,6 +276,12 @@ footer() {
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
 }
 
+PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.'
+if [[ "$PRESET" == worktree ]]; then
+    PREAMBLE="$PREAMBLE
+Do not run \`git -C\`; your branch is checked by the PM. Run commands from the current directory only."
+fi
+
 START_TIME="$(date +%s)"
 CURRENT_PROMPT="$1"
 CURRENT_CONVERSATION="$RESUME"
@@ -283,7 +291,7 @@ resumes_used=0
 prev_detail=""
 
 while true; do
-    AGY_ARGS=(-p "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run \`agent-ask\`.
+    AGY_ARGS=(-p "$PREAMBLE
 
 $CURRENT_PROMPT$(footer "$ID")" --model "$MODEL")
     [[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
@@ -306,14 +314,14 @@ $CURRENT_PROMPT$(footer "$ID")" --model "$MODEL")
     fi
     RUN_STATUS=$STATUS
     if (( resumes_used > 0 )); then
-        rm -f "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/result.out"
+        rm -f "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/result.out" "$PRIVATE_OUT/asked"
     fi
 
     has_result=0
     if (python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null || true) | python3 -c '
 import json, re, sys
 
-out_path, model, blocked_path, detail_path, cid_path, usage_path = sys.argv[1:]
+out_path, model, blocked_path, detail_path, cid_path, usage_path, run_id, asked_path = sys.argv[1:]
 raw_lines = sys.stdin.buffer.read().splitlines()
 marker = b"--- agent-run resume "
 for idx in range(len(raw_lines) - 1, -1, -1):
@@ -332,11 +340,40 @@ found_result = False
 response_text = ""
 denied = False
 denied_result = False
+denied_actions = []
 commands = []
 conv_id = ""
 last_command = ""
 last_command_has_error = False
 last_tool_index = None
+last_tool_params = {}
+ask_prefix = "agent-ask " + run_id + " "
+unanswered = ""
+
+
+def single_line(value):
+    return " ".join(value.splitlines())[:200]
+
+
+def denied_detail(entries):
+    parts = []
+    for entry in entries:
+        if len(parts) >= 3:
+            break
+        action = entry.get("action")
+        if not isinstance(action, str) or not action:
+            continue
+        if action == "command":
+            text = "denied action (command unknown)"
+        else:
+            text = "denied " + action
+            params = last_tool_params.get(action)
+            path = params.get("Path") if isinstance(params, dict) else None
+            if isinstance(path, str) and path:
+                text += ": " + single_line(path)
+        parts.append(text)
+    return ", ".join(parts) if parts else "denied action (command unknown)"
+
 
 for raw in raw_lines:
     raw = raw.strip()
@@ -360,7 +397,12 @@ for raw in raw_lines:
     info = step.get("tool_info")
     if step.get("step_type") == "tool":
         tool_index = step.get("step_index")
-        if tool_index != last_tool_index or step.get("tool_name") != "run_command":
+        tool_name = step.get("tool_name")
+        if isinstance(tool_name, str):
+            params = info.get("parameters") if isinstance(info, dict) else None
+            if isinstance(params, dict) and params:
+                last_tool_params[tool_name] = params
+        if tool_index != last_tool_index or tool_name != "run_command":
             last_command = ""
             last_command_has_error = False
         last_tool_index = tool_index
@@ -368,8 +410,17 @@ for raw in raw_lines:
         params = info.get("parameters")
         command = params.get("CommandLine") if isinstance(params, dict) else None
         if isinstance(command, str):
-            last_command = " ".join(command.splitlines())[:200]
+            last_command = single_line(command)
             last_command_has_error = False
+            if state == "DONE" and command.startswith(ask_prefix):
+                rest = command[len(ask_prefix):]
+                ask_output = info.get("output")
+                if not rest.startswith("--inbox") and isinstance(ask_output, str) and "NO ANSWER within" in ask_output:
+                    question = " ".join(rest.splitlines())
+                    if len(question) >= 2 and question.startswith("\"") and question.endswith("\""):
+                        question = question[1:-1]
+                    if question:
+                        unanswered = question[:200]
     if state == "ERROR":
         info = step.get("tool_info")
         error = info.get("error") if isinstance(info, dict) else None
@@ -377,7 +428,7 @@ for raw in raw_lines:
         if isinstance(message, str):
             match = re.search(r"unsandboxed \"(.*?)\": user denied", message, re.DOTALL)
             if match and len(commands) < 3:
-                commands.append(" ".join(match.group(1).splitlines())[:200])
+                commands.append(single_line(match.group(1)))
                 last_command_has_error = True
     usage = step.get("usage")
     if state == "DONE" and isinstance(usage, dict):
@@ -395,7 +446,9 @@ for raw in raw_lines:
             if not isinstance(cid, str):
                 cid = event.get("conversation_id")
             actions = res.get("denied_actions")
-            denied_result = denied_result or isinstance(actions, list) and bool(actions) and all(isinstance(action, dict) for action in actions)
+            if isinstance(actions, list) and all(isinstance(action, dict) for action in actions):
+                denied_actions.extend(actions)
+                denied_result = denied_result or bool(actions)
             resp = res.get("response")
             response_text = resp if isinstance(resp, str) else ""
         elif "response" in event:
@@ -406,12 +459,30 @@ for raw in raw_lines:
         conv_id = cid if isinstance(cid, str) and pattern.match(cid) else ""
 
 blocked = denied or denied_result
-if blocked:
-    detail = ", ".join(commands) if commands else "denied action (command unknown)"
-    with open(blocked_path, "w", encoding="utf-8") as f:
-        f.write("blocked: " + detail)
+verdict_line = ""
+detail = ""
+asked_line = "asked, no answer: " + unanswered if unanswered else ""
+if asked_line:
+    with open(asked_path, "w", encoding="utf-8") as f:
+        f.write(asked_line)
+if blocked and commands:
+    detail = ", ".join(commands)
+    verdict_line = "blocked: " + detail
+    if unanswered:
+        verdict_line += " (asked, no answer: " + unanswered + ")"
     with open(detail_path, "w", encoding="utf-8") as f:
         f.write(detail)
+elif unanswered:
+    verdict_line = asked_line
+elif blocked:
+    detail = denied_detail(denied_actions)
+    verdict_line = "blocked: " + detail
+    with open(detail_path, "w", encoding="utf-8") as f:
+        f.write(detail)
+if verdict_line:
+    with open(blocked_path, "w", encoding="utf-8") as f:
+        f.write(verdict_line)
+
 
 if conv_id:
     with open(cid_path, "w", encoding="utf-8") as f:
@@ -430,22 +501,22 @@ requests, prompt, cached, output, reasoning = totals
 with open(out_path, "w", encoding="utf-8") as handle:
     if not found_result:
         handle.write("agy: no result event\n")
-        if blocked:
-            handle.write("blocked: " + detail + "\n")
+        if verdict_line:
+            handle.write(verdict_line + "\n")
     else:
         if response_text:
             handle.write(response_text)
             if not response_text.endswith("\n"):
                 handle.write("\n")
-        if blocked:
-            handle.write("blocked: " + detail + "\n")
+        if verdict_line:
+            handle.write(verdict_line + "\n")
         handle.write(
             f"usage: model={model} provider=google requests={requests} "
             f"prompt={prompt} cached={cached} output={output} reasoning={reasoning}\n"
         )
 
 raise SystemExit(0 if found_result else 1)
-' "$PRIVATE_OUT/result.out" "$MODEL" "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/usage"
+' "$PRIVATE_OUT/result.out" "$MODEL" "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/usage" "$ID" "$PRIVATE_OUT/asked"
     then
         has_result=1
     fi
@@ -456,7 +527,7 @@ raise SystemExit(0 if found_result else 1)
     }
 
     should_resume=0
-    if [[ -f "$PRIVATE_OUT/blocked" && "$RUN_STATUS" != 124 && "$RUN_STATUS" != 75 ]] && (( resumes_used < AUTO_RESUME )); then
+    if [[ -f "$PRIVATE_OUT/blocked" && ! -f "$PRIVATE_OUT/asked" && "$RUN_STATUS" != 124 && "$RUN_STATUS" != 75 ]] && (( resumes_used < AUTO_RESUME )); then
         if [[ -f "$PRIVATE_OUT/cid" ]]; then
             detail="$(cat "$PRIVATE_OUT/detail" 2>/dev/null || echo "denied action (command unknown)")"
             if [[ -n "$prev_detail" && "$detail" == "$prev_detail" ]]; then
@@ -480,7 +551,7 @@ raise SystemExit(0 if found_result else 1)
         prev_detail="$detail"
         printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "worker blocked: $detail (auto-resume $resumes_used/$AUTO_RESUME)" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
         CURRENT_CONVERSATION="$(cat "$PRIVATE_OUT/cid")"
-        CURRENT_PROMPT="Your last shell command was denied by policy: $detail. Do not run it again or rephrase it. Use file tools (read_file, grep, edit) or run agent-ask $ID \"<question>\" for anything you need, then continue the task from where you stopped."
+        CURRENT_PROMPT="Your last action was denied by policy: $detail. Do not run it again or rephrase it. Use file tools (read_file, grep, edit) or run agent-ask $ID \"<question>\" for anything you need, then continue the task from where you stopped."
         CURRENT_MIN="$rem_min"
         IS_RESUME=1
         continue
@@ -526,7 +597,11 @@ if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
 fi
 if [[ "$RUN_STATUS" != 124 ]]; then
     if [[ "$STATUS" == 5 && -f "$PRIVATE_OUT/blocked" ]]; then
-        verdict="worker $(cat "$PRIVATE_OUT/blocked")"
+        verdict_text="$(cat "$PRIVATE_OUT/blocked")"
+        case "$verdict_text" in
+            "asked, no answer: "*) verdict="worker asked, no answer: ${verdict_text#asked, no answer: }" ;;
+            *) verdict="worker $verdict_text" ;;
+        esac
         title="$ID $verdict"
         level=warn
     else

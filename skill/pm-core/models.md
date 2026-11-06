@@ -30,6 +30,8 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | gpt-6.1-terra medium | AK-agy-exit-label (S, coder) | all Do items + 5 named tests + mutation, host suite green first try | 1 two-line PM edit: `export` leaked the switch to the worker env | 2.89M in (97.9% cached) / 8.0k out, one request | Brief should say env switches are per-call and unset by the callee. |
 | gpt-6.1-terra medium | AK-agy-autoresume (M, coder, after agy died twice) | finished agy's partial work, 9 tests + mutation; 1 routed fix round (PM finding from the real log) | 2.00M + 3.99M in (98% cached) / 7.7k + 11.8k out | Fixture copied from one real denial form missed the second form: briefs for parsers of external CLIs must list every observed form from real logs. |
 | gpt-6-luna medium | AK-agy-blocked review | 6 findings, 4 valid (file mode, exit-5 on registry error, denied_actions shape, clean-resume test) | 264k in / 1.3k out | User decision: no more Codex-on-Codex reviews. |
+| deepseek-v4.1-flash (agent-deepseek) | AK-agy-ask (S, coder, Codex out of quota) | all Do items + 6 named tests green, but killed at the 30 min cap before its report; fix round (4 routed findings, +3 tests) also killed at its 25 min cap after finishing | PM ran mutation + host suite; host run.sh 331 ok / 0 FAIL | 7.58M + 4.36M in (~89% cached) / 114k + 54k out, 86 + 59 requests | Code quality fine; it never exits on its own: briefs for DeepSeek must say "stop right after the report", and the PM checks the tree when the cap hits instead of rerunning. |
+| minimax-m3.1-flash (vercel) | AK-agy-ask review | 5 findings, 4 kept (ask lost + auto-resume when a command denial is in the same attempt; `--resume last` ignores ask; params reset by empty step; notify title untested); 1 out of scope (124 path) | 1.29M in (88% cached) / 32k out, 1 request, within 15 min | Better signal than on AK-agy-blocked when the prompt lists signed decisions and failure paths to target. |
 | minimax-m3.1-flash (vercel) | AK-agy-blocked review | 10 findings, 2 kept (accumulate `denied_result`; presets still write via find/sed/prettier); rest speculative or describing intended behavior; hit 10 min cap once, needed `--resume last` "write the verdict now" | 1.37M in (80% cached) / 87k out | Cap reviews at 15 min and tell it to stop exploring by minute 10; triage its list hard. |
 
 Routing guidance (update as rows are added):
@@ -48,6 +50,9 @@ Headless: `muse exec --json --effort <e> --max-model-steps N --no-foreign-person
 `payload_type`; `run.usage` has per-model tokens, `run.terminal.completed` has the final text. Approval judge + OS sandbox are on by
 default (network via proxy; `curl` was allowed). Without `--no-foreign-personal-context` it loads the user's Claude Code rules.
 Untrusted workspaces skip AGENTS.md (`--trust-workspace` loads it). Model ran as `muse-spark-1.3-contributor`.
+
+PAUSED (user 2026-11-06: Meta API credit is used up). Do not route any work to Muse, and do not start AK-muse, until
+the user says the credit is topped up. The routing below applies only after that.
 
 Routing (user decision 2026-11-06, Muse is currently cheap): prefer Muse over Codex as the coder for S/M code tasks.
 - Always follow with a cross-family review (Codex luna or DeepSeek) that targets I/O, pipes, and error and failure paths. In AK-chain, Muse's
