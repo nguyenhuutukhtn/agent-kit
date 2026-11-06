@@ -35,18 +35,20 @@ try:
         r = p.get("tool_response") or {}
         aid, out = r.get("agentId"), r.get("outputFile")
         if not (aid and out): sys.exit(0)  # sync call: SubagentStop creates the (finished) run
-        write(os.path.join(runs, "claude-%s.run.json" % aid[:8]),
-              {"id": "claude-" + aid[:8], "agent": "claude", "readonly": True, "pid": 0, "cwd": cwd,
-               "started": now(), "log": out, "status": "running", "agentId": aid})
+        run = {"id": "claude-" + aid[:8], "agent": "claude", "readonly": True, "pid": 0, "cwd": cwd,
+               "started": now(), "log": out, "status": "running", "agentId": aid}
+        if p.get("session_id"): run["sessionId"] = p.get("session_id")
+        write(os.path.join(runs, "claude-%s.run.json" % aid[:8]), run)
     elif ev == "SubagentStop":
         aid = p.get("agent_id") or ""
         tp = p.get("agent_transcript_path")
         path = os.path.join(runs, "claude-%s.run.json" % aid[:8])
         if not aid: sys.exit(0)
         if os.path.exists(path): run = json.load(open(path))
-        elif tp: run = {"id": "claude-" + aid[:8], "agent": "claude", "readonly": True, "pid": 0, "cwd": cwd, "started": now(), "agentId": aid}
+        elif tp and os.path.isfile(tp): run = {"id": "claude-" + aid[:8], "agent": "claude", "readonly": True, "pid": 0, "cwd": cwd, "started": now(), "agentId": aid}
         else: sys.exit(0)
         if tp: run["log"] = tp
+        if p.get("session_id"): run["sessionId"] = p.get("session_id")
         run.update(status="done", ended=now())
         write(path, run)
 except SystemExit: raise

@@ -30,6 +30,23 @@ test('invalid explicit role falls back to coding desk', () => {
   assert.deepStrictEqual(desks.find((x) => x.id === 'coding').items.map((x) => x.id), ['AK-x']);
 });
 
+test('Claude subagents with sessionId appear only in their owning PM room', () => {
+  const scene = require('../extension/scene.js');
+  const cwd = '/one/repo-a';
+  const desks = office.buildOffice({ now, pmStates: [
+    { cwd, session: 'pm-one', state: 'working', updated: now },
+    { cwd, session: 'pm-two', state: 'working', updated: now }
+  ], runs: [
+    { id: 'claude-one', agent: 'claude', sessionId: 'pm-one', cwd, started: at(1000), status: 'running' },
+    { id: 'claude-two', agent: 'claude', sessionId: 'pm-two', cwd, started: at(1000), status: 'running' },
+    { id: 'claude-other', agent: 'claude', sessionId: 'missing', cwd, started: at(1000), status: 'running' }
+  ] });
+  const research = desks.find((desk) => desk.id === 'research').items;
+  assert.deepStrictEqual(research.map((item) => item.id), ['claude-one', 'claude-two']);
+  const rooms = scene.buildScene(desks, now).rooms;
+  assert.deepStrictEqual(rooms.map((room) => [room.id, room.pm.length, room.clusters.research.people.length]), [['repo-a', 2, 2]]);
+});
+
 test('user desk keeps three turns then PRs, capped at five', () => {
   const turns = Array.from({ length: 5 }, (_, i) => ({ title: 'turn-' + i, cwd: '/repo', time: now }));
   const prs = Array.from({ length: 4 }, (_, i) => ({ number: i + 1, title: 'pr-' + i, cwd: '/repo', url: 'https://example.test/' + i }));
@@ -193,4 +210,22 @@ test('office refresh with a fresh PR change posts twice', () => {
     assert.strictEqual(messages.length, 2);
     assert.match(JSON.stringify(messages[1]), /fresh PR title/);
   });
+});
+
+test('registry state keeps sessionId and log so the Office filter works end to end', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-office-'));
+  const prev = process.env.AGENT_RUNS_DIR; process.env.AGENT_RUNS_DIR = dir;
+  try {
+    const cwd = '/one/repo-a';
+    const mk = (id, sessionId) => fs.writeFileSync(path.join(dir, id + '.run.json'), JSON.stringify({ id, agent: 'claude', readonly: true, pid: 0, cwd, started: at(1000), status: 'running', sessionId }));
+    mk('claude-mine', 'pm-one'); mk('claude-foreign', 'pm-gone');
+    const runs = runstate.readRuns();
+    const desks = office.buildOffice({ now, runs, pmStates: [{ cwd, session: 'pm-one', state: 'working', updated: now }] });
+    assert.deepStrictEqual(desks.find((d) => d.id === 'research').items.map((i) => i.id), ['claude-mine']);
+  } finally { if (prev === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prev; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Office tag shows the model once', () => {
+  const scene = require('../extension/scene.js');
+  assert.ok(!/gpt-5 · gpt-5/.test(scene.tagLine({ label: 'agent-codex/gpt-5', model: 'gpt-5', elapsedMs: 0 })));
 });

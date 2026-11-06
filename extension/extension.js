@@ -217,7 +217,7 @@ function activate(context) {
           statusItems.set(run.id, item);
         }
         const elapsed = Math.floor(run.elapsedMs / 60000);
-        item.text = (run.pendingAsk ? '$(question)' : '$(sync~spin)') + ' ' + run.id + ' · ' + run.agent + ' · ' + elapsed + 'm · ' + (run.lastStep || '');
+        item.text = (run.pendingAsk ? '$(question)' : '$(sync~spin)') + ' ' + run.id + ' · ' + runstate.workerLabel(run) + ' · ' + elapsed + 'm · ' + (run.lastStep || '');
         item.tooltip = run.pendingAsk || run.status;
         item.show();
       } else if (statusItems.has(run.id)) { statusItems.get(run.id).dispose(); statusItems.delete(run.id); }
@@ -339,7 +339,7 @@ function activate(context) {
       const p = path.join(RUNS_DIR, f);
       const run = readRun(p);
       return run && inWorkspace(vscode, run.cwd)
-        ? { label: run.id, description: `${run.agent} · ${run.status}`, detail: run.started, run, mtime: fs.statSync(p).mtimeMs } : null;
+        ? { label: run.id, description: `${runstate.workerLabel(run)} · ${run.status}`, detail: run.started, run, mtime: fs.statSync(p).mtimeMs } : null;
     }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
     if (!items.length) { vscode.window.showInformationMessage('No agent runs found for this workspace.'); return; }
     const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Open agent run' });
@@ -427,7 +427,7 @@ function officeHtml3d(nonce, cspSource, bundleUri) {
 }
 
 function panelTitle(run) {
-  return run.readonly ? `claude ${String(run.id).replace(/^claude-/, '')}` : `agent ${run.id} · ${run.agent}`;
+  return run.readonly ? `claude ${String(run.id).replace(/^claude-/, '')}` : `agent ${run.id} · ${runstate.workerLabel(run)}`;
 }
 
 function html(nonce, cspSource, readonly) {
@@ -481,7 +481,7 @@ ${readonly ? '' : '<div id="tell"><input id="msg" placeholder="Nhắn PM" autoco
   setInterval(tick, 1000);
   function setRun(r) {
     run = r;
-    $('rid').textContent = r.id; $('agent').textContent = r.agent;
+    $('rid').textContent = r.id; $('agent').textContent = r.label || r.agent;
     const st = $('status'); st.textContent = r.status;
     st.className = r.status === 'running' ? 'running' : (r.status === 'exit 0' || r.status === 'done') ? 'ok' : 'bad';
     tick();

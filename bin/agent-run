@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run a worker agent with a live log, a wall-clock cap, a loop watchdog and a global run registry.
-#   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] [--provider P] -- <command...>
+#   agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] [--provider P] [--launcher L] -- <command...>
 # --append keeps the existing log (resume marker, no truncation) and carries brief/role; model, effort and the cap
 # are carried by the wrappers, which know whether a value was explicit or just the default.
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
-# The registry also records model/effort/capMinutes/provider so the Office can show the run at a glance.
+# The registry also records model/effort/capMinutes/provider/launcher so the Office can show the run at a glance.
 set -uo pipefail
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
@@ -55,7 +55,7 @@ os.execve("/bin/bash", ["bash", script] + arguments, environment)
 PY
 fi
 
-USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--provider P] [--brief FILE] -- <command...>"
+USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--provider P] [--launcher L] [--brief FILE] -- <command...>"
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
@@ -68,6 +68,7 @@ EFFORT=""
 SANDBOX=""
 FLAGS=""
 PROVIDER=""
+LAUNCHER=""
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
@@ -79,6 +80,7 @@ while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
         --sandbox) SANDBOX="${2:-}"; [[ -n "$SANDBOX" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --flags) FLAGS="${2:-}"; [[ -n "$FLAGS" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --provider) PROVIDER="${2:-}"; [[ -n "$PROVIDER" ]] || { echo "$USAGE" >&2; exit 2; }; [[ "$PROVIDER" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
+        --launcher) LAUNCHER="${2:-}"; [[ "$LAUNCHER" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         --brief) BRIEF_ARG="${2:-}"; [[ -n "$BRIEF_ARG" ]] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
         *) echo "$USAGE" >&2; exit 2 ;;
     esac
@@ -89,7 +91,7 @@ done
 CWD="${AGENT_RUN_ROOT:-}"
 [[ -n "$CWD" ]] || { echo "agent-run: missing resolved root" >&2; exit 2; }
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-# --append resuming a known run reuses the brief and role the first run recorded; explicit flags still win.
+# --append resuming a known run reuses the brief, role and launcher the first run recorded; explicit flags still win.
 # Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
 # explicit, so they read them from the registry and pass real values down to the worker.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
@@ -103,16 +105,17 @@ except (OSError, ValueError):
 if not isinstance(record, dict):
     record = {}
 print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
-                 for key in ("brief", "role")))
+                 for key in ("brief", "role", "launcher")))
 PY
 )" || carried=""
-    { IFS= read -r carried_brief; IFS= read -r carried_role; } <<<"$carried"
+    { IFS= read -r carried_brief; IFS= read -r carried_role; IFS= read -r carried_launcher; } <<<"$carried"
     # A carried brief is only trusted as a plain regular file: a symlink recorded earlier (or planted since) is
     # ignored, because the snapshot copy would otherwise follow it into an arbitrary target.
     if [[ -z "$BRIEF_ARG" && -n "${carried_brief:-}" && -f "$carried_brief" && ! -L "$carried_brief" ]]; then
         BRIEF_ARG="$carried_brief"; BRIEF_CARRIED=1
     fi
     if [[ -z "$ROLE" && ( "${carried_role:-}" == coding || "${carried_role:-}" == review || "${carried_role:-}" == qc || "${carried_role:-}" == research ) ]]; then ROLE="$carried_role"; fi
+    if [[ -z "$LAUNCHER" && "${carried_launcher:-}" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then LAUNCHER="$carried_launcher"; fi
 fi
 # A resume must never restart a run that is still alive: that would overwrite the registry entry the live
 # worker and its watchdog still own. Checked before the log is opened, so a refusal leaves the log untouched.
@@ -505,10 +508,11 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local sandbox=""; [[ -n "$SANDBOX" ]] && sandbox=",\"sandbox\":\"$(json_esc "$SANDBOX")\""
     local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
     local provider=""; [[ -n "$PROVIDER" ]] && provider=",\"provider\":\"$(json_esc "$PROVIDER")\""
+    local launcher=""; [[ -n "$LAUNCHER" ]] && launcher=",\"launcher\":\"$(json_esc "$LAUNCHER")\""
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$capMinutes" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

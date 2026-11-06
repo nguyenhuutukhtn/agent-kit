@@ -247,7 +247,7 @@ AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${MI
 RUN_ARGS=("$ID")
 [[ -n "$RESUME" ]] && RUN_ARGS+=(--append)
 [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
-RUN_ARGS+=(--minutes "$MIN" --model "$MODEL")
+RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --launcher agent-agy)
 [[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
 RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
 

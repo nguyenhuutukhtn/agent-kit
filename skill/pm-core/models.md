@@ -14,6 +14,13 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | gemini-4-argon-medium | AK-agy (new launcher) | M | all 13 named tests delivered, suites green | 1 inline fix: parsed `usage` from the wrong JSON level; its fixture matched its own assumption | 19 min, about 1% of the Argon weekly cap, 259k in / 38k out | Fixtures for an external CLI must be copied from a real run. First launch died on a denied command (launcher gap, not a model fault). |
 | gemini-3.8-flash-high | AK-agy-quota (`--quota`, `--allow-claude`) | M | all 13 named tests, node/run/forge/cache/task-ws/gitlab green on first host rerun; mutation check failed the intended tests; diff matched the brief | 1 one-line (review by Codex terra medium: `--min-quota` accepted unbounded digits and could overflow Bash arithmetic; fixed to `{1,3}` plus a test) | 31 min, 262 requests, 749k prompt (36.7M cached) / 92k out; Gemini pool 99→94% weekly, 96→84% 5 h | Real fixture pasted verbatim into the brief removed the earlier failure mode. Used `agent-ask` once for a design detail instead of guessing. |
 
+## Codex (review rows)
+
+| Model | Task | Result | Quota cost | Lesson |
+| --- | --- | --- | --- | --- |
+| gpt-5.6-terra medium | AK-labels (M, coder) | all Do items; 1 PM fix (rooms split per session, brief was ambiguous) | 4.98M in (96.5% cached) / 18.8k out | State the room model explicitly in Office briefs. |
+| gpt-6.1-terra medium | AK-labels review (read-only) | 3 precise findings, 1 real production bug (`state()` dropped `sessionId`/`log`, filter was dead) | 266k in (85% cached) / 1.2k out, about 3 min | First 6.1 sample: cheap and sharp as a reviewer; try it as coder next (STATUS backlog). |
+
 Routing guidance (update as rows are added):
 - Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
   loud Verify. Sample size is 1: raise tier after a `-fix` caused by a missed brief.
@@ -21,3 +28,15 @@ Routing guidance (update as rows are added):
 - Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
   (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
 - Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.
+
+## Gateway fallback
+
+When Codex quota is low, use `agent-codex <ID> --provider vercel …`, which runs MiniMax M3.1 Flash
+through Vercel AI Gateway, pay-per-token from Vercel credit.
+- Use it as a cheap cross-model reviewer, or as the coder for S/M tasks. A trial review caught both real mediums.
+- In every MiniMax prompt, say "patch in small steps, never write a whole file in one response". Codex lacks
+  metadata for gateway models, so long turns can die with `max_output_tokens`. If one does, use `--resume last`.
+- Keep `--sandbox read-only` for reviews. The profile lives in the user's home; never read or print it.
+- Check `agents.allowed` contains `codex`.
+- Copy the `usage:` line from `<ID>.out` into token_log.
+- Do not route GLM or MiniMax through `agent-deepseek`: deepcode ends their runs early with an empty turn.

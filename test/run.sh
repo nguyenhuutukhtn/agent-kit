@@ -469,7 +469,12 @@ ok "fresh Codex launcher exits 0 under /bin/bash" "$?" "0"
 ok "agent-codex role reaches registry" "$(field ROLE-RESEARCH role)" "research"
 ok "fresh Codex registry written" "$([[ -f "$AGENT_RUNS_DIR/FRESH.run.json" ]] && echo yes || echo no)" "yes"
 ok "codex registry model and effort" "$(field FRESH model)|$(field FRESH effort)" "test-model|medium"
+ok "codex registry launcher" "$(field FRESH launcher)" "agent-codex"
 ok "codex registry capMinutes from --minutes default" "$(field FRESH capMinutes)" "20"
+INSTALLED_LABEL_BIN="$T/installed-label-bin"; INSTALLED_LABEL_LIB="$T/installed-label-lib"; mkdir -p "$INSTALLED_LABEL_BIN" "$INSTALLED_LABEL_LIB"
+cp "$HERE/bin/agent-codex" "$HERE/bin/agent-run" "$HERE/bin/agent-kit" "$INSTALLED_LABEL_BIN/"; cp "$HERE"/lib/* "$INSTALLED_LABEL_LIB/"
+(cd "$REPO" && AGENT_KIT_LIB="$INSTALLED_LABEL_LIB" PATH="$CODEX_BIN:$INSTALLED_LABEL_BIN:$HERE/bin:$PATH" "$INSTALLED_LABEL_BIN/agent-codex" CX-INSTALLED-LABEL --model test-model "installed label prompt" >/dev/null)
+ok "codex launcher installed copy" "$(field CX-INSTALLED-LABEL launcher)|$([[ ! -e "$T/lib" ]] && echo nolib)" "agent-codex|nolib"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" AK-remote-fix --resume session-123 --model test-model --effort high --sandbox read-only "resume prompt" >/dev/null)
 ok "resume Codex launcher exits 0 under /bin/bash" "$?" "0"
 ok "resume keeps task ID registry" "$([[ -f "$AGENT_RUNS_DIR/AK-remote-fix.run.json" && ! -e "$AGENT_RUNS_DIR/session-123.run.json" ]] && echo yes || echo no)" "yes"
@@ -632,6 +637,7 @@ ok "deepseek no-flags effort env" "$(sed -n '2p' "$DEEP_LOG")" "DEEPCODE_REASONI
 ok "deepseek no-flags model env" "$(sed -n '3p' "$DEEP_LOG")" "DEEPCODE_MODEL="
 ok "deepseek ambient env cleared" "$(grep -c '^DEEPCODE_REASONING_EFFORT=$' "$DEEP_LOG")|$(grep -c '^DEEPCODE_MODEL=$' "$DEEP_LOG")" "1|1"
 ok "deepseek registry agent" "$(field DS-NONE agent)" "deepcode"
+ok "deepseek registry launcher" "$(field DS-NONE launcher)" "agent-deepseek"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS --effort high --model review-model "prompt" >/dev/null)
 ok "deepseek argv" "$(grep -c '^argv=-x -p prompt' "$DEEP_LOG")" "2"
 ok "deepseek effort env" "$(grep -c '^DEEPCODE_REASONING_EFFORT=high$' "$DEEP_LOG")" "1"
@@ -878,6 +884,9 @@ ok "resume flag overrides carried model" "$(printf '%s\n' "$deep_resume_tail" | 
 (cd "$REPO" && agent-run RS-BRIEF --brief "$T/resume-inherit-brief.md" -- true >/dev/null)
 (cd "$REPO" && agent-run RS-BRIEF --append -- true >/dev/null)
 ok "resume inherits brief and role" "$(field RS-INHERIT role)|$(field RS-INHERIT model)|$(field RS-BRIEF brief)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/RS-INHERIT.log")" "review|inherited-model|$REPO/build/logs/RS-BRIEF.brief.md|1"
+agent-run RS-LAUNCHER --launcher agent-codex -- true >/dev/null
+agent-run RS-LAUNCHER --append -- true >/dev/null
+ok "resume keeps launcher" "$(field RS-LAUNCHER launcher)" "agent-codex"
 
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "old-marker-fresh" >/dev/null)
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "new-marker" >/dev/null)

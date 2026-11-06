@@ -14,6 +14,14 @@ const make = (root, id, status, extra) => {
   return { dir, run };
 };
 
+test('workerLabel includes launcher/model and only appends non-default provider without a model', () => {
+  const rs = require('../extension/runstate.js');
+  assert.strictEqual(rs.workerLabel({ agent: 'codex', launcher: 'agent-codex', model: 'minimax-m3.1' }), 'agent-codex/minimax-m3.1');
+  assert.strictEqual(rs.workerLabel({ agent: 'deepcode' }), 'deepcode');
+  assert.strictEqual(rs.workerLabel({ agent: 'codex', launcher: 'agent-codex', provider: 'vercel' }), 'agent-codex@vercel');
+  assert.strictEqual(rs.workerLabel({ agent: 'codex', launcher: 'agent-codex', model: 'gpt-5', provider: 'vercel' }), 'agent-codex/gpt-5');
+});
+
 test('readRuns covers running, exit, killed and lastStep', () => {
   const root = tmp(); process.env.AGENT_RUNS_DIR = root;
   const a = make(root, 'A1', 'running');

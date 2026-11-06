@@ -129,7 +129,7 @@ fi
 unset REASONING_EFFORT MODEL DEEPCODE_REASONING_EFFORT DEEPCODE_MODEL
 if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
-RUN_EXTRA=(); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
+RUN_EXTRA=(--launcher agent-deepseek); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
 [[ -n "$PROVIDER" ]] && RUN_EXTRA+=(--provider "$PROVIDER")
 [[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
 if [[ -n "$RESUME" ]]; then

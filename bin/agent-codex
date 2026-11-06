@@ -474,7 +474,7 @@ CACHE_FLAGS=""
 ((FLUTTER)) && CACHE_FLAGS="${CACHE_FLAGS:+$CACHE_FLAGS,}flutter"
 ((NPM)) && CACHE_FLAGS="${CACHE_FLAGS:+$CACHE_FLAGS,}npm"
 RUN_ARGS=("$ID"); [[ -n "$RESUME" ]] && RUN_ARGS+=(--append); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
-RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" --sandbox "$SANDBOX")
+RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" --sandbox "$SANDBOX" --launcher agent-codex)
 [[ -n "$PROVIDER" ]] && RUN_ARGS+=(--provider "$PROVIDER")
 [[ -n "$CACHE_FLAGS" ]] && RUN_ARGS+=(--flags "$CACHE_FLAGS")
 RUN_ARGS+=(-- codex)

@@ -63,10 +63,11 @@ test('PostToolUse then SubagentStop with real payloads', async () => {
   const file = path.join(dir, 'claude-' + post.tool_response.agentId.slice(0, 8) + '.run.json');
   let d = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepStrictEqual([d.agent, d.readonly, d.status, d.cwd, d.log], ['claude', true, 'running', post.cwd, post.tool_response.outputFile]);
+  assert.strictEqual(d.sessionId, post.session_id);
   const stop = JSON.parse(fx('hook-SubagentStop.json'));
   assert.strictEqual((await run(dir, fx('hook-SubagentStop.json'))).status, 0);
   d = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.strictEqual(d.status, 'done'); assert.ok(d.ended); assert.strictEqual(d.log, stop.agent_transcript_path);
+  assert.strictEqual(d.status, 'done'); assert.ok(d.ended); assert.strictEqual(d.log, stop.agent_transcript_path); assert.strictEqual(d.sessionId, stop.session_id);
 });
 
 test('other tools are ignored', async () => {
@@ -76,7 +77,7 @@ test('other tools are ignored', async () => {
   assert.deepStrictEqual(fs.readdirSync(dir), []);
 });
 
-test('sync Agent call: PostToolUse without agentId is skipped, SubagentStop creates a finished run', async () => {
+test('sync Agent call: SubagentStop skips a missing transcript and records an existing transcript with sessionId', async () => {
   const dir = tmp();
   const post = JSON.parse(fx('hook-PostToolUse.json'));
   post.tool_response = { status: 'completed', content: [{ type: 'text', text: 'done' }] };
@@ -84,10 +85,13 @@ test('sync Agent call: PostToolUse without agentId is skipped, SubagentStop crea
   assert.strictEqual(r1.status, 0); assert.strictEqual(r1.stdout + r1.stderr, '');
   assert.deepStrictEqual(fs.readdirSync(dir), []);
   const stop = JSON.parse(fx('hook-SubagentStop.json'));
-  assert.strictEqual((await run(dir, fx('hook-SubagentStop.json'))).status, 0);
+  assert.strictEqual((await run(dir, JSON.stringify(stop))).status, 0);
+  assert.deepStrictEqual(fs.readdirSync(dir), []);
+  stop.agent_transcript_path = path.join(dir, 'subagent.jsonl'); fs.writeFileSync(stop.agent_transcript_path, '{}\n');
+  assert.strictEqual((await run(dir, JSON.stringify(stop))).status, 0);
   const d = JSON.parse(fs.readFileSync(path.join(dir, 'claude-' + stop.agent_id.slice(0, 8) + '.run.json'), 'utf8'));
   assert.deepStrictEqual([d.status, d.readonly, d.cwd, d.log], ['done', true, stop.cwd, stop.agent_transcript_path]);
-  assert.ok(d.ended);
+  assert.ok(d.ended); assert.strictEqual(d.sessionId, stop.session_id);
 });
 
 test('missing cwd falls back to the hook process cwd (tab is not lost)', async () => {
@@ -98,6 +102,7 @@ test('missing cwd falls back to the hook process cwd (tab is not lost)', async (
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).cwd, process.cwd());
   const stop = JSON.parse(fx('hook-SubagentStop.json')); delete stop.cwd;
   const dir2 = tmp();
+  stop.agent_transcript_path = path.join(dir2, 'subagent.jsonl'); fs.writeFileSync(stop.agent_transcript_path, '{}\n');
   await run(dir2, JSON.stringify(stop));
   assert.ok(fs.readdirSync(dir2).some((n) => n.endsWith('.run.json')));
   assert.strictEqual(fs.existsSync(path.join(dir2, 'hook-errors.log')), false);
