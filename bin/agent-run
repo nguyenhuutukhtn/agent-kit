@@ -519,6 +519,13 @@ write_run running
 echo "$ID: pid $PID, cap ${MINUTES}m, log $LOG"
 
 pm_note() { safe_append "$PMLOG" "$(date +%Y-%m-%dT%H:%M:%S%z) $*" || true; }
+exit_notify() {
+    local code=$1 level=$2 label="$AGENT" notifier="$SCRIPT_ROOT/bin/agent-notify"
+    if [[ -n "$LAUNCHER" ]]; then label="$LAUNCHER"; fi
+    if [[ -n "$MODEL" ]]; then label="$label/$MODEL"; fi
+    if [[ ! -x "$notifier" ]]; then notifier=$(command -v agent-notify 2>/dev/null) || return 0; fi
+    "$notifier" "$ID exit $code" "$label" --level "$level" </dev/null >/dev/null 2>&1 &
+}
 answer_request() { # sequence status message/output-file
     local sequence=$1 status=$2 body=$3 response="$LOGS/$ID.netres.$1" temporary
     temporary="$(mktemp "$PRIVATE/netres.XXXXXX")" || return 1
@@ -719,11 +726,15 @@ if [[ -f "$KILLED_TMP" ]]; then
     sweep_token
     publish_file "$KILLED_TMP" "$KILLED"
     write_run "killed: $KILLED_MESSAGE" "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    pm_note "worker killed: $KILLED_MESSAGE"
+    exit_notify 124 warn
     echo "$ID: KILLED — $KILLED_MESSAGE"
     exit 124
 fi
 wait "$NETWATCH" 2>/dev/null
 sweep_token
 write_run "exit $STATUS" "$(date +%Y-%m-%dT%H:%M:%S%z)"
+pm_note "worker exit $STATUS"
+if [[ "$STATUS" == 0 ]]; then exit_notify "$STATUS" ok; else exit_notify "$STATUS" warn; fi
 echo "$ID: exit $STATUS"
 exit "$STATUS"

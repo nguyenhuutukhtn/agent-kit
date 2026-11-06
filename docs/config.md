@@ -251,6 +251,9 @@ a worker-created symlink or hardlink.
 `false` to disable OS notifications or their explicit sound. `AGENT_NOTIFY=0`
 temporarily disables the notifier for tests or a quiet session.
 
+When a worker ends, `agent-run` sends a notification and appends its exit or watchdog
+result to `build/logs/<ID>.pm`. `AGENT_NOTIFY=0` silences the push, but not the `.pm` line.
+
 Any pinned-file, pinned-directory, or entry change requires `approve-check` again and a new worker run.
 Checks execute from the external snapshot tree, never the worker repository, with output limited to
 the last 200 lines. The exact environment is `PATH`, `HOME`, `LANG`, `TERM`, `AGENT_NETCHECK=1`, and

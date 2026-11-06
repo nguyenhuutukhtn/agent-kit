@@ -28,8 +28,9 @@ Add `--provider NAME` (codex/deepseek) to run against a gateway profile in
 `${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json` (mode 0600; the name must match
 `^[a-z0-9][a-z0-9_-]*$` and `openai`, `ollama` and `lmstudio` are reserved); the key stays in the worker's
 environment, never in an argv or a log, and a resume keeps the provider of the first run.
-Codex `--model` must be a full tier name: `gpt-5.6-luna` (cheap), `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-5.6-astra`
-(expensive, ask first). A bare `gpt-5.6` fails at once with `model_not_found` on a ChatGPT account.
+Codex `--model` requires a full tier name: 6.1 has `gpt-6.1-sol` and `gpt-6.1-terra`; 6.0 has
+`gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna`. Older tiers are `gpt-5.6-sol`, `gpt-5.6-terra`, and
+`gpt-5.6-luna`. Astra is expensive, ask first.
 
 Pass `--role review` for AI code reviews, `--role qc` for writing and running tests, and `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab.
 Every wrapper appends a footer telling the worker to run `agent-ask <ID> --inbox` before each major step and
@@ -40,7 +41,7 @@ When the PM session lives in an editor panel, detach the launch so a window relo
 `disown`). Read the launch line with
 `until [ -s build/logs/<ID>.launch ]; do sleep 0.2; done; cat build/logs/<ID>.launch` — an empty file means the
 wrapper has not printed yet, and reading it too early looks like a failed launch.
-A detached run sends no exit notification; use `agent-status <ID> --wait` in a background shell or Monitor. A dead launcher is reported as `stale`.
+A detached run sends an exit notification and appends a `worker exit` line to `<ID>.pm` (or `worker killed` for a watchdog kill). Use `agent-status <ID> --wait` in a background shell or Monitor to wait for it. A dead launcher is reported as `stale`.
 A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
@@ -52,7 +53,7 @@ Arm one `Monitor` per run on **only** the message files, never the worker log:
 ```
 tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 ```
-- A line in `.pm` is the user speaking to you through the tab: act on it (relay with `agent-tell`).
+- A line in `.pm` is the user speaking to you through the tab: act on it (relay with `agent-tell`). Lines starting with a timestamp and `worker exit|killed|netcheck` come from `agent-run`, not the user.
 - A line in `.ask` is a worker question: reply with `agent-answer <ID> "<answer>"`; `agent-asking <ID>` shows what is pending.
 - Do not grep the worker log for `ASK-PM:`: a worker that merely reads a file containing that string fires a false alarm.
 - Monitors expire: re-arm while the run is alive. Also rely on the background launch's own exit notification.

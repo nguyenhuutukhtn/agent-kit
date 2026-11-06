@@ -20,6 +20,8 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | --- | --- | --- | --- | --- |
 | gpt-5.6-terra medium | AK-labels (M, coder) | all Do items; 1 PM fix (rooms split per session, brief was ambiguous) | 4.98M in (96.5% cached) / 18.8k out | State the room model explicitly in Office briefs. |
 | gpt-6.1-terra medium | AK-labels review (read-only) | 3 precise findings, 1 real production bug (`state()` dropped `sessionId`/`log`, filter was dead) | 266k in (85% cached) / 1.2k out, about 3 min | First 6.1 sample: cheap and sharp as a reviewer; try it as coder next (STATUS backlog). |
+| gpt-6.1-terra medium | AK-exit-notify (S, coder) | all Do items, 300 run.sh ok after PM fix; first pass left 2 tests expecting the old `.pm`/stderr count (side effect of the new line); asked once at the end instead of finishing | 1.25M in (97% cached) / 6.1k out, one request, about 13 min | ~4x fewer input tokens than 5.6-terra on AK-labels but S vs M, so not comparable; brief must say "grep existing tests that count `.pm` lines". |
+| gpt-6-luna medium | AK-exit-notify review (read-only) | 2 minor test-hygiene findings, one noise (`|| true`), one valid (refused-resume count not isolated); FIX verdict was overcautious | 147k in (77% cached) / 0.9k out | Fine for cheap diff review of S tasks. |
 
 Routing guidance (update as rows are added):
 - Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
