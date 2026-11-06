@@ -81,23 +81,17 @@ Reviewer prompts carry the user's signed decisions and say "do not propose again
 reviewer preferences. Research and review prompts point at the task worktree, or at `git show origin/<base>:<path>`,
 never at a stale main checkout.
 
-Lessons that cost reruns (2026-11-04):
-- Watch every detached run (coding, research, review) by its registry status, never by pid; a detached launch sends no
-  exit notification, and an unwatched research run finishes silently.
-- After any PM inline edit, rerun the full Verify, not only the check that failed.
-- Before presenting a research or review claim that drives a decision, confirm the one or two load-bearing claims in the
-  code yourself.
-- A read-only reviewer cannot write files: ask for the whole review in its final message and save it under the reports dir.
-- Check both the short and the weekly quota window; when the spec is precise, run at medium effort.
+Lessons that cost reruns:
+- Watch every detached run by registry status, never by pid; a detached launch sends no exit notification. Pair it with
+  `agent-status <ID> --wait` via `run_in_background`: it wakes the PM when the worker ends or asks.
+- After any PM inline edit, rerun the full Verify. Confirm the one or two load-bearing claims of a research or review
+  finding in the code before it drives a decision.
+- A read-only reviewer cannot write files: ask for the review in its final message and save it under the reports dir.
+- Check both the short and weekly quota windows; with a precise spec, run at medium effort.
 
 ## UI work
 
-- No UI brief without a user-approved `<feature>-ui-spec.md`: layout skeleton, Tailwind-level values, and every state
-  rendered inside the app frame. Order: legacy screenshots and competitor/internal references, then the spec, then user
-  sign-off, then the brief.
-- After the worker, take PM screenshots and get ONE image-capable reviewer (Codex image or Haiku, by current quota) as the
-  first review step, before code review. One reviewer only.
-- Write the agreed look as a spec file the next brief cites, and hand the user a G1 checklist (scenarios + expected result).
+For any task with UI, read [ui.md](ui.md) first: a user-approved ui-spec precedes the brief.
 
 ## Continue or start fresh
 
@@ -126,15 +120,7 @@ and ask for findings plus PASS/FIX within 10 minutes; resume the session with `-
 
 Model evidence: read [the model scorecard](models.md) before routing and add a row after every reviewed task.
 
-Gateway fallback. When Codex quota is low, use `agent-codex <ID> --provider vercel …`, which runs MiniMax M3.1 Flash
-through Vercel AI Gateway, pay-per-token from Vercel credit.
-- Use it as a cheap cross-model reviewer, or as the coder for S/M tasks. A trial review caught both real mediums.
-- In every MiniMax prompt, say "patch in small steps, never write a whole file in one response". Codex lacks
-  metadata for gateway models, so long turns can die with `max_output_tokens`. If one does, use `--resume last`.
-- Keep `--sandbox read-only` for reviews. The profile lives in the user's home; never read or print it.
-- Check `agents.allowed` contains `codex`.
-- Copy the `usage:` line from `<ID>.out` into token_log.
-- Do not route GLM or MiniMax through `agent-deepseek`: deepcode ends their runs early with an empty turn.
+Gateway fallback (Codex quota low): see "Gateway fallback" in [the model scorecard](models.md).
 
 Use a cheap tier only when verification fails loudly, no state/timing/contract/new-interface risk exists, and a
 known pattern can be copied. Otherwise start higher. Every brief records worker, model, effort, and session choice.
@@ -159,12 +145,10 @@ tier. A design decision or tier escalation goes through a PM `-fix` brief instea
 Early quit escalation: a worker that ends twice with `partial` while checks are red escalates one tier, not after
 six runs. An L task starts on the stronger cheap setting or is split into M tasks.
 
-At the end of every reply, check whether to reset. Reset when context is large or compacted, a task has closed,
-the next topic is unrelated, or most context is now dead weight. First write all decisions and the next action to
-PM state. Never reset with an unanswered question or unsaved decision. Before a reset (`/clear` or a new session),
-stop every background shell and wait loop the session started: in the Cursor extension, `/clear` leaves the old
-Claude process alive, and a finishing background task can wake an invisible PM. Wait loops wait on a PID
-(`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`); a plain `pgrep -f '<text>'`
-matches the loop's own command line and never ends. One PM session owns a task: never Reload Window while the PM is mid-turn (old extension hosts keep the old
-session alive and it can launch duplicate workers). If a reset is useful, give a short reason
-and a one-line opening prompt that points to PM state and the active brief.
+At the end of every reply, check whether to reset: context large or compacted, a task closed, the next topic unrelated.
+Never reset with an unanswered question or unsaved decision; first write decisions and the next action to PM state.
+Before `/clear` or a new session, stop every background shell and wait loop this session started (in the Cursor
+extension `/clear` leaves the old process alive and a finishing task can wake an invisible PM). Wait loops wait on a
+PID (`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`). One PM session owns a task:
+never Reload Window mid-turn. If a reset helps, give a short reason and a one-line opening prompt pointing to PM
+state and the active brief.

@@ -21,3 +21,15 @@ Routing guidance (update as rows are added):
 - Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
   (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
 - Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.
+
+## Gateway fallback
+
+When Codex quota is low, use `agent-codex <ID> --provider vercel …`, which runs MiniMax M3.1 Flash
+through Vercel AI Gateway, pay-per-token from Vercel credit.
+- Use it as a cheap cross-model reviewer, or as the coder for S/M tasks. A trial review caught both real mediums.
+- In every MiniMax prompt, say "patch in small steps, never write a whole file in one response". Codex lacks
+  metadata for gateway models, so long turns can die with `max_output_tokens`. If one does, use `--resume last`.
+- Keep `--sandbox read-only` for reviews. The profile lives in the user's home; never read or print it.
+- Check `agents.allowed` contains `codex`.
+- Copy the `usage:` line from `<ID>.out` into token_log.
+- Do not route GLM or MiniMax through `agent-deepseek`: deepcode ends their runs early with an empty turn.
