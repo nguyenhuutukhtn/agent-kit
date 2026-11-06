@@ -1,6 +1,6 @@
 # agent-kit
 
-Launch worker agents (codex, deepcode/DeepSeek, qwen) from any repo and watch them live in VSCode/Cursor.
+Launch worker agents (codex, deepcode/DeepSeek, qwen, agy) from any repo and watch them live in VSCode/Cursor.
 A PM session starts a worker in the background, a tab opens by itself, the user can message the PM from the tab,
 and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
 
@@ -25,6 +25,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-deepseek <ID> [--resume SESSION|last] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`; `--resume last` reuses the newest `session:` id from `build/logs/<ID>.log` and exits 2 when there is none.
 - `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
 - `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
+- `agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"`: launch or resume the Antigravity CLI (`agy`) via `agent-run` on the Google AI plan quota (default `gemini-4-argon-medium`, plus `gemini-3.8-flash-*` and `gpt-oss-120b-medium`; `claude-*` models are refused as reserved for the PM); publishes `result.response` and `usage: model=<m> provider=google requests=<n> prompt=… cached=… output=… reasoning=…` to `build/logs/<ID>.out`.
 - `agent-codex <ID> [--resume <session-id>|last] [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap; `--resume last` reuses the `thread_id` from `build/logs/<ID>.log` and exits 2 when there is none.
 - Every deepseek/glm and codex run ends with one `usage: model=… provider=… requests=… prompt=… cached=… hit=…% miss=… output=… reasoning=…` line in `build/logs/<ID>.out` (a resume reports only its delta) and the same numbers as a `usage` object in `<ID>.run.json`; errors print `usage: unavailable (<reason>)` and never change the exit status.
 - A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and keeps the first run's model, effort, wall-clock cap, brief and role, plus the Codex sandbox and cache flags, unless this call overrides them. A refused resume (run still alive, unsafe log) exits 75 and changes no log, output or registry entry.
@@ -94,7 +95,7 @@ the user can read. Approval warns when pinned text contains the repository's abs
 must review any absolute path and every dependency the command can load.
 
 Residual risks: approved code that daemonizes into a new session can outlive the process-group timeout.
-DeepSeek, GLM, and Qwen launchers also remain unsandboxed and can write anywhere allowed to the user;
+DeepSeek, GLM, Qwen, and Antigravity (`agy`) launchers also remain unsandboxed and can write anywhere allowed to the user;
 they are not protected by the Codex worker/network-check boundary.
 
 ## Tests

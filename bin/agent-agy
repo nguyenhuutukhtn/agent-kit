@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"
+set -uo pipefail
+USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"'
+ID="${1:?$USAGE}"; shift
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+MODEL="gemini-4-argon-medium"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
+MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
+EXTRA_ALLOW=()
+while [[ "${1:-}" == --* ]]; do
+    [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
+    case "$1" in
+        --model) MODEL="$2"; MODEL_SET=1 ;;
+        --effort) EFFORT="$2"; EFFORT_SET=1 ;;
+        --minutes) MIN="$2"; MIN_SET=1 ;;
+        --role) ROLE="$2" ;;
+        --resume) RESUME="$2" ;;
+        --allow) EXTRA_ALLOW+=("$2") ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+[[ $# -gt 0 && -n "${1:-}" ]] || { echo "no prompt" >&2; exit 2; }
+
+validate_model() {
+    if [[ "$1" == claude-* ]]; then
+        echo "agent-agy: claude models are reserved for the PM" >&2
+        exit 2
+    fi
+    if [[ ! "$1" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
+        echo "agent-agy: invalid model: $1" >&2
+        exit 2
+    fi
+}
+validate_model "$MODEL"
+if [[ -n "$EFFORT" ]]; then
+    case "$EFFORT" in
+        low|medium|high|xhigh|max) ;;
+        *) echo "agent-agy: invalid effort: $EFFORT" >&2; exit 2 ;;
+    esac
+fi
+if [[ ! "$MIN" =~ ^[0-9]+$ ]] || ((10#$MIN <= 0)); then
+    echo "agent-agy: invalid minutes: $MIN" >&2
+    exit 2
+fi
+MIN="$((10#$MIN))"
+if [[ -n "$ROLE" ]]; then
+    [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "agent-agy: invalid role: $ROLE" >&2; exit 2; }
+fi
+if [[ -n "$RESUME" && "$RESUME" != last ]]; then
+    [[ "$RESUME" =~ ^[0-9a-f-]{36}$ ]] || { echo "agent-agy: invalid conversation id: $RESUME" >&2; exit 2; }
+fi
+
+SETTINGS_JSON="$(python3 -c '
+import json, sys
+bad = set("*\r\n&;|$`><")
+allow = [
+    "git status", "git diff", "git log", "git show", "git ls-files",
+    "ls", "cat", "head", "tail", "wc", "grep",
+    "agent-ask", "agent-status", "node --test",
+    "bash test/run.sh", "bash test/forge.sh", "bash test/cache.sh",
+    "bash test/task-ws.sh", "bash test/gitlab.sh",
+]
+for extra in sys.argv[1:]:
+    if not extra.strip() or any(ch in bad for ch in extra):
+        sys.stderr.write("agent-agy: unsafe --allow value\n")
+        raise SystemExit(2)
+    allow.append(extra)
+sys.stdout.write(json.dumps({"permissions": {"allow": [f"command({w})" for w in allow]}}, separators=(",", ":")))
+' ${EXTRA_ALLOW[@]+"${EXTRA_ALLOW[@]}"})" || exit 2
+
+ROOT="$(agent-kit root)" || exit $?
+if ! agent-kit config agents.allowed | grep -qx agy; then echo "agent-agy: not in agents.allowed for $ROOT" >&2; exit 3; fi
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+
+if [[ -n "$RESUME" ]]; then
+    if [[ "$RESUME" == last ]]; then
+        RESUME="$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c '
+import json, re, sys
+pattern = re.compile(r"^[0-9a-f-]{36}$")
+last = ""
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(event, dict) or event.get("event") != "result":
+        continue
+    res = event.get("result")
+    cid = res.get("conversation_id") if isinstance(res, dict) else None
+    if not isinstance(cid, str):
+        cid = event.get("conversation_id")
+    if isinstance(cid, str) and pattern.match(cid):
+        last = cid
+sys.stdout.write(last + "\n" if last else "")
+' || true)" || RESUME=""
+        if [[ -z "$RESUME" ]]; then echo "agent-agy: no conversation recorded for $ID" >&2; exit 2; fi
+    fi
+    carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if not isinstance(record, dict):
+    record = {}
+
+def text(key):
+    value = record.get(key)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+print("\n".join(text(key) for key in ("model", "effort", "capMinutes")))
+PY
+)" || carried=""
+    { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
+    if ((!MODEL_SET)) && [[ -n "${carried_model:-}" && "$carried_model" != claude-* ]] && [[ "$carried_model" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
+        MODEL="$carried_model"
+    fi
+    case " low medium high xhigh max " in
+        *" ${carried_effort:-} "*) if ((!EFFORT_SET)) && [[ -n "${carried_effort:-}" ]]; then EFFORT="$carried_effort"; fi ;;
+    esac
+    if ((!MIN_SET)) && [[ "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then
+        MIN="$((10#${carried_cap}))"
+    fi
+fi
+
+mkdir -p "$RUNS/tmp" || exit 1
+PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-agy.$ID.XXXXXX")" || exit 1
+chmod 700 "$PRIVATE_OUT"
+cleanup_out() { rm -rf "$PRIVATE_OUT"; }
+trap cleanup_out EXIT
+
+footer() {
+    printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+}
+
+AGY_ARGS=(-p "$1$(footer "$ID")" --model "$MODEL")
+[[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
+AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${MIN}m" --settings "$SETTINGS_JSON")
+[[ -n "$RESUME" ]] && AGY_ARGS+=(--conversation "$RESUME")
+
+RUN_ARGS=("$ID")
+[[ -n "$RESUME" ]] && RUN_ARGS+=(--append)
+[[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
+RUN_ARGS+=(--minutes "$MIN" --model "$MODEL")
+[[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
+RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
+
+AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+STATUS=$?
+[[ "$STATUS" == 75 ]] && exit 75
+
+has_result=0
+if (python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null || true) | python3 -c '
+import json, sys
+
+out_path, model = sys.argv[1], sys.argv[2]
+raw_lines = sys.stdin.buffer.read().splitlines()
+marker = b"--- agent-run resume "
+for idx in range(len(raw_lines) - 1, -1, -1):
+    if raw_lines[idx].lstrip().startswith(marker):
+        raw_lines = raw_lines[idx + 1:]
+        break
+
+def int_of(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return 0
+    return int(val)
+
+requests = prompt = cached = output = reasoning = 0
+found_result = False
+response_text = ""
+
+for raw in raw_lines:
+    raw = raw.strip()
+    if not raw.startswith(b"{"):
+        continue
+    try:
+        event = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if not isinstance(event, dict):
+        continue
+    step = event.get("step_update")
+    if not isinstance(step, dict):
+        step = event.get("step") if isinstance(event.get("step"), dict) else event
+    state = step.get("state")
+    usage = step.get("usage")
+    if state == "DONE" and isinstance(usage, dict):
+        requests += 1
+        prompt += int_of(usage.get("input_tokens"))
+        cached += int_of(usage.get("cache_read_tokens"))
+        output += int_of(usage.get("output_tokens"))
+        reasoning += int_of(usage.get("thinking_tokens"))
+    if event.get("event") == "result":
+        res = event.get("result")
+        if isinstance(res, dict):
+            found_result = True
+            resp = res.get("response")
+            response_text = resp if isinstance(resp, str) else ""
+        elif "response" in event:
+            found_result = True
+            resp = event.get("response")
+            response_text = resp if isinstance(resp, str) else ""
+
+with open(out_path, "w", encoding="utf-8") as handle:
+    if not found_result:
+        handle.write("agy: no result event\n")
+    else:
+        if response_text:
+            handle.write(response_text)
+            if not response_text.endswith("\n"):
+                handle.write("\n")
+        handle.write(
+            f"usage: model={model} provider=google requests={requests} "
+            f"prompt={prompt} cached={cached} output={output} reasoning={reasoning}\n"
+        )
+
+raise SystemExit(0 if found_result else 1)
+' "$PRIVATE_OUT/result.out" "$MODEL"
+then
+    has_result=1
+fi
+
+python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" || {
+    echo "agent-agy: refusing to publish $ID.out" >&2
+    exit 3
+}
+if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
+    STATUS=1
+fi
+exit "$STATUS"

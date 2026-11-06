@@ -20,7 +20,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
-| agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed launchers (enforcement is planned later). |
+| agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed launchers (`codex`, `deepseek`, `glm`, `qwen`, `agy`, `claude`). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
 | sandbox.mise_dir | "." | Relative directory under the repo root where mise resolves worker toolchains. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
@@ -93,6 +93,14 @@ live key.
 A resume without `--provider` keeps the provider of the first run (the registry field `provider`), so the
 worker talks to the same endpoint. The usage line then reports `provider=<name>` instead of the host from
 `~/.deepcode/settings.json` or `openai`.
+
+## Antigravity CLI (`agent-agy`)
+
+Include `"agy"` in `agents.allowed` to enable `agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"`.
+- Models (default `gemini-4-argon-medium`): must match `^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$` (e.g., `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, `gpt-oss-120b-medium`). Any `claude-*` model is refused with exit 2 (`claude models are reserved for the PM`).
+- SSH environment unset: `agy` treats a shell with `SSH_CONNECTION`/`SSH_CLIENT` set as an SSH session and fails authentication; `agent-agy` always runs `agy` under `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK`.
+- Permissions allow-list: headless `agy` auto-denies shell commands unless matched by `permissions.allow` in `--settings <json>`. `agent-agy` never passes `--dangerously-skip-permissions`; it passes the default command prefix list (`git status`, `git diff`, `git log`, `git show`, `git ls-files`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `agent-ask`, `agent-status`, `node --test`, `bash test/run.sh`, `bash test/forge.sh`, `bash test/cache.sh`, `bash test/task-ws.sh`, `bash test/gitlab.sh`) plus any repeatable `--allow "<words>"` rules (each becomes `command(<words>)`; values containing `*`, newline, `&`, `;`, `|`, `$`, backtick, `>` or `<` are rejected with exit 2). No `bash`, `sh`, `python3`, `node`, `env`, `find`, `sed`, `git add|commit|push|checkout|reset`, `rm`, `mv`, `cp`, or `curl` is allowed by default.
+- Sandbox warning: `agy --sandbox` is not passed (no sandbox, worker can write anywhere the user can).
 
 ## Offline toolchains
 
