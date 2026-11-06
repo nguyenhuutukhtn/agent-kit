@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline cache launcher tests. Usage: bash test/cache.sh
 set -uo pipefail
+export AGENT_NOTIFY=0  # agent-run notifies on exit; tests never fire real desktop notifications
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
