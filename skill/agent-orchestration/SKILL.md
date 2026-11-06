@@ -14,10 +14,11 @@ Install the tools once: `bash <agent-kit>/install.sh`, then reload the editor wi
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
-agent-agy      <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # agy -p … stream-json, default gemini-4-argon-medium
+agent-agy      <ID> [--model M] [--effort E] [--minutes N] [--allow-claude] "<prompt>"   # agy -p … stream-json, default gemini-4-argon-medium
 ```
 `agent-agy` runs the Antigravity CLI (`agy`) on the Google AI plan quota with `gemini-4-argon-{low,medium,high}`,
-`gemini-3.8-flash-{low,medium,high}`, or `gpt-oss-120b-medium` (`claude-*` models are refused as reserved for the PM).
+`gemini-3.8-flash-{low,medium,high}`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
+PM habit: run `agent-agy --quota` before launching; use `--allow-claude` for Claude sub-agent work first, real Claude when exit 4.
 It unsets `SSH_*` variables, enforces a shell command allow-list via `--settings` (extendable with repeatable `--allow "<words>"`),
 supports `--resume last|<conversation-id>` (from the last `"event":"result"` in `build/logs/<ID>.log`), and writes
 `result.response` plus `usage: model=<m> provider=google requests=<n> prompt=<sum> cached=<sum> output=<sum> reasoning=<sum>`

@@ -1,0 +1,23 @@
+# Model scorecard (evidence from real agent-kit tasks)
+
+Every PM reads this when routing. Add one row per task the PM reviewed; record facts, not impressions.
+Columns: task · size · what shipped · PM edits needed · quota cost · lesson for the next brief.
+
+## agent-agy (Antigravity CLI, Google AI plan)
+
+Quota pools (`agent-agy --quota`): Gemini (5 h + weekly), Claude+GPT (one shared 5 h + weekly pool), Gemini 4 Argon (own weekly cap).
+Permission model: allow-list only; one denied shell command ends the run, so briefs for agy workers list Verify commands one by one
+(no `&&`, `|`, `>`, loops) and `--allow` anything extra.
+
+| Model | Task | Size | Result | PM edits | Quota cost | Lesson |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemini-4-argon-medium | AK-agy (new launcher) | M | all 13 named tests delivered, suites green | 1 inline fix: parsed `usage` from the wrong JSON level; its fixture matched its own assumption | 19 min, about 1% of the Argon weekly cap, 259k in / 38k out | Fixtures for an external CLI must be copied from a real run. First launch died on a denied command (launcher gap, not a model fault). |
+| gemini-3.8-flash-high | AK-agy-quota (`--quota`, `--allow-claude`) | M | all 13 named tests, node/run/forge/cache/task-ws/gitlab green on first host rerun; mutation check failed the intended tests; diff matched the brief | 1 one-line (review by Codex terra medium: `--min-quota` accepted unbounded digits and could overflow Bash arithmetic; fixed to `{1,3}` plus a test) | 31 min, 262 requests, 749k prompt (36.7M cached) / 92k out; Gemini pool 99→94% weekly, 96→84% 5 h | Real fixture pasted verbatim into the brief removed the earlier failure mode. Used `agent-ask` once for a design detail instead of guessing. |
+
+Routing guidance (update as rows are added):
+- Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
+  loud Verify. Sample size is 1: raise tier after a `-fix` caused by a missed brief.
+- Argon spends a separate scarce cap; keep it for hard design work or comparison trials, not for pattern-copy tasks.
+- Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
+  (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
+- Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.

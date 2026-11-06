@@ -1126,6 +1126,14 @@ records.append({
 })
 with open(state_path, "w", encoding="utf-8") as handle:
     json.dump(records, handle)
+if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
+    if os.environ.get("AGY_USAGE_EXIT"):
+        raise SystemExit(int(os.environ["AGY_USAGE_EXIT"]))
+    fixture = os.environ.get("AGY_USAGE_FIXTURE")
+    if fixture and os.path.exists(fixture):
+        with open(fixture, "r", encoding="utf-8") as handle:
+            sys.stdout.write(handle.read())
+    raise SystemExit(0)
 if os.environ.get("AGY_NO_RESULT") == "1":
     print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response"}}))
     raise SystemExit(int(os.environ.get("AGY_EXIT", "0")))
@@ -1138,13 +1146,47 @@ print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status"
 EOF
 chmod +x "$AGY_BIN/agy"
 
+AGY_FIXTURE="$T/agy-usage.txt"
+printf "Gemini Models\tWeekly Limit Remaining\t99%%\t2026-11-13T05:56:41Z\nGemini Models\tFive Hour Limit Remaining\t96%%\t2026-11-06T10:56:41Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%%\t2026-11-06T11:52:21Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t87%%\t2026-11-13T06:00:15Z\n" >"$AGY_FIXTURE"
+export AGY_USAGE_FIXTURE="$AGY_FIXTURE"
+
 printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOALLOW "prompt" >"$T/agy-noallow.out" 2>"$T/agy-noallow.err"); agy_noallow=$?
 ok "agy launcher needs agents.allowed" "$agy_noallow|$(grep -c 'agent-agy: not in agents.allowed' "$T/agy-noallow.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "3|1|norun"
 
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota >"$T/agy-quota-noallow.out" 2>"$T/agy-quota-noallow.err"); agy_quota_noallow=$?
+ok "agy quota needs agents.allowed" "$agy_quota_noallow|$(grep -c 'agent-agy: not in agents.allowed' "$T/agy-quota-noallow.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "3|1|norun"
+
 printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
+
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota >"$T/agy-quota.out" 2>"$T/agy-quota.err"); agy_quota_status=$?
+ok "agy quota prints usage" "$agy_quota_status|$(cmp -s "$T/agy-quota.out" "$AGY_FIXTURE" && echo match || echo nomatch)|$([[ ! -e "$REPO/.agent-runs/--quota.run.json" ]] && echo norun || echo ran)" "0|match|norun"
+
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota extra >/dev/null 2>&1); agy_quota_bad1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota --allow-claude >/dev/null 2>&1); agy_quota_bad2=$?
+ok "agy quota rejects extra args" "$agy_quota_bad1|$agy_quota_bad2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
+
+(cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota >/dev/null); agy_quota_ssh_status=$?
+agy_quota_ssh_check="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+ssh = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["ssh"]
+print("|".join("unset" if ssh.get(k) is None else str(ssh.get(k)) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK")))
+PY
+)"
+ok "agy quota unsets SSH vars" "$agy_quota_ssh_status|$agy_quota_ssh_check" "0|unset|unset|unset|unset"
+rm -f "$AGY_STATE"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE --model claude-opus-5-5-high "p" >"$T/agy-claude.out" 2>"$T/agy-claude.err"); agy_claude=$?
 ok "agy launcher refuses claude models" "$agy_claude|$(grep -c 'claude models are reserved for the PM' "$T/agy-claude.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|1|norun"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-NOFLAG --min-quota 5 --model claude-opus-5-5-high "p" >"$T/agy-claude-noflag.out" 2>"$T/agy-claude-noflag.err"); agy_claude_noflag=$?
+ok "agy claude still refused without flag" "$agy_claude_noflag|$(grep -c 'claude models are reserved for the PM' "$T/agy-claude-noflag.err")|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|1|norun"
+
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-ODD1 --allow-claude --model claude-haiku-5-5 "p" >/dev/null 2>&1); agy_cl_odd1=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-ODD2 --allow-claude --model claude-opus-5-5-xhigh "p" >/dev/null 2>&1); agy_cl_odd2=$?
+ok "agy allow-claude rejects odd claude id" "$agy_cl_odd1|$agy_cl_odd2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADM1 --model gemini-4-argon-ultra "p" >/dev/null 2>&1); agy_badm1=$?
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADM2 --model gpt-4o "p" >/dev/null 2>&1); agy_badm2=$?
@@ -1242,6 +1284,63 @@ ok "agy launcher prompt stays one argument" "$agy_prompt_check|$([[ -e "$AGY_PWN
 (cd "$REPO" && env AGY_NO_RESULT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NORESULT "crash prompt" >/dev/null 2>&1); agy_noresult_status=$?
 ok "agy launcher no result event fails" "$([[ $agy_noresult_status -ne 0 ]] && echo nonzero || echo zero)|$(cat "$REPO/build/logs/AGY-NORESULT.out")" "nonzero|agy: no result event"
 
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-OK --allow-claude --model claude-opus-5-5-high "claude prompt" >"$T/agy-cl-ok.out" 2>"$T/agy-cl-ok.err"); agy_cl_ok_status=$?
+agy_cl_ok_model="$(python3 - "$AGY_STATE" <<'PY'
+import json, sys
+recs = json.load(open(sys.argv[1], encoding="utf-8"))
+last = recs[-1]["argv"]
+print(last[last.index("--model") + 1] if "--model" in last else "missing")
+PY
+)"
+ok "agy allow-claude ok runs agy" "$agy_cl_ok_status|$agy_cl_ok_model|$(grep -c 'agent-agy: Claude pool ok (weekly=100% five-hour=100%)' "$T/agy-cl-ok.err")" "0|claude-opus-5-5-high|1"
+
+AGY_LOW_W="$T/agy-usage-low-w.txt"
+printf "Claude and GPT models\tWeekly Limit Remaining\t15%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%%\t2026-11-06T11:52:21Z\n" >"$AGY_LOW_W"
+agy_recs_before="$(python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[1])))) if os.path.exists(sys.argv[1]) else print(0)' "$AGY_STATE")"
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_W" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-W --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-low-w.out" 2>"$T/agy-cl-low-w.err"); agy_cl_low_w_status=$?
+agy_non_usage_seen="$(python3 - "$AGY_STATE" "$agy_recs_before" <<'PY'
+import json, sys
+recs = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2]):]
+non_usage = [r for r in recs if not (len(r["argv"]) >= 2 and r["argv"][0] == "-p" and r["argv"][1] == "/usage")]
+print(len(non_usage))
+PY
+)"
+ok "agy allow-claude low weekly blocks" "$agy_cl_low_w_status|$agy_non_usage_seen|$(grep -c 'agent-agy: Claude pool low (weekly=15% five-hour=100%, min=20%): use real Claude' "$T/agy-cl-low-w.err")" "4|0|1"
+
+AGY_LOW_F="$T/agy-usage-low-f.txt"
+printf "Claude and GPT models\tWeekly Limit Remaining\t100%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t19%%\t2026-11-06T11:52:21Z\n" >"$AGY_LOW_F"
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-F --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-low-f.out" 2>"$T/agy-cl-low-f.err"); agy_cl_low_f_status=$?
+AGY_EXACT_F="$T/agy-usage-exact-f.txt"
+printf "Claude and GPT models\tWeekly Limit Remaining\t100%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t20%%\t2026-11-06T11:52:21Z\n" >"$AGY_EXACT_F"
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_EXACT_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-EXACT-F --allow-claude --model claude-opus-5-5-high "p" >/dev/null 2>&1); agy_cl_exact_f_status=$?
+ok "agy allow-claude low five-hour blocks" "$agy_cl_low_f_status|$(grep -c 'agent-agy: Claude pool low (weekly=100% five-hour=19%, min=20%): use real Claude' "$T/agy-cl-low-f.err")|$agy_cl_exact_f_status" "4|1|0"
+
+AGY_NO_CL="$T/agy-usage-no-cl.txt"
+printf "Gemini Models\tWeekly Limit Remaining\t99%%\t2026-11-13T05:56:41Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t87%%\t2026-11-13T06:00:15Z\n" >"$AGY_NO_CL"
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_NO_CL" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MISS --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-miss.out" 2>"$T/agy-cl-miss.err"); agy_cl_miss_status=$?
+ok "agy allow-claude missing row blocks" "$agy_cl_miss_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=?%, min=20%): use real Claude' "$T/agy-cl-miss.err")" "4|1"
+
+(cd "$REPO" && env AGY_USAGE_EXIT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-FAIL --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-fail.out" 2>"$T/agy-cl-fail.err"); agy_cl_fail_status=$?
+ok "agy allow-claude usage failure blocks" "$agy_cl_fail_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=?%, min=20%): use real Claude' "$T/agy-cl-fail.err")" "4|1"
+
+AGY_QUOTA_40="$T/agy-usage-40.txt"
+printf "Claude and GPT models\tWeekly Limit Remaining\t40%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%%\t2026-11-06T11:52:21Z\n" >"$AGY_QUOTA_40"
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_QUOTA_40" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MQ50 --allow-claude --min-quota 50 --model claude-opus-5-5-high "p" >"$T/agy-cl-mq50.out" 2>"$T/agy-cl-mq50.err"); agy_cl_mq50_status=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MQBAD --allow-claude --min-quota abc --model claude-opus-5-5-high "p" >/dev/null 2>&1); agy_cl_mqbad_status=$?
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MQBIG --allow-claude --min-quota 18446744073709551716 --model claude-opus-5-5-high "p" >/dev/null 2>&1); agy_cl_mqbig_status=$?
+ok "agy allow-claude min-quota override" "$agy_cl_mq50_status|$(grep -c 'agent-agy: Claude pool low (weekly=40% five-hour=100%, min=50%): use real Claude' "$T/agy-cl-mq50.err")|$agy_cl_mqbad_status|$agy_cl_mqbig_status" "4|1|2|2"
+
+agy_recs_gem_before="$(python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[1])))) if os.path.exists(sys.argv[1]) else print(0)' "$AGY_STATE")"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-GEM-FLAG --allow-claude --model gemini-4-argon-medium "gemini prompt" >/dev/null); agy_gem_flag_status=$?
+agy_gem_usage_calls="$(python3 - "$AGY_STATE" "$agy_recs_gem_before" <<'PY'
+import json, sys
+recs = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2]):]
+usage_calls = [r for r in recs if len(r["argv"]) >= 2 and r["argv"][0] == "-p" and r["argv"][1] == "/usage"]
+print(len(usage_calls))
+PY
+)"
+ok "agy allow-claude gemini skips quota" "$agy_gem_flag_status|$agy_gem_usage_calls" "0|0"
+
 INSTALLED_AGY_BIN="$T/installed-agy-bin"; INSTALLED_AGY_LIB="$T/installed-agy-lib"
 mkdir -p "$INSTALLED_AGY_BIN" "$INSTALLED_AGY_LIB"
 cp "$HERE/bin/agent-agy" "$INSTALLED_AGY_BIN/agent-agy"
@@ -1249,6 +1348,8 @@ chmod +x "$INSTALLED_AGY_BIN/agent-agy"
 rm -rf "$HERE/lib/__pycache__"
 cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED --model gpt-oss-120b-medium "installed prompt" >/dev/null); agy_inst_status=$?
+(cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" --quota >"$T/installed-quota.out"); agy_inst_quota_status=$?
+if (( agy_inst_quota_status != 0 )) || ! cmp -s "$T/installed-quota.out" "$AGY_FIXTURE"; then agy_inst_status=1; fi
 ok "agy launcher installed copy" "$agy_inst_status|$([[ ! -e "$T/lib" ]] && echo nolib)|$(tail -1 "$REPO/build/logs/AGY-INSTALLED.out")" "0|nolib|usage: model=gpt-oss-120b-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35"
 
 exit $FAIL
