@@ -124,6 +124,8 @@ DeepSeek review uses `--effort high` for security, state, or contract changes an
 and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first. Use GLM Flash
 (`--model zai-org/glm-5.3-flash`) for mechanical checks and Chinese-text review only.
 
+Model evidence: read [the model scorecard](models.md) before routing and add a row after every reviewed task.
+
 Gateway fallback. When Codex quota is low, use `agent-codex <ID> --provider vercel …`, which runs MiniMax M3.1 Flash
 through Vercel AI Gateway, pay-per-token from Vercel credit.
 - Use it as a cheap cross-model reviewer, or as the coder for S/M tasks. A trial review caught both real mediums.

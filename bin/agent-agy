@@ -1,18 +1,84 @@
 #!/usr/bin/env bash
-# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"
+# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] "<prompt>"
+# agent-agy --quota
 set -uo pipefail
-USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] "<prompt>"'
+USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--allow "<words>"] [--allow-claude] [--min-quota N] "<prompt>"'
+
+read_quota() {
+    local mode="${1:-parse}"
+    if [[ "$mode" == "raw" ]]; then
+        env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy -p "/usage" || {
+            local st=$?
+            echo "agent-agy: could not read quota" >&2
+            return "$st"
+        }
+        return 0
+    fi
+    local raw st=0
+    raw="$(env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy -p "/usage" 2>/dev/null)" || st=$?
+    if (( st != 0 )); then
+        echo "? ?"
+        return 1
+    fi
+    python3 -c '
+import re, sys
+pattern = re.compile(r"^[0-9]{1,3}%$")
+weekly = None
+five_hour = None
+for line in sys.stdin:
+    line = line.rstrip("\r\n")
+    parts = line.split("\t")
+    if len(parts) < 3:
+        continue
+    pool, window, percent = parts[0], parts[1], parts[2]
+    if not pattern.match(percent):
+        continue
+    if pool == "Claude and GPT models":
+        val = int(percent[:-1])
+        if window.startswith("Weekly") and weekly is None:
+            weekly = val
+        elif window.startswith("Five Hour") and five_hour is None:
+            five_hour = val
+
+w_str = str(weekly) if weekly is not None else "?"
+f_str = str(five_hour) if five_hour is not None else "?"
+print(f"{w_str} {f_str}")
+if weekly is None or five_hour is None:
+    sys.exit(1)
+' <<< "$raw"
+}
+
+if [[ "${1:-}" == "--quota" ]]; then
+    if [[ $# -ne 1 ]]; then
+        echo "$USAGE" >&2
+        exit 2
+    fi
+    ROOT="$(agent-kit root)" || exit $?
+    if ! agent-kit config agents.allowed | grep -qx agy; then
+        echo "agent-agy: not in agents.allowed for $ROOT" >&2
+        exit 3
+    fi
+    read_quota raw
+    exit $?
+fi
 ID="${1:?$USAGE}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 MODEL="gemini-4-argon-medium"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
+ALLOW_CLAUDE=0; MIN_QUOTA=20
 EXTRA_ALLOW=()
 while [[ "${1:-}" == --* ]]; do
+    if [[ "$1" == "--allow-claude" ]]; then
+        ALLOW_CLAUDE=1
+        shift
+        continue
+    fi
     [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
         --model) MODEL="$2"; MODEL_SET=1 ;;
         --effort) EFFORT="$2"; EFFORT_SET=1 ;;
         --minutes) MIN="$2"; MIN_SET=1 ;;
+        --min-quota) MIN_QUOTA="$2" ;;
         --role) ROLE="$2" ;;
         --resume) RESUME="$2" ;;
         --allow) EXTRA_ALLOW+=("$2") ;;
@@ -22,10 +88,23 @@ while [[ "${1:-}" == --* ]]; do
 done
 [[ $# -gt 0 && -n "${1:-}" ]] || { echo "no prompt" >&2; exit 2; }
 
+if [[ ! "$MIN_QUOTA" =~ ^[0-9]{1,3}$ ]] || (( 10#$MIN_QUOTA < 0 || 10#$MIN_QUOTA > 100 )); then
+    echo "agent-agy: invalid min-quota: $MIN_QUOTA" >&2
+    exit 2
+fi
+MIN_QUOTA="$((10#$MIN_QUOTA))"
+
 validate_model() {
     if [[ "$1" == claude-* ]]; then
-        echo "agent-agy: claude models are reserved for the PM" >&2
-        exit 2
+        if (( ! ALLOW_CLAUDE )); then
+            echo "agent-agy: claude models are reserved for the PM" >&2
+            exit 2
+        fi
+        if [[ ! "$1" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$ ]]; then
+            echo "agent-agy: invalid model: $1" >&2
+            exit 2
+        fi
+        return 0
     fi
     if [[ ! "$1" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
         echo "agent-agy: invalid model: $1" >&2
@@ -121,8 +200,14 @@ print("\n".join(text(key) for key in ("model", "effort", "capMinutes")))
 PY
 )" || carried=""
     { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
-    if ((!MODEL_SET)) && [[ -n "${carried_model:-}" && "$carried_model" != claude-* ]] && [[ "$carried_model" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
-        MODEL="$carried_model"
+    if ((!MODEL_SET)) && [[ -n "${carried_model:-}" ]]; then
+        if [[ "$carried_model" == claude-* ]]; then
+            if ((ALLOW_CLAUDE)) && [[ "$carried_model" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$ ]]; then
+                MODEL="$carried_model"
+            fi
+        elif [[ "$carried_model" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
+            MODEL="$carried_model"
+        fi
     fi
     case " low medium high xhigh max " in
         *" ${carried_effort:-} "*) if ((!EFFORT_SET)) && [[ -n "${carried_effort:-}" ]]; then EFFORT="$carried_effort"; fi ;;
@@ -130,6 +215,18 @@ PY
     if ((!MIN_SET)) && [[ "${carried_cap:-}" =~ ^[0-9]+$ ]] && ((10#${carried_cap:-0} > 0)); then
         MIN="$((10#${carried_cap}))"
     fi
+fi
+
+if [[ "$MODEL" == claude-* ]]; then
+    quota_res="$(read_quota parse)" || true
+    read -r w f <<< "$quota_res"
+    w="${w:-?}"
+    f="${f:-?}"
+    if [[ "$w" == "?" || "$f" == "?" ]] || (( w < MIN_QUOTA || f < MIN_QUOTA )); then
+        echo "agent-agy: Claude pool low (weekly=${w}% five-hour=${f}%, min=${MIN_QUOTA}%): use real Claude" >&2
+        exit 4
+    fi
+    echo "agent-agy: Claude pool ok (weekly=${w}% five-hour=${f}%)" >&2
 fi
 
 mkdir -p "$RUNS/tmp" || exit 1
