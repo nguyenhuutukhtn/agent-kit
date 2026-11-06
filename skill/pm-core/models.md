@@ -13,6 +13,7 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | --- | --- | --- | --- | --- | --- | --- |
 | gemini-4-argon-medium | AK-agy (new launcher) | M | all 13 named tests delivered, suites green | 1 inline fix: parsed `usage` from the wrong JSON level; its fixture matched its own assumption | 19 min, about 1% of the Argon weekly cap, 259k in / 38k out | Fixtures for an external CLI must be copied from a real run. First launch died on a denied command (launcher gap, not a model fault). |
 | gemini-3.8-flash-high | AK-agy-quota (`--quota`, `--allow-claude`) | M | all 13 named tests, node/run/forge/cache/task-ws/gitlab green on first host rerun; mutation check failed the intended tests; diff matched the brief | 1 one-line (review by Codex terra medium: `--min-quota` accepted unbounded digits and could overflow Bash arithmetic; fixed to `{1,3}` plus a test) | 31 min, 262 requests, 749k prompt (36.7M cached) / 92k out; Gemini pool 99→94% weekly, 96→84% 5 h | Real fixture pasted verbatim into the brief removed the earlier failure mode. Used `agent-ask` once for a design detail instead of guessing. |
+| gemini-3.8-flash-high | AK-agy-blocked | M | 2 launches, 0 edits: first died on `./bin/agent-ask` (prefix rule `agent-ask` does not match a path), second after 4 min exploring on `ls … 2>/dev/null \|\| echo` | none (task moved to Codex) | ~160k tokens wasted | Exploration-heavy tasks fail on agy until AK-agy-blocked ships; agy writes compound shell commands. |
 
 ## Codex (review rows)
 
@@ -22,8 +23,13 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | gpt-6.1-terra medium | AK-labels review (read-only) | 3 precise findings, 1 real production bug (`state()` dropped `sessionId`/`log`, filter was dead) | 266k in (85% cached) / 1.2k out, about 3 min | First 6.1 sample: cheap and sharp as a reviewer; try it as coder next (STATUS backlog). |
 | gpt-6.1-terra medium | AK-exit-notify (S, coder) | all Do items, 300 run.sh ok after PM fix; first pass left 2 tests expecting the old `.pm`/stderr count (side effect of the new line); asked once at the end instead of finishing | 1.25M in (97% cached) / 6.1k out, one request, about 13 min | ~4x fewer input tokens than 5.6-terra on AK-labels but S vs M, so not comparable; brief must say "grep existing tests that count `.pm` lines". |
 | gpt-6-luna medium | AK-exit-notify review (read-only) | 2 minor test-hygiene findings, one noise (`|| true`), one valid (refused-resume count not isolated); FIX verdict was overcautious | 147k in (77% cached) / 0.9k out | Fine for cheap diff review of S tasks. |
+| gpt-6.1-terra medium | AK-agy-blocked (M, coder, after agy failed) | all Do items; 1 routed fix round (4 luna findings) | 2.52M + 4.64M in (98% cached) / 9.5k + 14.1k out | Real fixture in the brief worked first time. |
+| gpt-6-luna medium | AK-agy-blocked review | 6 findings, 4 valid (file mode, exit-5 on registry error, denied_actions shape, clean-resume test) | 264k in / 1.3k out | User decision: no more Codex-on-Codex reviews. |
+| minimax-m3.1-flash (vercel) | AK-agy-blocked review | 10 findings, 2 kept (accumulate `denied_result`; presets still write via find/sed/prettier); rest speculative or describing intended behavior; hit 10 min cap once, needed `--resume last` "write the verdict now" | 1.37M in (80% cached) / 87k out | Cap reviews at 15 min and tell it to stop exploring by minute 10; triage its list hard. |
 
 Routing guidance (update as rows are added):
+- Codex default (user decision 2026-11-06): use the newest tier (`gpt-6.1-terra` coder, `gpt-6-luna` cheap review) instead of 5.6. Token cost vs 5.6 is
+  unmeasured; the user watches the Codex quota percentage. If he reports faster drain, fall back to `gpt-5.6-*` and add a row here.
 - Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
   loud Verify. Sample size is 1: raise tier after a `-fix` caused by a missed brief.
 - Argon spends a separate scarce cap; keep it for hard design work or comparison trials, not for pattern-copy tasks.

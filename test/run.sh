@@ -1157,6 +1157,11 @@ if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
         with open(fixture, "r", encoding="utf-8") as handle:
             sys.stdout.write(handle.read())
     raise SystemExit(0)
+if os.environ.get("AGY_DENIED") == "1":
+    print(r'''{"event":"step_update","step_update":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.074145471,"tool_info":{"name":"run_command","parameters":{"CommandLine":"sed -n 1p README.md"},"error":{"type":"TOOL_ERROR","message":"permission check failed for unsandboxed \"sed -n 1p README.md\": user denied permission to run command:\nsed -n 1p README.md\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}}}''')
+    print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.')
+    print('{"event":"result","result":{"conversation_id":"4e14eebf-6024-4fed-b2d8-2a7cc0c4a947","status":"SUCCESS","response":"","duration_seconds":3.465297764,"num_turns":1,"usage":{"input_tokens":7470,"output_tokens":45,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":7515},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}')
+    raise SystemExit(0)
 if os.environ.get("AGY_NO_RESULT") == "1":
     print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "x", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response"}}))
     raise SystemExit(int(os.environ.get("AGY_EXIT", "0")))
@@ -1219,6 +1224,24 @@ ok "agy launcher refuses model outside pattern" "$agy_badm1|$agy_badm2|$([[ -e "
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BAD-ALLOW2 --allow 'a; b' "p" >/dev/null 2>&1); agy_bada2=$?
 ok "agy launcher rejects unsafe allow" "$agy_bada1|$agy_bada2|$([[ -e "$AGY_STATE" ]] && echo ran || echo norun)" "2|2|norun"
 
+(cd "$REPO" && env AGY_DENIED=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --preset worktree --pnpm "prompt" >/dev/null); agy_denied_status=$?
+ok "agy denied exits blocked" "$agy_denied_status|$(field AGY-DENIED status)|$(grep -c 'blocked: sed -n 1p README.md' "$REPO/build/logs/AGY-DENIED.out")|$(PATH="$HERE/bin:$PATH" agent-status AGY-DENIED | grep -c 'blocked: sed -n 1p README.md')" "5|blocked: sed -n 1p README.md|1|1"
+agy_preset_check="$(python3 - "$AGY_STATE" <<'PYPRESET'
+import json, sys
+args = json.load(open(sys.argv[1]))[-1]['argv']
+allow = json.loads(args[args.index('--settings')+1])['permissions']['allow']
+required = ['git branch --show-current','git rev-parse','find','sed -n','rg','grep -rn','pwd','pnpm run verify','pnpm run test','pnpm run typecheck','pnpm run lint','pnpm run format','pnpm exec vitest','pnpm exec prettier','bash scripts/check.sh']
+assert all('command('+x+')' in allow for x in required)
+assert all('*' not in rule and 'git -C' not in rule and not set(rule[8:-1].split()) & {'push','commit','checkout','reset','rm','mv','curl'} for rule in allow)
+assert 'Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.' in args[args.index('-p')+1]
+print('ok')
+PYPRESET
+)"
+ok "agy preset rules and preamble" "$agy_preset_check" "ok"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --resume last "resume" >/dev/null 2>"$T/agy-denied-resume.err"); agy_denied_resume=$?
+ok "agy denied resume reports command" "$agy_denied_resume|$(grep -c 'agent-agy: previous run denied: sed -n 1p README.md' "$T/agy-denied-resume.err")" "0|1"
+ok "agy clean resume ignores earlier denial" "$agy_denied_resume|$(field AGY-DENIED status)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-DENIED.log")|$(grep -c 'blocked:' "$REPO/build/logs/AGY-DENIED.out")" "0|exit 0|1|0"
+
 (cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-FLAGS --model gemini-3.8-flash-high --effort high --minutes 15 --role review --allow "npm test" "headless prompt" >/dev/null); agy_flags_status=$?
 agy_flags_check="$(python3 - "$AGY_STATE" <<'PY'
 import json, sys
@@ -1227,7 +1250,7 @@ argv = rec["argv"]
 def val(flag):
     i = argv.index(flag)
     return argv[i + 1]
-has_p = argv[0] == "-p" and argv[1].startswith("headless prompt\n\nBefore each major step run: agent-ask AGY-FLAGS --inbox")
+has_p = argv[0] == "-p" and "headless prompt\n\nBefore each major step run: agent-ask AGY-FLAGS --inbox" in argv[1]
 flags_ok = (
     has_p
     and val("--model") == "gemini-3.8-flash-high"
@@ -1298,7 +1321,7 @@ agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
 agy_prompt_check="$(python3 - "$AGY_STATE" "$agy_tricky_prompt" <<'PY'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
-want = sys.argv[2] + "\n\nBefore each major step run: agent-ask AGY-PROMPT --inbox (new notes = instructions).\nMissing information? Run: agent-ask AGY-PROMPT \"<question>\" and use its answer instead of guessing."
+want = "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.\n\n" + sys.argv[2] + "\n\nBefore each major step run: agent-ask AGY-PROMPT --inbox (new notes = instructions).\nMissing information? Run: agent-ask AGY-PROMPT \"<question>\" and use its answer instead of guessing."
 print("ok" if argv[0] == "-p" and argv[1] == want and argv[2] == "--model" else f"bad:{argv[:3]}")
 PY
 )"
@@ -1373,6 +1396,8 @@ cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED --model gpt-oss-120b-medium "installed prompt" >/dev/null); agy_inst_status=$?
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" --quota >"$T/installed-quota.out"); agy_inst_quota_status=$?
 if (( agy_inst_quota_status != 0 )) || ! cmp -s "$T/installed-quota.out" "$AGY_FIXTURE"; then agy_inst_status=1; fi
+(cd "$REPO" && env AGY_DENIED=1 AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED-DENIED "installed prompt" >/dev/null); agy_inst_denied=$?
+ok "agy installed denied" "$agy_inst_denied|$(field AGY-INSTALLED-DENIED status)" "5|blocked: sed -n 1p README.md"
 ok "agy launcher installed copy" "$agy_inst_status|$([[ ! -e "$T/lib" ]] && echo nolib)|$(tail -1 "$REPO/build/logs/AGY-INSTALLED.out")" "0|nolib|usage: model=gpt-oss-120b-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35"
 
 exit $FAIL
