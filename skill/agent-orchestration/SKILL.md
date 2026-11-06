@@ -94,3 +94,7 @@ via hooks/claude-subagent.sh. No input box: intervene by typing in the Claude ch
 
 `agent-run` sweeps the per-run token from worker environments on exit; dead registry PIDs are shown as `stale`; the
 `SessionEnd` hook removes the matching PM state.
+
+## Chain a task
+
+Run `agent-chain ID --brief path --reviewer deepseek|minimax|codex:model -- <coder command>` to run the coder, Verify, one cross-family review and at most one fix round. The summary in `build/logs/ID.chain.md` reports `READY` (`READY (1 fix round)` after a routed fix) or `NEEDS-PM`; exit codes are 0, 2 (invalid input), and 6 (needs PM). NEEDS-PM states: coder exit N, verify failed (before or after the fix), cannot read base branch, cannot determine review base, reviewer changed the tree, no reviewer verdict, design finding, FIX without precise findings, fix snapshot failed, route failed, fix failed. The PM still gives the verdict.

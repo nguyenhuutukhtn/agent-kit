@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -uo pipefail
+SOURCE=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/chain-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/repo"
+export T
+cd "$T/repo" || exit 1
+git init -q
+git config user.email test@example.com
+git config user.name test
+printf initial > tracked
+git add tracked
+git commit -qm initial
+git branch -M main
+git remote add origin "$T/repo"
+git update-ref refs/remotes/origin/main HEAD
+cat > "$T/bin/agent-kit" <<'SH'
+#!/usr/bin/env bash
+case $1 in root) pwd;; config) echo main;; esac
+SH
+cat > "$T/bin/fake" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+if [[ $name == agent-deepseek || $name == agent-codex ]]; then
+  count=0; [[ -f "$T/review-count" ]] && count=$(cat "$T/review-count")
+  count=$((count + 1)); echo "$count" > "$T/review-count"
+  printf '%s\0' "$name" "$@" > "$T/review-$count.argv"
+fi
+printf '%s' "$name" >> "$T/calls"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
+printf '\n' >> "$T/calls"
+case $name in
+ agent-agy) exit "${CODER_FAIL:-0}" ;;
+ agent-deepseek|agent-codex)
+  if [[ ${CHANGE_TREE:-0} == 1 ]]; then echo changed >> tracked; fi
+  if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
+  { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out" ;;
+ agent-route) cp "$2" "$T/routed" ;;
+esac
+SH
+chmod +x "$T/bin/agent-kit" "$T/bin/fake"
+for x in agent-agy agent-deepseek agent-codex agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
+export PATH="$T/bin:$PATH"
+cat > "$T/check" <<'SH'
+#!/usr/bin/env bash
+n=0; [[ -f "$T/check-count" ]] && n=$(cat "$T/check-count")
+n=$((n+1)); echo "$n" > "$T/check-count"
+[[ ${CHECK_FAIL:-0} != "$n" ]]
+SH
+chmod +x "$T/check"
+makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
+reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS; makebrief '"$T/check"'; }
+run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
+check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
+contains() { grep -Fq -- "$2" "$1"; }
+count_is() { [[ $(grep -c "^$1" "$T/calls" || true) -eq $2 ]]; }
+no_sleep() { ! pgrep -f '^[s]leep 600$' >/dev/null; }
+order_ok() { [[ $(sed -n '1s/	.*//p' "$T/calls") == agent-agy && $(sed -n '2s/	.*//p' "$T/calls") == agent-deepseek ]]; }
+argv_ok() { python3 - "$T/review-$1.argv" "${@:2}" <<'PYTEST'
+import sys
+args=open(sys.argv[1],'rb').read().decode().split('\0')[:-1]
+expected=sys.argv[2:]
+assert args[:-1] == expected, (args, expected)
+assert 'One finding per line' in args[-1]
+PYTEST
+}
+resume_ok() { python3 - "$T/review-2.argv" "$1" <<'PYTEST'
+import sys
+args=open(sys.argv[1],'rb').read().decode().split('\0')[:-1]
+prompt='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
+assert args == [sys.argv[2], 'task-review', '--resume', 'last' if sys.argv[2]=='agent-codex' else 'abc', '--minutes', '6', prompt], args
+PYTEST
+}
+failed=0; EXTRA=()
+reset_case; run_chain; name='chain ready on pass'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'; check order_ok
+reset_case; CODER_FAIL=3; export CODER_FAIL; run_chain; name='chain stops on coder failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder exit 3'; check count_is agent-deepseek 0; check count_is agent-notify 1
+reset_case; CHECK_FAIL=1; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain routes precise findings once'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "a:1 — fix one"; check contains "$T/routed" "b:2 — fix two"; check contains build/logs/task.chain.md "READY (1 fix round)"
+reset_case; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT; run_chain; name='chain design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md 'DESIGN: decide'
+reset_case; REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain; name='chain missing verdict needs pm'; check count_is agent-deepseek 2; check resume_ok agent-deepseek; check count_is agent-route 0; check test "$code" -eq 6
+reset_case; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain reviewer resume yields verdict'; check test "$code" -eq 0; check count_is agent-deepseek 2; check contains build/logs/task.chain.md 'State: READY'
+reset_case; CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain reviewer changed the tree needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'reviewer changed the tree'
+reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=2; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
+reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 10; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"
+reset_case; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 15
+reset_case; REVIEWER=minimax; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-codex task-review --provider vercel --sandbox read-only --role review --minutes 15
+reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex task-review --model gpt-6-luna --sandbox read-only --role review --minutes 15
+reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
+reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
+exit "$failed"
