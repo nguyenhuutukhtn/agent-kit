@@ -14,7 +14,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.forge_host | "" | GitLab hostname passed to `glab auth status`; empty uses the glab default. |
 | repo.base_branch | "main" | Branch from which tasks start and into which PRs merge. |
 | repo.branch_prefix | "task/" | Prefix placed before the task ID. |
-| repo.check | "" | Check command for `agent-task pr`; output goes in the PR body. Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
+| repo.check | "" | Check command for `agent-task check` and `agent-task pr`; output goes in the PR body. A successful `check` is reused by single-repo `pr` when HEAD and command match, tracked files are clean (untracked files are ignored), and `repo.regen_paths` is empty. Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
 | repo.regen_paths | [] | Paths the check may regenerate and commit when they are its only changes. |
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
@@ -158,6 +158,8 @@ distinct workspace-relative path listed by `workspace.repos`. `Base` accepts a
 branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to the branch. `Hotfix` is `yes` or
 `no` (default `no`), and `Version` is free text. In repository mode, `Base` overrides `repo.base_branch`, while
 `Repo` is rejected.
+
+In single-repo mode, `agent-task check <ID>` runs `repo.check` and records a reusable result when tracked files stay clean; `agent-task pr <ID>` reuses a successful result for the same HEAD and command. Never reused with `repo.regen_paths`, because `pr` must rerun the check to commit regenerated files.
 
 `agent-task start <ID>` preflights every named repository, then fetches the shared base and creates the same task
 branch in one isolated worktree per repository without switching

@@ -155,6 +155,70 @@ body_ok() { grep -q CHECK-OK "$GH_BODY_LOG" && grep -q "BASE=$fork_point" "$GH_B
 result "outside brief is neither committed nor removed and supplies Goal" external_ok
 result "PR body includes check output and honors attribution none" body_ok
 
+# Check stamps: independent repos keep the counter outside each working tree.
+check_fixture() {
+    local name=$1 command=$2
+    CHECK_REPO=$(new_repo "$name")
+    CHECK_PM="$T/$name-pm"; mkdir -p "$CHECK_PM/tasks"
+    printf '# C1 — Check\n\n## Goal\nG\n' >"$CHECK_PM/tasks/C1.md"
+    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$command" "$CHECK_PM" >"$CHECK_REPO/.agent-kit.toml"
+    git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
+    git -C "$CHECK_REPO" switch -qc task/C1
+}
+check_fixture once "echo run >> $T/once.count; echo CHECK-ONCE"
+: >"$GH_BODY_LOG"
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/once.out" && agent-task pr C1 >"$T/once-pr.out" 2>"$T/once.err"); once_status=$?
+once_ok() { [[ $once_status == 0 && $(wc -l <"$T/once.count") == 1 ]] && grep -q CHECK-ONCE "$GH_BODY_LOG" && grep -q 'reusing check' "$T/once.err"; }
+result "check then pr runs check once" once_ok
+
+check_fixture newcommit "echo run >> $T/newcommit.count"
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
+printf 'new\n' >"$CHECK_REPO/new"; git -C "$CHECK_REPO" add new; git -C "$CHECK_REPO" commit -qm new
+(cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); commit_status=$?
+result "pr reruns check after new commit" test "$commit_status|$(wc -l <"$T/newcommit.count" | tr -d ' ')" = '0|2'
+
+check_fixture failed "echo run >> $T/failed.count; exit 1"
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null); failed_status=$?
+(cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); failed_pr=$?
+result "pr reruns check after failed check" test "$failed_status|$failed_pr|$(wc -l <"$T/failed.count" | tr -d ' ')" = '1|0|2'
+
+check_fixture dirty "echo run >> $T/dirty.count"
+echo "# dirty" >>"$CHECK_REPO/.agent-kit.toml"
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null 2>"$T/dirty.err"); dirty_status=$?
+[[ ! -e $CHECK_REPO/build/logs/C1.check.json ]]; no_stamp=$?
+git -C "$CHECK_REPO" checkout -q -- .agent-kit.toml
+(cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); dirty_pr=$?
+result "check on dirty tree writes no stamp" test "$dirty_status|$no_stamp|$dirty_pr|$(wc -l <"$T/dirty.count" | tr -d ' ')" = '0|0|0|2'
+
+check_fixture untracked "echo run >> $T/untracked.count"
+touch "$CHECK_REPO/untracked-cache"
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null && agent-task pr C1 >/dev/null 2>"$T/untracked.err"); untracked_status=$?
+result "check reuse ignores untracked files" test "$untracked_status|$(wc -l <"$T/untracked.count" | tr -d ' ')|$(grep -c 'reusing check' "$T/untracked.err")" = '0|1|1'
+
+check_fixture regen "echo run >> $T/regen.count"
+python3 - "$CHECK_REPO/.agent-kit.toml" <<'PYREGEN'
+import sys
+p = sys.argv[1]; t = open(p).read()
+open(p, 'w').write(t.replace('[repo]\n', '[repo]\nregen_paths = ["gen.txt"]\n', 1))
+PYREGEN
+git -C "$CHECK_REPO" commit -qam regen
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null && agent-task pr C1 >/dev/null 2>&1); regen_status=$?
+result "check with regen_paths is never reused" test "$regen_status|$([[ -e $CHECK_REPO/build/logs/C1.check.json ]] && echo stamp || echo none)|$(wc -l <"$T/regen.count" | tr -d ' ')" = '0|none|2'
+
+
+
+check_fixture changed "echo run >> $T/changed.count"
+(cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
+git -C "$CHECK_REPO" update-index --assume-unchanged .agent-kit.toml
+printf '[repo]\ncheck = "echo run >> %s/changed.count; echo changed"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$T" "$CHECK_PM" >"$CHECK_REPO/.agent-kit.toml"
+(cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); changed_status=$?
+result "pr reruns check when command changed" test "$changed_status|$(wc -l <"$T/changed.count" | tr -d ' ')" = '0|2'
+
+check_fixture wrongbranch "echo run >> $T/wrongbranch.count"
+git -C "$CHECK_REPO" switch -q main
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/wrong.out" 2>"$T/wrong.err"); wrong_status=$?
+result "check refuses wrong branch" test "$wrong_status" = 1
+
 R4M=$(new_repo missing-base)
 PM4M="$T/missing-base-pm"; mkdir -p "$PM4M/tasks"
 printf '# E2 — Missing base\n\n## Goal\nMissing base\n' >"$PM4M/tasks/E2.md"

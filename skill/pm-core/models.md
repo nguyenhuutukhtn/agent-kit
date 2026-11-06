@@ -19,6 +19,7 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 
 | Model | Task | Result | Quota cost | Lesson |
 | --- | --- | --- | --- | --- |
+| gpt-6.1-terra medium | AK-check-once (S, coder) | all Do items, 6 named tests + mutation | PM fix of a brief gap: `-uall` clean-tree rule never fired (tests create `__pycache__`), regen_paths reuse hole; +2 tests | 2.52M in (96.5% cached) / 9.3k out, one request | Brief: when gating on a clean tree, say tracked-only and run the gate against the real repo once. |
 | gpt-5.6-terra medium | AK-labels (M, coder) | all Do items; 1 PM fix (rooms split per session, brief was ambiguous) | 4.98M in (96.5% cached) / 18.8k out | State the room model explicitly in Office briefs. |
 | gpt-6.1-terra medium | AK-labels review (read-only) | 3 precise findings, 1 real production bug (`state()` dropped `sessionId`/`log`, filter was dead) | 266k in (85% cached) / 1.2k out, about 3 min | First 6.1 sample: cheap and sharp as a reviewer; try it as coder next (STATUS backlog). |
 | gpt-6.1-terra medium | AK-exit-notify (S, coder) | all Do items, 300 run.sh ok after PM fix; first pass left 2 tests expecting the old `.pm`/stderr count (side effect of the new line); asked once at the end instead of finishing | 1.25M in (97% cached) / 6.1k out, one request, about 13 min | ~4x fewer input tokens than 5.6-terra on AK-labels but S vs M, so not comparable; brief must say "grep existing tests that count `.pm` lines". |

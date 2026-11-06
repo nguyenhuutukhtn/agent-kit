@@ -25,6 +25,7 @@ Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.m
 Done = every command below passes. Lint/type/test failures in files the worker changed are the worker's to fix (no
 disable comments) and never a reason for `partial`; `partial` is only for an external blocker raised with the callback.
 Write the report at the start and update it after each Do item, so a time cap never loses the summary.
+Focused tests only: the PM runs the full repository check once on the host.
 
 ```sh
 <Commands that print evidence and exit non-zero on mismatch.>
