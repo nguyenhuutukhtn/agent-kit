@@ -211,3 +211,21 @@ test('office refresh with a fresh PR change posts twice', () => {
     assert.match(JSON.stringify(messages[1]), /fresh PR title/);
   });
 });
+
+test('registry state keeps sessionId and log so the Office filter works end to end', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-office-'));
+  const prev = process.env.AGENT_RUNS_DIR; process.env.AGENT_RUNS_DIR = dir;
+  try {
+    const cwd = '/one/repo-a';
+    const mk = (id, sessionId) => fs.writeFileSync(path.join(dir, id + '.run.json'), JSON.stringify({ id, agent: 'claude', readonly: true, pid: 0, cwd, started: at(1000), status: 'running', sessionId }));
+    mk('claude-mine', 'pm-one'); mk('claude-foreign', 'pm-gone');
+    const runs = runstate.readRuns();
+    const desks = office.buildOffice({ now, runs, pmStates: [{ cwd, session: 'pm-one', state: 'working', updated: now }] });
+    assert.deepStrictEqual(desks.find((d) => d.id === 'research').items.map((i) => i.id), ['claude-mine']);
+  } finally { if (prev === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prev; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Office tag shows the model once', () => {
+  const scene = require('../extension/scene.js');
+  assert.ok(!/gpt-5 · gpt-5/.test(scene.tagLine({ label: 'agent-codex/gpt-5', model: 'gpt-5', elapsedMs: 0 })));
+});

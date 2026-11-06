@@ -317,7 +317,8 @@ function tagLine(person) {
   person = person || {};
   const elapsed = Math.floor(Number(person.elapsedMs || 0) / 60000);
   const cap = person.capMinutes || person.capMin;
-  return [person.label || person.agent, person.model, person.effort].filter(Boolean).join(' · ')
+  const label = person.label || person.agent;
+  return [label, person.model && String(label).indexOf(person.model) < 0 ? person.model : '', person.effort].filter(Boolean).join(' · ')
     + ' · ' + elapsed + 'm' + (cap ? ' / ' + cap + 'm' : '');
 }
 

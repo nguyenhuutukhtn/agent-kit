@@ -31,7 +31,7 @@ function buildOffice(input) {
     if (run.agent !== 'claude' || !run.sessionId) return [run];
     const ownPm = pm.find((state) => state.session === run.sessionId);
     if (ownPm) return [run];
-    return !pm.some((state) => state.session) && transcriptExists(run) ? [run] : [];
+    return !pm.some((state) => state.session && state.cwd === run.cwd) && transcriptExists(run) ? [run] : [];
   });
   for (const desk of desks.slice(1)) {
     const items = attributedRuns.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));

@@ -272,7 +272,7 @@ function state(run, options) {
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
   const ask = eligible ? pendingAsk(root, run.id) : null;
   const tail = analyseTail(text, run.agent);
-  return { id: run.id, agent: run.agent, launcher: typeof run.launcher === 'string' ? run.launcher : null, provider: typeof run.provider === 'string' ? run.provider : null, label: workerLabel(run), role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
+  return { id: run.id, agent: run.agent, launcher: typeof run.launcher === 'string' ? run.launcher : null, provider: typeof run.provider === 'string' ? run.provider : null, label: workerLabel(run), sessionId: typeof run.sessionId === 'string' ? run.sessionId : null, log: typeof run.log === 'string' ? run.log : null, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
     ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
     model: typeof run.model === 'string' && run.model ? run.model : null,
     effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
