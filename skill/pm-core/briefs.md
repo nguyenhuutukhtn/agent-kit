@@ -5,6 +5,8 @@
   visual layout, so leave appearance to a user check.
 - Every Acceptance bullet maps to an automated test or Verify line; a manual check by the worker never replaces
   it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
+- Worker Verify covers only the focused tests for owned files (named suites or name-greps), never the full
+  repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
 - Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
   intended test ran.
 - For data work, sample at least five named records spread across the dataset. First-entry samples hide drift.
