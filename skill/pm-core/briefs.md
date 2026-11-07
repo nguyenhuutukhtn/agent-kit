@@ -7,6 +7,7 @@
   it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
 - Worker Verify covers only the focused tests for owned files (named suites or name-greps), never the full
   repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
+- For `agent-chain`, write Verify as a fenced `sh` block or command bullets (every bullet under Verify is a command), and optionally set `Verify cwd: subdir` relative to the worktree or repo root.
 - Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
   intended test ran.
 - For data work, sample at least five named records spread across the dataset. First-entry samples hide drift.
