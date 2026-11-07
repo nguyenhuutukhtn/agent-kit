@@ -113,4 +113,4 @@ Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcri
 The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
 `agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one.
 
-`agent-chain ID --brief path --reviewer deepseek -- agent-codex ID "prompt"` runs the coder, brief verification, one read-only cross review and at most one routed fix. It writes a summary and wakes the PM, who still gives the final verdict.
+`agent-chain ID --brief path --reviewer deepseek -- agent-codex ID "prompt"` runs the coder, brief verification, one read-only cross review and at most one routed fix. Reviewers include `deepseek`, `minimax`, `codex:<model>`, and `agy:<model>`. The agy reviewer reads a saved diff and untracked file list. It writes a summary and wakes the PM, who still gives the final verdict.

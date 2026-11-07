@@ -22,7 +22,7 @@ SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
-if [[ $name == agent-deepseek || $name == agent-codex ]]; then
+if [[ $name == agent-deepseek || $name == agent-codex || ( $name == agent-agy && $1 == task-review ) ]]; then
   count=0; [[ -f "$T/review-count" ]] && count=$(cat "$T/review-count")
   count=$((count + 1)); echo "$count" > "$T/review-count"
   printf '%s\0' "$name" "$@" > "$T/review-$count.argv"
@@ -31,8 +31,8 @@ printf '%s' "$name" >> "$T/calls"
 for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 case $name in
- agent-agy) exit "${CODER_FAIL:-0}" ;;
- agent-deepseek|agent-codex)
+ agent-agy|agent-deepseek|agent-codex)
+  if [[ $name == agent-agy && $1 != task-review ]]; then exit "${CODER_FAIL:-0}"; fi
   if [[ ${CHANGE_TREE:-0} == 1 ]]; then echo changed >> tracked; fi
   if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
   { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out" ;;
@@ -40,7 +40,7 @@ case $name in
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
-for x in agent-agy agent-deepseek agent-codex agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
+for x in agent-agy agent-qwen agent-deepseek agent-codex agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
 export PATH="$T/bin:$PATH"
 cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
@@ -69,7 +69,7 @@ resume_ok() { python3 - "$T/review-2.argv" "$1" <<'PYTEST'
 import sys
 args=open(sys.argv[1],'rb').read().decode().split('\0')[:-1]
 prompt='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
-assert args == [sys.argv[2], 'task-review', '--resume', 'last' if sys.argv[2]=='agent-codex' else 'abc', '--minutes', '6', prompt], args
+assert args == [sys.argv[2], 'task-review', '--resume', 'abc' if sys.argv[2]=='agent-deepseek' else 'last', '--minutes', '6', prompt], args
 PYTEST
 }
 failed=0; EXTRA=()
@@ -89,6 +89,16 @@ reset_case; REVIEWER=minimax; run_chain; name='chain reviewer argv'; check argv_
 reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex task-review --model gpt-6-luna --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
+
+reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer argv'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
+reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer claude flag negative'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
+reset_case; REVIEWER=agy:claude-sonnet-4-5; run_chain; name='chain agy reviewer claude flag'; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-5 --role review --minutes 15 --allow-claude
+reset_case; echo modified >> tracked; echo untracked > extra-file; REVIEWER=agy:gemini-4-argon-medium; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-qwen task >/dev/null 2>&1; code=$?; name='chain agy reviewer diff file'; check test "$code" -eq 0; check count_is agent-agy 1; check test -f build/logs/task-review.diff; check contains build/logs/task-review.diff 'initialmodified'; check contains build/logs/task-review.diff 'extra-file'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; rm -f extra-file
+reset_case; rm -f build/logs/task-review.diff; ln -s "$T/refused-diff" build/logs/task-review.diff; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer diff write failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot write review diff'; check test -s build/logs/task.chain.log; rm -f build/logs/task-review.diff
+reset_case; REVIEWER=agy:gemini-4-argon-medium CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain agy reviewer changed the tree'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: reviewer changed the tree'
+reset_case; REVIEWER=agy:gemini-4-argon-medium REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain agy reviewer resume'; check test "$code" -eq 0; check resume_ok agent-agy
+reset_case; REVIEWER=deepseek; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task --model gemini-4-argon-medium --preset worktree 'coder prompt' >/dev/null 2>&1; code=$?; name='chain agy coder passthrough'; check test "$code" -eq 0; check contains "$T/calls" "$(printf 'agent-agy\ttask\t--model\tgemini-4-argon-medium\t--preset\tworktree\tcoder prompt')"
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer agy: -- agent-agy task >/dev/null 2>&1; code=$?; name='chain agy reviewer bad model'; check test "$code" -eq 2
 # The EXIT trap must not remove /dev/null when FIX_STAT/FIX_INDEX were never set: a brief without
 # a Verify block fails after the trap is installed and still leaves /dev/null alone.
 trap_clean() { [[ $code -eq 2 && -c /dev/null ]] && ! grep -Fq 'cannot remove' "$T/trap.err"; }
