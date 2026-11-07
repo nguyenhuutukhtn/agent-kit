@@ -669,7 +669,7 @@ PY
 
 # The request watcher is a sibling of the sandboxed worker and inherits the trusted startup snapshot.
 (
-    while kill -0 "$PID" 2>/dev/null; do handle_net_request; sleep 0.1; done
+    while kill -0 "$PID" 2>/dev/null; do handle_net_request; sleep "${AGENT_RUN_NETWATCH_INTERVAL:-0.1}"; done
     handle_net_request
 ) &
 NETWATCH=$!

@@ -1,6 +1,6 @@
 # Worker notes (agent-kit)
 
-- Tests: `NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh`. Each must finish within 60 s.
+- Tests: `NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh`. Each must finish within 60 s, except `test/run.sh` (about 120 s on the host: roughly 330 launcher runs at 0.4 s each); a worker's sandbox cannot run it fully, so the PM runs it once on the host.
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
