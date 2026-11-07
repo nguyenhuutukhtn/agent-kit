@@ -41,19 +41,66 @@ safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
 VERIFY_FILE=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify.XXXXXX") || exit 2
 DECISIONS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.decisions.XXXXXX") || exit 2
 trap 'rm -f "$VERIFY_FILE" "$DECISIONS"; for f in "${FIX_STAT:-}" "${FIX_INDEX:-}"; do if [[ -n $f ]]; then rm -f "$f"; fi; done; rm -rf "$PRIVATE"' EXIT
-python3 - "$BRIEF" "$VERIFY_FILE" "$DECISIONS" <<'PY'
-import re, sys
-s = open(sys.argv[1], encoding='utf-8').read()
-m = re.search(r'^## Verify\s*$', s, re.M)
-if not m: sys.exit(2)
+python3 - "$BRIEF" "$VERIFY_FILE" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" <<'PYCODE'
+import json, os, re, sys
+brief, verify, decisions, state_path, private, root = sys.argv[1:]
+s = open(brief, encoding='utf-8').read()
+def fail(message):
+    print('agent-chain: ' + message, file=sys.stderr)
+    sys.exit(2)
+worktree, base = root, ''
+try:
+    with open(state_path, encoding='utf-8') as f: state = json.load(f)
+except FileNotFoundError:
+    state = None
+except (OSError, ValueError):
+    fail('cannot read workspace task state: ' + state_path)
+else:
+    if state is None: fail('cannot read workspace task state: ' + state_path)
+if state is not None:
+    try:
+        repos = state['repos']
+        if not isinstance(repos, list) or not repos: raise ValueError()
+        if len(repos) > 1: fail('multi-repo tasks are not supported yet')
+        worktree, base = repos[0]['worktree'], state['base']
+        if not isinstance(worktree, str) or not os.path.isabs(worktree) or not os.path.isdir(worktree) or not isinstance(base, str) or not base: raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        fail('invalid workspace task state')
+m = re.search(r'^## Verify[ \t\r]*$', s, re.M)
+if not m: fail('brief has no ## Verify section')
 section = re.split(r'^## ', s[m.end():], maxsplit=1, flags=re.M)[0]
-b = re.search(r'^```sh\s*\n(.*?)^```\s*$', section, re.M | re.S)
-if not b: sys.exit(2)
-open(sys.argv[2], 'w', encoding='utf-8').write(b.group(1))
+b = re.search(r'^```sh[ \t\r]*\n(.*?)^```[ \t\r]*$', section, re.M | re.S)
+# Cwd directives inside a fence are commands, not metadata.
+outside = re.sub(r'^```[^\n]*\n(?:.*?^```[ \t\r]*$|.*\Z)', '', section, flags=re.M | re.S)
+cwd_match = re.search(r'^[ \t]*Verify cwd:[ \t]*(.*?)[ \t\r]*$', outside, re.M)
+cwd = cwd_match.group(1) if cwd_match else '.'
+if (not cwd or os.path.isabs(cwd) or '..' in cwd.split('/')
+        or not os.path.isdir(os.path.join(worktree, cwd))
+        or os.path.commonpath([os.path.realpath(worktree), os.path.realpath(os.path.join(worktree, cwd))]) != os.path.realpath(worktree)):
+    fail('Verify cwd must be a relative existing directory: ' + cwd)
+if b:
+    commands = b.group(1)
+else:
+    commands = []
+    for line in outside.splitlines():
+        match = re.match(r'^\s*-[ \t]+(.*?)\s*$', line)
+        if match:
+            command = match.group(1)
+            if len(command) >= 2 and command.startswith('`') and command.endswith('`'): command = command[1:-1]
+            if command.rstrip().endswith('\\'): fail('Verify bullet command cannot end with a continuation backslash')
+            if command.strip(): commands.append(command)
+    if not commands: fail('## Verify has no sh block or bullet commands')
+    commands = '\n'.join(commands) + '\n'
+open(verify, 'w', encoding='utf-8').write(commands)
 d = re.search(r'^## Decisions\s*\n.*?(?=^## |\Z)', s, re.M | re.S)
-open(sys.argv[3], 'w', encoding='utf-8').write(d.group(0) if d else '')
-PY
+open(decisions, 'w', encoding='utf-8').write(d.group(0) if d else '')
+for name, value in [('worktree', worktree), ('base', base), ('cwd', os.path.join(worktree, cwd))]:
+    open(os.path.join(private, name), 'w', encoding='utf-8').write(value)
+PYCODE
 [[ $? -eq 0 ]] || usage
+WORKTREE=$(cat "$PRIVATE/worktree")
+WORKSPACE_BASE=$(cat "$PRIVATE/base")
+VERIFY_CWD=$(cat "$PRIVATE/cwd")
 : > "$LOG"; : > "$FINDINGS"
 safe_write "$ID.chain.log" < "$LOG" || exit 6
 safe_write "$ID.chain.md" < /dev/null || exit 6
@@ -72,9 +119,9 @@ finish() {
     exit 6
 }
 verify() {
-    python3 - "$VERIFY_FILE" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" <<'PY'
+    python3 - "$VERIFY_FILE" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$VERIFY_CWD" <<'PY'
 import os, signal, subprocess, sys, time
-path, minutes, log, override = sys.argv[1:]
+path, minutes, log, override, cwd = sys.argv[1:]
 duration = float(override) if override else int(minutes)*60
 deadline = time.monotonic() + duration
 with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as out:
@@ -84,27 +131,31 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
   remaining = deadline - time.monotonic()
   if remaining <= 0: code, data = 124, 'deadline expired\n'
   else:
-   p = subprocess.Popen(['bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-   try: data, _ = p.communicate(timeout=remaining); code = p.returncode
-   except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
-   data = data.decode('utf-8', 'replace')
+   try:
+    p = subprocess.Popen(['bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd)
+    try: data, _ = p.communicate(timeout=remaining); code = p.returncode
+    except subprocess.TimeoutExpired:
+     os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
+    data = data.decode('utf-8', 'replace')
+   except OSError as e: code, data = 1, str(e) + '\n'
   out.write('Verify %s: %s\n' % ('PASS' if code == 0 else 'FAIL', line))
   if code:
    out.write(''.join(data.splitlines(keepends=True)[-20:])); out.flush()
    print(line); sys.exit(1)
 PY
 }
-tree() { { git status --porcelain; git diff | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }; }
+tree() { ( cd "$WORKTREE" || exit 1; { git status --porcelain || exit 1; git diff | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }; ); }
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
 if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
 FAILED=$(verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
-BASE_BRANCH=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }
-BASE=$(git merge-base HEAD "origin/$BASE_BRANCH") || { STATE='NEEDS-PM: cannot determine review base'; finish; }
+if [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }; fi
+BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH") || { STATE='NEEDS-PM: cannot determine review base'; finish; }
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
+if [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
 if [[ $REVIEWER == agy:* ]]; then
-    { git diff --no-color --no-ext-diff --no-textconv "$BASE" && printf '\nUntracked files:\n' && git ls-files --others --exclude-standard; } 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { STATE='NEEDS-PM: cannot write review diff'; finish; }
+    ( cd "$WORKTREE" && git diff --no-color --no-ext-diff --no-textconv "$BASE" && printf '\nUntracked files:\n' && git ls-files --others --exclude-standard ) 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { STATE='NEEDS-PM: cannot write review diff'; finish; }
     REVIEW_SOURCE="read build/logs/$ID-review.diff for the diff and untracked file list; use file tools to inspect files"
+    if [[ -n $WORKSPACE_BASE ]]; then REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
 fi
 PROMPT="Brief: $BRIEF
 $REVIEW_SOURCE; read-only, no experiments, no edits; finish within $((REVIEW_MIN - 3)) minutes.
@@ -120,9 +171,10 @@ printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 if [[ -e $OUT || -L $OUT ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 fi
-BEFORE=$(tree)
+BEFORE=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
-[[ $(tree) == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+AFTER=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
+[[ $AFTER == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
 verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
@@ -134,7 +186,8 @@ if [[ $VERDICT == none ]]; then
         elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
     fi
-    [[ $(tree) == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+    AFTER=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    [[ $AFTER == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
     VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 fi
 [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
@@ -146,10 +199,10 @@ if grep -q '^DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
 FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 rm -f "$FIX_INDEX" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-GIT_INDEX_FILE="$FIX_INDEX" git read-tree HEAD || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-GIT_INDEX_FILE="$FIX_INDEX" git add -A || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+( cd "$WORKTREE" && GIT_INDEX_FILE="$FIX_INDEX" git read-tree HEAD ) || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+( cd "$WORKTREE" && GIT_INDEX_FILE="$FIX_INDEX" git add -A ) || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 agent-route "$ID" "build/logs/$ID.chain-findings.txt" --minutes "$FIX_MIN" >>"$LOG" 2>&1 || { STATE='NEEDS-PM: route failed'; finish; }
 agent-status "$ID" --wait >>"$LOG" 2>&1 || { STATE='NEEDS-PM: fix failed'; finish; }
-GIT_INDEX_FILE="$FIX_INDEX" git diff --stat > "$FIX_STAT" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+( cd "$WORKTREE" && GIT_INDEX_FILE="$FIX_INDEX" git diff --stat ) > "$FIX_STAT" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 FAILED=$(verify) || { STATE="NEEDS-PM: verify failed after fix: $FAILED"; finish; }
 STATE='READY (1 fix round)'; finish

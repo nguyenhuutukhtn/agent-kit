@@ -26,6 +26,8 @@ Done = every command below passes. Lint/type/test failures in files the worker c
 disable comments) and never a reason for `partial`; `partial` is only for an external blocker raised with the callback.
 Write the report at the start and update it after each Do item, so a time cap never loses the summary.
 Focused tests only: the PM runs the full repository check once on the host.
+Use a fenced `sh` block or bullet commands (`- ` followed by a command, optionally in backticks); every bullet under Verify is a command.
+For a subdirectory, add `Verify cwd: path/to/subdir` on its own line outside the block; it is relative to the task worktree or repo root.
 
 ```sh
 <Commands that print evidence and exit non-zero on mismatch.>
