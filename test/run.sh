@@ -3,6 +3,7 @@
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
 export AGENT_RUN_WATCHDOG_INTERVAL=0.05
+export AGENT_RUN_NETWATCH_INTERVAL=0.02
 # Python's locale coercion injects LC_CTYPE when LANG is unset, which would make the netcheck env test depend on
 # the caller's shell; pin a locale so the scrubbed environment is the same everywhere.
 export LANG="${LANG:-C.UTF-8}"
@@ -193,7 +194,7 @@ agent-run FD-CHECK -- bash -c 'printf "%s|" "${AGENT_RUN_FD9:-unset}"; if [[ -e 
 ok "worker does not inherit logs fd" "$(cat "$REPO/build/logs/FD-CHECK.log")" "unset|absent"
 printf 'log target sentinel\n' >"$T/log-target"
 ln -s "$T/log-target" "$REPO/build/logs/T-LIVE.log"
-(cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; sleep 2' >/dev/null) &
+(cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; for ((i=0; i<100; i++)); do [[ -e "$1" ]] && exit 0; sleep 0.02; done; exit 1' _ "$T/live-release" >/dev/null) &
 live_parent=$!
 live_seen=no
 live_tries=0
@@ -209,6 +210,7 @@ while ((live_tries < 100)); do
 done
 ok "live log exists with first line while worker runs" "$live_seen" "yes"
 ok "pre-planted log symlink target untouched" "$(cat "$T/log-target")" "log target sentinel"
+touch "$T/live-release"
 wait "$live_parent"
 
 LOG_SYM_REPO="$T/log-sym-repo"; LOG_SYM_OUT="$T/log-sym-out"
