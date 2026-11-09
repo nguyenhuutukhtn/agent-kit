@@ -232,3 +232,14 @@ test('action text is sanitised and capped like the Office bubble', () => {
   assert.strictEqual(rs.capMinutesOf({ capMinutes: '30' }), 30);
 });
 
+
+test('registry archive directory is not read by readRuns', () => {
+  const rs = require('../extension/runstate.js');
+  const root = tmp(); const prior = process.env.AGENT_RUNS_DIR; process.env.AGENT_RUNS_DIR = root;
+  try {
+    fs.mkdirSync(path.join(root, 'archive'));
+    fs.writeFileSync(path.join(root, 'archive', 'old.run.json'), JSON.stringify({ id: 'old', status: 'exit 0' }));
+    fs.writeFileSync(path.join(root, 'live.run.json'), JSON.stringify({ id: 'live', status: 'exit 0' }));
+    assert.deepStrictEqual(rs.readRuns().map((run) => run.id), ['live']);
+  } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
+});

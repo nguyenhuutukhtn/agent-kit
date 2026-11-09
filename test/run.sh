@@ -126,6 +126,26 @@ agent-run ROLE-BAD-AFTER --minutes 1 --role boss -- true >/dev/null 2>&1
 ok "agent-run invalid role after minutes exits 2" "$?" "2"
 /bin/bash "$HERE/bin/agent-qwen" QWEN-MISSING --role >/dev/null 2>&1
 ok "agent-qwen role needs a value" "$?" "2"
+# ---- registry archive: only old ended runs move ----
+mkdir -p "$AGENT_RUNS_DIR"
+printf '%s\n' '{"status":"exit 0","ended":"2000-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-OLD.run.json"
+printf '%s\n' '{"status":"running","ended":"2000-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-LIVE.run.json"
+printf '%s\n' '{"status":"exit 0","ended":"2999-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-RECENT.run.json"
+touch -t 200001010000 "$AGENT_RUNS_DIR/ARCH-OLD.run.json" "$AGENT_RUNS_DIR/ARCH-LIVE.run.json" "$AGENT_RUNS_DIR/ARCH-RECENT.run.json"
+"$HERE/bin/agent-run" ARCH-CHECK -- true > /dev/null; archive_status=$?
+ok "registry archive old ended, running and recent" "$([[ $archive_status == 0 && -f "$AGENT_RUNS_DIR/ARCH-CHECK.run.json" && -f "$AGENT_RUNS_DIR/archive/ARCH-OLD.run.json" && ! -e "$AGENT_RUNS_DIR/ARCH-OLD.run.json" && -f "$AGENT_RUNS_DIR/ARCH-LIVE.run.json" && -f "$AGENT_RUNS_DIR/ARCH-RECENT.run.json" ]] && echo yes || echo no)" "yes"
+printf '%s\n' '{invalid' > "$AGENT_RUNS_DIR/ARCH-INVALID.run.json"
+printf '%s\n' '{"status":"exit 0","ended":"2000-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-BLOCKED.run.json"
+touch -t 200001010000 "$AGENT_RUNS_DIR/ARCH-INVALID.run.json" "$AGENT_RUNS_DIR/ARCH-BLOCKED.run.json"
+chmod a-w "$AGENT_RUNS_DIR/archive"
+"$HERE/bin/agent-run" ARCH-ERROR -- true > /dev/null; archive_error_status=$?
+chmod u+w "$AGENT_RUNS_DIR/archive"
+ok "registry archive failures do not block launch" "$([[ $archive_error_status == 0 && -f "$AGENT_RUNS_DIR/ARCH-ERROR.run.json" ]] && echo yes || echo no)" "yes"
+printf '%s\n' '{"status":"exit 1","ended":"2000-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-OLD.run.json"
+touch -t 200001010000 "$AGENT_RUNS_DIR/ARCH-OLD.run.json"
+"$HERE/bin/agent-run" ARCH-COLLISION -- true > /dev/null; archive_collision_status=$?
+ok "registry archive preserves previous records" "$([[ $archive_collision_status == 0 && -f "$AGENT_RUNS_DIR/archive/ARCH-OLD.run.json" && -f "$AGENT_RUNS_DIR/archive/ARCH-OLD-20000101T000000+0000.run.json" && ! -e "$AGENT_RUNS_DIR/ARCH-OLD.run.json" ]] && echo yes || echo no)" "yes"
+
 # ---- registry activity: --model/--effort recorded only when passed, --minutes as capMinutes ----
 agent-run MODEL-EFFORT --minutes 7 --model review-model --effort high -- true >/dev/null
 ok "agent-run registry model" "$(field MODEL-EFFORT model)" "review-model"

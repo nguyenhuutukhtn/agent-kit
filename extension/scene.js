@@ -539,7 +539,7 @@ function framePolicy(input) {
   input = input || {};
   if (!input.visible) return 'skip';
   if (input.dirty) return 'render';
-  if (input.animating && input.now - input.lastFrameAt >= 1000 / 30) return 'render';
+  if (input.focused !== false && input.now - input.lastFrameAt >= 1000 / 15 && input.animating) return 'render';
   return 'skip';
 }
 
