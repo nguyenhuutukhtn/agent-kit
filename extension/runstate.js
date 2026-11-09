@@ -257,23 +257,53 @@ function inWorkspace(cwd, roots) {
   return roots.some((root) => cwd === root || cwd.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
 }
 
+const sessionCache = new Map();
+function cachedDeepcodeFile(run) {
+  const key = JSON.stringify([run.id, run.started, run.cwd]);
+  const now = Date.now();
+  for (const [oldKey, entry] of sessionCache) if (now - entry.used > 60 * 60 * 1000) sessionCache.delete(oldKey);
+  const cached = sessionCache.get(key);
+  if (cached) {
+    cached.used = now;
+    if (cached.file) {
+      try { if (fs.statSync(cached.file).isFile()) return cached.file; } catch (e) {}
+      sessionCache.delete(key);
+    } else if (now - cached.checked < 15000) return null;
+  }
+  const file = deepcodeFile(run);
+  sessionCache.set(key, { file, checked: now, used: now });
+  return file;
+}
+
+function ghostEnded(run) {
+  if (run.status !== 'running' || !/^claude-[A-Za-z0-9._-]+$/.test(String(run.id || '')) ||
+      (Number(run.pid) > 0 && isPidAlive(run.pid)) || (Number(run.runner) > 0 && isPidAlive(run.runner))) return null;
+  let registryTime;
+  try { registryTime = fs.statSync(path.join(runsDir(), run.id + '.run.json')).mtimeMs; } catch (e) { return null; }
+  let logTime = 0;
+  if (run.log) try { logTime = fs.statSync(run.log).mtimeMs; } catch (e) {}
+  const last = Math.max(registryTime, logTime);
+  return Date.now() - last >= 30 * 60 * 1000 ? new Date(last).toISOString() : null;
+}
+
 function state(run, options) {
   options = options || {};
   const deadRunner = run.status === 'running' && Number(run.runner) > 0 && !isPidAlive(run.runner);
-  const status = deadRunner ? 'stale' : run.status;
+  const ghostEnd = deadRunner ? null : ghostEnded(run);
+  const status = ghostEnd ? 'done' : deadRunner ? 'stale' : run.status;
   const root = String(run.cwd || '');
   const start = new Date(run.started).getTime();
-  const end = run.ended ? new Date(run.ended).getTime() : Date.now();
+  const end = run.ended ? new Date(run.ended).getTime() : ghostEnd ? new Date(ghostEnd).getTime() : Date.now();
   const recent = status === 'running' || (run.ended && Date.now() - end < 60000);
   const eligible = recent && (!options.workspaceRoots || inWorkspace(root, options.workspaceRoots));
   let text = eligible && run.log ? readTailSafeRepoLog(run.log, root, 64 * 1024) : null;
-  const sessionFile = eligible && (run.agent === 'deepcode' || run.agent === 'glm') && deepcodeFile(run);
+  const sessionFile = eligible && (run.agent === 'deepcode' || run.agent === 'glm') && cachedDeepcodeFile(run);
   if (sessionFile) { const session = readTailRegular(sessionFile, 64 * 1024); if (session !== null) text = (text || '') + '\n' + session; }
   const killed = String(run.status || '').indexOf('killed:') === 0 ? String(run.status).slice(7).trim() : null;
   const ask = eligible ? pendingAsk(root, run.id) : null;
   const tail = analyseTail(text, run.agent);
   return { id: run.id, agent: run.agent, launcher: typeof run.launcher === 'string' ? run.launcher : null, provider: typeof run.provider === 'string' ? run.provider : null, label: workerLabel(run), sessionId: typeof run.sessionId === 'string' ? run.sessionId : null, log: typeof run.log === 'string' ? run.log : null, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
-    ended: run.ended || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
+    ended: run.ended || ghostEnd || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
     model: typeof run.model === 'string' && run.model ? run.model : null,
     effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
     capMinutes: capMinutesOf(run),
@@ -299,7 +329,7 @@ function roleOf(run) {
 function readRuns(options) {
   let names = [];
   try { names = fs.readdirSync(runsDir()).filter((f) => f.endsWith('.run.json')); } catch (e) {}
-  return names.map((f) => readRegistry(path.join(runsDir(), f))).filter(Boolean).map((run) => state(run, options));
+  return names.map((f) => readRegistry(path.join(runsDir(), f))).filter(Boolean).map((run) => { const result = state(run, options); if (options && options.onRun) options.onRun(run, result); return result; });
 }
 
 function sameRun(prev, next) { return !!prev && !!next && prev.id === next.id && prev.started === next.started; }
