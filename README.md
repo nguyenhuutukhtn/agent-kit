@@ -45,7 +45,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-watch <ID>`, `agent-stop`, `agent-port-stop <port>` (kill a dev server left listening on a port), `agent-fake <ID>` (quota-free test run), `agent-kit init`.
 
 ## Layout
-- Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`.
+- Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`. Each launch moves up to 100 records ended over seven days ago into the registry’s `archive/` directory.
 - The tab shows the brief (`docs/tasks/<ID>.md`, snapshot in `build/logs/<ID>.brief.md`).
 - `extension/`: plain-JS VSCode extension; the panel opens only in the window containing the run's repo.
   `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).

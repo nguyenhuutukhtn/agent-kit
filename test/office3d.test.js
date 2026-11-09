@@ -399,9 +399,15 @@ test('scene lobby board counts running and asking per agent', () => {
   assert.deepStrictEqual(model.lobby, { board: [{ agent: 'codex', running: 2, asking: 1 }, { agent: 'deepseek', running: 1, asking: 0 }], user: { waiting: true, count: 1 } });
 });
 
-test('framePolicy skips hidden and caps at 30 fps', () => {
-  assert.strictEqual(scene.framePolicy({ visible: false, dirty: true }), 'skip'); assert.strictEqual(scene.framePolicy({ visible: true, dirty: true }), 'render');
-  assert.strictEqual(scene.framePolicy({ visible: true, animating: true, lastFrameAt: 0, now: 20 }), 'skip'); assert.strictEqual(scene.framePolicy({ visible: true, animating: true, lastFrameAt: 0, now: 34 }), 'render');
+test('frame budget caps animation at 15 fps and redraws when unfocused', () => {
+  assert.strictEqual(scene.framePolicy({ visible: false, dirty: true }), 'skip');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: false, dirty: true }), 'render');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: false, animating: true, lastFrameAt: 0, now: 100 }), 'skip');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: false, animating: true, lastFrameAt: 90, now: 100 }), 'skip');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: true, animating: true, lastFrameAt: 90, now: 100 }), 'skip');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: true, animating: true, lastFrameAt: 0, now: 100 }), 'render');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: true, animating: true, lastFrameAt: 0, now: 34 }), 'skip');
+  assert.strictEqual(scene.framePolicy({ visible: true, focused: true, animating: true, lastFrameAt: 0, now: 67 }), 'render');
   assert.strictEqual(scene.framePolicy({ visible: true, animating: false, dirty: false }), 'skip');
 });
 
@@ -459,7 +465,7 @@ test('working pose types with per-frame UpperArm and LowerArm motion only while 
   assert.strictEqual(scene.raiseHandTrack('UpperArmR.quaternion'), true);
   assert.strictEqual(scene.raiseHandTrack('UpperArm.R.quaternion'), false);
   assert.match(source, /data\.pose === 'work' && data\.state === 'working'/);
-  assert.match(source, /scenePolicy\.typingPose\(now \/ 1000, typing\.offset, character\.typing\)/);
+  assert.match(source, /scenePolicy\.typingPose\(animationTime \/ 1000, typing\.offset, character\.typing\)/);
   assert.match(source, /node\.quaternion\.copy\(bone\.base\)\.multiply/);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/media/assets/manifest.json'), 'utf8'));
   assert.ok(manifest.models.character.clips.idle);
@@ -850,6 +856,10 @@ test('pagehide ignores bfcache, is re-entry safe, bumps the build and drops the 
   assert.match(source, /async function rebuild\(model\) \{\s*if \(!model\) return; if \(window\.office3dDisposed\) return;/);
   assert.strictEqual((source.match(/ticket !== buildNumber \|\| window\.office3dDisposed/g) || []).length, 2);
   assert.match(source, /function animate\(now\) \{ if \(window\.office3dDisposed\) return; requestAnimationFrame\(animate\);/);
+  assert.match(source, /focused: windowFocused/);
+  assert.match(source, /addEventListener\('blur'/);
+  assert.match(source, /addEventListener\('focus'/);
+  assert.match(source, /antialias: false/);
 });
 
 test('seat slots keep a vacated id for a grace period and dismissal state is bounded', () => {

@@ -48,6 +48,70 @@ try:
 finally:
     if descriptor != 9:
         os.close(descriptor)
+# Registry retention: after seven days, move up to 100 ended records per
+# launch to archive/. Only files unmodified for seven days are considered;
+# this also gives concurrent resumes time to read their existing record.
+# Invalid records and filesystem failures must never prevent a launch.
+try:
+    import datetime
+    import json
+    import time
+    runs = os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
+    cutoff = time.time() - 7 * 86400
+    moved = 0
+    with os.scandir(runs) as entries:
+        for entry in entries:
+            if moved >= 100:
+                break
+            if not entry.name.endswith(".run.json") or entry.name == (arguments[0] + ".run.json" if arguments else ""):
+                continue
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime >= cutoff:
+                    continue
+                with open(entry.path, encoding="utf-8") as handle:
+                    record = json.load(handle)
+                status = record.get("status") if isinstance(record, dict) else None
+                if not isinstance(status, str) or not status.strip() or status == "running":
+                    continue
+                ended = record.get("ended")
+                if not isinstance(ended, str):
+                    continue
+                try:
+                    when = datetime.datetime.strptime(ended, "%Y-%m-%dT%H:%M:%S%z")
+                except ValueError:
+                    when = datetime.datetime.fromisoformat(ended.replace("Z", "+00:00"))
+                if when.tzinfo is None or when.timestamp() >= cutoff:
+                    continue
+                archive = os.path.join(runs, "archive")
+                # Reject symlinked components, and pin the directory during the move.
+                if os.path.realpath(os.path.abspath(runs)) != os.path.abspath(runs):
+                    continue
+                try:
+                    os.mkdir(archive, 0o755)
+                except FileExistsError:
+                    pass
+                if not stat.S_ISDIR(os.stat(archive, follow_symlinks=False).st_mode):
+                    continue
+                archive_fd = os.open(archive, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    suffix = when.strftime("%Y%m%dT%H%M%S%z")
+                    for number in range(101):
+                        name = entry.name if number == 0 else entry.name[:-9] + "-" + suffix + ("-" + str(number) if number > 1 else "") + ".run.json"
+                        try:
+                            # link is exclusive: an existing archive entry is never replaced.
+                            os.link(entry.path, name, dst_dir_fd=archive_fd, follow_symlinks=False)
+                        except FileExistsError:
+                            continue
+                        os.unlink(entry.path)
+                        moved += 1
+                        break
+                finally:
+                    os.close(archive_fd)
+            except Exception:
+                continue
+except Exception:
+    pass
 environment = os.environ.copy()
 environment["AGENT_RUN_FD9"] = "1"
 environment["AGENT_RUN_ROOT"] = root
@@ -95,14 +159,29 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 # --append resuming a known run reuses the brief, role and launcher the first run recorded; explicit flags still win.
 # Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
 # explicit, so they read them from the registry and pass real values down to the worker.
-if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
+if [[ -n "$APPEND" ]]; then
     carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
-import json, sys
+import glob, json, os, sys
+record = None
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         record = json.load(handle)
+except FileNotFoundError:
+    archive = os.path.join(os.path.dirname(sys.argv[1]), "archive")
+    if not os.path.islink(archive):
+        name = os.path.basename(sys.argv[1])
+        candidates = glob.glob(os.path.join(glob.escape(archive), glob.escape(name[:-9]) + "-*.run.json"))
+        candidates.append(os.path.join(archive, name))
+        candidates = [candidate for candidate in candidates if os.path.isfile(candidate)]
+        for candidate in sorted(candidates, key=lambda item: os.stat(item).st_mtime, reverse=True):
+            try:
+                with open(candidate, encoding="utf-8") as handle:
+                    record = json.load(handle)
+                break
+            except (OSError, ValueError):
+                continue
 except (OSError, ValueError):
-    record = None
+    pass
 if not isinstance(record, dict):
     record = {}
 print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
