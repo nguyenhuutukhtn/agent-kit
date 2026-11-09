@@ -170,6 +170,7 @@ function activate(context) {
   const vscode = require('vscode');
   try { fs.mkdirSync(RUNS_DIR, { recursive: true }); } catch (e) { /* ignore */ }
   const panels = new Map(); // id -> {panel, setRun, dispose}
+  const observedRuns = new Map();
   const startedAt = Date.now();
   const statusItems = new Map();
   const previous = new Map();
@@ -185,9 +186,11 @@ function activate(context) {
     openPanel(raw || run, false);
   }
 
-  function refreshStatus(initial) {
-    let runs = [];
-    try { runs = runstate.readRuns({ workspaceRoots: (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath) }).filter((r) => inWorkspace(vscode, r.cwd)); } catch (e) { return; }
+  function refreshStatus(initial, scanInitial) {
+    const entries = [];
+    const runs = runstate.readRuns({ workspaceRoots: (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath),
+      onRun(raw, state) { entries.push({ raw, state }); } }).filter((r) => inWorkspace(vscode, r.cwd));
+    scanRuns(entries, scanInitial);
     const now = Date.now();
     for (const run of runs) {
       const old = previous.get(run.id);
@@ -223,30 +226,54 @@ function activate(context) {
       } else if (statusItems.has(run.id)) { statusItems.get(run.id).dispose(); statusItems.delete(run.id); }
     }
     for (const [id, item] of statusItems) if (!runs.some((r) => r.id === id)) { item.dispose(); statusItems.delete(id); }
+    return runs.some((r) => r.status === 'running');
   }
   let notifyMode = 'all';
   try { notifyMode = vscode.workspace.getConfiguration('agentMonitor').get('notify', 'all'); } catch (e) {}
   context.subscriptions.push(vscode.commands.registerCommand('agentMonitor.openStatusRun', (run) => openStatusRun(run)));
   context.subscriptions.push({ dispose() { for (const item of statusItems.values()) item.dispose(); } });
-  refreshStatus(true);
-  const statusPoll = setInterval(() => refreshStatus(false), 2000);
-  context.subscriptions.push({ dispose() { clearInterval(statusPoll); } });
+  let statusTimer = null;
+  let watchTimer = null;
+  let statusDisposed = false;
+  let live = false;
+  function scheduleStatus(initial, scanInitial) {
+    if (statusDisposed) return;
+    clearTimeout(statusTimer);
+    try { live = refreshStatus(initial, scanInitial); }
+    catch (e) { /* retry on the next tick */ }
+    finally {
+      if (!statusDisposed) statusTimer = setTimeout(() => scheduleStatus(false, false), live ? 2000 : 15000);
+    }
+  }
+  let registryWatch = null;
+  try {
+    registryWatch = fs.watch(RUNS_DIR, (event, name) => {
+      if (name && !String(name).endsWith('.run.json')) return;
+      clearTimeout(watchTimer);
+      watchTimer = setTimeout(() => { watchTimer = null; scheduleStatus(false, false); }, 200);
+    });
+    registryWatch.on('error', () => { if (registryWatch) registryWatch.close(); registryWatch = null; });
+  } catch (e) { /* polling remains the fallback */ }
+  context.subscriptions.push({ dispose() { statusDisposed = true; clearTimeout(statusTimer); clearTimeout(watchTimer); if (registryWatch) registryWatch.close(); } });
+  scheduleStatus(true, true);
 
   function readRun(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
   }
 
-  function onRunFile(uri, initial) {
-    const run = readRun(uri.fsPath);
+  function onRunFile(uri, initial, suppliedRun, suppliedState) {
+    const run = suppliedRun || readRun(uri.fsPath);
     if (!run || !run.id || !inWorkspace(vscode, run.cwd)) return;
+    const normalized = Object.assign({}, run, suppliedState || runstate.state(run));
     const existing = panels.get(run.id);
-    if (existing) { existing.setRun(run); return; }
-    if (run.status !== 'running') return;
+    if (existing) { existing.setRun(normalized); observedRuns.set(run.id, run.started); return; }
+    if (normalized.status !== 'running' && normalized.status !== 'stale') return;
     if (initial) {
       const age = startedAt - new Date(run.started).getTime();
       if (!(age < STALE_MS)) return;
     }
-    openPanel(run, true);
+    openPanel(normalized, true);
+    observedRuns.set(run.id, run.started);
   }
 
   function openPanel(run, preserveFocus) {
@@ -273,6 +300,9 @@ function activate(context) {
 
     function setRun(r) {
       const reused = !runstate.sameRun(current, r);
+      const previousStatus = current.status;
+      const logChanged = current.log !== r.log;
+      if ((reused || logChanged) && watcher) { watcher.close(); watcher = null; }
       current = r;
       if (reused) {
         sources = sourcesFor(r);
@@ -280,22 +310,33 @@ function activate(context) {
         if (r.brief) { const briefText = readSafeRepoLog(r.brief, r.cwd); if (briefText !== null) try { post({ type: 'brief', brief: parseBrief(briefText) }); } catch (e) {} }
       }
       post({ type: 'run', run: r });
-      if (r.status !== 'running') readNew(true);
+      if ((reused || r.status !== previousStatus) && r.status !== 'running' && r.status !== 'stale') readNew(true);
+      if (reused || logChanged || r.status !== previousStatus) configureTab();
     }
 
     let watcher = null;
-    if (isSafeRepoLogPath(run.log, run.cwd)) {
-      try { watcher = fs.watch(run.log, () => readNew(false)); } catch (e) { watcher = null; }
-    }
-    const poll = setInterval(() => {
-      readNew(false);
-      if (current.status === 'running' || current.status === 'stale') {
+    let poll = null;
+    let tabDisposed = false;
+    function configureTab() {
+      clearTimeout(poll); poll = null;
+      if (watcher && (tabDisposed || current.status !== 'running')) { watcher.close(); watcher = null; }
+      if (tabDisposed) return;
+      if (current.status !== 'running' && current.status !== 'stale') {
+        poll = setTimeout(() => { poll = null; if (!tabDisposed) readNew(true); }, 1000);
+        return;
+      }
+      if (!watcher && current.status === 'running' && current.log && isSafeRepoLogPath(current.log, current.cwd)) {
+        try { watcher = fs.watch(current.log, () => readNew(false)); } catch (e) { watcher = null; }
+      }
+      poll = setTimeout(() => {
+        readNew(false);
         const raw = readRun(path.join(RUNS_DIR, current.id + '.run.json'));
         const next = pollRun(current, raw);
-        if (next) setRun(next);
-      }
-    }, 1000); // fs.watch is unreliable; deepcode file is found by polling
-    readNew(false);
+        if (next) setRun(next); else configureTab();
+      }, current.status === 'stale' ? 15000 : 1000);
+    }
+    readNew(current.status !== 'running' && current.status !== 'stale');
+    configureTab();
 
     panel.webview.onDidReceiveMessage((m) => {
       if (m.type === 'ready') {
@@ -315,7 +356,7 @@ function activate(context) {
       }
     });
 
-    const entry = { panel, setRun, dispose() { if (watcher) watcher.close(); clearInterval(poll); } };
+    const entry = { panel, setRun, dispose() { tabDisposed = true; if (watcher) watcher.close(); clearTimeout(poll); } };
     panel.onDidDispose(() => { entry.dispose(); panels.delete(run.id); });
     panels.set(run.id, entry);
   }
@@ -325,12 +366,14 @@ function activate(context) {
   watcher.onDidChange((u) => onRunFile(u, false));
   context.subscriptions.push(watcher, { dispose() { for (const p of panels.values()) p.dispose(); } });
 
-  // Runs already in progress when the window opened (skip stale ones).
-  try {
-    for (const f of fs.readdirSync(RUNS_DIR)) {
-      if (f.endsWith('.run.json')) onRunFile(vscode.Uri.file(path.join(RUNS_DIR, f)), true);
+  // The status read supplies this scan so each tick reads the registry only once.
+  function scanRuns(entries, initial) {
+    for (const entry of entries) {
+      const raw = entry.raw;
+      if (observedRuns.get(raw.id) === raw.started) continue;
+      onRunFile(null, !!initial, raw, entry.state);
     }
-  } catch (e) { /* none yet */ }
+  }
 
   context.subscriptions.push(vscode.commands.registerCommand('agentMonitor.openRun', async () => {
     let files = [];
