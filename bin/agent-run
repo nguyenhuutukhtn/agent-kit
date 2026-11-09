@@ -160,7 +160,7 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 # Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
 # explicit, so they read them from the registry and pass real values down to the worker.
 if [[ -n "$APPEND" ]]; then
-    carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
+    carried="$(python3 - "$RUNS/$ID.run.json" "$ID" "$CWD" <<'PY'
 import glob, json, os, sys
 record = None
 try:
@@ -183,6 +183,13 @@ except FileNotFoundError:
 except (OSError, ValueError):
     pass
 if not isinstance(record, dict):
+    record = {}
+# The registry is keyed by ID only, so the same ID may have been used in another repo. Carrying that
+# record's brief/role/launcher (paths and labels of a different checkout) would be wrong: a record whose
+# recorded cwd is another repo is treated as absent. Records without a cwd predate the field and are kept.
+recorded_cwd = record.get("cwd")
+if isinstance(recorded_cwd, str) and recorded_cwd and os.path.realpath(recorded_cwd) != os.path.realpath(sys.argv[3]):
+    print("agent-run: ignoring registry of %s from another repo (%s)" % (sys.argv[2], recorded_cwd), file=sys.stderr)
     record = {}
 print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
                  for key in ("brief", "role", "launcher")))
