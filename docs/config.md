@@ -100,12 +100,14 @@ worker talks to the same endpoint. The usage line then reports `provider=<name>`
 ## Antigravity CLI (`agent-agy`)
 
 Include `"agy"` in `agents.allowed` to enable `agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"` or `agent-agy --quota`.
+- `agent-agy --help` or `agent-agy -h` prints the usage line and exits without checking permissions or launching agy.
 - Quota check (`agent-agy --quota`): prints the Antigravity pool quotas (`agy -p "/usage"`, no model call, no ID, no registry entry) and exits 0 (exit 3 if `agy` is not in `agents.allowed`; non-zero exit prints `agent-agy: could not read quota`).
 - Models (default `gemini-4-argon-medium`): must match `^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$` (e.g., `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, `gpt-oss-120b-medium`), or with `--allow-claude`, `^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$`. Without `--allow-claude`, any `claude-*` model is refused with exit 2 (`claude models are reserved for the PM`).
 - Claude quota guard (`--allow-claude`, `--min-quota N`): when running a `claude-*` model with `--allow-claude`, the shared "Claude and GPT models" pool (the Claude pool is shared with GPT-OSS) must have at least `--min-quota N` percent (default 20, integer 0–100, invalid value exits 2) left in both its weekly and five-hour windows. If either window is `< N%`, either row is missing, or the quota call fails, `agent-agy` prints `agent-agy: Claude pool low (weekly=<w>% five-hour=<f>%, min=<N>%): use real Claude` to stderr and exits 4 without starting `agy`, allowing the PM to fall back to real Claude. Otherwise it prints `agent-agy: Claude pool ok (weekly=<w>% five-hour=<f>%)` and continues.
 - Exit codes: 0 on success; 2 on bad ID/args/model/min-quota or `claude-*` without `--allow-claude`; 3 if `agy` not in `agents.allowed`; 4 if Claude pool low or quota unreadable; 75 on refused resume.
 - Denied actions exit 5 and record `blocked: <commands>` in the registry and output; `--resume last` prints the previous denial.
 - Final verdicts (all exit 5, one `.pm` line and one notification): `blocked: <command>` for a denied command, `blocked: denied <action>: <path>` for a denied non-command tool such as `read_file` (the path comes from the last step of that tool), and `asked, no answer: <question>` when the worker's `agent-ask <ID> "…"` got no answer. An unanswered ask is never auto-resumed; answer it with `agent-agy <ID> --resume last "<answer>"`.
+- `--resume last` uses the last valid conversation ID from result, top-level, or step update events; it works after a cap kill that left only step events. A capped or killed run can continue with `agent-agy <ID> --resume last "<remaining steps>"` in the same worktree.
 - `--preset worktree` adds `git branch --show-current`, `git rev-parse`, `find`, `sed -n`, `rg`, `grep -rn`, and `pwd`. These are not read-only: `find` reaches `-exec`, `-delete` and `-fprint*`, and `sed -n` can still write files with its `w` command, so use this preset only in disposable worktrees. `--pnpm` adds `pnpm run verify`, `pnpm run test`, `pnpm run typecheck`, `pnpm run lint`, `pnpm run format`, `pnpm exec vitest`, `pnpm exec prettier`, and `bash scripts/check.sh`; prefix matching also allows write variants such as `pnpm exec prettier --write`.
 - Rules match prefixes per word list; `sed -n` and `find` require explicit rules or the worktree preset.
 - Auto-resume: a denied command resumes the same conversation up to `--auto-resume N` times (0–5, default 2), within the original `--minutes` budget; repeated denials stop the chain.
@@ -208,8 +210,14 @@ does the PM's bookkeeping after a task verdict, in one command and at most four 
 - runs are `--runs` when given, otherwise every `build/logs/<run>.usage.jsonl` whose run id matches
   `^<ID>(-(review|rev|fix|qc)[0-9A-Za-z-]*)?$`, so `AK-close` never picks up `AK-close-a`; `--runs` names the runs
   explicitly when a task used another suffix;
+- ledger model/provider use registry values first and fall back to the parsed usage line; an absent role is inferred
+  from the last `-` segment when it is `review`, `rev`, or `qc` followed by optional digits, or otherwise coding.
+  Close applies these fills to older records too;
+- input tokens are `prompt + cached` for Google (agy, whose cached counter is separate) and `prompt` for other
+  providers. The row keeps `<cached>% cached` for one provider; with multiple providers it lists each provider's
+  percentage in first-seen order, such as `(cached api.deploy.com 90.0%, google 75.0%)`;
 - the row is `| <date> | <ID> | <launcher/model (role)> per run, repeated runs as ×N | <requests> req,
-  <prompt> prompt (<cached>% cached), <output> out | <note> |`, with pipes in note and model text escaped;
+  <input> prompt (<cached>), <output> out | <note> |`, with pipes in note and model text escaped;
 - a registry record whose status is `running` is skipped and named in the output, so a live run is never claimed.
   Closed runs are not failures in the Monitor: a handled `killed` run shows as finished for its linger, then leaves;
 - a `--runs` id must match `^[A-Za-z0-9._-]+$` (the task-ID alphabet); anything else is exit 1
@@ -230,7 +238,8 @@ changes a launcher's exit status. The registry itself keeps only the last run's 
 exists.
 
 The scorecard record is `{"date", "task", "size", "result", "note", "runs": [<ledger records>], "totals":
-{"requests", "prompt", "cached", "output"}}`; `size` is `-` when `--size` was not given.
+{"requests", "prompt", "cached", "output", "by_provider": {"<provider>": {"prompt", "cached"}}}}`; `prompt`
+is normalized input tokens and provider entries retain first-seen order. `size` is `-` when `--size` was not given.
 
 ## Brief lint and Verify runner
 

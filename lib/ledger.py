@@ -11,6 +11,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 
@@ -96,6 +97,26 @@ def record(run_id, usage_line, registry_path):
     entry = {"id": run_id, "time": now_text()}
     entry.update(registry_fields(registry_path))
     entry["usage"] = parse_usage(usage_line)
+    return fill(entry)
+
+
+def fill(entry):
+    """Fill model/provider from usage and role from the run ID when registry fields are absent."""
+    entry = dict(entry)
+    usage = entry.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    for field in ("model", "provider"):
+        if not entry.get(field):
+            entry[field] = usage.get(field)
+    if not entry.get("role") and entry.get("id"):
+        run_id = str(entry.get("id") or "")
+        suffix = run_id.rsplit("-", 1)[-1] if "-" in run_id else ""
+        if re.match(r"^(review|rev)[0-9]*$", suffix):
+            entry["role"] = "review"
+        elif re.match(r"^qc[0-9]*$", suffix):
+            entry["role"] = "qc"
+        else:
+            entry["role"] = "coding"
     return entry
 
 
