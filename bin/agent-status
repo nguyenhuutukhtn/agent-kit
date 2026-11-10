@@ -6,10 +6,11 @@ RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
 ID="${1:-}"
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 shift || true
-WAIT=""; MINUTES=60
+WAIT=""; IGNORE_ASK=""; MINUTES=60
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --wait) WAIT=1; shift ;;
+        --ignore-ask) IGNORE_ASK=1; shift ;;
         --minutes)
             MINUTES="${2:-}"
             python3 - "$MINUTES" <<'PY'
@@ -22,7 +23,7 @@ raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)
 PY
             [[ $? -eq 0 ]] || { echo "bad minutes: $MINUTES" >&2; exit 2; }
             shift 2 ;;
-        *) echo "usage: agent-status <ID> [--wait [--minutes N]]" >&2; exit 2 ;;
+        *) echo "usage: agent-status <ID> [--wait [--ignore-ask] [--minutes N]]" >&2; exit 2 ;;
     esac
 done
 if [[ -z "$WAIT" ]]; then
@@ -30,14 +31,62 @@ if [[ -z "$WAIT" ]]; then
     exit $?
 fi
 deadline=$(python3 -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
+RUNFILE="${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID.run.json"
+question_text() { # The pending question as one safe line, read through safefile's no-follow rules.
+    python3 - "$RUNSTATUS_LIB" "$ID" "$RUNFILE" <<'PY'
+import contextlib, json, os, sys
+libdir, run_id, record_path = sys.argv[1:4]
+try:
+    with open(record_path, encoding="utf-8") as handle:
+        record = json.load(handle)
+    root = record.get("cwd") if isinstance(record, dict) else None
+except (OSError, ValueError):
+    root = None
+if not isinstance(root, str) or not root:
+    # An empty root would make safefile read $PWD/build/logs from the wrong repository.
+    print("(unavailable)")
+    raise SystemExit(0)
+# Control characters (C0 except tab and newline, plus DEL) would reach the PM's terminal as escapes.
+strip = dict.fromkeys([code for code in range(0, 32) if code not in (9, 10)] + [127])
+sys.path.insert(0, libdir)
+data = None
+try:
+    import safefile
+    with open(os.devnull, "w") as sink, contextlib.redirect_stderr(sink):
+        directory = safefile.logs_fd(os.path.abspath(root))
+        try:
+            # Only the head of the file is needed; safefile refuses symlinks, hardlinks and special files.
+            descriptor = safefile.open_file(directory, run_id + ".ask", os.O_RDONLY)
+            with os.fdopen(descriptor, "rb") as handle:
+                data = handle.read(4096)
+        finally:
+            os.close(directory)
+except (SystemExit, OSError, ImportError):
+    data = None
+if data is None:
+    print("(unavailable: unsafe or unreadable ask file)")
+    raise SystemExit(0)
+text = data.decode("utf-8", "replace").translate(strip).replace("\n", " ").strip()
+print(text[:300] if text else "(empty ask file)")
+PY
+}
 while :; do
     line="$(python3 "$RUNSTATUS_LIB/runstatus.py" "$ID")" || exit 2
     status="${line#"$ID "}"
-    status="${status% asking}"
-    if [[ "$status" != running ]]; then
+    asking=""
+    [[ "$status" == *" asking" ]] && asking=1
+    state="${status% asking}"
+    if [[ "$state" != running ]]; then
         echo "$line"
-        [[ "$status" == "exit 0" || "$status" == done ]] && exit 0
+        # An ended run can still leave a question behind; the PM should see it without losing the exit code.
+        [[ -n "$asking" && -z "$IGNORE_ASK" ]] && echo "question: $(question_text)"
+        [[ "$state" == "exit 0" || "$state" == done ]] && exit 0
         exit 1
+    fi
+    if [[ -n "$asking" && -z "$IGNORE_ASK" ]]; then
+        echo "$line"
+        echo "question: $(question_text)"
+        exit 4
     fi
     now=$(python3 -c 'import time; print(time.monotonic())')
     python3 - "$now" "$deadline" <<'PY'

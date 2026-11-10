@@ -370,3 +370,35 @@ for after the eventual merge. Updating an MR changes only its title and descript
 decision. Descriptions reach `glab` on stdin because a snap-installed `glab` has a private `/tmp`. Squash merges
 are recognised through the MR head `sha`. GitLab does not support this tool's inline review format; `review.post = "inline"` posts the generated
 review as a summary note and reports that fallback on stderr.
+
+## Run lifecycle and status waiting
+
+`agent-status <ID> --wait` exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The run ended with `exit 0` or `done`. |
+| 1 | The run ended in any other state (stale, killed, or a nonzero exit). |
+| 2 | Usage error, or no registry record for the ID. |
+| 3 | The wait deadline (`--minutes`, 60 by default) expired first. |
+| 4 | A running worker has an unanswered question. |
+
+Exit 4 prints the status line and then one `question:` line read from `<ID>.ask` through the same no-follow
+rules as `lib/safefile.py`, so a symlinked, hardlinked or special `.ask` yields `question: (unavailable: unsafe or
+unreadable ask file)` without following the link. Newlines and other control characters become spaces, and the text
+is cut to 300 characters without splitting a UTF-8 character. An end state that still has a pending question
+(`exit 0 asking`, `stale asking`) prints the `question:` line too, with its exit code unchanged (0 or 1).
+`--ignore-ask` with `--wait` keeps waiting for the run to end while a question is pending. Without `--wait`, status
+output is unchanged.
+
+For runs capped at 10 seconds or more, `agent-run` sends one automatic inbox note after 70% of the cap has elapsed,
+asking the worker to update its report and verdict. Caps under two minutes express the remaining time in seconds;
+longer caps express it in minutes. Caps under 10 seconds (including `--minutes 0`) get no note, and the note is never
+sent once the cap has already elapsed. A fresh run or `--append` clears an existing question and answer before
+starting the worker; the worker therefore never sees a question left over from an earlier run under the same ID.
+If the previous question was unanswered, the cleanup is recorded in `<ID>.pm` with the first 300 characters of that
+question. An unsafe `.ask` (symlink, hardlink or special file) is refused and left in place, so it keeps counting as
+`asking` until answered or replaced; the waiter never prints its target's contents.
+
+`AGENT_RUN_TEST_CAP_SECONDS` is a test-only environment hook: when set to digits, it replaces `MINUTES*60` as the wall
+clock cap in seconds, so lifecycle tests can exercise the soft cap note and the cap kill without waiting minutes.

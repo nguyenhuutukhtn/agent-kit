@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -45,8 +46,16 @@ def line(record):
     result = "%s %s" % (record["id"], derive(record))
     root = record.get("cwd")
     if isinstance(root, str) and root:
-        ask = _mtime(root, record["id"] + ".ask")
+        ask_name = record["id"] + ".ask"
+        ask_path = os.path.join(root, "build", "logs", ask_name)
+        try:
+            ask_mode = os.lstat(ask_path).st_mode
+        except OSError:
+            ask_mode = None
+        ask = _mtime(root, ask_name)
         answer = _mtime(root, record["id"] + ".answer")
+        if ask is None and ask_mode is not None and not stat.S_ISREG(ask_mode):
+            ask = 0  # Unsafe entries remain visible as pending; the waiter refuses their contents.
         if ask is not None and (answer is None or ask > answer):
             result += " asking"
     return result

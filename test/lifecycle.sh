@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Lifecycle tests: the status waiter's question channel, the watchdog soft cap note, and the
+# stale-question cleanup at run start. No paid agents; every wait carries a --minutes bound.
+export AGENT_NOTIFY=0
+export AGENT_RUN_WATCHDOG_INTERVAL=0.1
+export AGENT_RUN_NETWATCH_INTERVAL=0.05
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HERE/bin:$PATH"
+T="$(mktemp -d)"
+PIDS=""
+# agent-run disowns its watchdog and netwatch and the worker is a grandchild: kill the whole tree.
+kill_tree() {
+    local pid=$1 child
+    for child in $(pgrep -P "$pid" 2>/dev/null); do kill_tree "$child"; done
+    kill "$pid" 2>/dev/null || true
+}
+cleanup() {
+    trap - EXIT HUP INT TERM
+    local pid
+    for pid in ${PIDS}; do kill_tree "$pid"; done
+    for pid in ${PIDS}; do wait "$pid" 2>/dev/null || true; done
+    rm -rf "$T"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+export AGENT_RUNS_DIR="$T/runs"
+mkdir -p "$AGENT_RUNS_DIR"
+REPO="$T/repo"
+mkdir -p "$REPO/build/logs"
+git -C "$REPO" init -q
+export REPO
+cd "$REPO" || exit 1
+FAIL=0
+ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
+wait_for_file() {
+    local path=$1 tries=0
+    while ((tries < 200)) && [[ ! -e "$path" ]]; do tries=$((tries + 1)); sleep 0.05; done
+    [[ -e "$path" ]]
+}
+wait_for_grep() {
+    local path=$1 pattern=$2 tries=0
+    while ((tries < 200)); do
+        if [[ -f "$path" ]] && grep -q "$pattern" "$path"; then return 0; fi
+        tries=$((tries + 1)); sleep 0.05
+    done
+    return 1
+}
+launch_run() { # ID [flags]: sleeps 3 s under a 1-minute cap; the caller reads RUNPID
+    local id=$1; shift
+    agent-run "$id" "$@" --minutes 1 -- bash -c 'sleep 3' >/dev/null 2>&1 &
+    RUNPID=$!
+    PIDS="$PIDS $RUNPID"
+}
+start_wait() { # ID [flags]: always bounded, so a broken waiter fails instead of hanging the suite
+    local id=$1; shift
+    agent-status "$id" --wait "$@" --minutes 1 >"$T/$id.wait.out" 2>&1 &
+    WAITPID=$!
+    PIDS="$PIDS $WAITPID"
+}
+status_write() {
+    python3 - "$1" "$2" "$$" <<'PY'
+import json, os, sys
+run_id, status, runner = sys.argv[1:]
+with open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w') as f:
+    json.dump({'id': run_id, 'cwd': os.environ['REPO'], 'status': status, 'runner': int(runner)}, f)
+PY
+}
+status_write Q running
+printf 'please clarify\n' > build/logs/Q.ask
+out="$(agent-status Q --wait --minutes 0.2 2>&1)"; code=$?
+ok "wait returns 4 on a question" "$code|$out" "4|Q running asking
+question: please clarify"
+status_write QLINE running
+python3 - <<'PY'
+open('build/logs/QLINE.ask', 'w').write('one\ntwo\n' + 'x' * 400)
+PY
+out="$(agent-status QLINE --wait --minutes 0.2 2>&1)"; code=$?
+question="$(printf '%s\n' "$out" | tail -1)"
+ok "wait question is one line" \
+    "$code|$(printf '%s' "$question" | wc -c | tr -d ' ')|$(printf '%s' "$question" | cut -c1-19)" \
+    "4|310|question: one two x"
+# agent-run clears ask/answer at start, so fixtures are written only once the new record exists.
+launch_run IGNORE
+wait_for_file "$AGENT_RUNS_DIR/IGNORE.run.json"
+printf 'pending\n' > build/logs/IGNORE.ask
+ok "wait ignore-ask fixture is pending" "$(agent-status IGNORE)" "IGNORE running asking"
+start_wait IGNORE --ignore-ask
+wait "$RUNPID"; wait "$WAITPID"; code=$?
+# --ignore-ask waits for the end: no `question:` line, but the run's real (unanswered) state is still shown.
+ok "wait ignore-ask waits for the end" "$code|$(cat "$T/IGNORE.wait.out")" "0|IGNORE exit 0 asking"
+launch_run ANSWERED
+wait_for_file "$AGENT_RUNS_DIR/ANSWERED.run.json"
+printf 'pending\n' > build/logs/ANSWERED.ask
+sleep 0.05
+printf 'answer\n' > build/logs/ANSWERED.answer
+ok "wait answered ask fixture is answered" "$(agent-status ANSWERED)" "ANSWERED running"
+start_wait ANSWERED
+wait "$RUNPID"; wait "$WAITPID"; code=$?
+ok "wait answered ask keeps waiting" "$code|$(cat "$T/ANSWERED.wait.out")" "0|ANSWERED exit 0"
+# An end state with a pending question still reports the question; only a running ask exits 4.
+status_write END-ASK 'exit 0'
+printf 'ended but pending\n' > build/logs/END-ASK.ask
+out="$(agent-status END-ASK --wait --minutes 0.5 2>&1)"; code=$?
+ok "wait end state keeps question line" "$code|$out" "0|END-ASK exit 0 asking
+question: ended but pending"
+status_write STALE-ASK 'exit 7'
+printf 'failed and pending\n' > build/logs/STALE-ASK.ask
+out="$(agent-status STALE-ASK --wait --minutes 0.5 2>&1)"; code=$?
+ok "wait end state keeps exit code" "$code|$out" "1|STALE-ASK exit 7 asking
+question: failed and pending"
+# An unsafe .ask keeps counting as asking, but the waiter must never read through the symlink.
+printf 'TOP_SECRET\n' > "$T/target"
+ln -s "$T/target" build/logs/SYM.ask
+launch_run SYM
+wait_for_file "$AGENT_RUNS_DIR/SYM.run.json"
+out="$(agent-status SYM --wait --minutes 0.2 2>&1)"; code=$?
+ok "wait refuses symlinked ask" \
+    "$code|$(printf '%s\n' "$out" | grep -c 'question: (unavailable' || true)|$(printf '%s\n' "$out" | grep -c TOP_SECRET || true)|$(printf '%s\n' "$out" | head -1)|$(cat "$T/target")" \
+    "4|1|0|SYM running asking|TOP_SECRET"
+wait "$RUNPID"
+AGENT_RUN_TEST_CAP_SECONDS=10 agent-run SOFT --minutes 1 -- bash -c 'sleep 8' >/dev/null 2>&1 & pid=$!; PIDS="$PIDS $pid"
+wait "$pid"; code=$?
+ok "soft cap note once" \
+    "$code|$(grep -c 'PM (automatic):.*report and final verdict' build/logs/SOFT.inbox 2>/dev/null || true)|$(grep -c 'soft cap note sent' build/logs/SOFT.pm 2>/dev/null || true)" \
+    "0|1|1"
+AGENT_RUN_TEST_CAP_SECONDS=10 agent-run SHORT --minutes 1 -- bash -c 'sleep 1' >/dev/null 2>&1
+if [[ -e build/logs/SHORT.inbox ]]; then short_notes="$(grep -c 'PM (automatic):' build/logs/SHORT.inbox || true)"
+else short_notes=0; fi
+ok "no soft cap note for short run" "$short_notes" "0"
+run_stale() { # ID append-yes|no [question]: starts a sleeping run over a leftover unanswered question
+    local id=$1 append=$2 question='old unanswered question' ask_state stat note note_len pid
+    if (( $# > 2 )); then question=$3; fi
+    printf '%s\n' "$question" > "build/logs/$id.ask"
+    if [[ "$append" == yes ]]; then launch_run "$id" --append; else launch_run "$id"; fi
+    pid=$RUNPID
+    wait_for_file "$AGENT_RUNS_DIR/$id.run.json"
+    wait_for_grep "build/logs/$id.pm" 'cleared unanswered question'
+    if [[ -e "build/logs/$id.ask" ]]; then ask_state=yes; else ask_state=no; fi
+    stat="$(agent-status "$id")"
+    note="$(grep -c 'cleared unanswered question' "build/logs/$id.pm" 2>/dev/null || true)"
+    note_len="$(sed -n 's/.*cleared unanswered question from the previous run: //p' "build/logs/$id.pm" 2>/dev/null | head -1 | tr -d '\n' | wc -c | tr -d ' ')"
+    wait "$pid"
+    echo "$ask_state|$stat|$note|$note_len"
+}
+ok "stale ask cleared on new run" "$(run_stale FRESH no)" "no|FRESH running|1|23"
+# An unanswered but empty .ask still means a question was cleared, so the note must appear.
+ok "stale empty ask still noted" "$(run_stale EMPTY no '')" "no|EMPTY running|1|0"
+# A resume clears the question too, but the PM note keeps the first 300 characters of it.
+long_question="old unanswered question $(python3 -c 'print("y" * 400)')"
+ok "stale ask cleared on append" "$(run_stale APPEND yes "$long_question")" "no|APPEND running|1|300"
+printf 'untouched\n' > "$T/symtarget"
+ln -s "$T/symtarget" build/logs/KEPT.ask
+agent-run KEPT --minutes 1 -- bash -c 'sleep 0.1' >/dev/null 2>&1; kept_code=$?
+kept_link=no; [[ -L build/logs/KEPT.ask ]] && kept_link=yes
+kept_status="$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["AGENT_RUNS_DIR"], "KEPT.run.json")))["status"])')"
+ok "stale ask symlink kept" "$kept_code|$kept_link|$(cat "$T/symtarget")|$kept_status" "0|yes|untouched|exit 0"
+exit "$FAIL"
