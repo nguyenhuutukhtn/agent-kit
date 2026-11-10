@@ -73,6 +73,11 @@
   changed (grep `test/` for the command or output) and build outputs bundled from an owned source (for example
   `extension/media/office3d.js` from `extension/scene.js`, rebuilt only by its build script). AK-close-a: both were
   missing, the worker stopped twice to ask.
+- Every wait in a test is bounded so a regression fails instead of hanging: pass `--minutes` to `agent-status --wait`,
+  poll with a deadline instead of `sleep N` then assert, and kill the whole process tree in the trap. AK-close-b1: an
+  unbounded `--wait` turned mutation M1 into a 60-minute hang and the worker was killed at its cap mid-mutation.
+- Fixtures must survive the code under test: write a file the code deletes at start only after the run has started,
+  and never write through a path whose symlink the test is checking (AK-close-b1 review: 4 vacuous tests).
 - A guard against a tool calling itself (recursion, re-entry, retry loops) ships in the same edit as its test, and
   the brief says so. AK-brief-lint fix: the test for a self-calling Verify landed while the runner check was still
   a placeholder; running it forked without bound and oomd killed the worker and the PM pane (2605 processes).

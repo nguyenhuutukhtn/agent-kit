@@ -334,6 +334,8 @@ KILLED="$LOGS/$ID.killed"
 PMLOG="$LOGS/$ID.pm"
 RUNFILE="$RUNS/$ID.run.json"
 KILLED_TMP="$PRIVATE/killed"
+SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
+[[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 CONFIG_COPY="$PRIVATE/config.py"
 APPROVAL_COPY="$PRIVATE/approvals.json"
 cp "$CONFIG" "$CONFIG_COPY"
@@ -507,6 +509,34 @@ fi
 
 AGENT="${AGENT_RUN_AGENT:-$(basename "$1")}"
 unset AGENT_RUN_AGENT
+# Clear prior ask and answer entries before launching. Safefile refuses symlinks and leaves them in place.
+# ASK_CLEARED tracks the cleanup on its own: an empty but regular .ask still means a question was cleared.
+PREVIOUS_ASK=""
+ASK_CLEARED=""
+if [[ -e "$LOGS/$ID.ask" || -L "$LOGS/$ID.ask" ]]; then
+    ask_mtime=$(python3 "$SAFEFILE" --root "$CWD" mtime "$ID.ask" 2>/dev/null) || ask_mtime=""
+    answer_mtime=$(python3 "$SAFEFILE" --root "$CWD" mtime "$ID.answer" 2>/dev/null) || answer_mtime=""
+    if [[ -n "$ask_mtime" && ( -z "$answer_mtime" || "$ask_mtime" -gt "$answer_mtime" ) ]]; then
+        ASK_CLEARED=1
+        # The note keeps the first 300 characters, read through safefile's no-follow rules; an unreadable ask
+        # (unsafe entry) still records the cleanup, just without its text.
+        PREVIOUS_ASK=$(python3 - "$SAFEFILE" "$CWD" "$ID.ask" <<'PY2'
+import subprocess, sys
+helper, root, name = sys.argv[1:4]
+try:
+    data = subprocess.run([sys.executable, helper, "--root", root, "read", name],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False).stdout
+except (OSError, subprocess.SubprocessError):
+    data = b""
+# Collapse all whitespace and drop control characters: the note is one line in a file the PM may print.
+text = "".join(ch if ch.isprintable() else " " for ch in data.decode("utf-8", "replace"))
+print(" ".join(text.split())[:300])
+PY2
+        ) || PREVIOUS_ASK=""
+    fi
+    python3 "$SAFEFILE" --root "$CWD" remove "$ID.ask" >/dev/null 2>&1 || true
+    python3 "$SAFEFILE" --root "$CWD" remove "$ID.answer" >/dev/null 2>&1 || true
+fi
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
 # With --append (resume) the same descriptor is reopened O_APPEND, never unlinked,
@@ -606,6 +636,7 @@ write_run running
 echo "$ID: pid $PID, cap ${MINUTES}m, log $LOG"
 
 pm_note() { safe_append "$PMLOG" "$(date +%Y-%m-%dT%H:%M:%S%z) $*" || true; }
+[[ -z "$ASK_CLEARED" ]] || pm_note "cleared unanswered question from the previous run: $PREVIOUS_ASK"
 exit_notify() {
     local code=$1 level=$2 label="$AGENT" notifier="$SCRIPT_ROOT/bin/agent-notify"
     if [[ -n "$LAUNCHER" ]]; then label="$LAUNCHER"; fi
@@ -763,12 +794,31 @@ disown "$NETWATCH" 2>/dev/null
 
 # Watchdog: wall-clock cap (checked every second) and "one line repeated 25+ times in the last 200" (every 20 s).
 (
-    deadline=$(( $(date +%s) + MINUTES * 60 ))
+    cap_seconds=$(( MINUTES * 60 ))
+    if [[ "${AGENT_RUN_TEST_CAP_SECONDS:-}" =~ ^[0-9]+$ ]]; then cap_seconds=$((10#${AGENT_RUN_TEST_CAP_SECONDS})); fi
+    run_started=$(date +%s)
+    deadline=$(( run_started + cap_seconds ))
+    soft_sent=0
     n=0
     watchdog_interval=${AGENT_RUN_WATCHDOG_INTERVAL:-1}
     [[ "$MINUTES" == 0 ]] && watchdog_interval=1
     while kill -0 "$PID" 2>/dev/null; do
         sleep "$watchdog_interval"; n=$((n + 1))
+        elapsed=$(( $(date +%s) - run_started ))
+        if (( soft_sent == 0 && cap_seconds >= 10 && elapsed < cap_seconds && elapsed * 10 >= cap_seconds * 7 )); then
+            left=$(( cap_seconds - elapsed ))
+            if (( cap_seconds < 120 )); then
+                soft_text="about ${left} s"
+            else
+                left_minutes=$(( left / 60 )); (( left_minutes >= 1 )) || left_minutes=1
+                cap_minutes=$(( (cap_seconds + 59) / 60 ))
+                soft_text="about ${left_minutes} min of your ${cap_minutes} min cap"
+            fi
+            note="PM (automatic): ${soft_text} is left. Write or update your report and final verdict now, then continue."
+            printf '%s\n' "$note" | python3 "$SAFEFILE" --root "$CWD" append "$ID.inbox" >/dev/null 2>&1 || true
+            pm_note "soft cap note sent"
+            soft_sent=1
+        fi
         if (( $(date +%s) >= deadline )); then
             echo "wall-clock cap ${MINUTES}m reached" >"$KILLED_TMP"
             pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break

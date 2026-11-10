@@ -43,7 +43,7 @@ When the PM session lives in an editor panel, detach the launch so a window relo
 `disown`). Read the launch line with
 `until [ -s build/logs/<ID>.launch ]; do sleep 0.2; done; cat build/logs/<ID>.launch` — an empty file means the
 wrapper has not printed yet, and reading it too early looks like a failed launch.
-A detached run sends an exit notification and appends a `worker exit` line to `<ID>.pm` (or `worker killed` for a watchdog kill). Use `agent-status <ID> --wait` in a background shell or Monitor to wait for it. A dead launcher is reported as `stale`.
+A detached run sends an exit notification and appends a `worker exit` line to `<ID>.pm` (or `worker killed` for a watchdog kill). Start `agent-status <ID> --wait` with `run_in_background`. On exit 4, answer with `agent-answer <ID> "…"` and start the wait again; on 0 or 1, review the run; on 3, decide how to proceed. A dead launcher is reported as `stale`.
 A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
 Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
