@@ -74,6 +74,10 @@
   a placeholder; running it forked without bound and oomd killed the worker and the PM pane (2605 processes).
   Add a depth or count bound, not only a pattern match; the PM runs such tests first under
   `systemd-run --user --scope -p TasksMax=300`.
+- An agy brief asks only for commands its allow rules permit (`agent-brief verify <ID>`, the `--preset` rules,
+  `agy.allow`). Mutation checks need a temporary edit, a restore and a hash: assign them to the PM (Acceptance says
+  "PM runs mutations M1/M2") instead of the worker. AK-tail-exit: `sha256sum` was denied, the auto-resume started with
+  4 min left and was killed, and the Monitor showed a finished task as failed.
 - Workers never run Chrome or other host-only visual tools (`office3d/shot.mjs`); the brief assigns host shots to the PM.
 - A test that greps the source (`assert.match(source, /…/)`) is not an Acceptance test for behaviour: it passes with
   the behaviour broken (AK-office3d-polish typing used `'UpperArm.L'` while the loaded GLB names the bone

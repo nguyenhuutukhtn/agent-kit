@@ -127,7 +127,8 @@ Gateway fallback (Codex quota low): see "Gateway fallback" in [the model scoreca
 Use a cheap tier only when verification fails loudly, no state/timing/contract/new-interface risk exists, and a
 known pattern can be copied. Otherwise start higher. Every brief records worker, model, effort, and session choice.
 
-Cap each run with `--minutes` by task size: S=20, M=45, L=90.
+Cap each run with `--minutes` by task size: S=20, M=45, L=90. Exception (user decision): every DeepSeek run, review included,
+uses `--minutes` above 60 (e.g. 75); see models.md.
 
 ## Device checks
 

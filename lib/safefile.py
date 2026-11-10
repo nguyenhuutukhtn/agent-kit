@@ -3,6 +3,7 @@
 import argparse
 import os
 import secrets
+import select
 import stat
 import sys
 import time
@@ -220,17 +221,38 @@ def tail_terminal(directory, name):
     return False
 
 
-def tail_file(directory, name):
+def tail_file(directory, name, launcher=None):
+    if launcher is None:
+        launcher = os.getppid()
     name = name_arg(name)
     offset = 0
     rest = b""
     identity = None
+    poller = None
+    if hasattr(select, "poll"):
+        try:
+            mode = os.fstat(1).st_mode
+            if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+                poller = select.poll()
+                poller.register(1, select.POLLOUT | select.POLLHUP | select.POLLERR)
+        except OSError:
+            pass
     while True:
-        if os.getppid() == 1 or tail_terminal(directory, name):
+        if poller:
+            try:
+                for fd, event in poller.poll(0):
+                    if fd == 1 and (event & (select.POLLERR | select.POLLHUP | select.POLLNVAL)):
+                        return
+            except OSError:
+                return
+        if os.getppid() != launcher:
             return
+        done = tail_terminal(directory, name)
         try:
             fd = open_file(directory, name, os.O_RDONLY)
         except FileNotFoundError:
+            if done:
+                return
             time.sleep(0.1)
             continue
         try:
@@ -258,15 +280,28 @@ def tail_file(directory, name):
                 except OSError:
                     pass
                 return
+        if done:
+            try:
+                if rest:
+                    sys.stdout.buffer.write(rest + b"\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                try:
+                    sys.stdout = open(os.devnull, "wb")
+                except OSError:
+                    pass
+            return
         time.sleep(0.1)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
+    parser.add_argument("--launcher", type=int)
     parser.add_argument("operation", choices=("read", "append", "write", "publish", "tail", "mtime", "remove"))
     parser.add_argument("names", nargs="+")
     args = parser.parse_args()
+    launcher = args.launcher or os.getppid()
     directory = logs_fd(os.path.abspath(args.root))
     try:
         if args.operation == "read" and len(args.names) == 1:
@@ -278,7 +313,7 @@ def main():
         elif args.operation == "publish" and len(args.names) == 2:
             publish(directory, args.names[0], args.names[1])
         elif args.operation == "tail" and len(args.names) == 1:
-            tail_file(directory, args.names[0])
+            tail_file(directory, args.names[0], launcher)
         elif args.operation == "mtime" and len(args.names) == 1:
             mtime_file(directory, args.names[0])
         elif args.operation == "remove" and len(args.names) == 1:

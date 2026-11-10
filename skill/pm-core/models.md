@@ -15,6 +15,7 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | gemini-3.8-flash-high | AK-agy-quota (`--quota`, `--allow-claude`) | M | all 13 named tests, node/run/forge/cache/task-ws/gitlab green on first host rerun; mutation check failed the intended tests; diff matched the brief | 1 one-line (review by Codex terra medium: `--min-quota` accepted unbounded digits and could overflow Bash arithmetic; fixed to `{1,3}` plus a test) | 31 min, 262 requests, 749k prompt (36.7M cached) / 92k out; Gemini pool 99→94% weekly, 96→84% 5 h | Real fixture pasted verbatim into the brief removed the earlier failure mode. Used `agent-ask` once for a design detail instead of guessing. |
 | gemini-3.8-flash-high | AK-agy-blocked | M | 2 launches, 0 edits: first died on `./bin/agent-ask` (prefix rule `agent-ask` does not match a path), second after 4 min exploring on `ls … 2>/dev/null \|\| echo` | none (task moved to Codex) | ~160k tokens wasted | Exploration-heavy tasks fail on agy until AK-agy-blocked ships; agy writes compound shell commands. |
 | gemini-3.8-flash-high | AK-agy-autoresume | M | 2 launches (1 manual resume), died on `python3 lib/config.py` then `bash -n`; left config.py + an untested partial loop | none (task moved to Codex) | 42 requests, 244k prompt (2.5M cached) / 57k out | Until auto-resume is installed, agy cannot do shell-heavy tasks; after install, retry agy on the next pattern-copy M task. Real denials also come as a DONE step + `jetski` line, not only ERROR. |
+| gemini-3.8-flash-high | AK-tail-exit (S, coder + fix) | Do 1-5 correct on first run, then killed: brief asked for `sha256sum` (denied), auto-resume began with 4 min left; fix run stopped on a denied `which agent-brief` after 6 requests | fix moved to DeepSeek | 36 + 6 requests | agy still probes with shell commands outside the allow list; keep mutations with the PM and add "do not probe commands with which" to the prompt. |
 
 ## Codex (review rows)
 
@@ -43,8 +44,10 @@ Routing guidance (update as rows are added):
 - Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
   (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
 - Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.
-- DeepSeek as coder (user decision 2026-11-06): set `--minutes` above 60 (e.g. 75) for any coder or fix run, regardless of
-  task size; the S=20/M=45 caps in pm-core do not apply. On AK-agy-ask it was killed at 30 and 25 min caps both times.
+- DeepSeek, every run (user decision 2026-11-06, widened 2026-11-10 to all roles): set `--minutes` above 60 (e.g. 75) for
+  coder, fix, review and research runs alike, regardless of task size; the S=20/M=45 caps in pm-core do not apply. On
+  AK-agy-ask it was killed at 30 and 25 min caps; reviews hit 12-15 min caps on AK-chain and AK-tail-exit. Review prompts
+  still ask for the verdict early; the long cap only stops a kill before the verdict is written.
 
 ## Muse Code (Meta, `muse` 1.4.14, API key, pay-per-token; trial 2026-11-06, no launcher yet)
 
