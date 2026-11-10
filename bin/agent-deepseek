@@ -55,14 +55,20 @@ sys.stdout.write(last + "\n" if last else "")
     # A resume without --model/--effort/--minutes reruns with the values the first run used, so the worker
     # really gets them (environment, argv and cap) instead of only the registry label changing.
     RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-    carried="$(python3 - "$RUNS/$ID.run.json" <<'PY'
-import json, sys
+    carried="$(python3 - "$RUNS/$ID.run.json" "$ID" "$ROOT" <<'PY'
+import json, os, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         record = json.load(handle)
 except (OSError, ValueError):
     record = None
 if not isinstance(record, dict):
+    record = {}
+# The registry is keyed by ID only: a record whose cwd is another repo describes a different checkout, so
+# none of its values (model, effort, cap, provider) are carried. Records without cwd keep working.
+recorded_cwd = record.get("cwd")
+if isinstance(recorded_cwd, str) and recorded_cwd and os.path.realpath(recorded_cwd) != os.path.realpath(sys.argv[3]):
+    print("agent-deepseek: ignoring registry of %s from another repo (%s)" % (sys.argv[2], recorded_cwd), file=sys.stderr)
     record = {}
 
 def text(key):

@@ -25,6 +25,23 @@ FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
 field() { python3 -c "import json,sys;print(json.load(open('$AGENT_RUNS_DIR/$1.run.json'))['$2'])"; }
 digest() { python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+# Write a registry record for ID whose cwd is another checkout, to prove a resume carries nothing from it.
+registry_other_repo() { # ID key=value...
+    local id=$1; shift
+    python3 - "$AGENT_RUNS_DIR/$id.run.json" "$T/other-repo" "$@" <<'PY'
+import json, os, sys
+path, cwd = sys.argv[1], sys.argv[2]
+os.makedirs(cwd, exist_ok=True)
+record = {"id": os.path.basename(path)[:-9], "agent": "deepcode", "pid": 0, "runner": 0, "cwd": cwd,
+          "started": "2000-01-01T00:00:00+0000", "log": cwd + "/build/logs/x.log", "status": "exit 0"}
+for item in sys.argv[3:]:
+    key, _, value = item.partition("=")
+    record[key] = int(value) if key == "capMinutes" and value.isdigit() else value
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(json.dumps(record) + "\n")
+PY
+}
+registry_key() { python3 -c 'import json,sys; record=json.load(open(sys.argv[1])); print(record.get(sys.argv[2], "absent"))' "$AGENT_RUNS_DIR/$1.run.json" "$2"; }
 wait_for_file() {
     local path=$1 tries=0
     while ((tries < 100)) && [[ ! -e "$path" ]]; do
@@ -917,6 +934,14 @@ deep_resume_mark="$(wc -l <"$DEEP_LOG")"
 deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
 ok "resume flag overrides carried model" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=m2$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=high$')" "1|1"
 
+# A registry record written for another repo (same ID, keyed by ID only) carries no model, effort or cap.
+printf 'session: other-repo-session\n' >"$REPO/build/logs/RS-OTHER.log"
+registry_other_repo RS-OTHER model=m-carried effort=high capMinutes=7
+deep_resume_mark="$(wc -l <"$DEEP_LOG")"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-OTHER --resume last "p" >/dev/null 2>"$T/resume-other.err")
+deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
+ok "resume ignores registry from other repo" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=$')|$(printf '%s\n' "$deep_resume_tail" | grep -c -- '-r other-repo-session ')|$(field RS-OTHER capMinutes)|$(grep -c "^agent-deepseek: ignoring registry of RS-OTHER from another repo ($T/other-repo)$" "$T/resume-other.err")" "1|1|1|20|1"
+
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --role review --model inherited-model "p1" >/dev/null)
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --resume last "p2" >/dev/null)
 (cd "$REPO" && agent-run RS-BRIEF --brief "$T/resume-inherit-brief.md" -- true >/dev/null)
@@ -925,6 +950,12 @@ ok "resume inherits brief and role" "$(field RS-INHERIT role)|$(field RS-INHERIT
 agent-run RS-LAUNCHER --launcher agent-codex -- true >/dev/null
 agent-run RS-LAUNCHER --append -- true >/dev/null
 ok "resume keeps launcher" "$(field RS-LAUNCHER launcher)" "agent-codex"
+
+# --append of an ID whose record belongs to another repo carries none of its brief, role or launcher.
+printf 'inherited brief from the other repo\n' >"$T/other-repo-brief.md"
+registry_other_repo RS-OTHER-APPEND brief="$T/other-repo-brief.md" role=review launcher=agent-codex
+(cd "$REPO" && agent-run RS-OTHER-APPEND --append -- true >/dev/null 2>"$T/append-other.err"); rs_append_other=$?
+ok "run append ignores other repo brief" "$rs_append_other|$(registry_key RS-OTHER-APPEND brief)|$(registry_key RS-OTHER-APPEND role)|$(registry_key RS-OTHER-APPEND launcher)|$(grep -c "^agent-run: ignoring registry of RS-OTHER-APPEND from another repo ($T/other-repo)$" "$T/append-other.err")" "0|absent|absent|absent|1"
 
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "old-marker-fresh" >/dev/null)
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-FRESH "new-marker" >/dev/null)
@@ -983,6 +1014,15 @@ rs_cm_mark="$(wc -l <"$CODEX_ARGV_LOG")"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CM --resume last --sandbox read-only "cm p2" >/dev/null)
 rs_cm_argv="$(tail -n "+$((rs_cm_mark + 1))" "$CODEX_ARGV_LOG")"
 ok "codex resume reuses first-run model and effort" "$([[ "$rs_cm_argv" == *' -m gpt-x '* ]] && echo model)|$([[ "$rs_cm_argv" == *'model_reasoning_effort=high'* ]] && echo effort)|$(field RS-CM capMinutes)" "model|effort|9"
+
+# A codex registry record from another repo must not carry its sandbox (danger-full-access is possible),
+# model, effort or cap into this repo's resumed run.
+printf '{"type":"thread.started","thread_id":"th-other"}\n' >"$REPO/build/logs/RS-CX-OTHER.log"
+registry_other_repo RS-CX-OTHER model=gpt-carried effort=high capMinutes=9 sandbox=danger-full-access provider=gw flags=go
+rs_cx_other_mark="$(wc -l <"$CODEX_ARGV_LOG")"
+(cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-CX-OTHER --resume last "cx other p" >/dev/null 2>"$T/resume-cx-other.err"); rs_cx_other_status=$?
+rs_cx_other_argv="$(tail -n "+$((rs_cx_other_mark + 1))" "$CODEX_ARGV_LOG")"
+ok "codex resume ignores registry from other repo" "$rs_cx_other_status|$([[ "$rs_cx_other_argv" == *' -m gpt-5.6-luna '* ]] && echo default-model)|$([[ "$rs_cx_other_argv" == *'model_reasoning_effort=low'* ]] && echo default-effort)|$([[ "$rs_cx_other_argv" == *' -s workspace-write '* ]] && echo default-sandbox)|$([[ "$rs_cx_other_argv" != *'GOPROXY'* ]] && echo no-flags)|$(registry_key RS-CX-OTHER model)|$(field RS-CX-OTHER capMinutes)|$(grep -c "^agent-codex: ignoring registry of RS-CX-OTHER from another repo ($T/other-repo)$" "$T/resume-cx-other.err")" "0|default-model|default-effort|default-sandbox|no-flags|gpt-5.6-luna|20|1"
 
 # A resumed review must keep its read-only sandbox instead of coming back writable.
 (cd "$REPO" && CODEX_THREAD_ID=th-sb PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" RS-SB --sandbox read-only --minutes 9 "sb p1" >/dev/null)
@@ -1524,10 +1564,28 @@ agy_res_count_before="$(python3 -c 'import json,sys; print(len(json.load(open(sy
 agy_res_count_after="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
 ok "agy launcher resume last" "$agy_res_status|$agy_res_conv|$agy_nores_status|$((agy_res_count_after - agy_res_count_before))" "0|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|2|0"
 
+# An agy record from another repo must not carry its model, effort or cap into this repo's resume.
+printf '{"event":"result","result":{"conversation_id":"bbbbbbbb-cccc-dddd-eeee-ffffffffffff"}}\n' >"$REPO/build/logs/AGY-OTHER.log"
+registry_other_repo AGY-OTHER model=claude-opus-5-5-high effort=high capMinutes=9
+agy_other_count_before="$(python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[1]))) if os.path.exists(sys.argv[1]) else 0)' "$AGY_STATE")"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-OTHER --resume last "p" >/dev/null 2>"$T/resume-agy-other.err"); agy_other_status=$?
+agy_other_argv="$(python3 - "$AGY_STATE" "$agy_other_count_before" <<'PY'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2])]["argv"]
+parts = []
+parts.append("default-model" if argv[argv.index("--model") + 1] == "gemini-4-argon-medium" else "carried-model")
+parts.append("no-effort" if "--effort" not in argv else "carried-effort")
+parts.append("conv" if argv[argv.index("--conversation") + 1] == "bbbbbbbb-cccc-dddd-eeee-ffffffffffff" else "bad-conv")
+print("|".join(parts))
+PY
+)"
+ok "agy resume ignores registry from other repo" "$agy_other_status|$agy_other_argv|$(field AGY-OTHER model)|$(field AGY-OTHER capMinutes)|$(grep -c "^agent-agy: ignoring registry of AGY-OTHER from another repo ($T/other-repo)$" "$T/resume-agy-other.err")" "0|default-model|no-effort|conv|gemini-4-argon-medium|20|1"
+
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES1 --resume not-a-uuid "p" >/dev/null 2>&1); agy_badres1=$?
+agy_badres_before="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES2 --resume ------------------------------------ "p" >/dev/null 2>&1); agy_badres2=$?
 agy_res_count_bad="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
-ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad - agy_res_count_after))" "2|2|0"
+ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad - agy_badres_before))" "2|2|0"
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-OUT "out prompt" >/dev/null)
 agy_out_lines="$(tr '\n' '|' <"$REPO/build/logs/AGY-OUT.out")"
