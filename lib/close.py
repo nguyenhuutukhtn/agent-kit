@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""`agent-task close <ID>`: the PM's bookkeeping in one command.
+
+Sums every usage-ledger record of a task (coder, review, fix rounds), inserts the
+`docs/token_log.md` row, appends a scorecard record, marks the runs closed so the Monitor
+stops showing a handled `killed` run as failed, and prints one STATUS line for the PM.
+"""
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+
+SUFFIX = ".usage.jsonl"
+SIZES = ("S", "M", "L")
+RESULTS = ("pass", "fix", "fail")
+# Same alphabet agent-task accepts for a task ID: never an absolute path or a traversal.
+RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    return 1
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def now_iso():
+    return datetime.datetime.now().astimezone().isoformat()
+
+
+def runs_dir():
+    return os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
+
+
+def safefile():
+    """Load the sibling safefile.py (or the installed copy) for its O_NOFOLLOW append."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "safefile.py")]
+    installed = os.environ.get("AGENT_KIT_LIB")
+    if installed:
+        candidates.append(os.path.join(installed, "safefile.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        spec = importlib.util.spec_from_file_location("close_safefile", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return None
+
+
+def safe_run_id(run_id):
+    """Reject any run id that could escape build/logs or the runs directory."""
+    return bool(RUN_ID.match(run_id)) and run_id not in (".", "..")
+
+
+def safe_text(value):
+    """One log field: no pipes/newlines, so a markdown table row cannot break."""
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    text = value.replace("\r", " ").replace("\n", " ").strip()
+    return text.replace("|", "\\|")
+
+
+def fmt_num(value):
+    number = int(value or 0)
+    if abs(number) < 10000:
+        return str(number)
+    if abs(number) < 1000000:
+        return ("%.1fk" % (number / 1000.0)).replace(".0k", "k")
+    return ("%.1fM" % (number / 1000000.0)).replace(".0M", "M")
+
+
+def ledger_number(usage, key):
+    value = usage.get(key) if isinstance(usage, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(value)
+
+
+def read_records(logs_dir, run_ids):
+    """Every ledger line of every run id, oldest first."""
+    records = []
+    for run_id in run_ids:
+        if not safe_run_id(run_id):
+            continue
+        path = os.path.join(logs_dir, run_id + SUFFIX)
+        try:
+            metadata = os.lstat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(entry, dict) or entry.get("id") != run_id:
+                        continue
+                    records.append(entry)
+        except OSError:
+            continue
+    records.sort(key=lambda entry: (str(entry.get("time") or ""), str(entry.get("id") or "")))
+    return records
+
+
+def matching_ids(logs_dir, task_id):
+    pattern = re.compile(r"^" + re.escape(task_id) + r"(-(review|rev|fix|qc)[0-9A-Za-z-]*)?$")
+    found = []
+    try:
+        names = os.listdir(logs_dir)
+    except OSError:
+        return found
+    for name in names:
+        if not name.endswith(SUFFIX):
+            continue
+        run_id = name[: -len(SUFFIX)]
+        if pattern.match(run_id):
+            found.append(run_id)
+    found.sort()
+    return found
+
+
+def totals_of(records):
+    totals = {"requests": 0, "prompt": 0, "cached": 0, "output": 0}
+    for entry in records:
+        usage = entry.get("usage")
+        for key in totals:
+            totals[key] += ledger_number(usage, key)
+    return totals
+
+
+def cached_percent(totals):
+    prompt = totals["prompt"]
+    if prompt <= 0:
+        return "0.0"
+    return "%.1f" % round(100.0 * totals["cached"] / prompt, 1)
+
+
+def per_run_text(records):
+    """`launcher/model (role)` per distinct run, with `×N` when the same run appears N times."""
+    order = []
+    counts = {}
+    for entry in records:
+        launcher = safe_text(entry.get("launcher")) or "-"
+        model = safe_text(entry.get("model")) or "-"
+        role = safe_text(entry.get("role")) or "-"
+        key = "%s/%s (%s)" % (launcher, model, role)
+        if key not in counts:
+            order.append(key)
+            counts[key] = 0
+        counts[key] += 1
+    parts = []
+    for key in order:
+        parts.append(key + (" ×%d" % counts[key] if counts[key] > 1 else ""))
+    return ", ".join(parts)
+
+
+def token_row(task_id, records, totals, note, date):
+    return "| %s | %s | %s | %d req, %s prompt (%s%% cached), %s out | %s |" % (
+        date, safe_text(task_id), per_run_text(records), totals["requests"],
+        fmt_num(totals["prompt"]), cached_percent(totals), fmt_num(totals["output"]),
+        safe_text(note))
+
+
+def insert_token_row(path, row):
+    """Insert the row directly below the header separator line (newest first)."""
+    header = ("# Token log\n\n| Date | Task | Agent/model (effort) | Quota delta | Notes |\n"
+              "| --- | --- | --- | --- | --- |\n")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except FileNotFoundError:
+        lines = None
+    except OSError:
+        raise SystemExit(fail("cannot read %s" % path))
+    if lines is None:
+        text = header + row + "\n"
+    else:
+        index = None
+        for position, line in enumerate(lines):
+            if line.startswith("| ---"):
+                index = position
+                break
+        if index is None:
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if not lines:
+                text = header + row + "\n"
+            else:
+                text = "\n".join(lines + ["", row]) + "\n"
+        else:
+            text = "\n".join(lines[: index + 1] + [row] + lines[index + 1:])
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".token-log-", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def already_closed(path, task_id):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("task") == task_id:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def scorecard(task_id, size, result, note, records, totals, date, path):
+    """Append one scorecard line through the O_NOFOLLOW append, so a planted symlink is refused."""
+    entry = {"date": date, "task": task_id, "size": size, "result": result, "note": note,
+             "runs": records, "totals": totals}
+    directory_path = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory_path, exist_ok=True)
+    name = os.path.basename(path)
+    text = json.dumps(entry, ensure_ascii=False) + "\n"
+    module = safefile()
+    directory = os.open(directory_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | NOFOLLOW)
+    try:
+        if module is not None:
+            # safefile.refuse() names build/logs in its message; callers print the real path instead.
+            saved, devnull = sys.stderr, None
+            try:
+                devnull = open(os.devnull, "w", encoding="utf-8")
+                sys.stderr = devnull
+            except OSError:
+                pass
+            try:
+                handle = module.open_file(directory, name, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            finally:
+                sys.stderr = saved
+                if devnull is not None:
+                    devnull.close()
+        else:
+            handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | NOFOLLOW, 0o600, dir_fd=directory)
+            metadata = os.fstat(handle)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                os.close(handle)
+                raise OSError("unsafe scorecard file")
+        with os.fdopen(handle, "a", encoding="utf-8") as stream:
+            stream.write(text)
+    finally:
+        os.close(directory)
+
+
+def mark_closed(run_id, stamp):
+    """Set `closed` in one registry record with merge_registry's temp-file + os.replace."""
+    if not safe_run_id(run_id):
+        return "missing"
+    path = os.path.join(runs_dir(), run_id + ".run.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        if not isinstance(record, dict):
+            return "missing"
+        status = record.get("status")
+        if status == "running":
+            return "running"
+        record["closed"] = stamp
+        directory = os.path.dirname(os.path.abspath(path))
+        descriptor, temporary = tempfile.mkstemp(prefix=".closed-", dir=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except (OSError, ValueError):
+        return "missing"
+    return "closed"
+
+
+def status_line(task_id, result, records, totals, date):
+    return "STATUS: - %s (%s, closed): %s; %d runs, %d req, %s prompt / %s out." % (
+        task_id, date, result, len(records), totals["requests"],
+        fmt_num(totals["prompt"]), fmt_num(totals["output"]))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="close.py")
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--pm-dir", required=True)
+    parser.add_argument("--id", required=True)
+    parser.add_argument("--size", default="")
+    parser.add_argument("--result", default="pass")
+    parser.add_argument("--note", default="")
+    parser.add_argument("--runs", default="")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args(argv)
+    if args.size and args.size not in SIZES:
+        return fail("bad size: %s" % args.size)
+    if args.result not in RESULTS:
+        return fail("bad result: %s" % args.result)
+
+    logs_dir = os.path.join(args.root, "build", "logs")
+    token_log = os.path.join(args.pm_dir, "token_log.md")
+    scorecard_path = os.path.join(args.pm_dir, "scorecard.jsonl")
+
+    if args.runs:
+        run_ids = [part.strip() for part in args.runs.split(",") if part.strip()]
+        bad = [run_id for run_id in run_ids if not safe_run_id(run_id)]
+        if bad:
+            return fail("bad run id: %s" % bad[0])
+    else:
+        run_ids = matching_ids(logs_dir, args.id)
+    records = read_records(logs_dir, run_ids)
+    if not records:
+        return fail("no runs recorded for %s" % args.id)
+    if not args.force and already_closed(scorecard_path, args.id):
+        return fail("already closed: %s; use --force" % args.id)
+
+    date = today()
+    totals = totals_of(records)
+    row = token_row(args.id, records, totals, args.note, date)
+    # Scorecard first: the idempotence guard reads it, so a failure here must leave no row behind.
+    try:
+        scorecard(args.id, args.size or "-", args.result, args.note, records, totals, date, scorecard_path)
+    except (OSError, SystemExit):
+        return fail("cannot write %s" % scorecard_path)
+    try:
+        insert_token_row(token_log, row)
+    except OSError:
+        return fail("cannot write %s" % token_log)
+
+    stamp = now_iso()
+    closed, running, missing = [], [], []
+    for run_id in sorted({str(entry.get("id") or "") for entry in records}):
+        if not run_id:
+            continue
+        outcome = mark_closed(run_id, stamp)
+        if outcome == "closed":
+            closed.append(run_id)
+        elif outcome == "running":
+            running.append(run_id)
+        else:
+            missing.append(run_id)
+
+    counted = "runs: %d (%s); closed %d" % (len(records), ", ".join(run_ids), len(closed))
+    if running:
+        counted += ", skipped running: " + ", ".join(running)
+    if missing:
+        counted += ", no registry record: " + ", ".join(missing)
+    print(counted)
+    print("token_log: " + row)
+    print("scorecard: " + scorecard_path)
+    print(status_line(args.id, args.result, records, totals, date))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

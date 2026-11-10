@@ -229,3 +229,18 @@ test('Office tag shows the model once', () => {
   const scene = require('../extension/scene.js');
   assert.ok(!/gpt-5 · gpt-5/.test(scene.tagLine({ label: 'agent-codex/gpt-5', model: 'gpt-5', elapsedMs: 0 })));
 });
+
+test('closed killed run is not failed', () => {
+  const scene = require('../extension/scene.js');
+  // Ended 30 s ago: a plain killed run is a failure, a closed one only lingers as finished.
+  const killed = { id: 'AK-closed', role: 'coding', cwd: '/one/repo-a', started: at(30000), ended: at(30000), status: 'killed: cap' };
+  const plain = office.buildOffice({ now, runs: [killed] });
+  assert.strictEqual(plain.find((d) => d.id === 'coding').state, 'failed');
+  const desks = office.buildOffice({ now, runs: [Object.assign({}, killed, { closed: '2026-11-10T10:00:00+07:00' })] });
+  const coding = desks.find((d) => d.id === 'coding');
+  assert.strictEqual(coding.state, 'idle');
+  assert.strictEqual(coding.items[0].closed, '2026-11-10T10:00:00+07:00');
+  const strip = scene.buildScene(desks, now).statusStrip;
+  assert.strictEqual(strip.failed, 0);
+  assert.strictEqual(strip.finished, 1);
+});

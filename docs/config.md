@@ -174,7 +174,11 @@ task work in those printed directories.
 When `workspace.setup` is configured, `start` runs `bash -c` with that command in each task worktree after writing
 the task state. Successful worktrees are recorded in `<ID>.setup`; a failed setup stops `start`, and rerunning it
 retries only worktrees not yet recorded. Setup runs on the host with `AGENT_TASK_ID`, `AGENT_TASK_REPO`, and
-`AGENT_TASK_BASE` set for the current worktree; its output goes to stderr so stdout stays the path list.
+`AGENT_TASK_BASE` set for the current worktree. Its output is not printed: every run of the command appends to
+`build/logs/<ID>.setup.log` under one `== <repo> ==` header, and stderr gets one line per repository,
+`setup ok: <repo> (log build/logs/<ID>.setup.log)`. A failure prints `setup failed: <repo> (exit N)`, then the last
+20 lines of that log, then the usual failure text and non-zero exit. Stdout stays the worktree path list, so a
+resumed `start` prints the same lines as the first one. Repository-mode `start` has no setup step.
 
 Lifecycle state is stored at `ROOT/build/tasks/<ID>.json` with `id`, normalized `base`, `hotfix`, `version`,
 `branch`, `created`, and an ordered `repos` array of `{repo, worktree}` entries. Readers also accept the older
@@ -191,6 +195,42 @@ task worktrees and local branches before deleting state; entries whose worktree 
 treated as cleaned so a partial cleanup can be rerun. Removal never uses force. Remote branches are never deleted,
 and no other worktree or shared-checkout HEAD is changed. For hotfixes, whether to back-merge or cherry-pick
 remains the user's decision.
+
+## Task close, usage ledger and scorecard
+
+`agent-task close <ID> [--size S|M|L] [--result pass|fix|fail] [--note "<text>"] [--runs <id>[,<id>…]] [--force]`
+does the PM's bookkeeping after a task verdict, in one command and at most four output lines:
+
+- it sums every usage-ledger record of the task, inserts one `token_log.md` row directly below the table header
+  (newest first), appends one record to `<pm.pm_dir>/scorecard.jsonl`, sets `"closed": "<ISO time>"` in each
+  matched run's registry record, and prints `STATUS: - <ID> (<date>, closed): <result>; <N> runs, …` for the PM
+  to paste into `STATUS.md`;
+- runs are `--runs` when given, otherwise every `build/logs/<run>.usage.jsonl` whose run id matches
+  `^<ID>(-(review|rev|fix|qc)[0-9A-Za-z-]*)?$`, so `AK-close` never picks up `AK-close-a`; `--runs` names the runs
+  explicitly when a task used another suffix;
+- the row is `| <date> | <ID> | <launcher/model (role)> per run, repeated runs as ×N | <requests> req,
+  <prompt> prompt (<cached>% cached), <output> out | <note> |`, with pipes in note and model text escaped;
+- a registry record whose status is `running` is skipped and named in the output, so a live run is never claimed.
+  Closed runs are not failures in the Monitor: a handled `killed` run shows as finished for its linger, then leaves;
+- a `--runs` id must match `^[A-Za-z0-9._-]+$` (the task-ID alphabet); anything else is exit 1
+  `bad run id: <id>` and never becomes a path;
+- the scorecard line is written before the `token_log.md` row, so the idempotence guard always sees a close that
+  half-finished; both files are written through the same `O_NOFOLLOW` append as the ledger, so a planted symlink in
+  the PM directory is refused (exit 1, `cannot write <path>`);
+- close is idempotent: a second close of the same task refuses with `already closed: <ID>; use --force`
+  (exit 1) and `--force` writes again. No ledger records for the task is exit 1 `no runs recorded for <ID>`.
+
+The ledger is what makes the totals survive. Each launcher appends one line to
+`build/logs/<ID>.usage.jsonl` right after it publishes the final `usage:` line of `<ID>.out`
+(`python3 lib/ledger.py append <logs_dir> <run_id> "<usage line>" <registry file>`; a `usage: unavailable` line
+stores `usage: null`). One JSON line per run carries `id`, `time`, `launcher`, `agent`, `model`, `provider`, `role`,
+`effort`, `status`, `started`, `ended` and the parsed `usage` object. The ledger is append-only, opened with
+`O_NOFOLLOW` like `build/logs` elsewhere (a planted symlink is refused), and silent on any failure: it never
+changes a launcher's exit status. The registry itself keeps only the last run's `usage`, which is why the ledger
+exists.
+
+The scorecard record is `{"date", "task", "size", "result", "note", "runs": [<ledger records>], "totals":
+{"requests", "prompt", "cached", "output"}}`; `size` is `-` when `--size` was not given.
 
 ## Brief lint and Verify runner
 

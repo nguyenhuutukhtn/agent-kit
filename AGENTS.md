@@ -1,11 +1,12 @@
 # Worker notes (agent-kit)
 
-- Tests: `NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh && bash test/brief-lint.sh`. Each must finish within 60 s, except `test/run.sh` (about 120 s on the host: roughly 330 launcher runs at 0.4 s each); a worker's sandbox cannot run it fully, so the PM runs it once on the host.
+- Tests: `NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh && bash test/brief-lint.sh && bash test/close.sh`. Each must finish within 60 s, except `test/run.sh` (about 120 s on the host: roughly 330 launcher runs at 0.4 s each); a worker's sandbox cannot run it fully, so the PM runs it once on the host.
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
 - Never edit `~/.claude`, `~/.codex`, `~/.deepcode`, or other files outside this repo.
-- Leave changes uncommitted; update `docs/STATUS.md` and `docs/token_log.md` at task end.
+- Leave changes uncommitted and write the brief's report at task end. Do not edit `docs/STATUS.md` or
+  `docs/token_log.md`: the PM runs `agent-task close <ID>`, which records usage and prints the STATUS line.
 
 <!-- agent-kit -->
 ## Worker callback channel (agent-kit)

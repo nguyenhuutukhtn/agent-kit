@@ -308,7 +308,8 @@ function state(run, options) {
     effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
     capMinutes: capMinutesOf(run),
     action: !eligible ? null : ask ? { kind: 'ask', text: shortText(ask, 60) } : tail.action ? { kind: tail.action.kind, text: shortText(tail.action.text, 60) } : null,
-    pendingAsk: ask, killed };
+    pendingAsk: ask, killed,
+    closed: typeof run.closed === 'string' && run.closed ? run.closed : null };
 }
 
 function isPidAlive(pid) {

@@ -392,12 +392,19 @@ function time(value) {
   return Number.isFinite(n) ? n : 0;
 }
 
+// A closed run is handled bookkeeping: `agent-task close` marked it, so it never counts as a failure.
+// It reads as finished, which keeps it in the scene only as long as any other finished run lingers.
 function isFailure(item) {
-  return item.status !== 'running' && !!item.ended && !['done', 'exit 0'].includes(item.status);
+  return !isClosed(item) && item.status !== 'running' && !!item.ended && !['done', 'exit 0'].includes(item.status);
+}
+
+function isClosed(item) {
+  return !!(item && typeof item.closed === 'string' && item.closed);
 }
 
 function isFinished(item) {
-  return item.status !== 'running' && !!item.ended && ['done', 'exit 0'].includes(item.status);
+  if (item.status === 'running' || !item.ended) return false;
+  return isClosed(item) || ['done', 'exit 0'].includes(item.status);
 }
 
 function within(value, now, limit) {
