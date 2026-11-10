@@ -48,6 +48,12 @@ if weekly is None or five_hour is None:
 ' <<< "$raw"
 }
 
+for arg in "$@"; do
+    if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+        printf '%s\n' "$USAGE"
+        exit 0
+    fi
+done
 if [[ "${1:-}" == "--quota" ]]; then
     if [[ $# -ne 1 ]]; then
         echo "$USAGE" >&2
@@ -214,12 +220,15 @@ for line in sys.stdin:
         event = json.loads(line)
     except ValueError:
         continue
-    if not isinstance(event, dict) or event.get("event") != "result":
+    if not isinstance(event, dict):
         continue
     res = event.get("result")
+    step = event.get("step_update")
     cid = res.get("conversation_id") if isinstance(res, dict) else None
     if not isinstance(cid, str):
         cid = event.get("conversation_id")
+    if not isinstance(cid, str) and isinstance(step, dict):
+        cid = step.get("conversation_id")
     if isinstance(cid, str) and pattern.match(cid):
         last = cid
 sys.stdout.write(last + "\n" if last else "")
@@ -296,7 +305,8 @@ footer() {
     fi
 }
 
-PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.'
+PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.
+Do not probe for tools with which or command -v; run the command you need directly.'
 if [[ "$PRESET" == worktree ]]; then
     PREAMBLE="$PREAMBLE
 Do not run \`git -C\`; your branch is checked by the PM. Run commands from the current directory only."

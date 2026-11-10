@@ -21,6 +21,7 @@ RESULTS = ("pass", "fix", "fail")
 # Same alphabet agent-task accepts for a task ID: never an absolute path or a traversal.
 RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+CACHED_OUTSIDE_PROMPT = {"google"}
 
 
 def fail(message):
@@ -51,6 +52,23 @@ def safefile():
         if not os.path.isfile(path):
             continue
         spec = importlib.util.spec_from_file_location("close_safefile", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return None
+
+
+def ledger_module():
+    """Load ledger.py from beside close.py or the installed library path."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "ledger.py")]
+    installed = os.environ.get("AGENT_KIT_LIB")
+    if installed:
+        candidates.append(os.path.join(installed, "ledger.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        spec = importlib.util.spec_from_file_location("close_ledger", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -114,6 +132,9 @@ def read_records(logs_dir, run_ids):
                     records.append(entry)
         except OSError:
             continue
+    module = ledger_module()
+    if module is not None:
+        records = [module.fill(entry) for entry in records]
     records.sort(key=lambda entry: (str(entry.get("time") or ""), str(entry.get("id") or "")))
     return records
 
@@ -136,11 +157,20 @@ def matching_ids(logs_dir, task_id):
 
 
 def totals_of(records):
-    totals = {"requests": 0, "prompt": 0, "cached": 0, "output": 0}
+    totals = {"requests": 0, "prompt": 0, "cached": 0, "output": 0, "by_provider": {}}
     for entry in records:
         usage = entry.get("usage")
-        for key in totals:
-            totals[key] += ledger_number(usage, key)
+        provider = entry.get("provider") or (usage.get("provider") if isinstance(usage, dict) else None) or "-"
+        provider_totals = totals["by_provider"].setdefault(str(provider), {"prompt": 0, "cached": 0})
+        prompt = ledger_number(usage, "prompt")
+        cached = ledger_number(usage, "cached")
+        input_tokens = prompt + cached if provider in CACHED_OUTSIDE_PROMPT else prompt
+        totals["requests"] += ledger_number(usage, "requests")
+        totals["prompt"] += input_tokens
+        totals["cached"] += cached
+        totals["output"] += ledger_number(usage, "output")
+        provider_totals["prompt"] += input_tokens
+        provider_totals["cached"] += cached
     return totals
 
 
@@ -148,7 +178,14 @@ def cached_percent(totals):
     prompt = totals["prompt"]
     if prompt <= 0:
         return "0.0"
-    return "%.1f" % round(100.0 * totals["cached"] / prompt, 1)
+    return "%.1f" % min(100.0, max(0.0, round(100.0 * totals["cached"] / prompt, 1)))
+
+
+def provider_cached_percent(values):
+    prompt = values["prompt"]
+    if prompt <= 0:
+        return "0.0"
+    return "%.1f" % min(100.0, max(0.0, round(100.0 * values["cached"] / prompt, 1)))
 
 
 def per_run_text(records):
@@ -171,9 +208,13 @@ def per_run_text(records):
 
 
 def token_row(task_id, records, totals, note, date):
-    return "| %s | %s | %s | %d req, %s prompt (%s%% cached), %s out | %s |" % (
+    cached = "%s%% cached" % cached_percent(totals)
+    if len(totals["by_provider"]) >= 2:
+        cached = "cached " + ", ".join("%s %s%%" % (safe_text(provider), provider_cached_percent(values))
+                                        for provider, values in totals["by_provider"].items())
+    return "| %s | %s | %s | %d req, %s prompt (%s), %s out | %s |" % (
         date, safe_text(task_id), per_run_text(records), totals["requests"],
-        fmt_num(totals["prompt"]), cached_percent(totals), fmt_num(totals["output"]),
+        fmt_num(totals["prompt"]), cached, fmt_num(totals["output"]),
         safe_text(note))
 
 

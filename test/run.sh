@@ -1622,7 +1622,7 @@ agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
 agy_prompt_check="$(python3 - "$AGY_STATE" "$agy_tricky_prompt" <<'PY'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
-want = "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.\n\n" + sys.argv[2] + "\n\nBefore each major step run: agent-ask AGY-PROMPT --inbox (new notes = instructions).\nMissing information? Run: agent-ask AGY-PROMPT \"<question>\" and use its answer instead of guessing."
+want = "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.\nDo not probe for tools with which or command -v; run the command you need directly.\n\n" + sys.argv[2] + "\n\nBefore each major step run: agent-ask AGY-PROMPT --inbox (new notes = instructions).\nMissing information? Run: agent-ask AGY-PROMPT \"<question>\" and use its answer instead of guessing."
 print("ok" if argv[0] == "-p" and argv[1] == want and argv[2] == "--model" else f"bad:{argv[:3]}")
 PY
 )"

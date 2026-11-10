@@ -84,7 +84,7 @@ assert len(lines) == 2, lines
 first, second = lines
 assert first["id"] == "L1" and first["time"]
 assert list(first) == ["id", "time", "launcher", "agent", "model", "provider", "role", "effort", "status", "started", "ended", "usage"]
-assert first["launcher"] is None and first["model"] is None and first["status"] is None
+assert first["launcher"] is None and first["model"] == "m1" and first["provider"] == "deepseek" and first["role"] == "coding" and first["status"] is None
 assert first["usage"] == {"model": "m1", "provider": "deepseek", "requests": 3, "prompt": 300,
                           "cached": 100, "hit": 33.3, "miss": 200, "output": 40, "reasoning": 1}
 assert second["usage"] is None
@@ -116,7 +116,7 @@ entry = json.loads(open(sys.argv[1]).readline())
 assert entry["task"] == "T1" and entry["size"] == "M" and entry["result"] == "pass"
 # The ledger time is second-granular, so assert the set of runs, not the clock-dependent order.
 assert sorted(run["id"] for run in entry["runs"]) == ["T1", "T1-fix2", "T1-review"], entry["runs"]
-assert entry["totals"] == {"requests": 17, "prompt": 17000, "cached": 10000, "output": 900}, entry["totals"]
+assert {key: entry["totals"][key] for key in ("requests", "prompt", "cached", "output")} == {"requests": 17, "prompt": 17000, "cached": 10000, "output": 900}, entry["totals"]
 assert entry["runs"][0]["usage"]["requests"] == 10
 PY
 token_rows_ok() {
@@ -255,7 +255,7 @@ result "installed layout finds close and ledger" bash -c 'test "$1" = 0 && pytho
 import json, sys
 entry = [json.loads(line) for line in open(sys.argv[1])][-1]
 assert entry["task"] == "T2" and entry["size"] == "S" and entry["result"] == "fix"
-assert entry["totals"] == {"requests": 1, "prompt": 100, "cached": 0, "output": 10}
+assert {key: entry["totals"][key] for key in ("requests", "prompt", "cached", "output")} == {"requests": 1, "prompt": 100, "cached": 0, "output": 10}
 PY' bash "$installed_status" "$SCORECARD"
 
 # -- workspace start setup --------------------------------------------------
@@ -347,4 +347,165 @@ setup_fail_ok() {
 }
 result "start setup failure shows tail" setup_fail_ok
 
+# -- AK-close-b2 ledger and close acceptance --------------------------------
+ledger_field() {
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+entry = json.loads(open(sys.argv[1]).readline())
+print(entry.get(sys.argv[2]) or "")
+PY
+}
+registry_custom() {
+    python3 - "$AGENT_RUNS_DIR/$1.run.json" "$1" "${2:-}" "${3:-}" "${4:-deepseek}" <<'PY'
+import json, sys
+path, run_id, model, role, provider = sys.argv[1:]
+entry = {"id": run_id, "launcher": "agent-deepseek", "provider": provider}
+if model: entry["model"] = model
+if role: entry["role"] = role
+json.dump(entry, open(path, "w"))
+PY
+}
+registry_custom M-usage
+python3 - "$AGENT_RUNS_DIR/M-usage.run.json" <<'PYREG'
+import json,sys
+p=sys.argv[1]; r=json.load(open(p)); r.pop("provider",None); json.dump(r,open(p,"w"))
+PYREG
+python3 "$HERE/lib/ledger.py" append "$LOGS" M-usage 'usage: model=usage-model provider=api.deploy.com requests=1 prompt=10 cached=2 output=3' "$AGENT_RUNS_DIR/M-usage.run.json"
+result "ledger fills model from usage line" sh -c 'test "$1" = usage-model && test "$2" = api.deploy.com' sh "$(ledger_field "$LOGS/M-usage.usage.jsonl" model)" "$(ledger_field "$LOGS/M-usage.usage.jsonl" provider)"
+registry_custom M-registry X '' deepseek
+python3 "$HERE/lib/ledger.py" append "$LOGS" M-registry 'usage: model=Y provider=google requests=1 prompt=10 cached=2 output=3' "$AGENT_RUNS_DIR/M-registry.run.json"
+result "ledger keeps registry model" sh -c 'test "$1" = X' sh "$(ledger_field "$LOGS/M-registry.usage.jsonl" model)"
+role_ok() {
+    local id=$1 want=$2
+    registry_custom "$id"
+    python3 "$HERE/lib/ledger.py" append "$LOGS" "$id" 'usage: model=m provider=deepseek prompt=1 cached=0 output=1' "$AGENT_RUNS_DIR/$id.run.json"
+    test "$(ledger_field "$LOGS/$id.usage.jsonl" role)" = "$want"
+}
+role_ids_ok() {
+    local pair id want
+    for pair in T-review:review T-review2:review T-rev2:review T-qc:qc T-fix:coding T:coding AK-revert:coding; do
+        id=${pair%:*}; want=${pair#*:}; role_ok "$id" "$want" || return 1
+    done
+    registry_custom T-review-win '' override
+    python3 "$HERE/lib/ledger.py" append "$LOGS" T-review-win 'usage: model=m provider=deepseek prompt=1 cached=0 output=1' "$AGENT_RUNS_DIR/T-review-win.run.json"
+    test "$(ledger_field "$LOGS/T-review-win.usage.jsonl" role)" = override
+}
+result "ledger role from run id" role_ids_ok
+
+old_close_case() {
+    registry_custom OLD-CLOSE '' '' api.deploy.com
+    python3 - "$LOGS/OLD-CLOSE.usage.jsonl" <<'PY'
+import json,sys
+json.dump({"id":"OLD-CLOSE","time":"2026-11-10T00:00:00+0000","launcher":"agent-deepseek","model":None,"provider":"api.deploy.com","role":None,"usage":{"model":"old-model","provider":"api.deploy.com","requests":1,"prompt":1000,"cached":900,"output":1}},open(sys.argv[1],"w"))
+PY
+    (cd "$REPO" && agent-task close OLD-CLOSE --force 2>&1) | grep -Fq 'agent-deepseek/old-model (coding)'
+}
+result "close fills old ledger lines" old_close_case
+
+cached_close_case() {
+    registry_custom AGY-CACHED m '' google
+    python3 "$HERE/lib/ledger.py" append "$LOGS" AGY-CACHED 'usage: model=m provider=google requests=1 prompt=100 cached=300 output=1' "$AGENT_RUNS_DIR/AGY-CACHED.run.json"
+    (cd "$REPO" && agent-task close AGY-CACHED --force >/dev/null 2>&1)
+    grep -Fq '1 req, 400 prompt (75.0% cached), 1 out' "$TOKEN_LOG" || return 1
+    seed_run DEEP-CAP 1 100 300 1
+    (cd "$REPO" && agent-task close DEEP-CAP --force >/dev/null 2>&1)
+    grep -Fq '1 req, 100 prompt (100.0% cached), 1 out' "$TOKEN_LOG"
+}
+result "close cached never above 100" cached_close_case
+
+provider_close_case() {
+    registry_custom PROVIDER-PAIR dm '' api.deploy.com
+    python3 "$HERE/lib/ledger.py" append "$LOGS" PROVIDER-PAIR 'usage: model=dm provider=api.deploy.com requests=1 prompt=1000 cached=900 output=1' "$AGENT_RUNS_DIR/PROVIDER-PAIR.run.json"
+    registry_custom PROVIDER-PAIR-fix2 gm '' google
+    python3 "$HERE/lib/ledger.py" append "$LOGS" PROVIDER-PAIR-fix2 'usage: model=gm provider=google requests=1 prompt=100 cached=300 output=1' "$AGENT_RUNS_DIR/PROVIDER-PAIR-fix2.run.json"
+    (cd "$REPO" && agent-task close PROVIDER-PAIR --runs PROVIDER-PAIR,PROVIDER-PAIR-fix2 --force >"$T/provider.out" 2>&1)
+    grep -Fq '2 req, 1400 prompt (cached api.deploy.com 90.0%, google 75.0%), 2 out' "$TOKEN_LOG"
+}
+result "close cached per provider" provider_close_case
+scorecard_provider_case() {
+    python3 - "$SCORECARD" <<'PY'
+import json,sys
+e=[v for v in (json.loads(x) for x in open(sys.argv[1])) if v.get("task")=="PROVIDER-PAIR"][-1]
+assert e["totals"]["by_provider"]=={"api.deploy.com":{"prompt":1000,"cached":900},"google":{"prompt":400,"cached":300}}
+PY
+}
+result "close scorecard has by_provider" scorecard_provider_case
+
+single_provider_case() {
+    seed_run SINGLE-PAIR 1 100 10 1; seed_run SINGLE-PAIR 1 100 20 1
+    (cd "$REPO" && agent-task close SINGLE-PAIR --force >/dev/null 2>&1)
+    grep -Fq '2 req, 200 prompt (15.0% cached), 2 out' "$TOKEN_LOG"
+}
+result "close single provider row unchanged" single_provider_case
+
+new_agy_repo() {
+    local repo=$1 allowed=$2
+    mkdir -p "$repo/build/logs" "$repo/docs/tasks"
+    git init -q -b main "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf x >"$repo/x"; git -C "$repo" add x; git -C "$repo" commit -qm init
+    printf '[repo]\nbase_branch="main"\n[pm]\npm_dir="docs"\nbriefs_dir="docs/tasks"\n[agents]\nallowed=[%s]\n' "$allowed" >"$repo/.agent-kit.toml"
+}
+
+agy_help_case() {
+    local fake="$T/help-bin" repo="$T/help-repo" runs="$T/help-runs"
+    mkdir -p "$fake" "$runs"; new_agy_repo "$repo" '"codex"'
+    printf '#!/bin/sh\nexit 99\n' >"$fake/agy"; chmod +x "$fake/agy"
+    (cd "$repo" && AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy --help >"$T/help.out" 2>/dev/null) || return 1
+    (cd "$repo" && AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy -h >"$T/help-short.out" 2>/dev/null) || return 1
+    grep -q '^usage: agent-agy' "$T/help.out" && grep -q '^usage: agent-agy' "$T/help-short.out" && test ! -e "$runs/--help.run.json" && test ! -e "$runs/-h.run.json"
+}
+result "agy help prints usage" agy_help_case
+
+agy_resume_case() {
+    local id=AGY-RESUME cid=12345678-1234-1234-1234-123456789abc fake="$T/resume-bin"
+    mkdir -p "$fake"
+    local runs="$T/agy-runs"; mkdir -p "$runs"
+    local repo="$T/agy-repo"; new_agy_repo "$repo" '"agy"'
+    cat >"$fake/agy" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >"$AGY_ARGV"
+printf '{"event":"result","result":{"conversation_id":"12345678-1234-1234-1234-123456789abc","status":"SUCCESS","response":"ok"}}\n'
+exit "${AGY_EXIT:-0}"
+SH
+    chmod +x "$fake/agy"
+    printf '{"event":"init"}\n{"event":"step_update","step_update":{"conversation_id":"%s"}}\n' "$cid" >"$repo/build/logs/$id.log"
+    python3 - "$runs/$id.run.json" "$repo" <<'PY'
+import json,sys
+json.dump({"id":"AGY-RESUME","cwd":sys.argv[2],"status":"killed: wall-clock cap 1m","launcher":"agent-agy","model":"gemini-4-argon-medium","role":"coding"},open(sys.argv[1],"w"))
+PY
+    (cd "$repo" && AGY_ARGV="$T/agy.argv" AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy "$id" --resume last --auto-resume 0 continue >/dev/null 2>&1)
+    test $? -eq 0 && grep -Fq -- "--conversation $cid" "$T/agy.argv"
+}
+result "agy resume last from step events" agy_resume_case
+
+agy_resume_missing_case() {
+    local id=AGY-NO-ID fake="$T/noid-bin" repo="$T/noid-repo" runs="$T/noid-runs"
+    mkdir -p "$fake" "$runs"; new_agy_repo "$repo" '"agy"'
+    printf '#!/bin/sh\nexit 0\n' >"$fake/agy"; chmod +x "$fake/agy"
+    printf '{"event":"init"}\n' >"$repo/build/logs/$id.log"
+    python3 - "$runs/$id.run.json" "$repo" <<'PY'
+import json,sys
+json.dump({"id":"AGY-NO-ID","cwd":sys.argv[2],"status":"killed: wall-clock cap 1m","launcher":"agent-agy"},open(sys.argv[1],"w"))
+PY
+    (cd "$repo" && AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy "$id" --resume last continue >"$T/noid.out" 2>&1); local st=$?
+    test "$st" = 2 && grep -q 'no conversation recorded for' "$T/noid.out"
+}
+result "agy resume last without id fails" agy_resume_missing_case
+
+agy_preamble_case() {
+    local fake="$T/pre-bin" repo="$T/pre-repo" runs="$T/pre-runs"
+    mkdir -p "$fake" "$runs"; new_agy_repo "$repo" '"agy"'
+    cat >"$fake/agy" <<'SH'
+#!/bin/sh
+printf '%s\n' "$2" >"$AGY_PREAMBLE"
+printf '{"event":"result","result":{"conversation_id":"87654321-4321-4321-4321-cba987654321","status":"SUCCESS","response":"ok"}}\n'
+exit 0
+SH
+    chmod +x "$fake/agy"
+    (cd "$repo" && AGY_PREAMBLE="$T/preamble" AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy AGY-PREAMBLE --auto-resume 0 prompt >/dev/null 2>&1)
+    grep -q 'Do not probe for tools with which' "$T/preamble"
+}
+result "agy preamble forbids which" agy_preamble_case
 exit "$FAIL"
