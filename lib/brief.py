@@ -17,7 +17,8 @@ class BriefError(Exception):
     pass
 
 
-def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
+def read_raw_header(path: str) -> dict[str, str]:
+    """Return every header value exactly as written (Base not normalised)."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(path, flags)
@@ -41,14 +42,18 @@ def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
                         continue
                     key, value = segment.split(": ", 1)
                     key = key.strip()
-                    if key in KEYS and key not in found:
+                    if key not in found:
                         value = value.strip()
                         if len(value) >= 2 and value.startswith("`") and value.endswith("`"):
                             value = value[1:-1]
                         found[key] = value
     except (OSError, UnicodeError) as exc:
         raise BriefError(f"cannot read {path}: {exc}") from exc
+    return found
 
+
+def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
+    found = read_raw_header(path)
     hotfix = found.get("Hotfix", "no")
     if strict_hotfix and hotfix not in ("yes", "no"):
         raise BriefError("Hotfix must be yes or no")
@@ -74,6 +79,49 @@ def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
         "hotfix": hotfix,
         "version": found.get("Version", ""),
     }
+
+
+VERIFY_HEADING = re.compile(r"^## Verify[ \t\r]*$", re.M)
+
+
+def verify_spec(text: str, worktree: str, must_exist: bool = True) -> tuple[list[str], str]:
+    """Return (commands, resolved cwd) using agent-chain's Verify semantics.
+
+    Raises BriefError with agent-chain's exact messages. must_exist=False skips the
+    on-disk cwd probe so a caller can apply the same syntax to a git ref.
+    """
+    match = VERIFY_HEADING.search(text)
+    if not match:
+        raise BriefError("brief has no ## Verify section")
+    section = re.split(r"^## ", text[match.end():], maxsplit=1, flags=re.M)[0]
+    block = re.search(r"^```sh[ \t\r]*\n(.*?)^```[ \t\r]*$", section, re.M | re.S)
+    # Cwd directives inside a fence are commands, not metadata.
+    outside = re.sub(r"^```[^\n]*\n(?:.*?^```[ \t\r]*$|.*\Z)", "", section, flags=re.M | re.S)
+    cwd_match = re.search(r"^[ \t]*Verify cwd:[ \t]*(.*?)[ \t\r]*$", outside, re.M)
+    cwd = cwd_match.group(1) if cwd_match else "."
+    if (not cwd or os.path.isabs(cwd) or ".." in cwd.split("/")
+            or (must_exist and not os.path.isdir(os.path.join(worktree, cwd)))
+            or os.path.commonpath([os.path.realpath(worktree), os.path.realpath(os.path.join(worktree, cwd))])
+            != os.path.realpath(worktree)):
+        raise BriefError("Verify cwd must be a relative existing directory: " + cwd)
+    if block:
+        commands = block.group(1)
+    else:
+        commands = []
+        for line in outside.splitlines():
+            bullet = re.match(r"^\s*-[ \t]+(.*?)\s*$", line)
+            if bullet:
+                command = bullet.group(1)
+                if len(command) >= 2 and command.startswith("`") and command.endswith("`"):
+                    command = command[1:-1]
+                if command.rstrip().endswith("\\"):
+                    raise BriefError("Verify bullet command cannot end with a continuation backslash")
+                if command.strip():
+                    commands.append(command)
+        if not commands:
+            raise BriefError("## Verify has no sh block or bullet commands")
+        commands = "\n".join(commands) + "\n"
+    return [line for line in commands.splitlines() if line.strip() and not line.lstrip().startswith("#")], os.path.join(worktree, cwd)
 
 
 def main() -> int:

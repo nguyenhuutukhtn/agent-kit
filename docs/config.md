@@ -192,6 +192,31 @@ treated as cleaned so a partial cleanup can be rerun. Removal never uses force. 
 and no other worktree or shared-checkout HEAD is changed. For hotfixes, whether to back-merge or cherry-pick
 remains the user's decision.
 
+## Brief lint and Verify runner
+
+`agent-brief lint <ID>` (or `--brief <path>`) checks a brief against its base ref before launch: `Base` must name a
+branch that exists in every participating repository, every backticked `Owns` path must exist on the base or sit
+under an existing directory, `Read only` paths and line ranges must exist on the base, and `Verify` commands must
+parse, run in an existing `Verify cwd`, and reference package scripts, interpreter files, and binaries that exist.
+It prints `error: <field>: <text>` and `warn: <field>: <text>` lines plus `lint: <E> errors, <W> warnings`, and exits
+1 when there are errors. Findings read the base ref through git, never the working tree. No tool has special Verify
+rules: every tool's brief writes ordinary commands, because a Verify command that calls `agent-brief verify` is a
+self-reference and is rejected. In workspace mode an `Owns` or `Read only` path may start with its repository
+(`app/a/src/x.ts`), and a `Read only` path that exists in no repository is read from the workspace root, where PM
+docs live. `agent-task start` runs the same lint once the base is fetched and mirrors at most ten findings plus the
+summary to stderr, prefixed `lint: `; it never changes start's exit status.
+
+`agent-brief verify <ID> [n]` runs all Verify commands (or the n-th) with `bash -c` in the brief's cwd, streaming
+output and ending each command with `Verify PASS:` or `Verify FAIL:`. It stops at the first failure and exits with
+that command's status (1 for 0 or above 125), resolves the repository or workspace worktree from
+`build/tasks/<ID>.json`, and works from any directory inside the repository or workspace. Multi-repo workspaces
+are refused with `multi-repo Verify is not supported yet` until it supports them. A Verify command that itself calls
+`agent-brief verify` is refused before anything runs, since it would run the same list again. Indirect calls the
+pattern cannot see (a script, `bash -c "..."`, an npm script) are stopped by a depth guard: the runner passes
+`AGENT_BRIEF_VERIFY_DEPTH` to its commands and refuses at depth 3 with `nested agent-brief verify refused`, so a
+suite that calls `agent-brief verify` once more still works. This is the runner agy is allowed to use,
+so agy sees an allow rule for it instead of one rule per Verify command.
+
 ## Personal GitHub repository
 
 ~~~toml

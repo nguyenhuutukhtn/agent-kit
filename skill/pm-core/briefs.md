@@ -36,6 +36,9 @@
   fixtures, scripts, and docs. Extension-limited searches miss stale references.
 - Put prerequisite availability checks before downstream diagnosis. Confirm the input or service exists before
   blaming its consumer.
+- The PM runs `agent-brief lint <ID>` before launch to catch a wrong Base, a missing `Owns` parent, a stale
+  `Read only` range, or a Verify command that does not exist; agy runs the same commands through `agent-brief verify <ID>`
+  so one allow rule covers every command.
 - When a brief changes how a command is invoked (wrappers, `env`, argv shape), name every consumer that reads the
   invocation or its derived fields (registry labels, parsers keyed on them) and require a test on that field.
 - Prove an env or config override with a negative probe (a bogus value must fail) before writing it into a brief as
@@ -66,6 +69,11 @@
 - Compare large outputs (bundles, fixtures, binary assets) by sha256 in tests, never with `deepStrictEqual` on the
   buffers: a stale 700 KB bundle made Node allocate 6–9 GB and crashed Cursor. Run node suites with
   `NODE_OPTIONS=--max-old-space-size=2048`.
+- A guard against a tool calling itself (recursion, re-entry, retry loops) ships in the same edit as its test, and
+  the brief says so. AK-brief-lint fix: the test for a self-calling Verify landed while the runner check was still
+  a placeholder; running it forked without bound and oomd killed the worker and the PM pane (2605 processes).
+  Add a depth or count bound, not only a pattern match; the PM runs such tests first under
+  `systemd-run --user --scope -p TasksMax=300`.
 - Workers never run Chrome or other host-only visual tools (`office3d/shot.mjs`); the brief assigns host shots to the PM.
 - A test that greps the source (`assert.match(source, /…/)`) is not an Acceptance test for behaviour: it passes with
   the behaviour broken (AK-office3d-polish typing used `'UpperArm.L'` while the loaded GLB names the bone

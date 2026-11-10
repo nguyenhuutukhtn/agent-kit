@@ -1,0 +1,614 @@
+#!/usr/bin/env bash
+# Offline tests for `agent-brief lint` / `agent-brief verify` and the lint that `agent-task start` prints.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/brief-lint-test.XXXXXX")"
+T="$(cd "$T" && pwd -P)"
+export AGENT_NOTIFY=0
+export AGENT_RUNS_DIR="$T/runs"
+trap 'rm -rf "$T"' EXIT
+FAIL=0
+
+ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
+
+mkdir -p "$T/bin"
+cat >"$T/bin/agent-kit" <<'SH'
+#!/usr/bin/env bash
+mode=${AGENT_KIT_FAKE_MODE:-repo}
+# Like the real resolver: the git toplevel inside a repository, else the current directory.
+here=$(git rev-parse --show-toplevel 2>/dev/null) || here=$PWD
+case $1 in
+    root)
+        case ${2:-} in
+            --both) printf '%s\n' "$here"; printf '%s\n' "$mode" ;;
+            --mode) printf '%s\n' "$mode" ;;
+            *) printf '%s\n' "$here" ;;
+        esac ;;
+    config)
+        case ${2:-} in
+            pm.briefs_dir) printf '%s\n' "$here/docs/tasks" ;;
+            repo.base_branch) printf '%s\n' "${AGENT_KIT_FAKE_BASE:-main}" ;;
+            *) printf '\n' ;;
+        esac ;;
+esac
+SH
+chmod +x "$T/bin/agent-kit"
+export PATH="$T/bin:$HERE/bin:$PATH"
+
+git_init() {
+    git init -q "$1"
+    git -C "$1" config user.email test@example.com
+    git -C "$1" config user.name test
+}
+
+# ---- repository fixture: base main with a small tracked tree on origin/main ----
+R="$T/repo"; git_init "$R"
+mkdir -p "$R/src/features" "$R/test" "$R/pkg" "$R/sub" "$R/ghost"
+printf 'line one\nline two\nline three\n' >"$R/README.md"
+printf 'export const app = 1\n' >"$R/src/app.ts"
+printf 'export const a = 1\n' >"$R/src/a.ts"
+printf 'export const b = 1\n' >"$R/src/b.ts"
+printf 'export const feature = 1\n' >"$R/src/features/inner.ts"
+printf 'pkg\n' >"$R/pkg/file.ts"
+printf 'ok\n' >"$R/test/ok.sh"
+printf 'inner\n' >"$R/sub/marker.txt"
+printf 'export const sub = 1\n' >"$R/sub/index.ts"
+printf '{"scripts":{"test":"node --test"}}\n' >"$R/sub/package.json"
+cat >"$R/package.json" <<'JSON'
+{"name": "fixture", "scripts": {"test": "node --test", "lint": "eslint ."}}
+JSON
+git -C "$R" add -A && git -C "$R" commit -qm base
+git -C "$R" branch -M main
+git -C "$R" remote add origin "$R"
+git -C "$R" update-ref refs/remotes/origin/main HEAD
+git -C "$R" config branch.main.remote origin
+git -C "$R" config branch.main.merge refs/heads/main
+mkdir -p "$R/docs/tasks"
+
+# Local main advances past origin/main: lint must follow origin, not the local branch.
+printf 'local only\n' >>"$R/README.md"
+printf 'local only\n' >"$R/src/local-only.ts"
+git -C "$R" add -A && git -C "$R" commit -qm 'local only'
+printf 'line one\nline two\nline three\n' >"$R/README.md"
+rm -f "$R/src/local-only.ts"
+
+# A repository with no origin remote resolves its base from refs/heads.
+N="$T/no-origin"; git_init "$N"
+mkdir -p "$N/src"; printf 'n\n' >"$N/src/keep.ts"
+git -C "$N" add -A; git -C "$N" commit -qm base
+git -C "$N" branch -M main
+mkdir -p "$N/docs/tasks"
+
+lint_at() { # dir name [extra args...]
+    local dir=$1 name=$2; shift 2
+    local out status=0
+    out=$(cd "$dir" && "$HERE/bin/agent-brief" lint --brief "$dir/docs/tasks/$name.md" "$@" 2>&1) || status=$?
+    printf '%s\n' "$out"
+    printf 'STATUS=%s\n' "$status"
+}
+lint_repo() { lint_at "$R" "$@"; }
+lint_id() { # name [extra args...]
+    local name=$1; shift
+    local out status=0
+    out=$(cd "$R" && "$HERE/bin/agent-brief" lint "$name" "$@" 2>&1) || status=$?
+    printf '%s\n' "$out"
+    printf 'STATUS=%s\n' "$status"
+}
+status_of() { printf '%s\n' "$1" | sed -n 's/^STATUS=//p'; }
+body_of() { printf '%s\n' "$1" | sed '/^STATUS=/d' | tr '\n' '|' | sed 's/|$//'; }
+lines_of() { printf '%s\n' "$1" | sed '/^STATUS=/d'; }
+summary_of() { lines_of "$1" | tail -n 1; }
+has() { if printf '%s\n' "$1" | grep -Fq -- "$2"; then echo yes; else echo no; fi; }
+
+base_brief() { # name header-lines body
+    local name=$1 header=$2 body=$3
+    { printf '# %s — fixture\n' "$name"; printf '%s\n' "$header"; printf '%s\n' "$body"; } >"$R/docs/tasks/$name.md"
+}
+
+base_brief CLEAN 'Suggested agent: agent-codex (flash, default effort) · Owns: `src/app.ts`(+test), `src/brand-new.ts` (new)' '## Read only
+- `src/app.ts` (whole file)
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CLEAN)
+ok "lint clean brief prints only summary" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief EXTRA 'Base: release-x (cut from main)' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo EXTRA)
+ok "lint base with extra text" "$(has "$out" 'error: Base:')|$(status_of "$out")" "yes|1"
+
+base_brief NOBRANCH 'Base: nope-not-there' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo NOBRANCH)
+ok "lint base missing on remote" "$(has "$out" 'refs/remotes/origin/nope-not-there does not exist')|$(status_of "$out")" "yes|1"
+
+base_brief NEWFILE 'Owns: `src/fresh-module.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo NEWFILE)
+ok "lint owns new file under existing dir" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief TOPLEVEL 'Owns: `brand-new-top.ts`, `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo TOPLEVEL)
+ok "lint owns new top level file" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief GHOSTOWN 'Owns: `ghost/dir/file.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo GHOSTOWN)
+ok "lint owns missing parent" "$(has "$out" 'error: Owns: ghost/dir/file.ts')|$(status_of "$out")" "yes|1"
+
+base_brief BRACE 'Owns: `ghost/{a,b}.ts`, `ghost/**`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo BRACE)
+ok "lint owns brace and glob" "$(has "$out" 'error: Owns: ghost/a.ts')|$(has "$out" 'error: Owns: ghost/b.ts')|$(has "$out" 'error: Owns: ghost/**')|$(has "$out" 'Owns: ghost/ does not exist')" "yes|yes|no|no"
+
+base_brief UNQUOTED 'Owns: src/app.ts, src/a.ts' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo UNQUOTED)
+ok "lint owns unquoted warns" "$(has "$out" 'warn: Owns: Owns not checked (no backticked paths)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
+
+base_brief RANGE 'Owns: `src/app.ts`' '## Read only
+- `README.md` (whole file)
+- `README.md:9` (past the end)
+- `README.md:2-99` (past the end)
+- `src/app.ts` lines 1-9 (past the end)
+- `src/app.ts:1`, `src/app.ts:7` (two tokens, second past the end)
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo RANGE)
+ok "lint read only line range past end" "$(has "$out" 'README.md has 4 lines, line 9 is past the end (asked for 9)')|$(has "$out" 'README.md has 4 lines, line 99 is past the end (asked for 2-99)')|$(has "$out" 'src/app.ts has 2 lines, line 9 is past the end (asked for 1-9)')|$(has "$out" 'src/app.ts has 2 lines, line 7 is past the end (asked for 7)')|$(summary_of "$out")" "yes|yes|yes|yes|lint: 4 errors, 0 warnings"
+
+base_brief CONFIGKEY 'Owns: `src/app.ts`' '## Read only
+- `src/app.ts` and the config keys `agy.allow` and `repo.check` (settings, not files)
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CONFIGKEY)
+ok "lint read only skips config keys" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief SCRIPT 'Owns: `src/app.ts`' '## Verify
+
+```sh
+pnpm run deploy
+```
+'
+out=$(lint_repo SCRIPT)
+ok "lint verify missing package script" "$(has "$out" 'package.json has no script deploy')|$(status_of "$out")" "yes|1"
+
+base_brief GNOSCRIPT 'Owns: `src/app.ts`' '## Verify
+
+```sh
+npm --filter web run deploy
+```
+'
+out=$(lint_repo GNOSCRIPT)
+ok "lint verify package flag value skipped" "$(has "$out" 'package.json has no script deploy')|$(has "$out" 'has no script web')|$(status_of "$out")" "yes|no|1"
+
+base_brief NPMTEST 'Owns: `src/app.ts`' '## Verify
+
+```sh
+npm --filter web test
+pnpm ls
+```
+'
+out=$(lint_repo NPMTEST)
+ok "lint verify package skip list" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief GHOSTTEST 'Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ghost.sh
+```
+'
+out=$(lint_repo GHOSTTEST)
+ok "lint verify missing test file not in owns" "$(has "$out" 'error: Verify: test/ghost.sh does not exist and is not in Owns')|$(status_of "$out")" "yes|1"
+
+base_brief NEWTEST 'Owns: `src/app.ts`, `test/new.test.sh` (new)' '## Verify
+
+```sh
+bash test/new.test.sh
+```
+'
+out=$(lint_repo NEWTEST)
+ok "lint verify new test file in owns" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief CWDMISS 'Owns: `src/app.ts`' '## Verify
+Verify cwd: nowhere
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CWDMISS)
+ok "lint verify cwd missing" "$(has "$out" 'Verify cwd must be a relative existing directory: nowhere')|$(status_of "$out")" "yes|1"
+
+base_brief CWDBLOB 'Owns: `src/app.ts`' '## Verify
+Verify cwd: README.md
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CWDBLOB)
+ok "lint verify cwd must be a tree" "$(has "$out" 'Verify cwd must be a relative existing directory: README.md')|$(status_of "$out")" "yes|1"
+
+base_brief UNKNOWNBIN 'Owns: `src/app.ts`' '## Verify
+
+```sh
+frobnicate --all
+```
+'
+out=$(lint_repo UNKNOWNBIN)
+ok "lint verify unknown binary" "$(has "$out" 'error: Verify: unknown command frobnicate')|$(status_of "$out")" "yes|1"
+
+base_brief SELFREF 'Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+agent-brief verify SELFREF
+```
+'
+out=$(lint_id SELFREF)
+ok "lint verify self reference" "$(has "$out" 'error: Verify: self-reference: agent-brief verify runs this list')|$(status_of "$out")|$(summary_of "$out")" "yes|1|lint: 1 errors, 0 warnings"
+
+base_brief AGYCOMPOUND 'Suggested agent: agent-agy (flash)' '## Verify
+
+```sh
+bash test/ok.sh && bash test/ok.sh
+```
+'
+out=$(lint_id AGYCOMPOUND)
+ok "lint agy compound ok" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief CDNPM 'Owns: `src/app.ts`' '## Verify
+
+```sh
+cd sub && npm test
+```
+'
+out=$(lint_repo CDNPM)
+ok "lint verify cd then npm test" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief CDMISS 'Owns: `src/app.ts`' '## Verify
+
+```sh
+cd ghost-dir && true
+```
+'
+out=$(lint_repo CDMISS)
+ok "lint verify cd missing" "$(has "$out" 'error: Verify: cd ghost-dir does not exist')|$(status_of "$out")" "yes|1"
+
+base_brief BACKTICKHEAD 'Base: `main` · Suggested agent: `agent-agy`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo BACKTICKHEAD)
+ok "lint header backticks are not base text" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief KEYWORDS 'Owns: `src/app.ts`' '## Verify
+
+```sh
+[[ -f src/app.ts ]] && echo yes
+{ bash test/ok.sh; } || true
+```
+'
+out=$(lint_repo KEYWORDS)
+ok "lint verify bash grouping forms" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief NODEABSOLUTE 'Owns: `src/app.ts`' "## Verify
+
+\`\`\`sh
+$T/script.sh
+\`\`\`
+"
+printf '#!/usr/bin/env bash\n' >"$T/script.sh"; chmod +x "$T/script.sh"
+out=$(lint_repo NODEABSOLUTE)
+ok "lint verify absolute executable head" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief SUGGESTED2 'Suggested agent: agent-deepseek (flash, default effort) · Base: `main`' '## Verify
+
+```sh
+bash test/ok.sh | tee "$T/tee"
+```
+'
+out=$(lint_repo SUGGESTED2)
+ok "lint tool from suggested agent" "$(body_of "$out")" "lint: 0 errors, 0 warnings"
+
+# Origin/main is behind the local branch: the extra file must not be visible to lint.
+base_brief ORIGIN 'Owns: `src/local-only/deep.ts`, `src/app.ts`' '## Read only
+- `src/local-only.ts` (local commit only)
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo ORIGIN)
+ok "lint follows origin not local branch" "$(has "$out" 'error: Owns: src/local-only/deep.ts')|$(has "$out" 'error: Read only: src/local-only.ts does not exist')|$(has "$out" 'Owns: src/local-only.ts does not')" "yes|yes|no"
+
+{ printf '# NOORIGIN\nOwns: `src/keep.ts`, `src/fresh.ts`\n\n## Verify\n\n```sh\nbash -n src/keep.ts\n```\n'; } >"$N/docs/tasks/NOORIGIN.md"
+out=$(lint_at "$N" NOORIGIN)
+ok "lint repo with no origin uses refs/heads" "$(summary_of "$out")|$(status_of "$out")|$(cd "$N" && git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null && echo remote || echo none)" "lint: 0 errors, 0 warnings|0|none"
+
+rm -rf "$R/pkg"
+printf 'working tree only\n' >"$R/src/added.ts"
+mkdir -p "$R/newdir"; printf 'working tree only\n' >"$R/newdir/added.ts"
+base_brief REFONLY 'Owns: `pkg/file.ts`, `src/app.ts`, `newdir/added.ts` (new)' '## Read only
+- `pkg/file.ts` (whole file)
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo REFONLY)
+ok "lint reads base not working tree" "$(has "$out" 'error: Read only: pkg/file.ts does not exist')|$(has "$out" 'error: Owns: newdir/added.ts')|$(has "$out" 'Owns: pkg/file.ts')|$(has "$out" 'Read only: pkg')|$(summary_of "$out")" "no|yes|no|no|lint: 1 errors, 0 warnings"
+mkdir -p "$R/pkg"; printf 'pkg\n' >"$R/pkg/file.ts"
+rm -rf "$R/newdir"; rm -f "$R/src/added.ts"
+
+# ---- workspace fixture: two repositories plus workspace-root PM docs ----
+W="$T/workspace"; mkdir -p "$W/app/a" "$W/lib/b" "$W/docs/tasks" "$W/docs/web-app"
+printf '[workspace]\nrepos = ["app/*", "lib/*"]\nworktrees_dir = "wt"\n[pm]\nbriefs_dir = "docs/tasks"\n' >"$W/.agent-kit.toml"
+for pair in "app/a" "lib/b"; do
+    repo="$W/$pair"; git_init "$repo"
+    mkdir -p "$repo/src"; printf 'x\n' >"$repo/src/only-$(basename "$pair").txt"
+    printf '{"scripts":{"test":"node --test"}}\n' >"$repo/package.json"
+    git -C "$repo" add -A; git -C "$repo" commit -qm base
+    git -C "$repo" branch -M dev
+    git -C "$repo" remote add origin "$repo"
+    git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+done
+printf 'Decision: keep the CRM web shell thin.\n' >"$W/docs/web-app/decisions.md"
+ws_lint() { # name
+    local status=0
+    local out
+    out=$(cd "$W" && AGENT_KIT_FAKE_MODE=workspace "$HERE/bin/agent-brief" lint "$1" 2>&1) || status=$?
+    printf '%s\n' "$out"
+    printf 'STATUS=%s\n' "$status"
+}
+
+printf '# W1 — workspace\nRepo: app/a, lib/b · Base: dev · Hotfix: no\nOwns: `app/a/src/only-a.txt`, `lib/b/src/fresh-in-b.ts`\n\n## Read only\n\n- `docs/web-app/decisions.md` (workspace root, outside git)\n- `lib/b/src/only-b.txt` (repository prefixed)\n\n## Verify\n\n```sh\nnpm test\n```\n' >"$W/docs/tasks/W1.md"
+ws_out=$(ws_lint W1)
+ok "lint workspace root doc" "$(body_of "$ws_out")|$(status_of "$ws_out")" "lint: 0 errors, 0 warnings|0"
+ok "lint workspace two repos" "$(has "$ws_out" 'lint:')|$(status_of "$ws_out")" "yes|0"
+
+printf '%s\n' '# W2 — workspace missing' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/ghost/deep/never.ts`' '' '## Verify' '' '```sh' 'npm run absent' '```' >"$W/docs/tasks/W2.md"
+ws_bad_out=$(ws_lint W2)
+ok "lint workspace missing parent" "$(has "$ws_bad_out" 'error: Owns: src/ghost/deep/never.ts')|$(has "$ws_bad_out" 'package.json has no script absent')|$(status_of "$ws_bad_out")" "yes|yes|1"
+
+printf '%s\n' '# W3 — one repo only' 'Repo: app/a, lib/b · Base: dev' 'Owns: `lib/b/src/only-b.txt`, `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W3.md"
+ws_one_out=$(ws_lint W3)
+ok "lint workspace path in only one repo" "$(has "$ws_one_out" 'error: Owns: src/only-a.txt')|$(has "$ws_one_out" 'Owns: lib/b/src/only-b.txt')|$(lines_of "$ws_one_out" | grep -c '^error:')" "no|no|0"
+
+printf '%s\n' '# W4 — no base' 'Repo: app/a, lib/b' 'Owns: `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W4.md"
+ws_nobase_out=$(ws_lint W4)
+ok "lint workspace missing base" "$(has "$ws_nobase_out" 'error: Base: workspace brief requires a Base header')|$(status_of "$ws_nobase_out")" "yes|1"
+
+printf '%s\n' '# W5 — no repo' 'Base: dev' 'Owns: `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W5.md"
+ws_norepo_out=$(ws_lint W5)
+ok "lint workspace missing repo" "$(body_of "$ws_norepo_out")|$(status_of "$ws_norepo_out")" "error: Repo: workspace brief requires Repo|lint: 1 errors, 0 warnings|1"
+
+printf '%s\n' '# W6 — one bad base' 'Repo: app/a, lib/b · Base: nope' 'Owns: `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W6.md"
+ws_onebad_out=$(ws_lint W6)
+ok "lint workspace one bad base" "$(lines_of "$ws_onebad_out" | grep -c '^error: Base:')|$(lines_of "$ws_onebad_out" | grep -c '^error: Owns:')|$(status_of "$ws_onebad_out")" "2|0|1"
+
+# ---- verify ----
+cd "$R" || exit 1
+base_brief SELFVERIFY 'Owns: `src/app.ts`' '## Verify
+
+```sh
+agent-brief verify SELFVERIFY
+```
+'
+verify_self=0
+self_out=$("$HERE/bin/agent-brief" verify SELFVERIFY --brief "$R/docs/tasks/SELFVERIFY.md" 2>&1) || verify_self=$?
+ok "verify refuses self reference" "$(printf '%s\n' "$self_out")|$verify_self" "agent-brief: Verify command calls agent-brief verify (self-reference)|2"
+
+# Indirect recursion the pattern cannot see: the depth guard must end it.
+base_brief INDIRECT 'Owns: `src/app.ts`' '## Verify
+
+```sh
+bash -c "agent-brief verify INDIRECT --brief $PWD/docs/tasks/INDIRECT.md"
+```
+'
+verify_ind=0
+ind_out=$("$HERE/bin/agent-brief" verify INDIRECT --brief "$R/docs/tasks/INDIRECT.md" 2>&1) || verify_ind=$?
+ok "verify depth guard stops indirect recursion" "$(printf '%s\n' "$ind_out" | grep -c 'nested agent-brief verify refused (depth 3, max 3)')|$verify_ind" "1|2"
+
+# A Verify that runs a suite which calls agent-brief verify once more still works.
+base_brief NESTOK 'Owns: `src/app.ts`' '## Verify
+
+```sh
+true
+```
+'
+base_brief NESTOUTER 'Owns: `src/app.ts`' '## Verify
+
+```sh
+bash -c "agent-brief verify NESTOK --brief $PWD/docs/tasks/NESTOK.md"
+```
+'
+nest_status=0
+nest_out=$("$HERE/bin/agent-brief" verify NESTOUTER --brief "$R/docs/tasks/NESTOUTER.md" 2>&1) || nest_status=$?
+ok "verify allows one nested run" "$(printf '%s\n' "$nest_out" | grep -c '^Verify PASS')|$nest_status" "2|0"
+
+base_brief VCWD 'Owns: `src/app.ts`' '## Verify
+Verify cwd: sub
+
+```sh
+pwd -P
+```
+'
+cd_want=$(cd "$R/sub" && pwd -P)
+verify_status=0
+verify_out=$("$HERE/bin/agent-brief" verify VCWD --brief "$R/docs/tasks/VCWD.md" 2>&1) || verify_status=$?
+ok "verify runs in verify cwd" "$(printf '%s\n' "$verify_out" | sed -n '1p')|$verify_status|$(printf '%s\n' "$verify_out" | grep -c "Verify PASS: pwd -P")" "$cd_want|0|1"
+
+# A relative --brief must survive the wrapper's cd to the repo root.
+mkdir -p "$R/sub/deeper"
+relative_status=0
+relative_out=$(cd "$R/sub/deeper" && "$HERE/bin/agent-brief" verify VCWD --brief ../../docs/tasks/VCWD.md 2>&1) || relative_status=$?
+ok "verify accepts relative brief from any directory" "$(printf '%s\n' "$relative_out" | sed -n '1p')|$relative_status" "$cd_want|0"
+
+base_brief VINDEX 'Owns: `src/app.ts`' '## Verify
+
+```sh
+echo first
+echo second
+echo third
+```
+'
+verify_index=0
+index_out=$("$HERE/bin/agent-brief" verify VINDEX 2 --brief "$R/docs/tasks/VINDEX.md" 2>&1) || verify_index=$?
+ok "verify single command index" "$(printf '%s\n' "$index_out" | tr '\n' '|')|$verify_index" "second|Verify PASS: echo second||0"
+
+base_brief VSTOP 'Owns: `src/app.ts`' "## Verify
+
+\`\`\`sh
+echo one
+false
+echo three > \"$T/three\"
+\`\`\`
+"
+verify_stop=0
+stop_out=$("$HERE/bin/agent-brief" verify VSTOP --brief "$R/docs/tasks/VSTOP.md" 2>&1) || verify_stop=$?
+ok "verify stops at first failure" "$(printf '%s\n' "$stop_out" | grep -c 'Verify FAIL: false')|$verify_stop|$([[ -e $T/three ]] && echo ran || echo stopped)" "1|1|stopped"
+
+WT="$T/worktree"; git_init "$WT"
+printf 'worktree\n' >"$WT/marker.txt"
+git -C "$WT" add -A; git -C "$WT" commit -qm base
+mkdir -p "$R/build/tasks"
+base_brief VWORK 'Owns: `src/app.ts`' '## Verify
+
+```sh
+pwd -P
+```
+'
+python3 - "$R/build/tasks/VWORK.json" "$WT" <<'PYSTATE'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump({"id": "VWORK", "base": "main", "repos": [{"repo": "app/a", "worktree": sys.argv[2]}]}, handle)
+PYSTATE
+verify_ws=0
+ws_verify_out=$("$HERE/bin/agent-brief" verify VWORK --brief "$R/docs/tasks/VWORK.md" 2>&1) || verify_ws=$?
+ok "verify uses workspace worktree" "$(printf '%s\n' "$ws_verify_out" | sed -n '1p')|$verify_ws" "$(cd "$WT" && pwd -P)|0"
+
+python3 - "$R/build/tasks/VMULTI.json" "$WT" <<'PYSTATE'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump({"id": "VMULTI", "base": "main", "repos": [{"repo": "a", "worktree": sys.argv[2]}, {"repo": "b", "worktree": sys.argv[2]}]}, handle)
+PYSTATE
+verify_multi=0
+multi_out=$("$HERE/bin/agent-brief" verify VMULTI --brief "$R/docs/tasks/VWORK.md" 2>&1) || verify_multi=$?
+ok "verify refuses multi-repo" "$(printf '%s\n' "$multi_out")|$verify_multi" "multi-repo Verify is not supported yet|2"
+rm -f "$R/build/tasks/VMULTI.json" "$R/build/tasks/VWORK.json"
+
+# ---- agent-task start ----
+start_repo() { # dir
+    local dir=$1; mkdir -p "$dir/docs/tasks"
+    git_init "$dir"
+    mkdir -p "$dir/src"; printf 'x\n' >"$dir/src/keep.ts"
+    git -C "$dir" add -A; git -C "$dir" commit -qm base
+    git -C "$dir" branch -M main
+    git -C "$dir" remote add origin "$dir"
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+    git -C "$dir" config branch.main.remote origin
+    git -C "$dir" config branch.main.merge refs/heads/main
+}
+S1="$T/start-findings"; start_repo "$S1"
+printf '# S1\nSuggested agent: agent-codex\nOwns: `ghost/x.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S1/docs/tasks/S1.md"
+start_status=0
+(cd "$S1" && agent-task start S1 >"$T/s1.out" 2>"$T/s1.err") || start_status=$?
+ok "start prints lint findings" "$(grep -c '^lint: error: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 1 errors, 0 warnings$' "$T/s1.err")|$start_status" "1|1|0"
+
+S2="$T/start-clean"; start_repo "$S2"
+printf '# S2\nSuggested agent: agent-codex\nOwns: `src/keep.ts`, `src/new.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S2/docs/tasks/S2.md"
+clean_start=0
+(cd "$S2" && agent-task start S2 >"$T/s2.out" 2>"$T/s2.err") || clean_start=$?
+ok "start clean brief is quiet" "$(grep -c 'lint:' "$T/s2.err")|$clean_start" "0|0"
+
+S3="$T/start-status"; start_repo "$S3"
+printf '# S3\nOwns: `ghost/x.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S3/docs/tasks/S3.md"
+git -C "$S3" branch task/S3
+status_start=0
+(cd "$S3" && agent-task start S3 >"$T/s3.out" 2>"$T/s3.err") || status_start=$?
+ok "start lint keeps exit status" "$(grep -c '^lint: error: Owns:' "$T/s3.err")|$status_start" "1|128"
+
+# Twelve findings: start must print ten finding lines plus the summary, and nothing more.
+S4="$T/start-many"; start_repo "$S4"
+{ printf '# S4\nOwns:'; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf ' `ghost/n%s.ts`' "$n"; done; printf '\n\n## Verify\n\n```sh\ntrue\n```\n'; } >"$S4/docs/tasks/S4.md"
+many_start=0
+(cd "$S4" && agent-task start S4 >"$T/s4.out" 2>"$T/s4.err") || many_start=$?
+ok "start caps lint findings at ten" "$(grep -c '^lint: error:' "$T/s4.err")|$(grep -c '^lint: 12 errors, 0 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
+
+# Workspace start: the same advisory lint, resolved through the workspace root.
+WS="$T/workspace-start"; mkdir -p "$WS/app/a" "$WS/lib/b" "$WS/docs/tasks"
+printf '[workspace]\nrepos = ["app/*", "lib/*"]\nworktrees_dir = "wt"\n[pm]\nbriefs_dir = "docs/tasks"\n' >"$WS/.agent-kit.toml"
+for pair in "app/a" "lib/b"; do
+    repo="$WS/$pair"; git_init "$repo"
+    mkdir -p "$repo/src"; printf 'x\n' >"$repo/src/keep.txt"
+    git -C "$repo" add -A; git -C "$repo" commit -qm base
+    git -C "$repo" branch -M main
+    git -C "$repo" remote add origin "$repo"
+    git -C "$repo" update-ref refs/remotes/origin/main HEAD
+done
+printf '# WS1\nRepo: app/a, lib/b · Base: main\nOwns: `ghost/never.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$WS/docs/tasks/WS1.md"
+ws_start=0
+(cd "$WS" && AGENT_KIT_FAKE_MODE=workspace agent-task start WS1 >"$T/ws1.out" 2>"$T/ws1.err") || ws_start=$?
+ok "start workspace prints lint findings" "$(grep -c '^lint: error: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 1 errors, 0 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
+
+# ---- installed layout: bin dir without a sibling lib/ ----
+mkdir -p "$T/installed-bin" "$T/installed-lib"
+cp "$HERE/bin/agent-brief" "$T/installed-bin/"
+cp "$HERE"/lib/*.py "$T/installed-lib/"
+installed_status=0
+installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1) || installed_status=$?
+ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"
+
+exit "$FAIL"
