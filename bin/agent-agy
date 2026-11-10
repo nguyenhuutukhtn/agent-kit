@@ -153,6 +153,8 @@ if ! printf '%s\n' "$ALLOWED_AGENTS" | grep -qx agy; then echo "agent-agy: not i
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+LEDGER="$SCRIPT_ROOT/lib/ledger.py"
+[[ -f "$LEDGER" ]] || LEDGER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/ledger.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 
 # A launched task has a brief, so its Verify always runs through agent-brief: one allow rule
@@ -307,6 +309,8 @@ CURRENT_MIN="$MIN"
 IS_RESUME=0; [[ -n "$RESUME" ]] && IS_RESUME=1
 resumes_used=0
 prev_detail=""
+# The last non-empty `usage:` line any iteration published; the ledger records this, not the last iteration.
+USAGE_LINE=""
 
 while true; do
     AGY_ARGS=(-p "$PREAMBLE
@@ -539,6 +543,10 @@ raise SystemExit(0 if found_result else 1)
         has_result=1
     fi
 
+    # Keep the last non-empty usage line across resume iterations; a later iteration that ends
+    # with `agy: no result event` must not erase the tokens earlier iterations really used.
+    iteration_usage="$(tail -n 1 "$PRIVATE_OUT/result.out" 2>/dev/null || true)"
+    [[ "$iteration_usage" == usage:* ]] && USAGE_LINE="$iteration_usage"
     python3 "$SAFEFILE" --root "$ROOT" publish "$PRIVATE_OUT/result.out" "$ID.out" || {
         echo "agent-agy: refusing to publish $ID.out" >&2
         exit 3
@@ -614,6 +622,11 @@ elif [[ -f "$PRIVATE_OUT/blocked" ]]; then
 fi
 if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
     STATUS=1
+fi
+# One ledger record per run, once the registry status is final: the per-run usage history
+# that `agent-task close` sums (the registry itself keeps only the last run's usage).
+if [[ -f "$LEDGER" ]]; then
+    python3 "$LEDGER" append "$ROOT/build/logs" "$ID" "${USAGE_LINE:-usage: unavailable (no usage line)}" "$RUNS/$ID.run.json" || true
 fi
 if [[ "$RUN_STATUS" != 124 ]]; then
     if [[ "$STATUS" == 5 && -f "$PRIVATE_OUT/blocked" ]]; then

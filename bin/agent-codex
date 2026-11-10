@@ -38,6 +38,8 @@ SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 USAGE="$SCRIPT_ROOT/lib/usage.py"
 [[ -f "$USAGE" ]] || USAGE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/usage.py"
+LEDGER="$SCRIPT_ROOT/lib/ledger.py"
+[[ -f "$LEDGER" ]] || LEDGER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/ledger.py"
 PROVIDER_HELPER="$SCRIPT_ROOT/lib/provider.py"
 [[ -f "$PROVIDER_HELPER" ]] || PROVIDER_HELPER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/provider.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
@@ -512,5 +514,9 @@ if [[ -f "$USAGE" ]]; then
         | python3 "$USAGE" codex "${USAGE_ARGS[@]}" 2>/dev/null)" || usage_line=""
     [[ -n "$usage_line" ]] || usage_line="usage: unavailable (no log)"
     printf '%s\n' "$usage_line" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
+    # The registry keeps only the last run's usage; the ledger is the per-run history close sums.
+    if [[ -f "$LEDGER" ]]; then
+        python3 "$LEDGER" append "$ROOT/build/logs" "$ID" "$usage_line" "$RUNS/$ID.run.json" || true
+    fi
 fi
 exit "$STATUS"

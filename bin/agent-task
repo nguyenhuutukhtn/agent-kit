@@ -1,21 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start|check <ID> | pr|done <ID> [--base <branch>]" >&2; exit 2; }
+usage() { echo "usage: agent-task start|check <ID> | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
-base_override=
+base_override= close_size= close_result= close_note= close_runs= close_force=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --base)
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --base needs a branch name" >&2; exit 2; }
             base_override=$2; shift 2 ;;
+        --size)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --size needs S, M or L" >&2; exit 2; }
+            close_size=$2; shift 2 ;;
+        --result)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --result needs pass, fix or fail" >&2; exit 2; }
+            close_result=$2; shift 2 ;;
+        --note)
+            [[ $# -ge 2 ]] || { echo "agent-task: --note needs text" >&2; exit 2; }
+            close_note=$2; shift 2 ;;
+        --runs)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --runs needs run ids" >&2; exit 2; }
+            close_runs=$2; shift 2 ;;
+        --force) close_force=yes; shift ;;
         *) usage ;;
     esac
 done
-[[ $action == start || $action == check || $action == pr || $action == done ]] || usage
+[[ $action == start || $action == check || $action == pr || $action == done || $action == close ]] || usage
 [[ -z $base_override || $action != start && $action != check ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
+[[ -z $close_size$close_result$close_note$close_runs$close_force || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
+[[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
 # Same alphabet as every other branch input: no option-like name, no parent traversal.
 valid_base() {
     [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $1 != -* ]] && [[ $1 != *..* ]]
@@ -51,6 +66,14 @@ safe_file="$lib/safefile.py"
 brief_parser="$lib/brief.py"
 cd "$root"
 config() { python3 "$lib/config.py" "$1"; }
+close_task() {
+    local close_args=(--root "$root" --pm-dir "$(config pm.pm_dir)" --id "$id" --result "${close_result:-pass}")
+    [[ -z $close_size ]] || close_args+=(--size "$close_size")
+    [[ -z $close_note ]] || close_args+=(--note "$close_note")
+    [[ -z $close_runs ]] || close_args+=(--runs "$close_runs")
+    [[ -z $close_force ]] || close_args+=(--force)
+    python3 "$lib/close.py" "${close_args[@]}"
+}
 
 clear_review_notice() {
     python3 - "$id" <<'PY' || true
@@ -235,7 +258,7 @@ workspace_headers() {
 }
 
 workspace_start_task() {
-    local repo_rel repo_abs worktrees_dir worktree state setup_state setup_cmd fetch_status i j create_status state_check state_status setup_status
+    local repo_rel repo_abs worktrees_dir worktree state setup_state setup_cmd setup_log setup_log_rel fetch_status i j create_status state_check state_status
     local state_args=() expected_repos=() expected_worktrees=()
     workspace_headers || return $?
     workspace_safe_dirs || return $?
@@ -262,7 +285,8 @@ workspace_start_task() {
             return 1
         fi
         fetch_status=0
-        git -C "$repo_abs" fetch origin "$ws_base" || fetch_status=$?
+        # --quiet: start's stderr carries one setup line per repo, not git's progress chatter.
+        git -C "$repo_abs" fetch --quiet origin "$ws_base" || fetch_status=$?
         ((fetch_status == 0)) || echo "warning: fetch failed for $repo_rel; using the last fetched origin/$ws_base" >&2
         git -C "$repo_abs" show-ref --verify --quiet "refs/remotes/origin/$ws_base" || { echo "missing ref for $repo_rel: origin/$ws_base" >&2; return 1; }
     done
@@ -336,19 +360,47 @@ PY
     setup_cmd=$(config workspace.setup)
     if [[ -n $setup_cmd ]]; then
         setup_state="$root/build/tasks/$id.setup"
+        setup_log="$id.setup.log"
+        setup_log_rel="build/logs/$id.setup.log"
         for ((i=0; i<${#expected_worktrees[@]}; i++)); do
             worktree=${expected_worktrees[i]}
             if grep -Fqx "$worktree" "$setup_state" 2>/dev/null; then continue; fi
-            setup_status=0
-            (cd "$worktree" && AGENT_TASK_ID="$id" AGENT_TASK_REPO="${expected_repos[i]}" AGENT_TASK_BASE="$ws_base" bash -c "$setup_cmd" >&2) || setup_status=$?
-            if ((setup_status != 0)); then
-                echo "agent-task: setup failed in $worktree (exit $setup_status); fix and rerun agent-task start $id" >&2
-                return 1
-            fi
+            workspace_setup_repo "${expected_repos[i]}" "$worktree" || return 1
             printf '%s\n' "$worktree" >>"$setup_state"
         done
     fi
     return 0
+}
+
+# Setup output goes to build/logs/<ID>.setup.log instead of the PM's terminal: start prints
+# one line per repository, and a failure shows only the tail of that log.
+workspace_setup_repo() {
+    local repo_rel=$1 worktree=$2 capture setup_status=0 log_status=0
+    capture=$(mktemp) || return 1
+    (cd "$worktree" && AGENT_TASK_ID="$id" AGENT_TASK_REPO="$repo_rel" AGENT_TASK_BASE="$ws_base" bash -c "$setup_cmd") >"$capture" 2>&1 || setup_status=$?
+    {
+        printf '== %s ==\n' "$repo_rel"
+        if [[ -s $capture ]]; then
+            cat "$capture"
+            # A capture that ends mid-line would glue the next repo's == header onto its last line.
+            [[ $(tail -c 1 "$capture" | od -An -tx1 | tr -d ' \n') == 0a ]] || printf '\n'
+        fi
+    } | python3 "$safe_file" --root "$root" append "$setup_log" || log_status=$?
+    if ((log_status != 0)); then
+        rm -f "$capture"
+        echo "agent-task: cannot write $setup_log_rel" >&2
+        return 1
+    fi
+    if ((setup_status == 0)); then
+        rm -f "$capture"
+        echo "setup ok: $repo_rel (log $setup_log_rel)" >&2
+        return 0
+    fi
+    echo "setup failed: $repo_rel (exit $setup_status)" >&2
+    python3 "$safe_file" --root "$root" read "$setup_log" 2>/dev/null | tail -n 20 >&2 || true
+    rm -f "$capture"
+    echo "agent-task: setup failed in $worktree (exit $setup_status); fix and rerun agent-task start $id" >&2
+    return 1
 }
 
 workspace_state_base() {
@@ -586,6 +638,7 @@ if [[ $mode == workspace ]]; then
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;
+        close) close_task ;;
         *) usage ;;
     esac
     exit $?
@@ -898,5 +951,6 @@ case $action in
     check) check_task ;;
     pr) pr_task ;;
     done) done_task ;;
+    close) close_task ;;
     *) usage ;;
 esac

@@ -243,3 +243,19 @@ test('registry archive directory is not read by readRuns', () => {
     assert.deepStrictEqual(rs.readRuns().map((run) => run.id), ['live']);
   } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('closed run passes closed', () => {
+  const root = tmp(); const prior = process.env.AGENT_RUNS_DIR; process.env.AGENT_RUNS_DIR = root;
+  try {
+    const a = make(root, 'K1', 'killed: cap', { ended: new Date().toISOString() });
+    fs.writeFileSync(path.join(a.dir, 'K1.log'), '');
+    const rs = require('../extension/runstate.js');
+    assert.strictEqual(rs.state(a.run).closed, null);
+    const record = JSON.parse(fs.readFileSync(path.join(root, 'K1.run.json'), 'utf8'));
+    record.closed = '2026-11-10T10:00:00+07:00';
+    fs.writeFileSync(path.join(root, 'K1.run.json'), JSON.stringify(record));
+    const closedRun = rs.readRuns()[0];
+    assert.strictEqual(closedRun.closed, '2026-11-10T10:00:00+07:00');
+    assert.strictEqual(rs.state(Object.assign({}, a.run, { closed: 1 })).closed, null);
+  } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
+});

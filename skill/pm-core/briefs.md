@@ -69,6 +69,10 @@
 - Compare large outputs (bundles, fixtures, binary assets) by sha256 in tests, never with `deepStrictEqual` on the
   buffers: a stale 700 KB bundle made Node allocate 6–9 GB and crashed Cursor. Run node suites with
   `NODE_OPTIONS=--max-old-space-size=2048`.
+- `Owns` lists every file the change forces, not only the files it targets: tests that assert the behaviour being
+  changed (grep `test/` for the command or output) and build outputs bundled from an owned source (for example
+  `extension/media/office3d.js` from `extension/scene.js`, rebuilt only by its build script). AK-close-a: both were
+  missing, the worker stopped twice to ask.
 - A guard against a tool calling itself (recursion, re-entry, retry loops) ships in the same edit as its test, and
   the brief says so. AK-brief-lint fix: the test for a self-calling Verify landed while the runner check was still
   a placeholder; running it forked without bound and oomd killed the worker and the PM pane (2605 processes).

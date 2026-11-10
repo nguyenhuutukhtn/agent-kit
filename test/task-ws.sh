@@ -232,7 +232,12 @@ setup_runs_ok() {
     [[ $s1 == 0 ]] && test "$(wc -l <"$setup_log")" -eq 2 &&
     grep -Fxq "$s1a S1 apps/a dev" "$setup_log" && grep -Fxq "$s1b S1 old/appconfigs dev" "$setup_log" &&
     grep -Fxq "$s1a" "$WS/build/tasks/S1.setup" && grep -Fxq "$s1b" "$WS/build/tasks/S1.setup" &&
-    test "$(cat "$T/s1.out")" = "$s1a"$'\n'"$s1b" && grep -q setup-noise "$T/s1.err"
+    test "$(cat "$T/s1.out")" = "$s1a"$'\n'"$s1b" && ! grep -q setup-noise "$T/s1.err" &&
+    test -f "$WS/build/logs/S1.setup.log" && test "$(grep -c setup-noise "$WS/build/logs/S1.setup.log")" -eq 2 &&
+    grep -Fxq "== apps/a ==" "$WS/build/logs/S1.setup.log" &&
+    grep -Fxq "== old/appconfigs ==" "$WS/build/logs/S1.setup.log" &&
+    grep -Fxq "setup ok: apps/a (log build/logs/S1.setup.log)" "$T/s1.err" &&
+    grep -Fxq "setup ok: old/appconfigs (log build/logs/S1.setup.log)" "$T/s1.err"
 }
 result "setup runs per worktree" setup_runs_ok
 (cd "$WS" && agent-task start S1 >"$T/s1-rerun.out" 2>"$T/s1-rerun.err"); s1_rerun=$?
@@ -244,6 +249,8 @@ write_brief S2 'apps/a, old/appconfigs' ''
 s2a="$WS/wt/apps.a@task-S2"; s2b="$WS/wt/old.appconfigs@task-S2"
 setup_failure_ok() {
     [[ $s2 == 1 ]] && grep -q "setup failed in $s2a (exit 3)" "$T/s2.err" &&
+    grep -Fxq "setup failed: apps/a (exit 3)" "$T/s2.err" &&
+    test "$(tail -n 20 "$WS/build/logs/S2.setup.log" | tail -n 1)" = "== apps/a ==" &&
     test "$(wc -l <"$setup_log")" -eq 3 && test -f "$WS/build/tasks/S2.json" &&
     test -d "$s2a" && test -d "$s2b" && ! grep -Fq "$s2b S2" "$setup_log"
 }

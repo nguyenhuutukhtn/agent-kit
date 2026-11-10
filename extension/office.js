@@ -39,7 +39,7 @@ function buildOffice(input) {
     const running = items.filter((r) => r.status === 'running');
     if (running.some((r) => r.pendingAsk)) desk.state = 'asking';
     else if (running.length) desk.state = 'working';
-    else if (items.length && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
+    else if (items.length && !items[0].closed && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
   }
   desks[0].items = pm.map((s) => {
     const itemRepo = repo(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
