@@ -205,6 +205,20 @@ def publish(directory, source, name):
     except OSError as exc:
         refuse(name, str(exc))
 
+def tail_terminal(directory, name):
+    """Return whether the log's run has published a terminal result."""
+    if not name.endswith(".log"):
+        return False
+    stem = name[:-4]
+    for marker in (stem + ".out", stem + ".killed"):
+        try:
+            metadata = os.stat(marker, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+            return True
+    return False
+
 
 def tail_file(directory, name):
     name = name_arg(name)
@@ -212,6 +226,8 @@ def tail_file(directory, name):
     rest = b""
     identity = None
     while True:
+        if os.getppid() == 1 or tail_terminal(directory, name):
+            return
         try:
             fd = open_file(directory, name, os.O_RDONLY)
         except FileNotFoundError:
@@ -232,9 +248,16 @@ def tail_file(directory, name):
         if data:
             parts = (rest + data).split(b"\n")
             rest = parts.pop()
-            for line in parts:
-                sys.stdout.buffer.write(line + b"\n")
-            sys.stdout.flush()
+            try:
+                for line in parts:
+                    sys.stdout.buffer.write(line + b"\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                try:
+                    sys.stdout = open(os.devnull, "wb")
+                except OSError:
+                    pass
+                return
         time.sleep(0.1)
 
 
