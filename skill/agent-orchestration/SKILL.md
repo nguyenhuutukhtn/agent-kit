@@ -12,7 +12,7 @@ Install the tools once: `bash <agent-kit>/install.sh`, then reload the editor wi
 ## Launch (run in the background; the exit notification is your "done" signal)
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
-agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p
+agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 agent-agy      <ID> [--model M] [--effort E] [--minutes N] [--auto-resume N] [--allow-claude] [--preset worktree] [--pnpm] "<prompt>"   # agy -p … stream-json, default gemini-4-argon-medium
 ```
