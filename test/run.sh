@@ -1383,6 +1383,31 @@ print("ok" if "Do not run `git -C`; " in with_prompt and "Do not run `git -C`" n
 PYGITC
 )"
 ok "agy worktree preset forbids git -C" "$agy_gitc_check" "ok"
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" T9 --auto-resume 0 "prompt" >/dev/null)
+agy_brief_check="$(python3 - "$AGY_STATE" <<'PYBRIEF'
+import json, sys
+args = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
+allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+prompt = args[args.index("-p") + 1]
+want = "Run Verify only with `agent-brief verify T9` (all) or `agent-brief verify T9 <n>` (one command); never cd, --dir or -C."
+print("|".join(["yes" if "command(agent-brief verify T9)" in allow else "no",
+                "yes" if want in prompt else "no"]))
+PYBRIEF
+)"
+ok "agy adds brief verify rule" "$agy_brief_check" "yes|yes"
+rm -f "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOBRIEF --auto-resume 0 "prompt" >/dev/null)
+agy_nobrief_check="$(python3 - "$AGY_STATE" <<'PYNOBRIEF'
+import json, sys
+args = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
+allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+prompt = args[args.index("-p") + 1]
+print("|".join(["no" if not any("agent-brief verify" in rule for rule in allow) else "yes",
+                "yes" if "agent-brief verify" in prompt else "no"]))
+PYNOBRIEF
+)"
+ok "agy no brief no verify rule" "$agy_nobrief_check" "no|no"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DENIED --resume last "resume" >/dev/null 2>"$T/agy-denied-resume.err"); agy_denied_resume=$?
 ok "agy denied resume reports command" "$agy_denied_resume|$(grep -c 'agent-agy: previous run denied: sed -n 1p README.md' "$T/agy-denied-resume.err")" "0|1"
 ok "agy clean resume ignores earlier denial" "$agy_denied_resume|$(field AGY-DENIED status)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-DENIED.log")|$(grep -c 'blocked:' "$REPO/build/logs/AGY-DENIED.out")" "0|exit 0|1|0"

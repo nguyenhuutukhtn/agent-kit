@@ -1,0 +1,799 @@
+#!/usr/bin/env python3
+"""Lint an agent-kit brief against its base ref and run its Verify commands.
+
+Every file check reads the base ref through git, never the working tree, so a
+brief is judged against the state the worker will actually start from.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import brief as brief_lib  # noqa: E402
+
+
+USAGE = (
+    "usage: brief_lint.py lint --root R --mode repo|workspace --brief PATH "
+    "[--id ID] [--tool T] [--base-branch B] [--repo REL]... | "
+    "verify --root R --id ID --brief PATH [--index N]"
+)
+
+BASE_RE = re.compile(r"^(origin/)?[A-Za-z0-9._/-]+$")
+TOOL_NAMES = {"agy", "codex", "deepseek", "glm", "qwen", "claude"}
+BASH_KEYWORDS = {
+    ":", ".", "[", "]", "[[", "]]", "{", "}", "!", "alias", "bg", "bind", "break", "builtin", "case",
+    "cd", "command", "compgen", "complete", "continue", "declare", "dirs", "disown", "do",
+    "done", "echo", "elif", "else", "esac", "eval", "exec", "exit", "export", "false", "fc",
+    "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs",
+    "kill", "let", "local", "logout", "popd", "printf", "pushd", "pwd", "read", "readarray",
+    "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "test",
+    "then", "time", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias",
+    "unset", "until", "wait", "while",
+}
+# Package-manager subcommands that run something other than a package.json script.
+PACKAGE_SKIP = {"exec", "dlx", "install", "i", "add", "ci", "remove", "update", "up", "why",
+                "audit", "link", "unlink", "init", "publish", "pack", "store", "config",
+                "ls", "list", "outdated", "prune", "rebuild"}
+# Package-manager flags whose value is a path/scope, not a script name.
+PACKAGE_VALUE_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace"}
+META_CHARS = set("*?<>[]{}()$'\"`\\|&;=!\n\r\t")
+SELF_REFERENCE = re.compile(r"`?(^|[;&|(]\s*)agent-brief\s+verify\b")
+# A slash-less Read only token is a path only when it ends in a real file extension,
+# so config keys such as `agy.allow` or `repo.check` are not reported as missing files.
+FILE_SUFFIXES = (
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".sh", ".py", ".toml",
+    ".yml", ".yaml", ".txt", ".css", ".html", ".lock", ".cfg", ".ini", ".rs", ".go",
+    ".java", ".kt", ".sql", ".xml", ".sum", ".mod", ".env",
+)
+
+
+class LintError(Exception):
+    pass
+
+
+def git(repo: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", repo, *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+
+
+class Ref:
+    """One repository's base ref and the read-only queries lint needs."""
+
+    def __init__(self, repo: str, base: str) -> None:
+        self.repo = repo
+        self.base = base
+        self.label = repo
+        self.valid = False
+        remotes = git(repo, "remote").stdout.split()
+        prefix = "refs/remotes/origin/" if "origin" in remotes else "refs/heads/"
+        self.name = prefix + base
+
+    def exists(self) -> bool:
+        return git(self.repo, "rev-parse", "--verify", "--quiet", self.name).returncode == 0
+
+    def resolve(self) -> None:
+        """Probe the ref once; an unusable ref makes every file query answer 'nothing here'."""
+        self.valid = self.exists()
+
+    def kind(self, path: str) -> str:
+        if not self.valid or not path or path.startswith("/") or ".." in path.split("/"):
+            return ""
+        result = git(self.repo, "cat-file", "-t", f"{self.name}:{path}")
+        if result.returncode != 0:
+            return ""
+        value = result.stdout.strip()
+        return value if value in ("blob", "tree", "commit") else ""
+
+    def show(self, path: str) -> str | None:
+        if not self.valid or not path or path.startswith("/") or ".." in path.split("/"):
+            return None
+        result = git(self.repo, "show", f"{self.name}:{path}")
+        if result.returncode != 0:
+            return None
+        return result.stdout
+
+
+def code_spans(text: str) -> list[tuple[str, bool]]:
+    """Return (content, single) for every markdown code span.
+
+    A run of n backticks closes only on a run of exactly n, so ```sh fences and
+    ``double quoted`` literals never leak their contents as inline tokens.
+    """
+    spans: list[tuple[str, bool]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] != "`":
+            index += 1
+            continue
+        start = index
+        while index < length and text[index] == "`":
+            index += 1
+        size = index - start
+        probe = index
+        while probe < length:
+            if text[probe] == "`":
+                end = probe
+                while end < length and text[end] == "`":
+                    end += 1
+                if end - probe == size:
+                    spans.append((text[index:probe], size == 1))
+                    index = end
+                    break
+                probe = end
+            else:
+                probe += 1
+        else:
+            break
+    return spans
+
+
+def inline_tokens(text: str) -> list[str]:
+    return [content for content, single in code_spans(text) if single]
+
+
+def header_text(text: str) -> str:
+    return text.split("\n## ", 1)[0]
+
+
+def section_text(text: str, name: str) -> str | None:
+    match = re.search(r"^## " + re.escape(name) + r"[ \t\r]*$", text, re.M)
+    if not match:
+        return None
+    rest = text[match.end():]
+    return re.split(r"^## ", rest, maxsplit=1, flags=re.M)[0]
+
+
+def unwrap_backticks(value: str) -> str:
+    """Strip one backtick pair that wraps the whole value; leave `a`, `b` lists alone."""
+    value = value.strip()
+    if len(value) >= 2 and value.startswith("`") and value.endswith("`") and value.count("`") == 2:
+        value = value[1:-1].strip()
+    return value
+
+
+def header_segment(text: str, key: str) -> str | None:
+    for line in header_text(text).splitlines():
+        if line.startswith("<!--"):
+            continue
+        for segment in line.rstrip("\r\n").split(" · "):
+            name, sep, value = segment.partition(": ")
+            if sep and name.strip() == key:
+                return value.strip()
+    return None
+
+
+def brace_expand(path: str) -> list[str]:
+    match = re.search(r"\{([^{}]*)\}", path)
+    if not match:
+        return [path]
+    options = [item.strip() for item in match.group(1).split(",")]
+    if len(options) < 2 or any(not item for item in options):
+        return [path]
+    head, tail = path[: match.start()], path[match.end():]
+    return [head + item + tail for item in options]
+
+
+def owns_tokens(value: str) -> list[str]:
+    """Backticked tokens that sit outside parentheses: those are annotations, not paths."""
+    depth = 0
+    ordered: list[str] = []
+    for match in re.finditer(r"`([^`\n]+)`|([()])", value):
+        if match.group(1) is not None:
+            if depth == 0:
+                ordered.append(match.group(1))
+            continue
+        depth += 1 if match.group(2) == "(" else -1
+        depth = max(depth, 0)
+    return ordered
+
+
+def owns_paths(value: str) -> list[str]:
+    paths: list[str] = []
+    for token in owns_tokens(value):
+        token = token.strip()
+        if not token or any(char in token for char in " \t"):
+            continue
+        for suffix in ("/**", "/*", "/"):
+            if token.endswith(suffix):
+                token = token[: -len(suffix)]
+                break
+        if not token:
+            continue
+        for expanded in brace_expand(token):
+            expanded = expanded.rstrip("/")
+            if expanded and expanded not in paths:
+                paths.append(expanded)
+    return paths
+
+
+def clean_segment(segment: str) -> str:
+    """Drop the grouping parens/braces that wrap a whole segment before tokenising."""
+    previous = None
+    while previous != segment:
+        previous = segment
+        segment = segment.strip()
+        if segment[:1] in ("(", "{") and segment[-1:] in (")", "}"):
+            segment = segment[1:-1].strip()
+    return segment
+
+
+def normalise_path(cwd: str, path: str) -> str:
+    joined = posixpath.join(cwd, path) if cwd not in ("", ".") else path
+    return posixpath.normpath(joined)
+
+
+def split_segments(command: str) -> list[str]:
+    segments: list[str] = []
+    buffer: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote:
+            buffer.append(char)
+            if char == "\\" and quote == '"' and index + 1 < len(command):
+                buffer.append(command[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            buffer.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(command):
+            buffer.append(char)
+            buffer.append(command[index + 1])
+            index += 2
+            continue
+        if command.startswith("&&", index) or command.startswith("||", index):
+            segments.append("".join(buffer))
+            buffer = []
+            index += 2
+            continue
+        if char in ";|":
+            segments.append("".join(buffer))
+            buffer = []
+            index += 1
+            continue
+        buffer.append(char)
+        index += 1
+    segments.append("".join(buffer))
+    return [segment.strip() for segment in segments if segment.strip()]
+
+
+class Linter:
+    def __init__(self, args) -> None:
+        self.args = args
+        self.findings: list[tuple[str, str, str]] = []
+        self.workspace = args.mode == "workspace"
+        self.repo_rel = list(args.repo)
+        if self.workspace:
+            self.repos = [os.path.join(args.root, repo) for repo in self.repo_rel]
+        else:
+            self.repos = [args.root]
+            self.repo_rel = [""]
+        self.refs: list[Ref] = []
+        self.owns: list[str] = []
+
+    def error(self, field: str, text: str) -> None:
+        self.findings.append(("error", field, text))
+
+    def warn(self, field: str, text: str) -> None:
+        self.findings.append(("warn", field, text))
+
+    def report(self) -> int:
+        errors = sum(1 for level, _, _ in self.findings if level == "error")
+        warnings = sum(1 for level, _, _ in self.findings if level == "warn")
+        for level, field, text in self.findings:
+            print(f"{level}: {field}: {text}")
+        print(f"lint: {errors} errors, {warnings} warnings")
+        return 1 if errors else 0
+
+    # -- checks -----------------------------------------------------------
+    def run(self, text: str) -> int:
+        base = self.check_base(text)
+        if base is None:
+            return self.report()
+        self.check_owns(text)
+        self.check_read_only(text)
+        self.check_verify(text)
+        return self.report()
+
+    def raw_base(self, text: str) -> str:
+        value = header_segment(text, "Base")
+        return unwrap_backticks(value) if value is not None else ""
+
+    def check_base(self, text: str) -> str | None:
+        if self.workspace and not self.repos:
+            self.error("Repo", "workspace brief requires Repo")
+            return None
+        raw = self.raw_base(text)
+        if not raw:
+            if self.workspace:
+                self.error("Base", "workspace brief requires a Base header")
+                return None
+            raw = self.args.base_branch
+        judge = re.sub(r"(?<!/)@[^@/]+$", "", raw)
+        if not BASE_RE.match(judge):
+            self.error("Base", f"{raw} is not a valid branch name")
+            return None
+        if judge.startswith("origin/"):
+            judge = judge[len("origin/"):]
+        self.start_refs(judge)
+        return judge
+
+    def start_refs(self, base: str) -> None:
+        self.refs = [Ref(repo, base) for repo in self.repos] if base else []
+        for ref in self.refs:
+            ref.resolve()
+            if not ref.valid:
+                label = os.path.basename(ref.repo) if not self.workspace else ref.repo[len(self.args.root):].lstrip("/")
+                self.error("Base", f"{ref.name} does not exist in {label}")
+
+    def check_owns(self, text: str) -> None:
+        if not any(ref.valid for ref in self.refs):
+            return  # no base ref to judge against: the Base error already says why
+        segment = header_segment(text, "Owns")
+        if segment is None:
+            return
+        self.owns = owns_paths(segment)
+        if not self.owns:
+            self.warn("Owns", "Owns not checked (no backticked paths)")
+            return
+        for path in self.owns:
+            if not self.path_state(path):
+                self.error("Owns", f"{path} does not exist (and neither does its parent)")
+
+    def stripped_forms(self, path: str) -> list[tuple[int, str]]:
+        """Repo-relative forms to try for a brief path, as (repo index, path).
+
+        Workspace briefs may prefix a path with its repository (`app/a/src/x.ts`); that
+        form is tried inside that repository first, then the bare form in every repository.
+        """
+        forms: list[tuple[int, str]] = []
+        if self.workspace:
+            for index, repo in enumerate(self.repo_rel):
+                if repo and (path == repo or path.startswith(repo + "/")):
+                    stripped = path[len(repo) + 1:] if path != repo else "."
+                    if stripped:
+                        forms.append((index, stripped))
+        for index in range(len(self.refs)):
+            forms.append((index, path))
+        return forms
+
+    def path_state(self, path: str):
+        """Return 'ok' if the path exists on a base ref, 'parent' if only its parent does."""
+        state = ""
+        for index, candidate in self.stripped_forms(path):
+            ref = self.refs[index]
+            if ref.kind(candidate) in ("blob", "tree"):
+                return "ok"
+            parent = posixpath.dirname(candidate) or "."
+            if parent == "." and ref.valid:
+                state = "parent"  # the repository root always exists
+            elif ref.kind(parent) == "tree":
+                state = "parent"
+        return state
+
+    def path_exists(self, path: str, kind: str | None = None) -> bool:
+        """True when the path exists on a base ref (optionally as a specific kind)."""
+        if path in ("", "."):
+            return kind in (None, "tree")
+        for index, candidate in self.stripped_forms(path):
+            found = self.refs[index].kind(candidate)
+            if found and (kind is None or found == kind):
+                return True
+        return False
+
+    def workspace_root_path(self, path: str) -> bool:
+        if not self.workspace:
+            return False
+        try:
+            real = os.path.realpath(os.path.join(self.args.root, path))
+            if os.path.commonpath((os.path.realpath(self.args.root), real)) != os.path.realpath(self.args.root):
+                return False
+        except ValueError:
+            return False
+        return os.path.exists(real)
+
+    def owns_covers(self, path: str) -> bool:
+        if not self.owns:
+            return False
+        parent = posixpath.dirname(path) or "."
+        for entry in self.owns:
+            if path == entry or parent == entry:
+                return True
+            if path.startswith(entry + "/") or entry.startswith(path + "/"):
+                return True
+        return False
+
+    def check_read_only(self, text: str) -> None:
+        if not any(ref.valid for ref in self.refs):
+            return
+        section = section_text(text, "Read only")
+        if section is None:
+            return
+        for match in re.finditer(r"`([^`\n]+)`", section):
+            token = match.group(1).strip()
+            tail = section[match.end():].split("`", 1)[0].split("\n", 1)[0]
+            path, start, end = self.read_only_token(token, tail)
+            if path is None:
+                continue
+            content = None
+            for index, candidate in self.stripped_forms(path):
+                content = self.refs[index].show(candidate)
+                if content is not None:
+                    break
+            if content is None and self.workspace_root_path(path):
+                try:
+                    with open(os.path.join(self.args.root, path), encoding="utf-8") as handle:
+                        content = handle.read()
+                except (OSError, UnicodeError):
+                    content = None
+            if content is None:
+                self.error("Read only", f"{path} does not exist")
+                continue
+            if start is None:
+                continue
+            total = len(content.split("\n"))  # git blobs end with a newline; that is a line too
+            if start > total or (end is not None and end > total):
+                highest = end if end is not None else start
+                label = f"{start}-{end}" if end is not None else str(start)
+                self.error("Read only", f"{path} has {total} lines, line {highest} is past the end (asked for {label})")
+
+    def read_only_token(self, token: str, tail: str):
+        token = token.strip()
+        if not token or token.startswith("-"):
+            return None, None, None
+        start = end = None
+        path = token
+        match = re.search(r":(\d+)(?:-(\d+))?$", token)
+        if match:
+            path = token[: match.start()]
+            start = int(match.group(1))
+            if match.group(2):
+                end = int(match.group(2))
+        else:
+            lines = re.match(r"[ \t]*lines?[ \t]+(\d+)[ \t]*-[ \t]*(\d+)", tail)
+            if lines:
+                start, end = int(lines.group(1)), int(lines.group(2))
+        if not path or any(char in path for char in " \t"):
+            return None, None, None
+        if any(char in path for char in META_CHARS):
+            return None, None, None
+        if "/" not in path and not path.endswith(FILE_SUFFIXES):
+            return None, None, None
+        return path, start, end
+
+    # -- Verify -----------------------------------------------------------
+    def check_verify(self, text: str) -> None:
+        if not any(ref.valid for ref in self.refs):
+            return
+        try:
+            commands, cwd = brief_lib.verify_spec(text, self.args.root, must_exist=False)
+        except brief_lib.BriefError as exc:
+            self.error("Verify", str(exc))
+            return
+        relative = os.path.relpath(cwd, self.args.root)
+        if relative in ("", "."):
+            relative = "."
+        if not self.path_exists(relative, kind="tree"):
+            self.error("Verify", "Verify cwd must be a relative existing directory: " + relative)
+        for command in commands:
+            if SELF_REFERENCE.search(command):
+                self.error("Verify", "self-reference: agent-brief verify runs this list")
+                continue
+            current = relative
+            for segment in split_segments(command):
+                current = self.check_segment(segment, current)
+
+    def tokens(self, segment: str) -> list[str]:
+        try:
+            return shlex.split(segment)
+        except ValueError:
+            return []
+
+    def check_segment(self, segment: str, cwd: str) -> str:
+        """Check one command segment and return the cwd later segments run in."""
+        segment = clean_segment(segment)
+        if not segment or "$(" in segment:
+            return cwd
+        words = self.tokens(segment)
+        index = 0
+        while index < len(words) and (words[index] == "!" or words[index] == "(" or
+                                      re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[index])):
+            index += 1
+        words = words[index:]
+        if not words:
+            return cwd
+        head = words[0]
+        if head == "cd":
+            target = words[1] if len(words) > 1 else ""
+            if not target or target.startswith("-"):
+                return cwd
+            resolved = target if target.startswith("/") else normalise_path(cwd, target)
+            if target.startswith("/"):
+                if not os.path.isdir(target):
+                    self.error("Verify", f"cd {target} does not exist")
+                return cwd
+            if not self.path_exists(resolved, kind="tree"):
+                self.error("Verify", f"cd {target} does not exist")
+            return resolved
+        if head in ("pnpm", "npm", "yarn"):
+            self.check_package(head, words[1:], cwd)
+            return cwd
+        if head in ("bash", "sh", "node", "python3", "python"):
+            self.check_interpreter(head, words[1:], cwd)
+            return cwd
+        if "/" in head:
+            self.check_command_path(head, cwd)
+            return cwd
+        if head in BASH_KEYWORDS or shutil.which(head):
+            return cwd
+        self.error("Verify", f"unknown command {head}")
+        return cwd
+
+    def check_command_path(self, head: str, cwd: str) -> None:
+        relative = normalise_path(cwd, head) if not head.startswith("/") else head
+        if any(part == "node_modules" for part in relative.split("/")):
+            return
+        if head.startswith("/") or head.startswith("./") or head.startswith("../"):
+            if os.access(relative, os.X_OK):
+                return
+            if not self.path_exists(relative) and not self.owns_covers(relative):
+                self.error("Verify", f"{head} does not exist")
+            return
+        if not self.path_exists(relative) and not self.owns_covers(relative):
+            self.error("Verify", f"{head} does not exist")
+
+    def package_scripts(self, cwd: str) -> dict | None:
+        path = posixpath.join(cwd, "package.json") if cwd not in ("", ".") else "package.json"
+        for ref in self.refs:
+            text = ref.show(path)
+            if text is None:
+                continue
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return None
+            scripts = value.get("scripts") if isinstance(value, dict) else None
+            return scripts if isinstance(scripts, dict) else {}
+        return None
+
+    def skip_package_flags(self, words: list[str], index: int) -> int:
+        """Advance past package-manager flags, including the value of path/scope flags."""
+        while index < len(words) and words[index].startswith("-"):
+            if words[index] in PACKAGE_VALUE_FLAGS:
+                index += 2
+            else:
+                index += 1
+        return index
+
+    def check_package(self, head: str, words: list[str], cwd: str) -> None:
+        if any(word in ("exec", "dlx", "install") for word in words):
+            return
+        index = self.skip_package_flags(words, 0)
+        if index >= len(words):
+            return
+        sub = words[index]
+        if sub in PACKAGE_SKIP:
+            return
+        if sub == "run":
+            index = self.skip_package_flags(words, index + 1)
+            if index >= len(words):
+                return
+            sub = words[index]
+        scripts = self.package_scripts(cwd)
+        label = f"{head} run {sub}" if "run" in words[: index + 1] else f"{head} {sub}"
+        if scripts is None:
+            self.error("Verify", f"no package.json at {cwd} for {label}")
+        elif sub not in scripts:
+            self.error("Verify", f"{label}: package.json has no script {sub}")
+
+    def check_interpreter(self, head: str, words: list[str], cwd: str) -> None:
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word in ("-m", "--module"):
+                return  # the next word is a module name, not a file
+            if word in ("-e", "-c", "--eval", "--command"):
+                return  # inline code needs no file
+            if word in ("-o", "-r", "--require", "-p", "--print"):
+                index += 2
+                continue
+            if word.startswith("-"):
+                index += 1
+                continue
+            if any(char in word for char in META_CHARS):
+                return
+            path = normalise_path(cwd, word)
+            if not self.path_exists(path) and not self.owns_covers(path):
+                self.error("Verify", f"{word} does not exist and is not in Owns")
+            return
+
+def lint(args) -> int:
+    try:
+        with open(args.brief, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        print(f"agent-brief: cannot read {args.brief}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+    linter = Linter(args)
+    return linter.run(text)
+
+
+def load_state(path: str) -> dict:
+    with open(path, encoding="utf-8") as handle:
+        value = json.load(handle)
+    if not isinstance(value, dict):
+        raise ValueError()
+    return value
+
+
+VERIFY_DEPTH_ENV = "AGENT_BRIEF_VERIFY_DEPTH"
+# A Verify command may legitimately run a test suite that calls `agent-brief verify` once more
+# (this repo's own test/brief-lint.sh), so allow a little nesting; anything deeper is a loop that
+# the SELF_REFERENCE pattern missed (a script, `bash -c "..."`, an npm script).
+VERIFY_MAX_DEPTH = 3
+
+
+def verify(args) -> int:
+    try:
+        depth = int(os.environ.get(VERIFY_DEPTH_ENV, "0"))
+    except ValueError:
+        depth = 0
+    if depth >= VERIFY_MAX_DEPTH:
+        print(f"agent-brief: nested agent-brief verify refused (depth {depth}, max {VERIFY_MAX_DEPTH})",
+              file=sys.stderr)
+        return 2
+    child_env = dict(os.environ)
+    child_env[VERIFY_DEPTH_ENV] = str(depth + 1)
+    with open(args.brief, encoding="utf-8") as handle:
+        text = handle.read()
+    worktree = args.root
+    state_path = os.path.join(args.root, "build", "tasks", args.id + ".json")
+    if os.path.isfile(state_path):
+        try:
+            state = load_state(state_path)
+            repos = state.get("repos")
+            if not isinstance(repos, list) or not repos:
+                raise ValueError()
+            if len(repos) > 1:
+                print("multi-repo Verify is not supported yet", file=sys.stderr)
+                return 2
+            entry = repos[0]
+            worktree = entry["worktree"]
+            if not isinstance(worktree, str) or not os.path.isdir(worktree):
+                raise ValueError()
+        except (OSError, ValueError, KeyError, TypeError):
+            print(f"invalid workspace task state: {state_path}", file=sys.stderr)
+            return 2
+    try:
+        commands, cwd = brief_lib.verify_spec(text, worktree)
+    except brief_lib.BriefError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not commands:
+        print("## Verify has no sh block or bullet commands", file=sys.stderr)
+        return 2
+    # Refuse before running anything: a Verify command that calls `agent-brief verify` would run this
+    # same list again, forever (the 2026-11-10 oomd kill of 2605 processes).
+    for command in commands:
+        if SELF_REFERENCE.search(command):
+            print("agent-brief: Verify command calls agent-brief verify (self-reference)", file=sys.stderr)
+            return 2
+    if args.index is not None:
+        if not 1 <= args.index <= len(commands):
+            print(f"no Verify command {args.index} (the brief has {len(commands)})", file=sys.stderr)
+            return 2
+        commands = [commands[args.index - 1]]
+    for command in commands:
+        try:
+            code = subprocess.run(["bash", "-c", command], cwd=cwd, env=child_env).returncode
+        except OSError as exc:
+            print(f"{exc}", file=sys.stderr)
+            code = 1
+        print(("Verify PASS: " if code == 0 else "Verify FAIL: ") + command, flush=True)
+        if code:
+            return code if 0 < code <= 125 else 1
+    return 0
+
+
+def parse(argv: list[str]):
+    class Args:
+        pass
+
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        raise SystemExit(2)
+    action, rest = argv[0], argv[1:]
+    if action not in ("lint", "verify"):
+        print(USAGE, file=sys.stderr)
+        raise SystemExit(2)
+    args = Args()
+    args.action = action
+    args.root = ""
+    args.mode = "repo"
+    args.brief = ""
+    args.id = ""
+    args.tool = ""
+    args.base_branch = "main"
+    args.repo = []
+    args.index = None
+    index = 0
+    while index < len(rest):
+        item = rest[index]
+        if item in ("--root", "--mode", "--brief", "--id", "--tool", "--base-branch",
+                    "--repo", "--index"):
+            if index + 1 >= len(rest):
+                print(USAGE, file=sys.stderr)
+                raise SystemExit(2)
+            value = rest[index + 1]
+            index += 2
+            if item == "--root":
+                args.root = value
+            elif item == "--mode":
+                args.mode = value
+            elif item == "--brief":
+                args.brief = value
+            elif item == "--id":
+                args.id = value
+            elif item == "--tool":
+                args.tool = value
+            elif item == "--base-branch":
+                args.base_branch = value
+            elif item == "--repo":
+                args.repo.append(value)
+            else:
+                if not value.isdigit():
+                    print(USAGE, file=sys.stderr)
+                    raise SystemExit(2)
+                args.index = int(value)
+            continue
+        print(USAGE, file=sys.stderr)
+        raise SystemExit(2)
+    if not args.root or not args.brief or args.mode not in ("repo", "workspace"):
+        print(USAGE, file=sys.stderr)
+        raise SystemExit(2)
+    if args.tool and args.tool not in TOOL_NAMES:
+        print(f"agent-brief: invalid tool: {args.tool}", file=sys.stderr)
+        raise SystemExit(2)
+    return args
+
+
+def main() -> int:
+    try:
+        args = parse(sys.argv[1:])
+        if args.action == "lint":
+            return lint(args)
+        if not args.id:
+            print(USAGE, file=sys.stderr)
+            return 2
+        return verify(args)
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - a crash must stay one quiet line
+        print(f"agent-brief: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

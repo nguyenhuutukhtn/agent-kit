@@ -155,6 +155,15 @@ SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 
+# A launched task has a brief, so its Verify always runs through agent-brief: one allow rule
+# instead of one per command form. Review IDs (`<ID>-review`) have no brief and stay unchanged.
+BRIEFS_DIR="$(agent-kit config pm.briefs_dir)" || exit 2
+TASK_BRIEF=""
+[[ -f "$BRIEFS_DIR/$ID.md" ]] && TASK_BRIEF="$BRIEFS_DIR/$ID.md"
+if [[ -n "$TASK_BRIEF" ]]; then
+    EXTRA_ALLOW+=("agent-brief verify $ID")
+fi
+
 CFG_ALLOW="$(agent-kit config agy.allow)" || exit 2
 if [[ -n "$CFG_ALLOW" ]]; then
     while IFS= read -r rule || [[ -n "$rule" ]]; do
@@ -280,6 +289,9 @@ trap cleanup_out EXIT
 
 footer() {
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+    if [[ -n "$TASK_BRIEF" ]]; then
+        printf "\nRun Verify only with \`agent-brief verify %s\` (all) or \`agent-brief verify %s <n>\` (one command); never cd, --dir or -C." "$1" "$1"
+    fi
 }
 
 PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.'

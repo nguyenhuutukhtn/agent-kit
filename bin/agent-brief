@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# agent-brief lint <ID>|--brief <path> [--tool T]     report brief gaps before launch
+# agent-brief verify <ID> [n] [--brief <path>]        run the brief's Verify in its cwd
+set -uo pipefail
+USAGE='usage: agent-brief lint <ID>|--brief <path> [--tool agy|codex|deepseek|glm|qwen|claude]
+       agent-brief verify <ID> [n] [--brief <path>]'
+
+die() { printf 'agent-brief: %s\n' "$1" >&2; exit 2; }
+
+[[ $# -ge 1 ]] || { printf '%s\n' "$USAGE" >&2; exit 2; }
+ACTION=$1; shift
+case $ACTION in lint|verify) ;; *) printf '%s\n' "$USAGE" >&2; exit 2 ;; esac
+
+ID= BRIEF= TOOL= INDEX=
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --brief) [[ $# -ge 2 && -n $2 ]] || die "--brief needs a path"; BRIEF=$2; shift 2 ;;
+        --tool) [[ $# -ge 2 ]] || die "--tool needs a value"; TOOL=$2; shift 2 ;;
+        -h|--help) printf '%s\n' "$USAGE"; exit 0 ;;
+        -*) printf '%s\n' "$USAGE" >&2; exit 2 ;;
+        *)
+            if [[ -z $ID && $1 =~ ^[A-Za-z0-9._-]+$ ]]; then ID=$1; shift; continue; fi
+            if [[ $ACTION == verify && -z $INDEX && $1 =~ ^[1-9][0-9]*$ ]]; then INDEX=$1; shift; continue; fi
+            printf '%s\n' "$USAGE" >&2; exit 2 ;;
+    esac
+done
+[[ -n $ID || -n $BRIEF ]] || { printf '%s\n' "$USAGE" >&2; exit 2; }
+[[ -z $BRIEF || $BRIEF == /* ]] || BRIEF="$PWD/$BRIEF"
+if [[ $ACTION == lint ]]; then
+    [[ -z $INDEX ]] || { printf '%s\n' "$USAGE" >&2; exit 2; }
+else
+    [[ -n $ID ]] || { printf '%s\n' "$USAGE" >&2; exit 2; }
+fi
+
+# Resolve this script through any symlink chain before changing directory, so a copied or
+# symlinked install still finds its libraries.
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "agent-brief: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
+SCRIPT_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
+LIB="$SCRIPT_ROOT/lib"
+[[ -f "$LIB/brief_lint.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+[[ -f "$LIB/brief_lint.py" ]] || die "cannot find lib/brief_lint.py (looked in $SCRIPT_ROOT/lib and ${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib})"
+
+ROOT=$(agent-kit root) || exit $?
+MODE=$(agent-kit root --mode) || exit $?
+cd "$ROOT" || die "cannot enter $ROOT"
+
+if [[ -z $BRIEF ]]; then
+    BRIEFS=$(agent-kit config pm.briefs_dir) || exit 2
+    BRIEF="$BRIEFS/$ID.md"
+    [[ -f $BRIEF ]] || die "missing brief: $BRIEF"
+fi
+[[ -f $BRIEF ]] || die "missing brief: $BRIEF"
+
+if [[ $ACTION == verify ]]; then
+    args=(verify --root "$ROOT" --id "$ID" --brief "$BRIEF")
+    [[ -n $INDEX ]] && args+=(--index "$INDEX")
+    exec python3 "$LIB/brief_lint.py" "${args[@]}"
+fi
+
+BASE_BRANCH=$(agent-kit config repo.base_branch) || exit 2
+args=(lint --root "$ROOT" --mode "$MODE" --brief "$BRIEF" --base-branch "$BASE_BRANCH")
+[[ -n $ID ]] && args+=(--id "$ID")
+[[ -n $TOOL ]] && args+=(--tool "$TOOL")
+if [[ $MODE == workspace ]]; then
+    # A brief without a usable Repo header is a lint finding, so its parser error is not fatal here.
+    repo_out=$(python3 "$LIB/brief.py" "$BRIEF" Repo 2>/dev/null) || repo_out=""
+    while IFS= read -r repo; do
+        [[ -n $repo ]] && args+=(--repo "$repo")
+    done <<<"$repo_out"
+fi
+exec python3 "$LIB/brief_lint.py" "${args[@]}"

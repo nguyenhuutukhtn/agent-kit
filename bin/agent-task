@@ -119,6 +119,26 @@ attribution=$(config pm.attribution)
 brief_value() { python3 "$brief_parser" "$1" "$2"; }
 repo_brief_value() { python3 "$brief_parser" "$1" --repo-mode "$2"; }
 
+# Lint the brief after its base ref is known. Advisory only: never changes start's exit status,
+# prints nothing for a clean brief, and stays silent when an older install lacks agent-brief.
+brief_lint() {
+    local status=0 output lines=0 summary
+    [[ -f $brief_path ]] || return 0
+    command -v agent-brief >/dev/null 2>&1 || return 0
+    output=$(agent-brief lint --brief "$brief_path" 2>&1) || status=$?
+    ((status == 0 || status == 1)) || return 0
+    summary=$(printf '%s\n' "$output" | tail -n 1)
+    [[ $summary == "lint: 0 errors, 0 warnings" ]] && return 0
+    while IFS= read -r line; do
+        [[ -n $line && $line != lint:* ]] || continue
+        ((lines < 10)) || continue
+        printf 'lint: %s\n' "$line" >&2
+        lines=$((lines + 1))
+    done <<<"$output"
+    printf '%s\n' "$summary" >&2
+    return 0
+}
+
 state_field() {
     python3 - "$1" "$2" <<'PY'
 import json, sys
@@ -246,6 +266,7 @@ workspace_start_task() {
         ((fetch_status == 0)) || echo "warning: fetch failed for $repo_rel; using the last fetched origin/$ws_base" >&2
         git -C "$repo_abs" show-ref --verify --quiet "refs/remotes/origin/$ws_base" || { echo "missing ref for $repo_rel: origin/$ws_base" >&2; return 1; }
     done
+    brief_lint
 
     if [[ -f $state ]]; then
         state_status=0
@@ -614,6 +635,7 @@ start_task() {
     [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "refusing: tracked working tree is dirty" >&2; exit 1; }
     [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
     if ! git pull --ff-only; then echo "warning: git pull skipped (no network or remote)" >&2; fi
+    brief_lint
     git switch -c "$branch"
     if [[ $(inside_repo "$brief_path") == yes ]]; then
         rel=${brief_path#"$root"/}
