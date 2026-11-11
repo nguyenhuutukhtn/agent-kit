@@ -106,6 +106,8 @@
 - Name-grep Verify is gameable by placeholders (BF-03 run 1, BF-04 run 1: `expect(true)` / dictionary-only asserts
   under the right names). Also make Verify fail on `expect(true)`, require each named test in its named file, and
   have the worker stash source changes and report which tests fail without them. PM spot-reads 3 tests before PASS.
+  For shell suites, grep the suite's run output for `ok <name>` lines, never the source (AK-agy-accounts run 1:
+  names only in comments, suite echoed one line and exited 0).
 - UI Acceptance must name the component each test renders and the test file it lives in (table); Verify greps
   each file for the test name and `render`. Otherwise workers test the formatter/dictionary instead of the screen
   (BF-05 run 1: 8/11 hide tests only called `formatQty`). Hide/mask tests also assert the unhidden render shows the digits.
