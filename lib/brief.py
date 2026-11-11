@@ -84,12 +84,13 @@ def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
 VERIFY_HEADING = re.compile(r"^## Verify[ \t\r]*$", re.M)
 
 
-def verify_spec(text: str, worktree: str, must_exist: bool = True) -> tuple[list[str], str]:
+def verify_spec(text: str, worktree: str | dict[str, str], must_exist: bool = True):
     """Return (commands, resolved cwd) using agent-chain's Verify semantics.
 
     Raises BriefError with agent-chain's exact messages. must_exist=False skips the
     on-disk cwd probe so a caller can apply the same syntax to a git ref.
     """
+    multi = isinstance(worktree, dict)
     match = VERIFY_HEADING.search(text)
     if not match:
         raise BriefError("brief has no ## Verify section")
@@ -97,6 +98,68 @@ def verify_spec(text: str, worktree: str, must_exist: bool = True) -> tuple[list
     block = re.search(r"^```sh[ \t\r]*\n(.*?)^```[ \t\r]*$", section, re.M | re.S)
     # Cwd directives inside a fence are commands, not metadata.
     outside = re.sub(r"^```[^\n]*\n(?:.*?^```[ \t\r]*$|.*\Z)", "", section, flags=re.M | re.S)
+    if multi:
+        repos = worktree
+        groups = []
+        current = None
+        in_fence = False
+        is_sh = False
+        for line in section.splitlines():
+            if re.match(r"^```", line):
+                if not in_fence:
+                    in_fence = True
+                    is_sh = line.startswith("```sh")
+                    if not is_sh:
+                        continue
+                    if current is None:
+                        raise BriefError("multi-repo Verify needs Verify cwd: <Repo> before each group")
+                    continue
+                in_fence = is_sh = False
+                continue
+            if in_fence:
+                # Only a ```sh body holds commands; other fences are examples and stay inert.
+                if not is_sh:
+                    continue
+                if current is None:
+                    raise BriefError("multi-repo Verify needs Verify cwd: <Repo> before each group")
+                if line.strip() and not line.lstrip().startswith("#"):
+                    groups[-1][1].append(line)
+                continue
+            directive = re.match(r"^[ \t]*Verify cwd:[ \t]*(.*?)[ \t\r]*$", line)
+            if directive:
+                raw = directive.group(1)
+                repo = next((name for name in sorted(repos, key=len, reverse=True)
+                             if raw == name or raw.startswith(name + "/")), None)
+                if repo is None:
+                    raise BriefError("unknown Verify cwd repo: " + raw)
+                rel = raw[len(repo):].lstrip("/") or "."
+                full = os.path.join(repos[repo], rel)
+                if (os.path.isabs(rel) or ".." in rel.split("/")
+                        or (must_exist and not os.path.isdir(full))
+                        or os.path.commonpath([os.path.realpath(repos[repo]), os.path.realpath(full)])
+                        != os.path.realpath(repos[repo])):
+                    raise BriefError("Verify cwd must be a relative existing directory: " + raw)
+                current = (repo, full)
+                groups.append([current, []])
+                continue
+            bullet = re.match(r"^\s*-[ \t]+(.*?)\s*$", line)
+            if bullet:
+                if current is None:
+                    raise BriefError("multi-repo Verify needs Verify cwd: <Repo> before each group")
+                cmd = bullet.group(1)
+                if len(cmd) >= 2 and cmd.startswith("`") and cmd.endswith("`"):
+                    cmd = cmd[1:-1]
+                if cmd.rstrip().endswith("\\"):
+                    raise BriefError("Verify bullet command cannot end with a continuation backslash")
+                if cmd.strip(): groups[-1][1].append(cmd)
+        if in_fence:
+            raise BriefError("## Verify has no sh block or bullet commands")
+        pairs = []
+        for (repo, cwd), commands in groups:
+            pairs.extend((command, cwd) for command in commands)
+        if not pairs:
+            raise BriefError("## Verify has no sh block or bullet commands")
+        return pairs
     cwd_match = re.search(r"^[ \t]*Verify cwd:[ \t]*(.*?)[ \t\r]*$", outside, re.M)
     cwd = cwd_match.group(1) if cwd_match else "."
     if (not cwd or os.path.isabs(cwd) or ".." in cwd.split("/")
@@ -129,6 +192,43 @@ def main() -> int:
     if not arguments:
         print("usage: brief.py <brief-file> [--repo-mode] [--json | Repo | Base | Hotfix | Version]", file=sys.stderr)
         return 2
+    if arguments[0] == "verify-json":
+        arguments.pop(0)
+        root = ""
+        if "--root" in arguments:
+            at = arguments.index("--root")
+            if at + 1 >= len(arguments):
+                print("usage: brief.py verify-json <brief> [<state>] [--root <dir>]", file=sys.stderr)
+                return 2
+            root = arguments[at + 1]
+            del arguments[at:at + 2]
+        if len(arguments) not in (1, 2):
+            print("usage: brief.py verify-json <brief> [<state>] [--root <dir>]", file=sys.stderr)
+            return 2
+        brief_path = arguments[0]
+        try:
+            with open(brief_path, encoding="utf-8") as handle:
+                text = handle.read()
+            if len(arguments) == 2:
+                with open(arguments[1], encoding="utf-8") as handle:
+                    state = json.load(handle)
+                entries = state["repos"]
+                if len(entries) == 1:
+                    entry = entries[0]
+                    commands, cwd = verify_spec(text, entry["worktree"])
+                    pairs = [(command, cwd) for command in commands]
+                else:
+                    repos = {entry["repo"]: entry["worktree"] for entry in entries}
+                    pairs = verify_spec(text, repos)
+            else:
+                worktree = root or os.path.dirname(os.path.abspath(brief_path))
+                commands, cwd = verify_spec(text, worktree)
+                pairs = [(command, cwd) for command in commands]
+            print(json.dumps(pairs, ensure_ascii=False))
+            return 0
+        except (BriefError, OSError, ValueError, KeyError, TypeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     path = arguments.pop(0)
     repo_mode = False
     if arguments and arguments[0] == "--repo-mode":

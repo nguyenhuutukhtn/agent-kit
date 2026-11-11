@@ -7,7 +7,7 @@
   it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
 - Worker Verify covers only the focused tests for owned files (named suites or name-greps), never the full
   repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
-- For `agent-chain`, write Verify as a fenced `sh` block or command bullets (every bullet under Verify is a command), and optionally set `Verify cwd: subdir` relative to the worktree or repo root.
+- For `agent-chain`, write Verify as a fenced `sh` block or command bullets (every bullet under Verify is a command); multi-repo briefs start each group with `Verify cwd: <Repo>[/<subdir>]`.
 - Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
   intended test ran.
 - For data work, sample at least five named records spread across the dataset. First-entry samples hide drift.
@@ -29,6 +29,9 @@
 - A brief that refactors an existing script with a large suite states the baseline (`FAIL` count 0 on the branch) and
   requires that suite green after every Do item, small steps, no whole-file rewrite (AK-chain-multirepo luna medium
   broke 80 chain cases in one pass).
+- A brief that moves logic into a shared `lib/` file must also require a test that runs the command from an installed-style
+  layout (bin copied, lib only under `AGENT_KIT_LIB`) and one where the input file is not at the repo root; both regressions passed a
+  green suite in AK-chain-multirepo and were found only by review.
 - Before relying on existing behavior, search the current revision for it. If absent, specify its key and scope or
   remove the assumption.
 - Workspace briefs name one or more `Repo` entries (comma-separated) plus `Base`; workers work only in the

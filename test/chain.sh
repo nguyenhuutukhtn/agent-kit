@@ -131,12 +131,47 @@ for invalid in ../bad subdir/../.. /tmp missing outside-link; do printf '## Veri
 reset_case; workspace_state 1; makebrief 'pwd -P > "$T/workspace-cwd"'; run_chain; name='chain workspace verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/workspace-cwd")" = "$(cd "$T/worktree" && pwd -P)"
 reset_case; workspace_state 1; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain workspace diff base'; check test "$code" -eq 0; check contains build/logs/task-review.diff 'workspace change'; check contains "$T/review-1.argv" "in $T/worktree,"; check not_contains build/logs/task-review.diff 'workspace base'
 reset_case; workspace_state 1; REVIEWER=deepseek CHANGE_TREE=1 CHANGE_PATH="$T/worktree/tracked"; export CHANGE_TREE CHANGE_PATH; run_chain; name='chain workspace tree guard'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'reviewer changed the tree'; unset CHANGE_PATH
-reset_case; workspace_state 2; run_err; name='chain workspace multi repo'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: multi-repo tasks are not supported yet'; check test ! -s "$T/calls"
+setup_multi() {
+ mkdir -p "$T/wt-a/sub" "$T/wt-b" build/tasks
+ for repo in a b; do
+  wt="$T/wt-$repo"
+  ( cd "$wt" && git init -q && git config user.email test@example.com && git config user.name test && printf '%s base\n' "$repo" > "base-$repo" && printf 'original\n' > tracked && git add . && git commit -qm base && git update-ref refs/remotes/origin/dev HEAD && printf '%s change\n' "$repo" >> tracked && git commit -qam change )
+ done
+ python3 - "$T/wt-a" "$T/wt-b" <<'PYTEST'
+import json,sys
+json.dump({'base':'dev','repos':[{'repo':'a','worktree':sys.argv[1]},{'repo':'b','worktree':sys.argv[2]}]},open('build/tasks/task.json','w'))
+PYTEST
+}
+reset_case; setup_multi; printf '## Verify\nVerify cwd: a/sub\n- pwd -P > "$T/pwd-a"\nVerify cwd: b\n- pwd -P > "$T/pwd-b"\n' > brief.md; run_chain; name='chain multi repo verify groups'; check test "$code" -eq 0; check test "$(cat "$T/pwd-a")" = "$(cd "$T/wt-a/sub" && pwd -P)"; check test "$(cat "$T/pwd-b")" = "$(cd "$T/wt-b" && pwd -P)"
+reset_case; setup_multi; ln -s "$T" "$T/wt-a/outside-link"; printf '## Verify\nVerify cwd: a/outside-link\n- true\n' > brief.md; run_err; name='chain multi repo cwd outside link'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify cwd must be a relative existing directory: a/outside-link'
+reset_case; setup_multi; printf '## Verify\n- true\n' > brief.md; run_err; name='chain multi repo needs group cwd'; check test "$code" -eq 2; check contains "$T/stderr" 'multi-repo Verify needs Verify cwd: <Repo> before each group'
+reset_case; setup_multi; printf '## Verify\nVerify cwd: missing\n- true\n' > brief.md; run_err; name='chain multi repo unknown repo cwd'; check test "$code" -eq 2; check contains "$T/stderr" 'unknown Verify cwd repo: missing'
+reset_case; setup_multi; REVIEWER=agy:gemini-4-argon-medium; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo diff base'; check test "$code" -eq 0; check contains build/logs/task-review.diff '## a ('; check contains build/logs/task-review.diff '## b ('; check contains build/logs/task-review.diff 'a change'; check contains build/logs/task-review.diff 'b change'; check not_contains build/logs/task-review.diff 'base-a'; check not_contains build/logs/task-review.diff 'base-b'
+reset_case; setup_multi; git -C "$T/wt-b" update-ref -d refs/remotes/origin/dev; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo review base required'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot determine review base'
+reset_case; setup_multi; CHANGE_TREE=1 CHANGE_PATH="$T/wt-b/tracked"; export CHANGE_TREE CHANGE_PATH; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo tree guard'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'reviewer changed the tree'; unset CHANGE_PATH
+reset_case; setup_multi; REVIEW_VERDICT=FIX FIX_PATH="$T/wt-b/tracked"; export REVIEW_VERDICT FIX_PATH; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo fix snapshot'; check test "$code" -eq 0; check contains build/logs/task.chain.md '## b ('; check contains build/logs/task.chain.md 'tracked |'; unset FIX_PATH
+reset_case; setup_multi; printf '## Verify\nVerify cwd: a\n\n```text\necho fence-example > "$T/fence-ran"\n```\n\n- true\n' > brief.md; run_chain; name='chain multi repo non-sh fence inert'; check test "$code" -eq 0; check test ! -e "$T/fence-ran"
+reset_case; setup_multi; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo prompt paths'; check test "$code" -eq 0; check contains "$T/calls" 'workspace root'; check contains "$T/calls" 'path:line'; check contains "$T/calls" 'review worktree'
+reset_case; setup_multi; REVIEWER=agy:gemini-4-argon-medium; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo agy prompt paths'; check test "$code" -eq 0; check contains "$T/calls" 'review worktree'; check contains "$T/calls" "$T/wt-a"; check contains "$T/calls" "$T/wt-b"; check contains "$T/calls" 'workspace root'; check contains "$T/calls" 'path:line'; check contains "$T/calls" 'task-review.diff'
 reset_case; workspace_state 1; REVIEWER=deepseek REVIEW_VERDICT=FIX FIX_PATH="$T/worktree/tracked"; export REVIEW_VERDICT FIX_PATH; run_chain; name='chain workspace fix snapshot'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tracked |'; unset FIX_PATH
 reset_case; rm -f build/tasks/task.json; REVIEWER=deepseek; makebrief 'pwd -P > "$T/nonws-cwd"'; run_chain; name='chain nonworkspace unchanged'; check test "$code" -eq 0; check test "$(cat "$T/nonws-cwd")" = "$(pwd -P)"; check not_contains "$T/review-1.argv" "in $T/worktree,"
+reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
+# Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
+# safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
+reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$T/inst-lib/"; AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 reset_case; printf '## Verify\r\n\r\n```sh\r\ntrue\r\n```\r\n' > brief.md; run_chain; name='chain CRLF verify'; check test "$code" -eq 0
 reset_case; printf '## Verify\n```sh\nVerify cwd: ../..\n- true\n' > brief.md; run_err; name='chain unclosed fence'; check test "$code" -eq 2; check contains "$T/stderr" '## Verify has no sh block or bullet commands'
 reset_case; printf '## Verify\n- echo one \\\n  two\n' > brief.md; run_err; name='chain bullet continuation rejected'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify bullet command cannot end with a continuation backslash'
+reset_case; python3 - "$T/worktree" <<'PYSTATE'
+import json,sys
+json.dump({'base':'dev','repos':[{'worktree':sys.argv[1]}]},open('build/tasks/task.json','w'))
+PYSTATE
+run_err; name='chain state repo key required'; check test "$code" -eq 2; check contains "$T/stderr" 'invalid workspace task state'
+reset_case; python3 - "$T/worktree" <<'PYSTATE'
+import json,sys
+json.dump({'base':'dev','repos':[{'repo':'app','worktree':sys.argv[1]},{'repo':'app','worktree':sys.argv[1]}]},open('build/tasks/task.json','w'))
+PYSTATE
+run_err; check test "$code" -eq 2; check contains "$T/stderr" 'invalid workspace task state'
 reset_case; printf 'null\n' > build/tasks/task.json; run_err; name='chain invalid workspace state'; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rm -f build/tasks/task.json; mkdir build/tasks/task.json; run_err; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rmdir build/tasks/task.json
 reset_case; workspace_state 1; REMOVE_CODER_DIR="$T/worktree"; export REMOVE_CODER_DIR; makebrief 'echo verify-command'; run_chain; name='chain missing verify cwd'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'verify failed: echo verify-command'; unset REMOVE_CODER_DIR; mv "$T/worktree.gone" "$T/worktree"
 reset_case; workspace_state 1; REMOVE_REVIEW_DIR="$T/worktree"; export REMOVE_REVIEW_DIR; run_chain; name='chain missing review tree'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot read tree'; unset REMOVE_REVIEW_DIR; mv "$T/worktree.gone" "$T/worktree"; rm -f build/tasks/task.json

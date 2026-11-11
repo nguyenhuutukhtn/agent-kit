@@ -27,7 +27,7 @@ disable comments) and never a reason for `partial`; `partial` is only for an ext
 Write the report at the start and update it after each Do item, so a time cap never loses the summary.
 Focused tests only: the PM runs the full repository check once on the host.
 Use a fenced `sh` block or bullet commands (`- ` followed by a command, optionally in backticks); every bullet under Verify is a command.
-For a subdirectory, add `Verify cwd: path/to/subdir` on its own line outside the block; it is relative to the task worktree or repo root.
+For a subdirectory, add `Verify cwd: path/to/subdir` outside the block; for multi-repo briefs, start each group with `Verify cwd: <Repo>[/<subdir>]`.
 The PM runs `agent-brief lint <ID>` before launch; agy runs these commands through `agent-brief verify <ID>`, so write them as ordinary commands.
 
 ```sh

@@ -258,13 +258,37 @@ summary to stderr, prefixed `lint: `; it never changes start's exit status.
 `agent-brief verify <ID> [n]` runs all Verify commands (or the n-th) with `bash -c` in the brief's cwd, streaming
 output and ending each command with `Verify PASS:` or `Verify FAIL:`. It stops at the first failure and exits with
 that command's status (1 for 0 or above 125), resolves the repository or workspace worktree from
-`build/tasks/<ID>.json`, and works from any directory inside the repository or workspace. Multi-repo workspaces
-are refused with `multi-repo Verify is not supported yet` until it supports them. A Verify command that itself calls
+`build/tasks/<ID>.json`, and works from any directory inside the repository or workspace. In a multi-repo
+workspace, each Verify group starts with `Verify cwd: <Repo>[/<subdir>]` outside its fenced `sh` block or bullets;
+the Repo path must match a declared repository, and commands run in that repo's worktree and subdirectory. Every
+command needs a group. Single-repo tasks keep the optional `Verify cwd` relative to their worktree. A Verify command that itself calls
 `agent-brief verify` is refused before anything runs, since it would run the same list again. Indirect calls the
 pattern cannot see (a script, `bash -c "..."`, an npm script) are stopped by a depth guard: the runner passes
 `AGENT_BRIEF_VERIFY_DEPTH` to its commands and refuses at depth 3 with `nested agent-brief verify refused`, so a
 suite that calls `agent-brief verify` once more still works. This is the runner agy is allowed to use,
 so agy sees an allow rule for it instead of one rule per Verify command.
+
+## `agent-chain`
+
+`agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:<model>|agy:<model> [options] -- <coder command>`
+runs one coder, the brief's Verify commands, one read-only cross review and at most one fix round, then writes
+`build/logs/<ID>.chain.md`, one `.pm` line and one notification. Exit codes are 0 for `READY*`, 6 for `NEEDS-PM:
+<reason>` and 2 for usage or a brief the chain cannot parse. Verify comes from the shared parser in `lib/brief.py`
+(`brief.py verify-json <brief> [<state>] [--root <dir>]`; `--root` resolves a non-workspace `Verify cwd`
+against the repository root, as the chain passes it); each `(command, cwd)` pair runs under one total deadline, its own
+process-group kill, and its own working directory.
+
+A workspace task with one `Repo` behaves as before: the chain reads the worktree and base from
+`build/tasks/<ID>.json`, runs every Verify command in that worktree (plus its `Verify cwd`), diffs against
+`git merge-base HEAD origin/<Base>` and snapshots the fix round from that one worktree. With more than one `Repo` the
+chain keeps the state order: `tree()` hashes `git status --porcelain` plus `git diff` of every worktree, so a review
+that touches any of them ends `NEEDS-PM: reviewer changed the tree`; the review base is
+`git merge-base HEAD origin/<Base>` per worktree; the agy `build/logs/<ID>-review.diff` carries one
+`## <repo> (<worktree>)` header per repository before that repository's diff and untracked list; the reviewer prompt
+names each worktree with its base commit and states that findings use paths relative to the workspace root,
+`wt/<repo>@<branch>/path:line`, which is what `agent-route` resumes from; and the fix snapshot plus the `Fix round
+diff stat` block in `<ID>.chain.md` cover every worktree under one header per repository. A command before the first
+`Verify cwd: <Repo>` is an error, as in `agent-brief verify`.
 
 ## Personal GitHub repository
 
