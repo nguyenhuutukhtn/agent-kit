@@ -398,6 +398,8 @@ class Linter:
         if path in ("", "."):
             return kind in (None, "tree")
         for index, candidate in self.stripped_forms(path):
+            if candidate == "." and self.refs[index].valid and kind in (None, "tree"):
+                return True
             found = self.refs[index].kind(candidate)
             if found and (kind is None or found == kind):
                 return True
@@ -488,16 +490,30 @@ class Linter:
         if not any(ref.valid for ref in self.refs):
             return
         try:
-            commands, cwd = brief_lib.verify_spec(text, self.args.root, must_exist=False)
+            if self.workspace and len(self.repo_rel) > 1:
+                repo_names = {repo: repo for repo in self.repo_rel}
+                pairs = brief_lib.verify_spec(text, repo_names, must_exist=False)
+            else:
+                commands, cwd = brief_lib.verify_spec(text, self.args.root, must_exist=False)
+                pairs = [(command, cwd) for command in commands]
         except brief_lib.BriefError as exc:
             self.error("Verify", str(exc))
             return
-        relative = os.path.relpath(cwd, self.args.root)
-        if relative in ("", "."):
-            relative = "."
-        if not self.path_exists(relative, kind="tree"):
-            self.error("Verify", "Verify cwd must be a relative existing directory: " + relative)
-        for command in commands:
+        for command, cwd in pairs:
+            if self.workspace and len(self.repo_rel) > 1:
+                repo = next((name for name in sorted(self.repo_rel, key=len, reverse=True)
+                             if cwd == name or cwd.startswith(name + "/")), None)
+                relative = cwd[len(repo):].lstrip("/") or "." if repo else cwd
+                if repo is None or not self.path_exists(relative, kind="tree"):
+                    self.error("Verify", "Verify cwd must be a relative existing directory: " + cwd)
+                    continue
+            else:
+                relative = os.path.relpath(cwd, self.args.root)
+                if relative in ("", "."):
+                    relative = "."
+                if not self.path_exists(relative, kind="tree"):
+                    self.error("Verify", "Verify cwd must be a relative existing directory: " + relative)
+                    continue
             if SELF_REFERENCE.search(command):
                 self.error("Verify", "self-reference: agent-brief verify runs this list")
                 continue
@@ -669,6 +685,7 @@ def verify(args) -> int:
     with open(args.brief, encoding="utf-8") as handle:
         text = handle.read()
     worktree = args.root
+    repo_worktrees = None
     state_path = os.path.join(args.root, "build", "tasks", args.id + ".json")
     if os.path.isfile(state_path):
         try:
@@ -676,36 +693,42 @@ def verify(args) -> int:
             repos = state.get("repos")
             if not isinstance(repos, list) or not repos:
                 raise ValueError()
-            if len(repos) > 1:
-                print("multi-repo Verify is not supported yet", file=sys.stderr)
-                return 2
-            entry = repos[0]
-            worktree = entry["worktree"]
-            if not isinstance(worktree, str) or not os.path.isdir(worktree):
-                raise ValueError()
+            repo_worktrees = {}
+            for entry in repos:
+                repo = entry["repo"]
+                repo_worktree = entry["worktree"]
+                if not isinstance(repo, str) or not isinstance(repo_worktree, str) or not os.path.isdir(repo_worktree):
+                    raise ValueError()
+                repo_worktrees[repo] = repo_worktree
+            if len(repos) == 1:
+                worktree = repos[0]["worktree"]
         except (OSError, ValueError, KeyError, TypeError):
             print(f"invalid workspace task state: {state_path}", file=sys.stderr)
             return 2
     try:
-        commands, cwd = brief_lib.verify_spec(text, worktree)
+        if repo_worktrees is not None and len(repo_worktrees) > 1:
+            pairs = brief_lib.verify_spec(text, repo_worktrees)
+        else:
+            commands, cwd = brief_lib.verify_spec(text, worktree)
+            pairs = [(command, cwd) for command in commands]
     except brief_lib.BriefError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    if not commands:
+    if not pairs:
         print("## Verify has no sh block or bullet commands", file=sys.stderr)
         return 2
     # Refuse before running anything: a Verify command that calls `agent-brief verify` would run this
     # same list again, forever (the 2026-11-10 oomd kill of 2605 processes).
-    for command in commands:
+    for command, _cwd in pairs:
         if SELF_REFERENCE.search(command):
             print("agent-brief: Verify command calls agent-brief verify (self-reference)", file=sys.stderr)
             return 2
     if args.index is not None:
-        if not 1 <= args.index <= len(commands):
-            print(f"no Verify command {args.index} (the brief has {len(commands)})", file=sys.stderr)
+        if not 1 <= args.index <= len(pairs):
+            print(f"no Verify command {args.index} (the brief has {len(pairs)})", file=sys.stderr)
             return 2
-        commands = [commands[args.index - 1]]
-    for command in commands:
+        pairs = [pairs[args.index - 1]]
+    for command, cwd in pairs:
         try:
             code = subprocess.run(["bash", "-c", command], cwd=cwd, env=child_env).returncode
         except OSError as exc:

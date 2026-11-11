@@ -413,18 +413,22 @@ ws_lint() { # name
     printf 'STATUS=%s\n' "$status"
 }
 
-printf '# W1 — workspace\nRepo: app/a, lib/b · Base: dev · Hotfix: no\nOwns: `app/a/src/only-a.txt`, `lib/b/src/fresh-in-b.ts`\n\n## Read only\n\n- `docs/web-app/decisions.md` (workspace root, outside git)\n- `lib/b/src/only-b.txt` (repository prefixed)\n\n## Verify\n\n```sh\nnpm test\n```\n' >"$W/docs/tasks/W1.md"
+printf '# W1 — workspace\nRepo: app/a, lib/b · Base: dev · Hotfix: no\nOwns: `app/a/src/only-a.txt`, `lib/b/src/fresh-in-b.ts`\n\n## Read only\n\n- `docs/web-app/decisions.md` (workspace root, outside git)\n- `lib/b/src/only-b.txt` (repository prefixed)\n\n## Verify\n\nVerify cwd: app/a\n\n```sh\nnpm test\n```\n' >"$W/docs/tasks/W1.md"
 ws_out=$(ws_lint W1)
 ok "lint workspace root doc" "$(body_of "$ws_out")|$(status_of "$ws_out")" "lint: 0 errors, 0 warnings|0"
 ok "lint workspace two repos" "$(has "$ws_out" 'lint:')|$(status_of "$ws_out")" "yes|0"
 
-printf '%s\n' '# W2 — workspace missing' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/ghost/deep/never.ts`' '' '## Verify' '' '```sh' 'npm run absent' '```' >"$W/docs/tasks/W2.md"
+printf '%s\n' '# W2 — workspace missing' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/ghost/deep/never.ts`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'npm run absent' '```' >"$W/docs/tasks/W2.md"
 ws_bad_out=$(ws_lint W2)
 ok "lint workspace missing parent" "$(has "$ws_bad_out" 'error: Owns: src/ghost/deep/never.ts')|$(has "$ws_bad_out" 'package.json has no script absent')|$(status_of "$ws_bad_out")" "yes|yes|1"
 
-printf '%s\n' '# W3 — one repo only' 'Repo: app/a, lib/b · Base: dev' 'Owns: `lib/b/src/only-b.txt`, `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W3.md"
+printf '%s\n' '# W3 — one repo only' 'Repo: app/a, lib/b · Base: dev' 'Owns: `lib/b/src/only-b.txt`, `src/only-a.txt`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W3.md"
 ws_one_out=$(ws_lint W3)
 ok "lint workspace path in only one repo" "$(has "$ws_one_out" 'error: Owns: src/only-a.txt')|$(has "$ws_one_out" 'Owns: lib/b/src/only-b.txt')|$(lines_of "$ws_one_out" | grep -c '^error:')" "no|no|0"
+
+printf '%s\n' '# W7 — missing Verify group' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W7.md"
+ws_ungrouped_out=$(ws_lint W7)
+ok "lint multi repo needs group cwd" "$(has "$ws_ungrouped_out" 'error: Verify: multi-repo Verify needs Verify cwd: <Repo> before each group')|$(status_of "$ws_ungrouped_out")" "yes|1"
 
 printf '%s\n' '# W4 — no base' 'Repo: app/a, lib/b' 'Owns: `src/only-a.txt`' '' '## Verify' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W4.md"
 ws_nobase_out=$(ws_lint W4)
@@ -539,14 +543,35 @@ verify_ws=0
 ws_verify_out=$("$HERE/bin/agent-brief" verify VWORK --brief "$R/docs/tasks/VWORK.md" 2>&1) || verify_ws=$?
 ok "verify uses workspace worktree" "$(printf '%s\n' "$ws_verify_out" | sed -n '1p')|$verify_ws" "$(cd "$WT" && pwd -P)|0"
 
-python3 - "$R/build/tasks/VMULTI.json" "$WT" <<'PYSTATE'
+WT2="$T/worktree-two"; git_init "$WT2"
+printf 'worktree two\n' >"$WT2/marker.txt"
+git -C "$WT2" add -A; git -C "$WT2" commit -qm base
+base_brief VMULTI 'Owns: `src/app.ts`' '## Verify
+
+Verify cwd: a
+
+```sh
+pwd -P
+```
+
+Verify cwd: b
+
+- pwd -P
+'
+python3 - "$R/build/tasks/VMULTI.json" "$WT" "$WT2" <<'PYSTATE'
 import json, sys
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
-    json.dump({"id": "VMULTI", "base": "main", "repos": [{"repo": "a", "worktree": sys.argv[2]}, {"repo": "b", "worktree": sys.argv[2]}]}, handle)
+    json.dump({"id": "VMULTI", "base": "main", "repos": [{"repo": "a", "worktree": sys.argv[2]}, {"repo": "b", "worktree": sys.argv[3]}]}, handle)
 PYSTATE
 verify_multi=0
-multi_out=$("$HERE/bin/agent-brief" verify VMULTI --brief "$R/docs/tasks/VWORK.md" 2>&1) || verify_multi=$?
-ok "verify refuses multi-repo" "$(printf '%s\n' "$multi_out")|$verify_multi" "multi-repo Verify is not supported yet|2"
+multi_out=$("$HERE/bin/agent-brief" verify VMULTI --brief "$R/docs/tasks/VMULTI.md" 2>&1) || verify_multi=$?
+ok "verify multi repo groups" "$(printf '%s\n' "$multi_out" | grep -c '^Verify PASS: pwd -P$')|$verify_multi" "2|0"
+multi_first=0
+multi_first_out=$("$HERE/bin/agent-brief" verify VMULTI 1 --brief "$R/docs/tasks/VMULTI.md" 2>&1) || multi_first=$?
+ok "verify multi repo first group dir" "$(printf '%s\n' "$multi_first_out" | sed -n '1p')|$multi_first" "$(cd "$WT" && pwd -P)|0"
+verify_multi_index=0
+multi_index_out=$("$HERE/bin/agent-brief" verify VMULTI 2 --brief "$R/docs/tasks/VMULTI.md" 2>&1) || verify_multi_index=$?
+ok "verify multi repo index" "$(printf '%s\n' "$multi_index_out" | sed -n '1p')|$verify_multi_index" "$(cd "$WT2" && pwd -P)|0"
 rm -f "$R/build/tasks/VMULTI.json" "$R/build/tasks/VWORK.json"
 
 # ---- agent-task start ----
@@ -598,7 +623,7 @@ for pair in "app/a" "lib/b"; do
     git -C "$repo" remote add origin "$repo"
     git -C "$repo" update-ref refs/remotes/origin/main HEAD
 done
-printf '# WS1\nRepo: app/a, lib/b · Base: main\nOwns: `ghost/never.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$WS/docs/tasks/WS1.md"
+printf '# WS1\nRepo: app/a, lib/b · Base: main\nOwns: `ghost/never.ts`\n\n## Verify\n\nVerify cwd: app/a\n\n```sh\ntrue\n```\n' >"$WS/docs/tasks/WS1.md"
 ws_start=0
 (cd "$WS" && AGENT_KIT_FAKE_MODE=workspace agent-task start WS1 >"$T/ws1.out" 2>"$T/ws1.err") || ws_start=$?
 ok "start workspace prints lint findings" "$(grep -c '^lint: error: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 1 errors, 0 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
