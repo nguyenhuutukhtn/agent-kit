@@ -4,9 +4,17 @@
 #   agent-ask <ID> --inbox        # prints new notes, never blocks
 # Files live in <run root>/build/logs/: <ID>.ask, .answer (agent-answer), .inbox (agent-tell).
 set -uo pipefail
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox'
+    exit 0
+fi
 
 ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox}"
 shift
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox'
+    exit 0
+fi
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
@@ -32,6 +40,7 @@ if [[ "${1:-}" == "--inbox" ]]; then
     exit 0
 fi
 
+if [[ "${1:-}" == "--" ]]; then shift; fi
 QUESTION="$*"
 ASK="$LOGS/$ID.ask"
 ANSWER="$LOGS/$ID.answer"
