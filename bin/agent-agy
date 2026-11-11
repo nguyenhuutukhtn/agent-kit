@@ -110,7 +110,7 @@ agy_call() {
 quota_call() {
     if [[ "$AGY_ACCOUNT" == default ]]; then agy_call "$@"; return $?; fi
     local seconds="${AGENT_AGY_QUOTA_SECONDS:-30}" pid watchdog status
-    [[ "$seconds" =~ ^[0-9]+$ ]] || seconds=30
+    [[ "$seconds" =~ ^[0-9]{1,4}$ ]] && (( 10#$seconds >= 1 )) || seconds=30
     local out
     out="$(mktemp "${TMPDIR:-/tmp}/agent-agy-quota.XXXXXX")" || return 1
     set_account_env "$AGY_ACCOUNT"
@@ -133,8 +133,7 @@ quota_call() {
     wait "$watchdog" 2>/dev/null || true
     [[ -e "$out.timeout" ]] && status=124
     cat "$out"
-    rm -f "$out.timeout"
-    rm -f "$out"
+    rm -f "$out" "$out".*
     return "$status"
 }
 account_names() {
@@ -319,6 +318,10 @@ if [[ "${1:-}" == "--account-add" ]]; then
     case "$name" in default|auto|all) echo "agent-agy: reserved account name: $name" >&2; exit 2 ;; esac
     mkdir -p "$AGY_ACCOUNTS_DIR" || exit 1
     dir="$AGY_ACCOUNTS_DIR/$name"
+    if [[ -L "$dir" ]]; then
+        echo "agent-agy: account $name is a symlink, refusing: $dir" >&2
+        exit 2
+    fi
     if [[ -e "$dir" ]]; then
         if account_ready "$name"; then echo "agent-agy: account $name already logged in: $dir" >&2; exit 2; fi
         echo "agent-agy: account $name has no token, logging in again" >&2
@@ -329,8 +332,11 @@ if [[ "${1:-}" == "--account-add" ]]; then
     agy_call
     status=$?
     if ! account_ready "$name"; then
-        [[ "$dir" == "$AGY_ACCOUNTS_DIR/$name" && "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] && rm -rf "$dir"
-        echo "agent-agy: login for $name did not finish; removed $dir" >&2
+        if rm -rf -- "$dir"; then
+            echo "agent-agy: login for $name did not finish; removed $dir" >&2
+        else
+            echo "agent-agy: login for $name did not finish; could not remove $dir" >&2
+        fi
         (( status != 0 )) && exit "$status"
         exit 1
     fi
@@ -609,7 +615,7 @@ elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
 fi
 
 if [[ "$MODEL" == claude-* ]]; then
-    quota_res="$(read_quota parse)" || true
+    if account_ready "$AGY_ACCOUNT"; then quota_res="$(read_quota parse)" || true; else quota_res="? ?"; fi
     read -r w f <<< "$quota_res"
     w="${w:-?}"
     f="${f:-?}"
@@ -970,7 +976,11 @@ raise SystemExit(0 if found_result else 1)
         stop_account=""
     fi
     if [[ -n "$stop_account" ]]; then
-        fresh_raw="$(AGY_ACCOUNT="$stop_account" read_quota raw 2>/dev/null)" || fresh_raw=""
+        if account_ready "$stop_account"; then
+            fresh_raw="$(AGY_ACCOUNT="$stop_account" read_quota raw 2>/dev/null)" || fresh_raw=""
+        else
+            fresh_raw=""
+        fi
         if [[ -n "$fresh_raw" ]]; then
             eval_out="$(quota_eval "$fresh_raw" "$POOL" "$AGY_ACCOUNT_MIN")" || eval_out=""
             IFS='|' read -r eligible reset five weekly low <<<"$eval_out"

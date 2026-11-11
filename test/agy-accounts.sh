@@ -391,6 +391,12 @@ mkdir -p "$ACC/fail"
 ok "accounts add removes dir on failed login" "$st|$([[ -e "$ACC/fail" ]] && echo exists || echo removed)|$(grep -c 'did not finish; removed' "$T/fail.err")" "1|removed|1"
 
 case_reset
+mkdir -p "$ACC/linkparent"
+ln -s "$ACC/absent-target" "$ACC/linkparent/linked"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC/linkparent" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add linked >"$T/link.out" 2>"$T/link.err"); st=$?
+ok "accounts add refuses symlink" "$st|$(calls)|$(grep -c 'account linked is a symlink, refusing' "$T/link.err")|$([[ -L "$ACC/linkparent/linked" ]] && echo link || echo missing)" "2|0|1|link"
+
+case_reset
 mkdir -p "$ACC/ready/.gemini/antigravity-cli" "$ACC/unready"
 printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"
 write_usage "$ACC/ready/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
@@ -415,11 +421,13 @@ ok "accounts explicit not logged in exits 2" "$st|$(calls)|$(grep -c 'account mi
 case_reset
 mkdir -p "$ACC/slow" "$ACC/ready/.gemini/antigravity-cli"
 ready_accounts slow
+mkdir -p "$T/qtmp"
 printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"
 write_usage "$ACC/ready/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 started="$(date +%s)"
-(cd "$REPO" && env AGY_QUOTA_SLEEP=10:slow AGENT_AGY_QUOTA_SECONDS=1 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-TIMEOUT --account auto --model gemini-3-pro --auto-resume 0 p >"$T/to.out" 2>"$T/to.err"); st=$?
+(cd "$REPO" && env TMPDIR="$T/qtmp" AGY_QUOTA_SLEEP=10:slow AGENT_AGY_QUOTA_SECONDS=1 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-TIMEOUT --account auto --model gemini-3-pro --auto-resume 0 p >"$T/to.out" 2>"$T/to.err"); st=$?
 elapsed=$(( $(date +%s) - started ))
+ok "accounts quota timeout leaves no temp" "$(find "$T/qtmp" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')" "0"
 ok "accounts quota read times out" "$st|$(call_field -1 run-homes)|$([[ $elapsed -le 7 ]] && echo fast || echo "slow ${elapsed}s")|$(python3 -c 'import json,sys; print(sum(1 for c in json.load(open(sys.argv[1])) if c["env"].get("HOME","").endswith("/slow")))' "$AGY_STATE")" "0|ready|fast|1"
 
 # A fast quota read must return at once even with a long cap (the watchdog must not hold the pipe).
