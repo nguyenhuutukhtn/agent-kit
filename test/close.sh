@@ -301,7 +301,10 @@ write_workspace_config() {
 }
 write_brief() {
     # A lint-clean brief, so start's stderr is one `setup ok:` line per repo and nothing else.
-    printf '# %s — Fixture\nRepo: %s · Base: dev · Hotfix: no\n\n## Goal\nG\n\n## Acceptance\nA\n\n## Verify\n\n- [ ] `bash test/close.sh`\n' "$1" "$2" >"$WS/docs/tasks/$1.md"
+    local verify='- [ ] `bash test/close.sh`'
+    # Several repos need one Verify group per repo (AK-chain-multirepo): run `true` in the first repo.
+    case $2 in *,*) verify=$(printf 'Verify cwd: %s\n\n```sh\ntrue\n```' "${2%%,*}") ;; esac
+    printf '# %s — Fixture\nRepo: %s · Base: dev · Hotfix: no\n\n## Goal\nG\n\n## Acceptance\nA\n\n## Verify\n\n%s\n' "$1" "$2" "$verify" >"$WS/docs/tasks/$1.md"
 }
 
 noisy_cmd='i=0; while [ $i -lt 200 ]; do echo noise-$i; i=$((i+1)); done; printf noise-tail'
