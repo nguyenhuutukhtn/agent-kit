@@ -1,7 +1,12 @@
 # Antigravity (agy) worker reference
 
-`agent-agy` runs the Antigravity CLI (`agy`) on the Google AI plan quota with `gemini-4-argon-{low,medium,high}`,
-`gemini-3.8-flash-{low,medium,high}`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
+`agent-agy` runs the Antigravity CLI (`agy`) on weekly-only quota with `gemini-3.8-flash-high`,
+`gemini-3.8-flash-medium`, `gemini-3.8-flash-low`, `claude-sonnet-4-6`,
+`claude-opus-4-6-thinking`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
+Argon and Claude 5.5 models are gone since 2026-11-11 (agy 1.5.5, promotion ended).
+Measured 2026-11-11 on acc4: one ~41k-token Flash High call cost 2% of the weekly Gemini pool, one ~48k-token
+Sonnet 4.6 call 9% of the weekly Claude+GPT pool; Flash often answers `503 No capacity available` (retried by agy,
+quota still spent). Claude 4.6 and GPT-OSS are reported to leave free accounts on 2026-11-18.
 
 ## Accounts and authentication
 

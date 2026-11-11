@@ -42,9 +42,10 @@ for line in sys.stdin:
             five_hour = val
 
 w_str = str(weekly) if weekly is not None else "?"
-f_str = str(five_hour) if five_hour is not None else "?"
-print(f"{w_str} {f_str}")
-if weekly is None or five_hour is None:
+f_str = str(five_hour) if five_hour is not None else "100"
+f_display = f"{f_str}%" if five_hour is not None else "n/a"
+print(f"{w_str} {f_str} {f_display}")
+if weekly is None:
     sys.exit(1)
 ' <<< "$raw"
 }
@@ -194,11 +195,13 @@ quota_eval() { # raw pool min -> eligible|reset|five|weekly|low
     python3 - "$1" "$2" "$3" <<'PY'
 import sys
 raw, pool, minimum = sys.argv[1], sys.argv[2], int(sys.argv[3])
-needed = {
-    "gemini": [("Gemini Models", "weekly"), ("Gemini Models", "five")],
-    "argon": [("Gemini Models", "weekly"), ("Gemini Models", "five"), ("Gemini 4 Argon", "weekly")],
-    "claude": [("Claude and GPT models", "weekly"), ("Claude and GPT models", "five")],
+weekly_needed = {
+    "gemini": [("Gemini Models", "weekly")],
+    "argon": [("Gemini Models", "weekly"), ("Gemini 4 Argon", "weekly")],
+    "claude": [("Claude and GPT models", "weekly")],
 }[pool]
+five_key = {"gemini": ("Gemini Models", "five"), "argon": ("Gemini Models", "five"),
+            "claude": ("Claude and GPT models", "five")}[pool]
 rows = {}
 for line in raw.splitlines():
     parts = line.split("\t")
@@ -214,23 +217,25 @@ for line in raw.splitlines():
     else:
         continue
     rows[(parts[0], kind)] = (int(percent), parts[3])
-present = [key for key in needed if key in rows]
-missing = len(present) != len(needed)
+present = [key for key in weekly_needed if key in rows]
+missing = len(present) != len(weekly_needed)
 values = [rows[key][0] for key in present]
 weekly_rows = [rows[key][0] for key in present if key[1] == "weekly"]
-five_rows = [rows[key][0] for key in present if key[1] == "five"]
 weekly = min(weekly_rows) if weekly_rows else "?"
-five = min(five_rows) if five_rows else "?"
+five = rows[five_key][0] if five_key in rows else 100
+five_display = str(five) + "%" if five_key in rows else "n/a"
+values.extend([five] if five_key in rows else [])
 resets = [rows[key][1] for key in present if key[1] == "weekly"]
 low = 1 if values and min(values) < 5 else 0
 eligible = 0 if missing else int(all(value >= minimum for value in values))
-sys.stdout.write("|".join([str(eligible), min(resets) if resets else "9999", str(five), str(weekly), str(low)]))
+sys.stdout.write("|".join([str(eligible), min(resets) if resets else "9999", str(five), str(weekly), str(low), five_display]))
 PY
 }
-# Pool of a model: argon needs the Argon weekly row plus both Gemini Models rows, gemini the two
-# Gemini Models rows, claude/gpt-oss the two Claude and GPT rows. A missing row means ineligible.
+# Pool of a model: argon needs the Argon weekly row plus the Gemini Models weekly row, gemini the Gemini
+# Models weekly row, claude/gpt-oss the Claude and GPT weekly row. A missing weekly row means ineligible;
+# a missing five-hour row (agy >= 1.5.5) means no five-hour limit and counts as 100.
 pick_account() { # excluded names; echoes a name, or prints one stderr line per account and fails
-    local excluded=" $1 " name chosen="" best_reset="" best_five="" diag="" cache raw exhausted eval_out eligible reset five weekly low now
+    local excluded=" $1 " name chosen="" best_reset="" best_five="" diag="" cache raw exhausted eval_out eligible reset five weekly low five_display now
     now="$(date +%s)"
     while IFS= read -r name; do
         [[ -n "$name" ]] || continue
@@ -250,13 +255,13 @@ pick_account() { # excluded names; echoes a name, or prints one stderr line per 
             continue
         fi
         eval_out="$(quota_eval "$raw" "$POOL" "$AGY_ACCOUNT_MIN")" || { diag+="$name: quota unavailable"$'\n'; continue; }
-        IFS='|' read -r eligible reset five weekly low <<<"$eval_out"
+        IFS='|' read -r eligible reset five weekly low five_display <<<"$eval_out"
         if [[ "$eligible" == 1 && "$exhausted" != 1 ]]; then
             if [[ -z "$chosen" || "$reset" < "$best_reset" ]] || { [[ "$reset" == "$best_reset" ]] && (( five > best_five )); } || { [[ "$reset" == "$best_reset" ]] && (( five == best_five )) && [[ "$name" < "$chosen" ]]; }; then
                 chosen="$name"; best_reset="$reset"; best_five="$five"
             fi
         else
-            diag+="$name: $POOL weekly $weekly% five-hour $five%"$'\n'
+            diag+="$name: $POOL weekly $weekly% five-hour $five_display"$'\n'
         fi
     done < <(account_names)
     if [[ -z "$chosen" ]]; then
@@ -345,7 +350,7 @@ if [[ "${1:-}" == "--account-add" ]]; then
 fi
 ID="${1:?$USAGE}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-MODEL="gemini-4-argon-medium"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
+MODEL="gemini-3.8-flash-high"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
 ALLOW_CLAUDE=0; MIN_QUOTA=20; PRESET=""; PNPM=0; AUTO_RESUME=2
 EXTRA_ALLOW=()
@@ -393,7 +398,7 @@ validate_model() {
             echo "agent-agy: claude models are reserved for the PM" >&2
             exit 2
         fi
-        if [[ ! "$1" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$ ]]; then
+        if [[ ! "$1" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high)|-thinking)?$ ]]; then
             echo "agent-agy: invalid model: $1" >&2
             exit 2
         fi
@@ -567,7 +572,7 @@ PY
     { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
     if ((!MODEL_SET)) && [[ -n "${carried_model:-}" ]]; then
         if [[ "$carried_model" == claude-* ]]; then
-            if ((ALLOW_CLAUDE)) && [[ "$carried_model" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$ ]]; then
+            if ((ALLOW_CLAUDE)) && [[ "$carried_model" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high)|-thinking)?$ ]]; then
                 MODEL="$carried_model"
             fi
         elif [[ "$carried_model" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
@@ -616,14 +621,15 @@ fi
 
 if [[ "$MODEL" == claude-* ]]; then
     if account_ready "$AGY_ACCOUNT"; then quota_res="$(read_quota parse)" || true; else quota_res="? ?"; fi
-    read -r w f <<< "$quota_res"
+    read -r w f f_display <<< "$quota_res"
     w="${w:-?}"
     f="${f:-?}"
+    f_display="${f_display:-n/a}"
     if [[ "$w" == "?" || "$f" == "?" ]] || (( w < MIN_QUOTA || f < MIN_QUOTA )); then
-        echo "agent-agy: Claude pool low (weekly=${w}% five-hour=${f}%, min=${MIN_QUOTA}%): use real Claude" >&2
+        echo "agent-agy: Claude pool low (weekly=${w}% five-hour=${f_display}, min=${MIN_QUOTA}%): use real Claude" >&2
         exit 4
     fi
-    echo "agent-agy: Claude pool ok (weekly=${w}% five-hour=${f}%)" >&2
+    echo "agent-agy: Claude pool ok (weekly=${w}% five-hour=${f_display})" >&2
 fi
 
 mkdir -p "$RUNS/tmp" || exit 1
@@ -983,7 +989,7 @@ raise SystemExit(0 if found_result else 1)
         fi
         if [[ -n "$fresh_raw" ]]; then
             eval_out="$(quota_eval "$fresh_raw" "$POOL" "$AGY_ACCOUNT_MIN")" || eval_out=""
-            IFS='|' read -r eligible reset five weekly low <<<"$eval_out"
+            IFS='|' read -r eligible reset five weekly low five_display <<<"$eval_out"
             [[ -n "$eval_out" ]] && quota_cache_write "$RUNS/agy-quota/$stop_account.json" "$(date +%s)" "$fresh_raw" "$low"
         else
             low=0

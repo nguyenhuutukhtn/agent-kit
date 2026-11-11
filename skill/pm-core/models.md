@@ -43,6 +43,10 @@ Permission model: allow-list only; one denied shell command ends the run, so bri
 | minimax-m3.1-flash (vercel) | AK-agy-blocked review | 10 findings, 2 kept (accumulate `denied_result`; presets still write via find/sed/prettier); rest speculative or describing intended behavior; hit 10 min cap once, needed `--resume last` "write the verdict now" | 1.37M in (80% cached) / 87k out | Cap reviews at 15 min and tell it to stop exploring by minute 10; triage its list hard. |
 
 Routing guidance (update as rows are added):
+- agy after 2026-11-11 (promotion ended, agy 1.5.5, all four accounts): only Gemini 3.8 Flash, Claude Sonnet/Opus 4.6 and
+  GPT-OSS; weekly quota only. Measured: ~2% weekly per 41k-token Flash call (~50 such calls per account per week),
+  ~9% per 48k-token Sonnet 4.6 call (~11 per week); frequent Flash 503 capacity errors. Use agy Flash for S tasks and
+  docs reviews spread over acc2-4, not for M coding; Claude via agy only for short reviews until 2026-11-18. Argon rows below are history.
 - Codex default (user decision 2026-11-06): use the newest tier (`gpt-6.1-terra` coder, `gpt-6-luna` cheap review) instead of 5.6. Token cost vs 5.6 is
   unmeasured; the user watches the Codex quota percentage. If he reports faster drain, fall back to `gpt-5.6-*` and add a row here.
 - Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
