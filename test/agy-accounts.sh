@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# Shell tests for agent-agy account rotation (fake agy, no real login, temp dirs only).
+# Usage: bash test/agy-accounts.sh
+export AGENT_NOTIFY=0 # tests never fire real desktop notifications or sounds
+export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
+export AGENT_RUN_WATCHDOG_INTERVAL=0.05
+export AGENT_RUN_NETWATCH_INTERVAL=0.02
+# Python's locale coercion injects LC_CTYPE when LANG is unset, which would make the recorded child
+# environment depend on the caller's shell; pin a locale so both arms of the default-env case match.
+export LANG="${LANG:-C.UTF-8}"
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HERE/bin:$PATH"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home"
+mkdir -p "$HOME"
+export AGENT_RUNS_DIR="$T/runs"
+unset AGENT_AGY_ACCOUNTS_DIR AGENT_KIT_LIB GIT_CONFIG_GLOBAL AGENT_REAL_HOME
+unset AGY_USAGE_FIXTURE AGY_FAIL_HOME AGY_DROP_TEXT AGY_CONV_ID AGY_RESP
+AGY_BIN="$T/agy-bin"; mkdir -p "$AGY_BIN"
+export AGY_STATE="$T/agy-state.json"
+
+FAIL=0
+ok() { if [[ "$2" == "$3" ]]; then echo "ok $1"; else echo "FAIL $1: $2 != $3"; FAIL=1; fi; }
+calls() { python3 -c 'import json,os,sys; print(len(json.load(open(sys.argv[1]))) if os.path.exists(sys.argv[1]) else 0)' "$AGY_STATE"; }
+count_lines() { grep -c "$1" "$2" 2>/dev/null || true; }
+
+# Fake agy: records argv plus the environment an account needs, answers /usage from $HOME/usage.txt
+# (else $AGY_USAGE_FIXTURE), and emits stream-json like the real CLI. AGY_FAIL_HOME makes the run on
+# that one account end without a result event after dropping its quota to AGY_DROP_TEXT.
+cat >"$AGY_BIN/agy" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+
+state_path = os.environ["AGY_STATE"]
+try:
+    with open(state_path, encoding="utf-8") as handle:
+        records = json.load(handle)
+except (OSError, ValueError):
+    records = []
+keys = ("HOME", "PATH", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK",
+        "AGENT_RUNS_DIR", "AGENT_KIT_LIB", "GIT_CONFIG_GLOBAL", "AGENT_REAL_HOME")
+records.append({"argv": sys.argv[1:], "env": {key: os.environ.get(key) for key in keys}})
+with open(state_path, "w", encoding="utf-8") as handle:
+    json.dump(records, handle)
+
+args = sys.argv[1:]
+home = os.environ.get("HOME", "")
+if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage":
+    text = None
+    path = os.path.join(home, "usage.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    else:
+        fixture = os.environ.get("AGY_USAGE_FIXTURE", "")
+        if fixture and os.path.exists(fixture):
+            with open(fixture, encoding="utf-8") as handle:
+                text = handle.read()
+    if text is None or text.startswith("FAIL"):
+        raise SystemExit(1)
+    sys.stdout.write(text)
+    raise SystemExit(0)
+
+fail_home = os.environ.get("AGY_FAIL_HOME", "")
+if fail_home and os.path.realpath(home) == os.path.realpath(fail_home):
+    drop = os.environ.get("AGY_DROP_TEXT", "")
+    if drop:
+        with open(os.path.join(home, "usage.txt"), "w", encoding="utf-8") as handle:
+            handle.write(drop)
+    print(json.dumps({"event": "step_update", "step_update": {
+        "conversation_id": "x", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response"}}))
+    raise SystemExit(0)
+
+if "--conversation" in args:
+    cid = args[args.index("--conversation") + 1]
+else:
+    cid = os.environ.get("AGY_CONV_ID", "11111111-2222-3333-4444-555555555555")
+print(json.dumps({"event": "step_update", "step_update": {
+    "conversation_id": "x", "step_index": 1, "state": "DONE", "step_type": "agent_response",
+    "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 1, "cache_read_tokens": 3}}}))
+print(json.dumps({"event": "result", "result": {
+    "conversation_id": cid, "status": "SUCCESS", "response": os.environ.get("AGY_RESP", "fake agy answer")}}))
+EOF
+chmod +x "$AGY_BIN/agy"
+
+# call_field <index> <field>: one recorded agy call (-1 = the last one). Homes print as their last
+# path component so assertions can say "a", "b" or "home" (the real HOME) compactly.
+call_field() {
+    python3 - "$AGY_STATE" "$1" "$2" <<'PY'
+import json, os, sys
+
+path, index, field = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+calls = json.load(open(path, encoding="utf-8"))
+if index < 0:
+    index += len(calls)
+call = calls[index]
+argv, env = call["argv"], call["env"]
+
+
+def home_label(value):
+    return os.path.basename(value) if value else "unset"
+
+
+def is_usage(item):
+    return item["argv"][:2] == ["-p", "/usage"]
+
+
+def is_run(item):
+    return bool(item["argv"]) and not is_usage(item)
+
+
+if field == "kind":
+    print("usage" if is_usage(call) else ("run" if is_run(call) else "bare"))
+elif field == "home":
+    print(home_label(env.get("HOME")))
+elif field == "ssh":
+    print(env.get("SSH_CONNECTION") or "unset")
+elif field == "path":
+    print(env.get("PATH") or "unset")
+elif field == "runs":
+    print(env.get("AGENT_RUNS_DIR") or "unset")
+elif field == "gitcfg":
+    print(env.get("GIT_CONFIG_GLOBAL") or "unset")
+elif field == "realhome":
+    print(env.get("AGENT_REAL_HOME") or "unset")
+elif field == "kitlib":
+    print(env.get("AGENT_KIT_LIB") or "unset")
+elif field == "usage-n":
+    print(sum(1 for item in calls if is_usage(item)))
+elif field == "run-n":
+    print(sum(1 for item in calls if is_run(item)))
+elif field == "run-homes":
+    print(",".join(home_label(item["env"].get("HOME")) for item in calls if is_run(item)) or "none")
+elif field == "conversation":
+    print(argv[argv.index("--conversation") + 1] if "--conversation" in argv else "none")
+elif field == "continue":
+    prompt = argv[argv.index("-p") + 1] if "-p" in argv else ""
+    wanted = "Previous attempt stopped on quota. Continue from the current working tree; do not redo finished steps."
+    print("yes" if wanted in prompt else "no")
+else:
+    raise SystemExit("unknown field: " + field)
+PY
+}
+
+# write_usage <file> <weekly> <wreset> <five> <freset> <argon> <areset> <claude> <creset>
+# "-" omits that row, so a pool can be made deliberately incomplete. Values follow agy's shape.
+write_usage() {
+    local file=$1 weekly=$2 wreset=$3 five=$4 freset=$5 argon=$6 areset=$7 claude=$8 creset=$9
+    : >"$file"
+    [[ "$weekly" != - ]] && printf 'Gemini Models\tWeekly Limit Remaining\t%s%%\t%s\n' "$weekly" "$wreset" >>"$file"
+    [[ "$five" != - ]] && printf 'Gemini Models\tFive Hour Limit Remaining\t%s%%\t%s\n' "$five" "$freset" >>"$file"
+    if [[ "$claude" != - ]]; then
+        printf 'Claude and GPT models\tWeekly Limit Remaining\t%s%%\t%s\n' "$claude" "$creset" >>"$file"
+        printf 'Claude and GPT models\tFive Hour Limit Remaining\t%s%%\t%s\n' "$claude" "$creset" >>"$file"
+    fi
+    [[ "$argon" != - ]] && printf 'Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t%s%%\t%s\n' "$argon" "$areset" >>"$file"
+    return 0
+}
+
+REPO="$T/repo"; mkdir -p "$REPO"
+(cd "$REPO" && git init -q)
+printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
+
+# Every case starts from a clean registry, quota cache, account dir, real HOME and call log.
+case_reset() {
+    rm -rf "$T/runs" "$T/acc" "$T/home" "$AGY_STATE"
+    mkdir -p "$T/home"
+    unset AGENT_AGY_ACCOUNTS_DIR AGY_USAGE_FIXTURE AGY_FAIL_HOME AGY_DROP_TEXT
+}
+ACC="$T/acc"
+
+# ---- accounts none keeps default env ----
+# Without an extra account a launch behaves exactly as before: one agy run, SSH unset, no /usage
+# call. Unset and empty accounts dir must also record the same argv/env.
+case_reset
+(unset AGENT_AGY_ACCOUNTS_DIR; cd "$REPO" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NONE --model gemini-3-pro --auto-resume 0 "p" >"$T/none1.out" 2>"$T/none1.err"); none1=$?
+mkdir -p "$ACC"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NONE --model gemini-3-pro --auto-resume 0 "p" >"$T/none2.out" 2>"$T/none2.err"); none2=$?
+none_check="$(python3 - "$AGY_STATE" "$HOME" "$AGY_BIN:$PATH" <<'PY'
+import json, sys
+
+calls = json.load(open(sys.argv[1], encoding="utf-8"))
+home, path = sys.argv[2], sys.argv[3]
+if len(calls) != 2:
+    print("calls=%d" % len(calls))
+    raise SystemExit(0)
+first, second = calls
+env = first["env"]
+ssh = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK")
+print("|".join([
+    "calls=2",
+    "kind=run" if first["argv"] and first["argv"][:2] != ["-p", "/usage"] else "kind=other",
+    "usage=none" if not any(c["argv"][:2] == ["-p", "/usage"] for c in calls) else "usage=yes",
+    "ssh=unset" if not any(env.get(key) for key in ssh) else "ssh=set",
+    "home=real" if env.get("HOME") == home else "home=" + str(env.get("HOME")),
+    "path=same" if env.get("PATH") == path else "path=" + str(env.get("PATH")),
+    "inject=none" if not env.get("GIT_CONFIG_GLOBAL") and not env.get("AGENT_REAL_HOME") else "inject=yes",
+    "argv=same" if first["argv"] == second["argv"] else "argv=diff",
+    "env=same" if first["env"] == second["env"] else "env=diff",
+]))
+PY
+)"
+ok "accounts none keeps default env" "$none1|$none2|$none_check" "0|0|calls=2|kind=run|usage=none|ssh=unset|home=real|path=same|inject=none|argv=same|env=same"
+
+# ---- accounts auto picks soonest weekly reset ----
+case_reset
+mkdir -p "$ACC/a" "$ACC/b" "$ACC/c"
+write_usage "$ACC/a/usage.txt" 95 2026-11-20T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-15T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/c/usage.txt" 95 2026-11-18T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-SOONEST --model gemini-3-pro --auto-resume 0 "p" >"$T/soonest.out" 2>"$T/soonest.err"); soonest=$?
+ok "accounts auto picks soonest weekly reset" \
+    "$soonest|$(call_field -1 run-homes)|$(count_lines '^agent-agy: account b$' "$T/soonest.err")|$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["account"])' "$T/runs/AGY-SOONEST.run.json")" \
+    "0|b|1|b"
+
+# ---- accounts auto skips low five-hour ----
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 10 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-SKIPFIVE --model gemini-3-pro --auto-resume 0 "p" >"$T/skipfive.out" 2>"$T/skipfive.err"); skipfive=$?
+ok "accounts auto skips low five-hour" \
+    "$skipfive|$(call_field -1 run-homes)|$(count_lines '^agent-agy: account b$' "$T/skipfive.err")" \
+    "0|b|1"
+
+# ---- accounts auto pool by model ----
+# Argon needs the Argon weekly row on top of both Gemini Models rows: a has perfect Gemini and Claude
+# rows but no Argon row, so it must lose to b. A claude model only looks at the Claude rows, and
+# --min-quota then checks the account that was selected.
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - 100 2026-11-19T00:00:00Z
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z 90 2026-11-17T00:00:00Z 100 2026-11-17T00:00:00Z
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-POOL-ARGON --model gemini-4-argon-high --auto-resume 0 "p" >"$T/pool-argon.out" 2>"$T/pool-argon.err"); pool_argon=$?
+argon_home="$(call_field -1 run-homes)"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-POOL-CLAUDE --allow-claude --min-quota 40 --model claude-opus-5-5-high --auto-resume 0 "p" >"$T/pool-claude.out" 2>"$T/pool-claude.err"); pool_claude=$?
+ok "accounts auto pool by model" \
+    "$pool_argon|$argon_home|$pool_claude|$(call_field -1 run-homes)|$(count_lines '^agent-agy: Claude pool ok (weekly=100% five-hour=100%)$' "$T/pool-claude.err")" \
+    "0|b|0|b|1"
+
+# ---- accounts auto none eligible exits 4 ----
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 10 2026-11-13T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 5 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOELIGIBLE --model gemini-3-pro --auto-resume 0 "p" >"$T/noeligible.out" 2>"$T/noeligible.err"); noeligible=$?
+ok "accounts auto none eligible exits 4" \
+    "$noeligible|$(count_lines '^a: gemini weekly 10% five-hour 90%$' "$T/noeligible.err")|$(count_lines '^b: gemini weekly 95% five-hour 5%$' "$T/noeligible.err")|$(count_lines '^default: quota unavailable$' "$T/noeligible.err")|$(call_field -1 run-n)" \
+    "4|1|1|1|0"
+
+# ---- accounts env for extra account ----
+# A literal ~ and $HOME in PATH must arrive expanded to the real HOME, and the account keeps the
+# caller's SSH_CONNECTION when there is one.
+case_reset
+mkdir -p "$ACC/solo"
+write_usage "$ACC/solo/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env PATH="~/.local/bin:\$HOME/tools:$AGY_BIN:$HERE/bin:/usr/bin:/bin" AGENT_AGY_ACCOUNTS_DIR="$ACC" /bin/bash "$HERE/bin/agent-agy" AGY-ENV --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/env.out" 2>"$T/env.err"); env_status=$?
+env_check="$(printf '%s|%s|%s|%s|%s|%s' "$(call_field -1 kind)" "$(call_field -1 home)" "$(call_field -1 ssh)" "$(call_field -1 runs)" "$(call_field -1 gitcfg)" "$(call_field -1 realhome)")"
+env_path="$(call_field -1 path)"
+env_kitlib="$(call_field -1 kitlib)"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env SSH_CONNECTION="1.2.3.4 111 5.6.7.8 22" AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-ENV2 --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/env2.out" 2>"$T/env2.err"); env2=$?
+ok "accounts env for extra account" \
+    "$env_status|$env_check|$env_path|$env_kitlib|$env2|$(call_field -1 ssh)" \
+    "0|run|solo|127.0.0.1 0 127.0.0.1 22|$AGENT_RUNS_DIR|$HOME/.gitconfig|$HOME|$HOME/.local/bin:$HOME/tools:$AGY_BIN:$HERE/bin:/usr/bin:/bin|$HERE/lib|0|1.2.3.4 111 5.6.7.8 22"
+
+# ---- accounts quota cache reused ----
+# The account a run just used has spent quota, so its cache entry is dropped; every other account
+# stays cached for 600 s. The second launch therefore asks only "default" (never cached: it has no
+# readable quota here) and the account that just ran.
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CACHE-1 --model gemini-3-pro --auto-resume 0 "p" >"$T/cache1.out" 2>"$T/cache1.err"); cache1=$?
+after_first="$(calls)"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CACHE-2 --model gemini-3-pro --auto-resume 0 "p" >"$T/cache2.out" 2>"$T/cache2.err"); cache2=$?
+cache_check="$(python3 - "$AGY_STATE" "$after_first" <<'PY'
+import json, os, sys
+
+calls = json.load(open(sys.argv[1], encoding="utf-8"))
+split = int(sys.argv[2])
+first, second = calls[:split], calls[split:]
+
+
+def usage_homes(items):
+    return ",".join(os.path.basename(item["env"].get("HOME") or "unset")
+                    for item in items if item["argv"][:2] == ["-p", "/usage"])
+
+
+print("|".join([
+    "first-n=%d" % len(first),
+    "first-usage=%s" % usage_homes(first),
+    "second-usage=%s" % usage_homes(second),
+    "second-runs=%d" % sum(1 for item in second if item["argv"] and item["argv"][:2] != ["-p", "/usage"]),
+]))
+PY
+)"
+ok "accounts quota cache reused" "$cache1|$cache2|$cache_check" "0|0|first-n=4|first-usage=home,a,b|second-usage=home,a|second-runs=1"
+
+# ---- accounts resume keeps account ----
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RESUME --model gemini-3-pro --auto-resume 0 "p" >"$T/resume1.out" 2>"$T/resume1.err"); resume1=$?
+first_home="$(call_field -1 run-homes)"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RESUME --resume last "p" >"$T/resume2.out" 2>"$T/resume2.err"); resume2=$?
+resume2_check="$(printf '%s|%s|%s|%s' "$(call_field -1 run-homes)" "$([[ "$(call_field -1 conversation)" == none ]] && echo none || echo recorded)" "$(call_field -1 usage-n)" "$(count_lines '^agent-agy: account ' "$T/resume2.err")")"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RESUME --resume last --account b "p" >"$T/resume3.out" 2>"$T/resume3.err"); resume3=$?
+ok "accounts resume keeps account" \
+    "$resume1|$first_home|$resume2|$resume2_check|$resume3|$(count_lines 'differs from recorded run account' "$T/resume3.err")" \
+    "0|a|0|a|recorded|0|0|2|1"
+
+# ---- accounts exhausted switches once ----
+# The run on a ends without a result while a's quota drops to 2%: one fresh run on b with the continue
+# line, each attempt with its own conversation, and the registry ends with b. An explicit --account a
+# never switches.
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+drop="$(printf 'Gemini Models\tWeekly Limit Remaining\t96%%\t2026-11-13T00:00:00Z\nGemini Models\tFive Hour Limit Remaining\t2%%\t2026-11-11T12:00:00Z\n')"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY_FAIL_HOME="$ACC/a" AGY_DROP_TEXT="$drop" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-SWITCH --model gemini-3-pro --auto-resume 0 "original prompt" >"$T/switch.out" 2>"$T/switch.err"); switched=$?
+exhausted_cache="$(python3 -c 'import json,sys; print("yes" if json.load(open(sys.argv[1])).get("exhausted") else "no")' "$T/runs/agy-quota/a.json" 2>/dev/null || echo missing)"
+switch_check="$(printf '%s|%s|%s|%s|%s' "$(call_field -1 run-n)" "$(call_field -1 run-homes)" "$(call_field -1 continue)" "$(call_field -1 conversation)" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["account"])' "$T/runs/AGY-SWITCH.run.json")")"
+switch_accounts="$(count_lines '^agent-agy: account ' "$T/switch.err")"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY_FAIL_HOME="$ACC/a" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-SWITCH --account a --model gemini-3-pro --auto-resume 0 "original prompt" >"$T/explicit.out" 2>"$T/explicit.err"); explicit=$?
+ok "accounts exhausted switches once" \
+    "$switched|$switch_check|$exhausted_cache|$switch_accounts|$explicit|$(call_field -1 run-n)|$(call_field -1 usage-n)" \
+    "0|2|a,b|yes|none|b|yes|2|1|1|0"
+
+# ---- accounts add rejects bad name ----
+case_reset
+mkdir -p "$ACC/taken"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add Bad_Name >"$T/add1.out" 2>"$T/add1.err"); add_bad=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add taken >"$T/add2.out" 2>"$T/add2.err"); add_taken=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add >"$T/add3.out" 2>"$T/add3.err"); add_none=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add auto >/dev/null 2>&1); add_reserved=$?
+rm -f "$AGY_STATE"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add fresh >"$T/add4.out" 2>"$T/add4.err"); add_fresh=$?
+ok "accounts add rejects bad name" \
+    "$add_bad|$add_taken|$add_none|$add_reserved|$add_fresh|$(tail -n 1 "$T/add4.out")|$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$ACC/fresh")|$(call_field -1 kind)|$(call_field -1 home)|$([[ -d "$ACC/Bad_Name" ]] && echo dir || echo nodir)" \
+    "2|2|2|2|0|$ACC/fresh|0o700|bare|fresh|nodir"
+
+# ---- accounts quota all ----
+# One header per account; the failing account prints "quota unavailable" and the others still print.
+case_reset
+mkdir -p "$ACC/a" "$ACC/b" "$ACC/c"
+write_usage "$ACC/a/usage.txt" 91 2026-11-13T00:00:00Z 92 2026-11-11T12:00:00Z - - - -
+printf 'FAIL\n' >"$ACC/b/usage.txt"
+write_usage "$ACC/c/usage.txt" 93 2026-11-20T00:00:00Z 94 2026-11-11T12:00:00Z - - - -
+write_usage "$T/fixture-default.txt" 99 2026-11-21T00:00:00Z 98 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY_USAGE_FIXTURE="$T/fixture-default.txt" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota --account all >"$T/quota-all.out" 2>"$T/quota-all.err"); quota_all=$?
+quota_check="$(python3 - "$T/quota-all.out" <<'PY'
+import sys
+
+lines = [line.rstrip("\n") for line in open(sys.argv[1], encoding="utf-8")]
+headers = [line[3:] for line in lines if line.startswith("== ") and ": " not in line]
+# A failing account prints only its "quota unavailable" line, never a bare header.
+failing = [line for line in lines if line.startswith("== ") and line.endswith(": quota unavailable")]
+tables = [line.split("\t")[2] for line in lines if line.count("\t") >= 3]
+print("|".join([",".join(headers), str(len(failing)),
+                failing[0] if failing else "none", ",".join(tables)]))
+PY
+)"
+ok "accounts quota all" \
+    "$quota_all|$quota_check|$(call_field -1 usage-n)" \
+    "1|default,a,c|1|== b: quota unavailable|99%,98%,91%,92%,93%,94%|4"
+
+exit "$FAIL"

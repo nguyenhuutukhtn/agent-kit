@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"
-# agent-agy --quota
+# agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"
+# agent-agy --quota [--account NAME|all]
+# agent-agy --account-add NAME
 set -uo pipefail
-USAGE='usage: agent-agy <ID> [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"'
+USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --account-add NAME'
 
 read_quota() {
     local mode="${1:-parse}"
     if [[ "$mode" == "raw" ]]; then
-        env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy -p "/usage" || {
+        agy_call -p "/usage" || {
             local st=$?
             echo "agent-agy: could not read quota" >&2
             return "$st"
@@ -15,7 +16,7 @@ read_quota() {
         return 0
     fi
     local raw st=0
-    raw="$(env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy -p "/usage" 2>/dev/null)" || st=$?
+    raw="$(agy_call -p "/usage" 2>/dev/null)" || st=$?
     if (( st != 0 )); then
         echo "? ?"
         return 1
@@ -48,6 +49,189 @@ if weekly is None or five_hour is None:
 ' <<< "$raw"
 }
 
+REAL_HOME="${HOME:-}"
+SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUNS="${AGENT_RUNS_DIR:-$REAL_HOME/.agent-runs}"
+AGY_ACCOUNTS_DIR="${AGENT_AGY_ACCOUNTS_DIR:-$REAL_HOME/.config/agent-kit/agy-accounts}"
+KIT_LIB="$SCRIPT_ROOT/lib"
+[[ -d "$KIT_LIB" ]] || KIT_LIB="${AGENT_KIT_LIB:-$REAL_HOME/.local/share/agent-kit/lib}"
+AGY_ACCOUNT="default"
+AGY_ACCOUNT_MODE=""
+AGY_ACCOUNT_MIN=30
+AGY_ACCOUNT_AUTO=0
+ACCOUNT_PATH=""
+POOL="gemini"
+CACHE_TIME=0
+CACHE_EXHAUSTED=0
+CACHE_RAW=""
+QUOTA_CACHE_SECONDS=600
+
+# An extra account runs agy with its own HOME and SSH_CONNECTION set, so agy keeps its token in
+# that HOME instead of the OS keyring. Everything the commands a worker runs need is pinned to the
+# real user setup here: agent-ask, agent-answer, agent-tell, agent-status and agent-stop read the
+# run registry through AGENT_RUNS_DIR, agent-brief, agent-task and agent-run find lib/ through
+# AGENT_KIT_LIB, and git must not pick up config from the account HOME (GIT_CONFIG_GLOBAL).
+account_path() { # PATH with ~ and $HOME expanded to the real HOME
+    if [[ -z "$ACCOUNT_PATH" ]]; then
+        ACCOUNT_PATH="$(python3 - "$PATH" "$REAL_HOME" <<'PY'
+import os, sys
+path, home = sys.argv[1], sys.argv[2]
+items = []
+for item in path.split(os.pathsep):
+    if item == "~":
+        item = home
+    elif item.startswith("~/"):
+        item = home + item[1:]
+    item = item.replace("${HOME}", home).replace("$HOME", home)
+    items.append(item)
+sys.stdout.write(os.pathsep.join(items))
+PY
+)" || ACCOUNT_PATH="$PATH"
+    fi
+    printf '%s' "$ACCOUNT_PATH"
+}
+ACCOUNT_ENV=()
+set_account_env() { # name -> ACCOUNT_ENV, the env words agy runs with for that account
+    local dir="$AGY_ACCOUNTS_DIR/$1"
+    ACCOUNT_ENV=(HOME="$dir" "SSH_CONNECTION=${SSH_CONNECTION:-127.0.0.1 0 127.0.0.1 22}" AGENT_RUNS_DIR="$RUNS" AGENT_KIT_LIB="$KIT_LIB" GIT_CONFIG_GLOBAL="$REAL_HOME/.gitconfig" AGENT_REAL_HOME="$REAL_HOME" PATH="$(account_path)")
+}
+agy_call() {
+    if [[ "$AGY_ACCOUNT" == default ]]; then
+        env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy "$@"
+    else
+        set_account_env "$AGY_ACCOUNT"
+        env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@"
+    fi
+}
+account_names() {
+    printf '%s\n' default
+    [[ -d "$AGY_ACCOUNTS_DIR" ]] || return 0
+    for d in "$AGY_ACCOUNTS_DIR"/*; do
+        case "${d##*/}" in default|auto|all) continue ;; esac  # reserved mode words
+        [[ -d "$d" && "${d##*/}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] && printf '%s\n' "${d##*/}"
+    done
+}
+model_pool() {
+    case "$1" in
+        gemini-4-argon-*) printf 'argon\n' ;;
+        gemini-*) printf 'gemini\n' ;;
+        claude-*|gpt-oss-*) printf 'claude\n' ;;
+        *) printf 'gemini\n' ;;
+    esac
+}
+quota_cache_read() { # file; sets CACHE_TIME CACHE_EXHAUSTED CACHE_RAW
+    [[ -f "$1" ]] || return 1
+    local out
+    out="$(python3 - "$1" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(1)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+raw = data.get("raw")
+try:
+    when = int(data.get("time") or 0)
+except (TypeError, ValueError):
+    when = 0
+sys.stdout.write("%d\n%d\n" % (when, 1 if data.get("exhausted") else 0))
+sys.stdout.write(raw if isinstance(raw, str) else "")
+PY
+)" || return 1
+    CACHE_TIME="$(printf '%s\n' "$out" | sed -n 1p)"
+    CACHE_EXHAUSTED="$(printf '%s\n' "$out" | sed -n 2p)"
+    CACHE_RAW="$(printf '%s\n' "$out" | sed -e '1,2d')"
+    return 0
+}
+quota_cache_write() { # file epoch raw exhausted(0|1)
+    python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json, sys
+path, when, raw, exhausted = sys.argv[1:5]
+try:
+    stamp = int(when)
+except ValueError:
+    stamp = 0
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"time": stamp, "raw": raw, "exhausted": exhausted == "1"}, handle)
+PY
+}
+quota_eval() { # raw pool min -> eligible|reset|five|weekly|low
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+raw, pool, minimum = sys.argv[1], sys.argv[2], int(sys.argv[3])
+needed = {
+    "gemini": [("Gemini Models", "weekly"), ("Gemini Models", "five")],
+    "argon": [("Gemini Models", "weekly"), ("Gemini Models", "five"), ("Gemini 4 Argon", "weekly")],
+    "claude": [("Claude and GPT models", "weekly"), ("Claude and GPT models", "five")],
+}[pool]
+rows = {}
+for line in raw.splitlines():
+    parts = line.split("\t")
+    if len(parts) < 4 or parts[2][-1:] != "%":
+        continue
+    percent = parts[2][:-1]
+    if not percent.isdigit():
+        continue
+    if "Weekly" in parts[1]:
+        kind = "weekly"
+    elif "Five Hour" in parts[1]:
+        kind = "five"
+    else:
+        continue
+    rows[(parts[0], kind)] = (int(percent), parts[3])
+present = [key for key in needed if key in rows]
+missing = len(present) != len(needed)
+values = [rows[key][0] for key in present]
+weekly_rows = [rows[key][0] for key in present if key[1] == "weekly"]
+five_rows = [rows[key][0] for key in present if key[1] == "five"]
+weekly = min(weekly_rows) if weekly_rows else "?"
+five = min(five_rows) if five_rows else "?"
+resets = [rows[key][1] for key in present if key[1] == "weekly"]
+low = 1 if values and min(values) < 5 else 0
+eligible = 0 if missing else int(all(value >= minimum for value in values))
+sys.stdout.write("|".join([str(eligible), min(resets) if resets else "9999", str(five), str(weekly), str(low)]))
+PY
+}
+# Pool of a model: argon needs the Argon weekly row plus both Gemini Models rows, gemini the two
+# Gemini Models rows, claude/gpt-oss the two Claude and GPT rows. A missing row means ineligible.
+pick_account() { # excluded names; echoes a name, or prints one stderr line per account and fails
+    local excluded=" $1 " name chosen="" best_reset="" best_five="" diag="" cache raw exhausted eval_out eligible reset five weekly low now
+    now="$(date +%s)"
+    while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        case "$excluded" in *" $name "*) continue ;; esac
+        cache="$RUNS/agy-quota/$name.json"
+        raw=""; exhausted=0
+        if quota_cache_read "$cache" && (( now - CACHE_TIME < QUOTA_CACHE_SECONDS )); then
+            raw="$CACHE_RAW"; exhausted="$CACHE_EXHAUSTED"
+        fi
+        if [[ -z "$raw" ]]; then
+            raw="$(AGY_ACCOUNT="$name" read_quota raw 2>/dev/null)" || raw=""
+            [[ -n "$raw" ]] && quota_cache_write "$cache" "$now" "$raw" 0
+        fi
+        if [[ -z "$raw" ]]; then
+            diag+="$name: quota unavailable"$'\n'
+            continue
+        fi
+        eval_out="$(quota_eval "$raw" "$POOL" "$AGY_ACCOUNT_MIN")" || { diag+="$name: quota unavailable"$'\n'; continue; }
+        IFS='|' read -r eligible reset five weekly low <<<"$eval_out"
+        if [[ "$eligible" == 1 && "$exhausted" != 1 ]]; then
+            if [[ -z "$chosen" || "$reset" < "$best_reset" ]] || { [[ "$reset" == "$best_reset" ]] && (( five > best_five )); } || { [[ "$reset" == "$best_reset" ]] && (( five == best_five )) && [[ "$name" < "$chosen" ]]; }; then
+                chosen="$name"; best_reset="$reset"; best_five="$five"
+            fi
+        else
+            diag+="$name: $POOL weekly $weekly% five-hour $five%"$'\n'
+        fi
+    done < <(account_names)
+    if [[ -z "$chosen" ]]; then
+        printf '%s' "$diag" >&2
+        return 1
+    fi
+    printf '%s\n' "$chosen"
+}
+
 for arg in "$@"; do
     if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
         printf '%s\n' "$USAGE"
@@ -55,7 +239,12 @@ for arg in "$@"; do
     fi
 done
 if [[ "${1:-}" == "--quota" ]]; then
-    if [[ $# -ne 1 ]]; then
+    QACCOUNT="default"
+    if [[ $# -eq 1 ]]; then
+        :
+    elif [[ $# -eq 3 && "$2" == "--account" && -n "$3" ]]; then
+        QACCOUNT="$3"
+    else
         echo "$USAGE" >&2
         exit 2
     fi
@@ -64,8 +253,36 @@ if [[ "${1:-}" == "--quota" ]]; then
         echo "agent-agy: not in agents.allowed for $ROOT" >&2
         exit 3
     fi
-    read_quota raw
+    if [[ "$QACCOUNT" == all ]]; then
+        status=0
+        while IFS= read -r name; do
+            [[ -n "$name" ]] || continue
+            if table="$(AGY_ACCOUNT="$name" read_quota raw 2>/dev/null)"; then
+                printf '== %s\n%s\n' "$name" "$table"
+            else
+                printf '== %s: quota unavailable\n' "$name"; status=1
+            fi
+        done < <(account_names)
+        exit "$status"
+    fi
+    if [[ "$QACCOUNT" != default ]]; then
+        [[ "$QACCOUNT" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && -d "$AGY_ACCOUNTS_DIR/$QACCOUNT" ]] || exit 2
+    fi
+    AGY_ACCOUNT="$QACCOUNT" read_quota raw
     exit $?
+fi
+if [[ "${1:-}" == "--account-add" ]]; then
+    name="${2:-}"
+    [[ $# -eq 2 && "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || exit 2
+    case "$name" in default|auto|all) echo "agent-agy: reserved account name: $name" >&2; exit 2 ;; esac
+    mkdir -p "$AGY_ACCOUNTS_DIR" || exit 1
+    dir="$AGY_ACCOUNTS_DIR/$name"
+    mkdir -m 700 "$dir" 2>/dev/null || exit 2
+    AGY_ACCOUNT="$name"
+    agy_call
+    status=$?
+    printf '%s\n' "$dir"
+    exit "$status"
 fi
 ID="${1:?$USAGE}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
@@ -79,6 +296,8 @@ while [[ "${1:-}" == --* ]]; do
         shift
         continue
     fi
+    if [[ "$1" == "--account" ]]; then AGY_ACCOUNT_MODE="${2:-}"; [[ -n "$AGY_ACCOUNT_MODE" ]] || exit 2; shift 2; continue; fi
+    if [[ "$1" == "--account-min" ]]; then AGY_ACCOUNT_MIN="${2:-}"; [[ -n "$AGY_ACCOUNT_MIN" ]] || exit 2; shift 2; continue; fi
     if [[ "$1" == "--pnpm" ]]; then PNPM=1; shift; continue; fi
     [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
@@ -198,6 +417,26 @@ sys.stdout.write(json.dumps({"permissions": {"allow": [f"command({w})" for w in 
 ' ${EXTRA_ALLOW[@]+"${EXTRA_ALLOW[@]}"})" || exit 2
 
 if [[ -n "$RESUME" ]]; then
+    recorded_account="$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
+import json, os, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if isinstance(record, dict):
+    cwd = record.get("cwd")
+    if not cwd or (isinstance(cwd, str) and os.path.realpath(cwd) == os.path.realpath(sys.argv[2])):
+        account = record.get("account")
+        print(account if isinstance(account, str) and account else "default")
+PY
+)" || recorded_account=""
+    [[ -n "$recorded_account" ]] || recorded_account=default
+    if [[ -n "$AGY_ACCOUNT_MODE" && "$AGY_ACCOUNT_MODE" != auto && "$AGY_ACCOUNT_MODE" != "$recorded_account" ]]; then
+        echo "agent-agy: account $AGY_ACCOUNT_MODE differs from recorded run account $recorded_account" >&2
+        exit 2
+    fi
+    AGY_ACCOUNT="$recorded_account"
     if [[ "$RESUME" == last ]]; then
         python3 - "$RUNS/$ID.run.json" <<'PYRESUME'
 import json, sys
@@ -280,6 +519,34 @@ PY
     fi
 fi
 
+if [[ -z "$AGY_ACCOUNT_MODE" ]]; then
+    AGY_ACCOUNT_MODE=default
+    while IFS= read -r a; do
+        [[ "$a" != default ]] && { AGY_ACCOUNT_MODE=auto; break; }
+    done < <(account_names)
+fi
+if [[ ! "$AGY_ACCOUNT_MIN" =~ ^[0-9]{1,3}$ ]] || (( 10#$AGY_ACCOUNT_MIN > 100 )); then
+    echo "agent-agy: invalid account-min: $AGY_ACCOUNT_MIN" >&2
+    exit 2
+fi
+AGY_ACCOUNT_MIN=$((10#$AGY_ACCOUNT_MIN))
+if [[ "$AGY_ACCOUNT_MODE" != auto && "$AGY_ACCOUNT_MODE" != default ]]; then
+    [[ "$AGY_ACCOUNT_MODE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && -d "$AGY_ACCOUNTS_DIR/$AGY_ACCOUNT_MODE" ]] || {
+        echo "agent-agy: no such account: $AGY_ACCOUNT_MODE" >&2
+        exit 2
+    }
+    AGY_ACCOUNT="$AGY_ACCOUNT_MODE"
+elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
+    # A fresh auto run picks an account now; it may later switch to another one if this account
+    # runs dry mid-run, so remember that the selection was automatic.
+    AGY_ACCOUNT_AUTO=1
+    POOL="$(model_pool "$MODEL")"
+    mkdir -p "$RUNS/agy-quota" || exit 1
+    chosen="$(pick_account "")" || exit 4
+    AGY_ACCOUNT="$chosen"
+    echo "agent-agy: account $chosen" >&2
+fi
+
 if [[ "$MODEL" == claude-* ]]; then
     quota_res="$(read_quota parse)" || true
     read -r w f <<< "$quota_res"
@@ -313,11 +580,15 @@ Do not run \`git -C\`; your branch is checked by the PM. Run commands from the c
 fi
 
 START_TIME="$(date +%s)"
+ORIGINAL_PROMPT="$1"
 CURRENT_PROMPT="$1"
 CURRENT_CONVERSATION="$RESUME"
 CURRENT_MIN="$MIN"
 IS_RESUME=0; [[ -n "$RESUME" ]] && IS_RESUME=1
 resumes_used=0
+# Accounts already tried by this fresh auto run; each one is left behind only once, so a chain can
+# move through the remaining accounts but never back to one that ran dry.
+tried_accounts=""
 prev_detail=""
 # The last non-empty `usage:` line any iteration published; the ledger records this, not the last iteration.
 USAGE_LINE=""
@@ -335,10 +606,43 @@ $CURRENT_PROMPT$(footer "$ID")" --model "$MODEL")
     [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
     RUN_ARGS+=(--minutes "$CURRENT_MIN" --model "$MODEL" --launcher agent-agy)
     [[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
-    RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
+    if [[ "$AGY_ACCOUNT" == default ]]; then
+        RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
+    else
+        set_account_env "$AGY_ACCOUNT"
+        RUN_ARGS+=(-- env ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} agy)
+    fi
 
     AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
     STATUS=$?
+    python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" <<'PY'
+import json, os, sys, tempfile
+path, account = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        record = json.load(handle)
+    if not isinstance(record, dict):
+        raise ValueError("registry record is not an object")
+    record["account"] = account
+    mode = os.stat(path).st_mode
+    descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".agy-account-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.chmod(temporary, mode & 0o777)
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+except (OSError, ValueError):
+    pass
+PY
+    # The account this run just used has spent tokens, so its cached quota is stale: drop it and let
+    # the next selection read it again (only that account; the others stay cached for 600 s).
+    rm -f "$RUNS/agy-quota/$AGY_ACCOUNT.json"
     if [[ "$STATUS" == 75 ]]; then
         (( resumes_used == 0 )) && exit 75
         STATUS=$RUN_STATUS
@@ -591,6 +895,49 @@ raise SystemExit(0 if found_result else 1)
         CURRENT_MIN="$rem_min"
         IS_RESUME=1
         continue
+    fi
+
+    # Mid-run exhaustion: a fresh `auto` run that ends without a success result may have run its
+    # account dry. Re-read that account's quota without the cache; when a needed row is below 5%
+    # the account is marked exhausted in the cache and one new fresh run starts on the next
+    # eligible account (its own conversation, original prompt plus a continue line). An account is
+    # left behind at most once, so a chain may reach every remaining account but never repeats one.
+    if (( AGY_ACCOUNT_AUTO )) && (( ! has_result )) && [[ "$RUN_STATUS" != 124 ]] && ! [[ -f "$PRIVATE_OUT/asked" ]]; then
+        stop_account="$AGY_ACCOUNT"
+        case " $tried_accounts " in *" $stop_account "*) stop_account="" ;; esac
+    else
+        stop_account=""
+    fi
+    if [[ -n "$stop_account" ]]; then
+        fresh_raw="$(AGY_ACCOUNT="$stop_account" read_quota raw 2>/dev/null)" || fresh_raw=""
+        if [[ -n "$fresh_raw" ]]; then
+            eval_out="$(quota_eval "$fresh_raw" "$POOL" "$AGY_ACCOUNT_MIN")" || eval_out=""
+            IFS='|' read -r eligible reset five weekly low <<<"$eval_out"
+            [[ -n "$eval_out" ]] && quota_cache_write "$RUNS/agy-quota/$stop_account.json" "$(date +%s)" "$fresh_raw" "$low"
+        else
+            low=0
+        fi
+        if [[ "${low:-0}" == 1 ]]; then
+            tried_accounts="$tried_accounts $stop_account"
+            switched_to="$(pick_account "$tried_accounts")" || switched_to=""
+            if [[ -n "$switched_to" ]]; then
+                AGY_ACCOUNT="$switched_to"
+                echo "agent-agy: account $switched_to" >&2
+                printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "worker hit quota on account $stop_account, switching to $switched_to" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
+                rm -f "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/result.out" "$PRIVATE_OUT/asked"
+                has_result=0
+                CURRENT_CONVERSATION=""
+                IS_RESUME=0
+                CURRENT_MIN="$MIN"
+                START_TIME="$(date +%s)"
+                resumes_used=0
+                prev_detail=""
+                CURRENT_PROMPT="$ORIGINAL_PROMPT
+
+Previous attempt stopped on quota. Continue from the current working tree; do not redo finished steps."
+                continue
+            fi
+        fi
     fi
 
     break
