@@ -244,3 +244,124 @@ test('closed killed run is not failed', () => {
   assert.strictEqual(strip.failed, 0);
   assert.strictEqual(strip.finished, 1);
 });
+
+test('worktree runs and PM state group under the main repository', () => {
+  const { execFileSync } = require('child_process');
+  const scene = require('../extension/scene.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-worktree-'));
+  const main = path.join(root, 'main-repo'); const one = path.join(root, 'wt-one'); const two = path.join(root, 'wt-two');
+  const keys = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_CEILING_DIRECTORIES'];
+  const prior = {}; keys.forEach((key) => { prior[key] = process.env[key]; });
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_NOSYSTEM = '1';
+  delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE; delete process.env.GIT_CEILING_DIRECTORIES;
+  const env = Object.assign({}, process.env);
+  const git = (args, cwd) => execFileSync('git', args, { cwd: cwd || main, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    fs.mkdirSync(main);
+    git(['init', '-q'], main);
+    fs.writeFileSync(path.join(main, 'README'), 'repo\n');
+    git(['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'add', 'README'], main);
+    git(['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-q', '-m', 'init'], main);
+    git(['worktree', 'add', '-q', one, '-b', 'wt-one'], main);
+    git(['worktree', 'add', '-q', two, '-b', 'wt-two'], main);
+    const pm = { cwd: one, session: 'pm', state: 'working', updated: now };
+    const runs = [main, one, two].map((cwd, i) => ({ id: 'work-' + i, role: 'coding', cwd, started: at(1000), status: 'running' }));
+    const desks = office.buildOffice({ now, runs, pmStates: [pm] });
+    assert.deepStrictEqual(desks.find((d) => d.id === 'coding').items.map((item) => item.repo), ['main-repo', 'main-repo', 'main-repo']);
+    assert.strictEqual(desks.find((d) => d.id === 'pm').items[0].repo, 'main-repo');
+    assert.deepStrictEqual(scene.buildScene(desks, now).rooms.map((room) => room.id), ['main-repo']);
+    fs.rmSync(two, { recursive: true, force: true });
+    const cached = office.buildOffice({ now, runs: [{ id: 'cached', role: 'coding', cwd: two, started: at(1000), status: 'running' }] });
+    assert.strictEqual(cached.find((d) => d.id === 'coding').items[0].repo, 'main-repo');
+    const later = path.join(root, 'later-worktree');
+    const before = office.buildOffice({ now, runs: [{ id: 'later', role: 'coding', cwd: later, started: at(1000), status: 'running' }] });
+    assert.strictEqual(before.find((d) => d.id === 'coding').items[0].repo, 'later-worktree');
+    git(['worktree', 'add', '-q', later, '-b', 'later-worktree'], main);
+    const after = office.buildOffice({ now, runs: [{ id: 'later', role: 'coding', cwd: later, started: at(1000), status: 'running' }] });
+    assert.strictEqual(after.find((d) => d.id === 'coding').items[0].repo, 'main-repo');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    keys.forEach((key) => { if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key]; });
+  }
+});
+
+test('repo grouping falls back for plain, missing, and empty cwd values; repoOf can be injected', () => {
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-dir-'));
+  try {
+  const desks = office.buildOffice({ now, runs: [
+    { id: 'plain', role: 'coding', cwd: plain, started: at(1000), status: 'running' },
+    { id: 'missing', role: 'coding', cwd: '/no/such/dir-x', started: at(1000), status: 'running' },
+    { id: 'empty', role: 'coding', cwd: '', started: at(1000), status: 'running' }
+  ] });
+  assert.deepStrictEqual(desks.find((d) => d.id === 'coding').items.map((item) => item.repo), [path.basename(plain), 'dir-x', '(unknown)']);
+  const injected = office.buildOffice({ now, repoOf(cwd) { return 'injected-' + (cwd || 'empty'); }, runs: [
+    { id: 'run', role: 'coding', cwd: '/anything', started: at(1000), status: 'running' }
+  ], pmStates: [{ cwd: '/pm', state: 'working', updated: now }], userTurn: [{ cwd: '/user', title: 'turn', time: now }] });
+  assert.strictEqual(injected.find((d) => d.id === 'coding').items[0].repo, 'injected-/anything');
+  assert.strictEqual(injected.find((d) => d.id === 'pm').items[0].repo, 'injected-/pm');
+  assert.strictEqual(injected.find((d) => d.id === 'user').items[0].repo, 'injected-/user');
+  } finally { fs.rmSync(plain, { recursive: true, force: true }); }
+});
+
+test('failed repository lookup runs once per cwd per build and retries on the next build', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-fail-cache-'));
+  const bin = path.join(root, 'bin'); const counter = path.join(root, 'calls'); const cwd = path.join(root, 'plain');
+  fs.mkdirSync(bin); fs.mkdirSync(cwd);
+  const script = path.join(bin, 'git');
+  fs.writeFileSync(script, '#!/bin/sh\nprintf x >> "$GIT_TEST_COUNTER"\nexit 1\n'); fs.chmodSync(script, 0o755);
+  const prior = { PATH: process.env.PATH, GIT_TEST_COUNTER: process.env.GIT_TEST_COUNTER };
+  process.env.PATH = bin + path.delimiter + prior.PATH; process.env.GIT_TEST_COUNTER = counter;
+  try {
+    const runs = Array.from({ length: 4 }, (_, i) => ({ id: 'failed-' + i, role: 'coding', cwd, started: at(1000), status: 'running' }));
+    office.buildOffice({ now, runs });
+    assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 1);
+    office.buildOffice({ now, runs });
+    assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 2);
+  } finally {
+    if (prior.PATH === undefined) delete process.env.PATH; else process.env.PATH = prior.PATH;
+    if (prior.GIT_TEST_COUNTER === undefined) delete process.env.GIT_TEST_COUNTER; else process.env.GIT_TEST_COUNTER = prior.GIT_TEST_COUNTER;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('successful repository cache clears at 200 entries', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-cache-bound-'));
+  const bin = path.join(root, 'bin'); const counter = path.join(root, 'calls');
+  fs.mkdirSync(bin);
+  const script = path.join(bin, 'git');
+  const common = path.join(root, 'main-repo', '.git');
+  fs.writeFileSync(script, '#!/bin/sh\nprintf x >> "$GIT_TEST_COUNTER"\nprintf "%s\\n" "$GIT_TEST_COMMON"\n'); fs.chmodSync(script, 0o755);
+  const keys = ['PATH', 'GIT_TEST_COUNTER', 'GIT_TEST_COMMON']; const prior = {};
+  keys.forEach((key) => { prior[key] = process.env[key]; });
+  process.env.PATH = bin + path.delimiter + process.env.PATH; process.env.GIT_TEST_COUNTER = counter; process.env.GIT_TEST_COMMON = common;
+  try {
+    const dirs = Array.from({ length: 201 }, (_, i) => path.join(root, 'cwd-' + i));
+    dirs.forEach((cwd) => fs.mkdirSync(cwd));
+    dirs.forEach((cwd) => office.buildOffice({ now, runs: [{ id: cwd, role: 'coding', cwd, started: at(1000), status: 'running' }] }));
+    assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 201);
+    office.buildOffice({ now, runs: [{ id: 'again', role: 'coding', cwd: dirs[0], started: at(1000), status: 'running' }] });
+    assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 202);
+  } finally {
+    keys.forEach((key) => { if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key]; });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hung git is killed by the resolver timeout', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-hung-git-'));
+  const bin = path.join(root, 'bin'); const cwd = path.join(root, 'plain-dir');
+  fs.mkdirSync(bin); fs.mkdirSync(cwd);
+  const script = path.join(bin, 'git');
+  fs.writeFileSync(script, '#!/bin/sh\ntrap "" TERM\nsleep 30\n'); fs.chmodSync(script, 0o755);
+  const prior = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + prior;
+  try {
+    const started = Date.now();
+    const desks = office.buildOffice({ now, runs: [{ id: 'hung', role: 'coding', cwd, started: at(1000), status: 'running' }] });
+    assert.ok(Date.now() - started < 5000);
+    assert.strictEqual(desks.find((d) => d.id === 'coding').items[0].repo, 'plain-dir');
+  } finally {
+    process.env.PATH = prior;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

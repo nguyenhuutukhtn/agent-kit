@@ -8,6 +8,7 @@ const runstate = require('./runstate.js');
 const DAY = 24 * 60 * 60 * 1000;
 const PM_MAX_AGE = 2 * 60 * 60 * 1000;
 const repoRoots = new Map();
+const officeRepoNames = new Map();
 function directory() { return process.env.AGENT_RUNS_DIR || path.join(os.homedir(), '.agent-runs'); }
 function jsonFile(file, fallback) { try { const value = JSON.parse(fs.readFileSync(file, 'utf8')); return value; } catch (e) { return fallback; } }
 function readPmStates() {
@@ -15,16 +16,40 @@ function readPmStates() {
   return names.filter((n) => /^pm-.*\.state\.json$/.test(n)).map((n) => jsonFile(path.join(directory(), n), null)).filter((x) => x && typeof x === 'object');
 }
 function readUserTurn() { const x = jsonFile(path.join(directory(), 'user-turn.json'), []); return Array.isArray(x) ? x.filter((v) => v && typeof v === 'object') : []; }
-function repo(cwd) { return path.basename(String(cwd || '').replace(/[\\/]$/, '')) || '(unknown)'; }
-function runItem(run, now) {
+function repoName(cwd) { return path.basename(String(cwd || '').replace(/[\\/]$/, '')) || '(unknown)'; }
+function repo(cwd) {
+  if (!cwd) return '(unknown)';
+  if (officeRepoNames.has(cwd)) return officeRepoNames.get(cwd);
+  try {
+    const common = childProcess.execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, killSignal: 'SIGKILL' }).trim();
+    if (common) {
+      const commonDir = path.resolve(cwd, common);
+      if (path.basename(commonDir) === '.git') {
+        const name = path.basename(path.dirname(commonDir)) || repoName(cwd);
+        if (officeRepoNames.size >= 200) officeRepoNames.clear();
+        officeRepoNames.set(cwd, name);
+        return name;
+      }
+    }
+  } catch (e) {}
+  return repoName(cwd);
+}
+function runItem(run, now, repoOf) {
   const elapsed = run.ended ? now - new Date(run.ended).getTime() : now - new Date(run.started).getTime();
-  return Object.assign({}, run, { repo: repo(run.cwd), label: runstate.workerLabel(run), elapsedMs: Math.max(0, elapsed) });
+  return Object.assign({}, run, { repo: repoOf(run.cwd), label: runstate.workerLabel(run), elapsedMs: Math.max(0, elapsed) });
 }
 function transcriptExists(run) {
   try { return typeof run.log === 'string' && fs.statSync(run.log).isFile(); } catch (e) { return false; }
 }
 function buildOffice(input) {
   input = input || {}; const now = input.now || Date.now(); const runs = Array.isArray(input.runs) ? input.runs : [];
+  const failedRepos = new Map();
+  const repoOf = typeof input.repoOf === 'function' ? input.repoOf : (cwd) => {
+    if (failedRepos.has(cwd)) return failedRepos.get(cwd);
+    const result = repo(cwd);
+    if (!officeRepoNames.has(cwd) && cwd) failedRepos.set(cwd, result);
+    return result;
+  };
   const desks = ['pm', 'coding', 'review', 'qc', 'research'].map((id) => ({ id, title: id === 'pm' ? 'PM' : id === 'review' ? 'Review' : id === 'qc' ? 'QC' : id[0].toUpperCase() + id.slice(1), icon: id === 'pm' ? '🧭' : id === 'coding' ? '💻' : id === 'review' ? '🔎' : id === 'qc' ? '🧪' : '📚', state: 'idle', items: [] }));
   const pm = (input.pmStates || []).filter((s) => s && s.updated && now - new Date(s.updated).getTime() < PM_MAX_AGE);
   const attributedRuns = runs.flatMap((run) => {
@@ -34,7 +59,7 @@ function buildOffice(input) {
     return !pm.some((state) => state.session && state.cwd === run.cwd) && transcriptExists(run) ? [run] : [];
   });
   for (const desk of desks.slice(1)) {
-    const items = attributedRuns.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));
+    const items = attributedRuns.filter((r) => runstate.roleOf(r) === desk.id && (r.status === 'running' || (r.ended && now - new Date(r.ended).getTime() < 10 * 60 * 1000))).map((r) => runItem(r, now, repoOf)).sort((a, b) => new Date(b.ended || b.started) - new Date(a.ended || a.started));
     desk.items = items;
     const running = items.filter((r) => r.status === 'running');
     if (running.some((r) => r.pendingAsk)) desk.state = 'asking';
@@ -42,7 +67,7 @@ function buildOffice(input) {
     else if (items.length && !items[0].closed && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
   }
   desks[0].items = pm.map((s) => {
-    const itemRepo = repo(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
+    const itemRepo = repoOf(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
     return Object.assign({}, s, { repo: itemRepo, state, title: itemRepo + ' · ' + state + ' · ' + Math.floor(age / 60000) + 'm ago' });
   });
   desks[0].state = desks[0].items.some((x) => x.state === 'waiting-user') ? 'waiting-user' : desks[0].items.some((x) => x.state === 'working') ? 'working' : 'idle';
@@ -50,7 +75,7 @@ function buildOffice(input) {
   const seenNotices = new Set();
   const turns = notices.filter((x) => { const key = String(x.title || '') + '\0' + String(x.url || ''); if (seenNotices.has(key)) return false; seenNotices.add(key); return true; });
   const prs = Array.isArray(input.prs) ? input.prs : [];
-  desks.push({ id: 'user', title: 'User', icon: '👤', state: turns.length || prs.length ? 'waiting-user' : 'idle', items: turns.slice(0, 3).concat(prs).slice(0, 5).map((x) => Object.assign({}, x, { repo: repo(x.cwd) })) });
+  desks.push({ id: 'user', title: 'User', icon: '👤', state: turns.length || prs.length ? 'waiting-user' : 'idle', items: turns.slice(0, 3).concat(prs).slice(0, 5).map((x) => Object.assign({}, x, { repo: repoOf(x.cwd) })) });
   return desks;
 }
 function resolveRepo(cwd) {

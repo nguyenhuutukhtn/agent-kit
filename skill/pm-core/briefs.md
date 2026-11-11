@@ -24,6 +24,8 @@
   prove the CLI and its wiring work.
 - When new content shapes pass through shared parsers, run the real files through every downstream parser and name
   near-miss cases that must remain unchanged.
+- A brief that changes prompt or preamble text must grep `test/*.sh` for the old exact string and list the tests to
+  update in `Owns` (AK-close-b2 broke `agy launcher prompt stays one argument` this way).
 - Before relying on existing behavior, search the current revision for it. If absent, specify its key and scope or
   remove the assumption.
 - Workspace briefs name one or more `Repo` entries (comma-separated) plus `Base`; workers work only in the
