@@ -26,6 +26,9 @@
   near-miss cases that must remain unchanged.
 - A brief that changes prompt or preamble text must grep `test/*.sh` for the old exact string and list the tests to
   update in `Owns` (AK-close-b2 broke `agy launcher prompt stays one argument` this way).
+- A brief that refactors an existing script with a large suite states the baseline (`FAIL` count 0 on the branch) and
+  requires that suite green after every Do item, small steps, no whole-file rewrite (AK-chain-multirepo luna medium
+  broke 80 chain cases in one pass).
 - Before relying on existing behavior, search the current revision for it. If absent, specify its key and scope or
   remove the assumption.
 - Workspace briefs name one or more `Repo` entries (comma-separated) plus `Base`; workers work only in the
