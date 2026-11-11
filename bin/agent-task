@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start|check <ID> | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start|check <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
+verbose=no
 base_override= close_size= close_result= close_note= close_runs= close_force=
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -24,10 +25,12 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --runs needs run ids" >&2; exit 2; }
             close_runs=$2; shift 2 ;;
         --force) close_force=yes; shift ;;
+        --verbose) verbose=yes; shift ;;
         *) usage ;;
     esac
 done
 [[ $action == start || $action == check || $action == pr || $action == done || $action == close ]] || usage
+[[ $verbose == no || $action == check ]] || { echo "agent-task: --verbose is only valid with check" >&2; exit 2; }
 [[ -z $base_override || $action != start && $action != check ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 [[ -z $close_size$close_result$close_note$close_runs$close_force || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
@@ -497,7 +500,7 @@ workspace_body_write() {
             else echo "(no report file)"; fi
         else echo "(no report file)"; fi
         if [[ -n $check_cmd ]]; then
-            echo; echo "## Check"; echo; echo '```'; cat "$check_file"
+            echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
             if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
             echo '```'
         fi
@@ -511,6 +514,26 @@ workspace_body_write() {
         if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
     } >"$body_file"
     rm -f "$report_file" "$report_error"
+}
+
+check_body() {
+    python3 - "$1" "$2" <<'PY'
+import sys
+path, status = sys.argv[1], int(sys.argv[2])
+data = open(path, 'rb').read()
+lines = data.splitlines(keepends=True)
+if len(lines) <= 150:
+    selected = data
+else:
+    limit = 200 if status else 60
+    selected = (f"(output truncated: showing the last {limit} of {len(lines)} lines)\n".encode()
+                + b''.join(lines[-limit:]))
+cap = 50000
+if len(selected) > cap:
+    notice = b"(output truncated by byte limit)\n"
+    selected = notice + selected[-(cap-len(notice)):]
+sys.stdout.buffer.write(selected)
+PY
 }
 
 workspace_pr_task() {
@@ -711,7 +734,7 @@ section() {
 
 check_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
-    local check_cmd check_status=0 clean_before head stamp_tmp rel brief_commit
+    local check_cmd check_status=0 clean_before head stamp_tmp rel brief_commit lines
     if [[ $(inside_repo "$brief_path") == yes ]]; then
         rel=${brief_path#"$root"/}
         brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
@@ -737,9 +760,18 @@ with os.fdopen(fd, "wb") as out:
     while True:
         data = os.read(0, 8192)
         if not data: break
-        out.write(data); out.flush(); sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
+        out.write(data); out.flush()
+        if sys.argv[4] == "yes": sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
 os.close(directory)
-' "$safe_file" "$root" "$id.check.txt" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
+' "$safe_file" "$root" "$id.check.txt" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
+    if ((check_status != 0)); then
+        grep -E '^(FAIL |not ok |✖ )' "$root/build/logs/$id.check.txt" | head -n 40 || true
+        printf 'CHECK FAIL %s exit %s (log: %s)\n' "$id" "$check_status" "$root/build/logs/$id.check.txt"
+    else
+        # grep -c counts a final line without a newline; a missing log must not abort the verdict.
+        lines=$(grep -c '' "$root/build/logs/$id.check.txt" 2>/dev/null) || lines=0
+        printf 'CHECK PASS %s (%s lines, log: %s)\n' "$id" "$lines" "$root/build/logs/$id.check.txt"
+    fi
     # A check that regenerates files must run inside pr, which commits them; never reuse it.
     if [[ -z $clean_before && -z $(git status --porcelain --untracked-files=no) && $(git rev-parse HEAD) == "$head" && -z $(config repo.regen_paths) ]]; then
         stamp_tmp=$(mktemp)
@@ -878,7 +910,7 @@ except (ValueError, AttributeError): sys.exit(1)
             if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
         fi
         if [[ -n $check_cmd ]]; then
-            echo; echo "## Check"; echo; echo '```'; cat "$check_file"
+            echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
             if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
             echo '```'
         fi

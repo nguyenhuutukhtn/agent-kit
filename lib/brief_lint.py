@@ -145,6 +145,24 @@ def inline_tokens(text: str) -> list[str]:
     return [content for content, single in code_spans(text) if single]
 
 
+def unfenced(text: str) -> str:
+    """Drop fenced code blocks: examples inside them are text, not list items."""
+    kept: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        marker = stripped[:3]
+        if marker in ("```", "~~~"):
+            if not fence:
+                fence = marker
+            elif fence == marker:
+                fence = ""
+            continue
+        if not fence:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def header_text(text: str) -> str:
     return text.split("\n## ", 1)[0]
 
@@ -292,6 +310,8 @@ class Linter:
             self.repo_rel = [""]
         self.refs: list[Ref] = []
         self.owns: list[str] = []
+        self.size_reason = ""
+        self.reported = False
 
     def error(self, field: str, text: str) -> None:
         self.findings.append(("error", field, text))
@@ -300,6 +320,10 @@ class Linter:
         self.findings.append(("warn", field, text))
 
     def report(self) -> int:
+        if not self.reported:
+            self.reported = True
+            if self.size_reason:
+                self.findings.append(("warn", "split before launch", self.size_reason))
         errors = sum(1 for level, _, _ in self.findings if level == "error")
         warnings = sum(1 for level, _, _ in self.findings if level == "warn")
         for level, field, text in self.findings:
@@ -309,6 +333,7 @@ class Linter:
 
     # -- checks -----------------------------------------------------------
     def run(self, text: str) -> int:
+        self.size_reason = self.size_warning(text)
         base = self.check_base(text)
         if base is None:
             return self.report()
@@ -316,6 +341,19 @@ class Linter:
         self.check_read_only(text)
         self.check_verify(text)
         return self.report()
+
+    def size_warning(self, text: str) -> str:
+        size = header_segment(text, "Size") or ""
+        body = unfenced(text)
+        do_section = section_text(body, "Do") or ""
+        do_count = len(re.findall(r"^\d+[.)]\s", do_section, re.M))
+        owns = header_segment(body, "Owns") or ""
+        paths = owns_paths(owns)
+        reasons = []
+        if size.strip().upper() == "L": reasons.append("Size L")
+        if do_count > 8: reasons.append(f"{do_count} numbered Do items")
+        if len(paths) > 10: reasons.append(f"{len(paths)} Owns paths")
+        return ", ".join(reasons)
 
     def raw_base(self, text: str) -> str:
         value = header_segment(text, "Base")

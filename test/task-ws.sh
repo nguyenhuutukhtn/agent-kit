@@ -46,7 +46,7 @@ chmod +x "$FAKEBIN/gh"
 
 WS="$T/workspace"; mkdir -p "$WS/docs/tasks" "$WS/origins"
 write_workspace_config() {
-    local forge=$1
+    local forge=$1 check=${2:-'echo WORKSPACE-CHECK BASE=$AGENT_TASK_BASE'}
     printf '%s\n' \
         '[workspace]' \
         'repos = ["apps/*", "old/*", "new/*", "wt/*"]' \
@@ -55,7 +55,7 @@ write_workspace_config() {
         "forge = \"$forge\"" \
         'base_branch = "main"' \
         'branch_prefix = "task/"' \
-        'check = "echo WORKSPACE-CHECK BASE=$AGENT_TASK_BASE"' \
+        "check = \"$check\"" \
         '[pm]' \
         'briefs_dir = "docs/tasks"' \
         'attribution = "none"' >"$WS/.agent-kit.toml"
@@ -306,6 +306,25 @@ pr_ok() {
     git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
 }
 result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, Base" pr_ok
+
+# A long passing check must not be streamed whole into the PR body.
+write_workspace_config github 'i=1; while ((i <= 3000)); do echo ws-cap-line-$i; i=$((i + 1)); done'
+: >"$GH_BODY_LOG"
+(cd "$WS" && agent-task pr T1 >"$T/ws-cap-pr.out" 2>"$T/ws-cap-pr.err"); ws_cap_status=$?
+ws_cap_ok() { [[ $ws_cap_status == 0 ]] && grep -q 'showing the last 60 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^ws-cap-line-' "$GH_BODY_LOG") == 60 ]] && grep -q '^ws-cap-line-3000$' "$GH_BODY_LOG"; }
+result "workspace PR check body caps passing output to last 60" ws_cap_ok
+
+# A long failing check keeps the last 200 lines instead.
+write_workspace_config github 'i=1; while ((i <= 3000)); do echo ws-fail-line-$i; i=$((i + 1)); done; exit 1'
+: >"$GH_BODY_LOG"
+(cd "$WS" && agent-task pr T1 >"$T/ws-fail-pr.out" 2>"$T/ws-fail-pr.err"); ws_fail_status=$?
+ws_fail_ok() { [[ $ws_fail_status == 0 ]] && grep -q 'showing the last 200 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^ws-fail-line-' "$GH_BODY_LOG") == 200 ]] && grep -q '^ws-fail-line-3000$' "$GH_BODY_LOG"; }
+result "workspace PR body keeps last 200 failing check lines" ws_fail_ok
+
+# Restore the shared check command: the L1/D1 cases below expect the plain one.
+write_workspace_config github
+restored_check=$(cd "$WS" && python3 "$HERE/lib/config.py" repo.check); restored_status=$?
+result "workspace check command restored after the cap cases" test "$restored_status|$restored_check" = "0|echo WORKSPACE-CHECK BASE=\$AGENT_TASK_BASE"
 
 # Done preserves unmerged state, then removes only the merged worktree/local branch.
 mkdir -p "$AGENT_RUNS_DIR"

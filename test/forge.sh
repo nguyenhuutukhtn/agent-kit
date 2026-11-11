@@ -165,11 +165,58 @@ check_fixture() {
     git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
     git -C "$CHECK_REPO" switch -qc task/C1
 }
+
+check_fixture cap-pass 'i=1; while ((i <= 3000)); do echo cap-line-$i; i=$((i + 1)); done'
+: >"$GH_BODY_LOG"
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-pass-pr.out" 2>"$T/cap-pass-pr.err"); cap_pass_status=$?
+cap_pass_ok() { [[ $cap_pass_status == 0 ]] && grep -q 'showing the last 60 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^cap-line-' "$GH_BODY_LOG") == 60 ]] && grep -q '^cap-line-3000$' "$GH_BODY_LOG"; }
+result "PR body keeps last 60 lines of long passing check" cap_pass_ok
+
+check_fixture cap-fail 'i=1; while ((i <= 3000)); do echo fail-line-$i; i=$((i + 1)); done; exit 1'
+: >"$GH_BODY_LOG"
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-fail-pr.out" 2>"$T/cap-fail-pr.err"); cap_fail_status=$?
+cap_fail_ok() { [[ $cap_fail_status == 0 ]] && grep -q 'showing the last 200 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^fail-line-' "$GH_BODY_LOG") == 200 ]] && grep -q '^fail-line-3000$' "$GH_BODY_LOG"; }
+result "PR body keeps last 200 lines of long failing check" cap_fail_ok
+
+check_fixture cap-bytes 's=$(printf %2000s x); s=${s// /y}; i=0; while ((i < 30)); do echo $s; i=$((i + 1)); done'
+: >"$GH_BODY_LOG"
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-bytes-pr.out" 2>"$T/cap-bytes-pr.err"); cap_bytes_status=$?
+cap_bytes_ok() { [[ $cap_bytes_status == 0 ]] && [[ $(wc -c <"$CHECK_REPO/build/logs/C1.pr.md" | tr -d ' ') -lt 60000 ]] && grep -q 'truncated by byte limit' "$CHECK_REPO/build/logs/C1.pr.md"; }
+result "PR body stays under byte cap with long lines" cap_bytes_ok
+
 check_fixture once "echo run >> $T/once.count; echo CHECK-ONCE"
 : >"$GH_BODY_LOG"
 (cd "$CHECK_REPO" && agent-task check C1 >"$T/once.out" && agent-task pr C1 >"$T/once-pr.out" 2>"$T/once.err"); once_status=$?
 once_ok() { [[ $once_status == 0 && $(wc -l <"$T/once.count") == 1 ]] && grep -q CHECK-ONCE "$GH_BODY_LOG" && grep -q 'reusing check' "$T/once.err"; }
 result "check then pr runs check once" once_ok
+
+check_fixture quiet 'i=0; while ((i < 500)); do echo line-$i; i=$((i + 1)); done'
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/quiet.out"); quiet_status=$?
+quiet_ok() { [[ $quiet_status == 0 && $(wc -l <"$T/quiet.out" | tr -d ' ') == 1 && $(wc -l <"$CHECK_REPO/build/logs/C1.check.txt" | tr -d ' ') == 500 ]] && grep -q '^CHECK PASS C1 (500 lines, log: ' "$T/quiet.out"; }
+result "check prints one verdict and retains full log" quiet_ok
+
+# wc -l under-counts a final line without a newline; the verdict must count both lines.
+check_fixture no-newline "printf 'a\\nb'"
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/no-newline.out"); no_newline_status=$?
+no_newline_ok() { [[ $no_newline_status == 0 ]] && grep -q '^CHECK PASS C1 (2 lines, log: ' "$T/no-newline.out"; }
+result "check counts a final line without a trailing newline" no_newline_ok
+
+check_fixture red "printf 'FAIL alpha\\nINFO gamma\\nnot ok 3 - beta\\n'; exit 1"
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/red.out"); red_status=$?
+(cd "$CHECK_REPO" && agent-task check C1 --verbose >"$T/red-verbose.out"); verbose_status=$?
+red_ok() {
+    local alpha beta verdict
+    alpha=$(grep -n '^FAIL alpha$' "$T/red.out" | cut -d: -f1)
+    beta=$(grep -n '^not ok 3 - beta$' "$T/red.out" | cut -d: -f1)
+    verdict=$(grep -n '^CHECK FAIL C1 exit 1 ' "$T/red.out" | cut -d: -f1)
+    [[ $red_status == 1 && $verbose_status == 1 ]] \
+        && ! grep -q '^INFO gamma$' "$T/red.out" \
+        && grep -q '^INFO gamma$' "$T/red-verbose.out" \
+        && grep -q '^FAIL alpha$' "$T/red-verbose.out" \
+        && grep -q '^not ok 3 - beta$' "$T/red-verbose.out" \
+        && [[ -n $alpha && -n $beta && -n $verdict && $alpha -lt $beta && $beta -lt $verdict ]]
+}
+result "check prints only red names in order and verbose restores all output" red_ok
 
 check_fixture newcommit "echo run >> $T/newcommit.count"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null)

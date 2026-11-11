@@ -33,6 +33,38 @@ export REPO
 cd "$REPO" || exit 1
 FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
+# Run a command in the background and wait at most 200 ticks: a missing --help guard
+# would park the call on a real 15-minute question, so report a timeout instead of hanging.
+bounded_run() { # out-file command...
+    local out=$1 pid tries=0 status
+    shift
+    "$@" >"$out" 2>/dev/null &
+    pid=$!
+    PIDS="$PIDS $pid"
+    while ((tries < 200)) && kill -0 "$pid" 2>/dev/null; do tries=$((tries + 1)); sleep 0.05; done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill_tree "$pid"; wait "$pid" 2>/dev/null || true
+        echo timeout
+        return 0
+    fi
+    wait "$pid" 2>/dev/null; status=$?
+    echo "$status"
+}
+ask_files() { ls build/logs/*.ask 2>/dev/null | wc -l | tr -d ' '; }
+help_out="$T/help.out"
+rm -f build/logs/*.ask
+help_status=$(bounded_run "$help_out" agent-ask HELPCHK --help)
+ok "agent-ask <ID> --help has no side effect" "$help_status|$(grep -ci usage "$help_out")|$([[ -e build/logs/HELPCHK.ask ]] && echo exists || echo absent)" "0|1|absent"
+help_status=$(bounded_run "$help_out" agent-ask -h)
+ok "agent-ask -h prints usage on stdout only" "$help_status|$(grep -ci usage "$help_out")|$(ask_files)" "0|1|0"
+rm -f build/logs/HELPCHK.ask
+agent-ask HELPCHKQ -- '-x' >"$T/helpchkq.out" 2>&1 &
+help_question_pid=$!; PIDS="$PIDS $help_question_pid"
+tries=0
+while ((tries < 200)) && [[ ! -f build/logs/HELPCHKQ.ask ]]; do tries=$((tries + 1)); sleep 0.05; done
+ok "agent-ask accepts dash question after separator" "$(cat build/logs/HELPCHKQ.ask 2>/dev/null)" "-x"
+kill_tree "$help_question_pid"; wait "$help_question_pid" 2>/dev/null || true
+rm -f build/logs/HELPCHKQ.ask
 wait_for_file() {
     local path=$1 tries=0
     while ((tries < 200)) && [[ ! -e "$path" ]]; do tries=$((tries + 1)); sleep 0.05; done

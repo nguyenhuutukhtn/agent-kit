@@ -52,9 +52,11 @@ If a mapping or decision is missing, ask the user; do not infer it from another 
 5. At task end, the worker reruns the brief's focused Verify (never the full suite), leaves all changes
    uncommitted, and reports using [the report template](templates/report.md). After the verdict the PM runs
    `agent-task close <ID>`: it sums every run's usage into one `token_log.md` row, appends the scorecard record,
-   marks the runs closed, and prints the one STATUS line to paste into `STATUS.md`.
+   marks the runs closed, and prints the one STATUS line to paste into `STATUS.md`. Read the worker report and
+   `git diff --stat` first; open full diffs only for state/timing, deletion, money, secrets, or contract risk hunks.
 6. After a passing review, stage exact owned paths only; never use `git add -A` or broad commit shortcuts. Then run
-   `agent-task check <ID>` on the host: the task's one full-suite run. `agent-task pr <ID>` reuses a passing
+   `agent-task check <ID>` on the host: read its verdict and red names only; use `--verbose` or the log only for
+   a red case. Stop when `agent-brief lint` prints `warn: split before launch`. `agent-task pr <ID>` reuses a passing
    check of the same HEAD on a clean tree; a PM edit after the check means rerunning it.
 7. When waiting on a user decision, call `agent-notify "Decision needed" "<short question>"` (the user-turn notification). Run `agent-task pr <ID>` and submit reviewer findings through `agent-review`; the user removes Draft status. The PM gives the final verdict, then the user reviews the final PR or MR.
 8. After the user merges every PR or MR for the task, run `agent-task close <ID>` if the task is not closed yet, then
@@ -76,7 +78,7 @@ checkpoint at wave end. At a checkpoint:
    bullet to a test or other evidence, reads risk hunks, and decides pass or fix. Reviewer order skips any
    unavailable or disallowed reviewer.
 
-Review risky changes directly: state/timing, deletion, money-bearing operations, secrets, and contracts. Silent
+At checkpoints, review the worker report and `git diff --stat` before opening risk hunks. Review risky changes directly: state/timing, deletion, money-bearing operations, secrets, and contracts. Silent
 output is not proof; checks must establish that the intended tests actually ran. PM-authored fixes receive the
 same review. Post findings according to `review.post`.
 

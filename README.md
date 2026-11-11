@@ -1,5 +1,7 @@
 # agent-kit
 
+`agent-task check <ID>` prints a verdict and red case names while saving full output under `build/logs`; pass `--verbose` to stream the full output.
+
 Launch worker agents (codex, deepcode/DeepSeek, qwen, agy) from any repo and watch them live in VSCode/Cursor.
 A PM session starts a worker in the background, a tab opens by itself, the user can message the PM from the tab,
 and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).

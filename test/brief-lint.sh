@@ -117,6 +117,97 @@ bash test/ok.sh
 out=$(lint_repo CLEAN)
 ok "lint clean brief prints only summary" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
 
+base_brief SIZE_L 'Size: L' '## Verify
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo SIZE_L); ok "lint warns for Size L" "$(has "$out" 'warn: split before launch: Size L')|$(status_of "$out")" 'yes|0'
+do_items=$(for i in 1 2 3 4 5 6 7 8 9; do printf '%s. item\n' "$i"; done)
+base_brief NINE_DO 'Size: M' "## Do
+$do_items
+## Verify
+\`\`\`sh
+bash test/ok.sh
+\`\`\`
+"
+out=$(lint_repo NINE_DO); ok "lint warns for 9 Do items" "$(has "$out" 'warn: split before launch: 9 numbered Do items')|$(status_of "$out")" 'yes|0'
+nested_do='## Do
+1. one
+2. two
+3. three
+4. four
+5. five
+6. six
+7. seven
+8. eight
+   1. sub-step
+   2. sub-step
+```text
+1. not an item
+2. not an item
+3. not an item
+```
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+base_brief NESTED_DO 'Size: M' "$nested_do"
+out=$(lint_repo NESTED_DO); ok "lint ignores nested and fenced Do numbering" "$(has "$out" 'warn: split before launch:')|$(status_of "$out")" 'no|0'
+tall_do='## Do
+1. one
+2. two
+3. three
+4. four
+5. five
+6. six
+7. seven
+8. eight
+9. nine
+   1. sub-step
+   2. sub-step
+```text
+1. not an item
+```
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+base_brief NINE_REAL_DO 'Size: M' "$tall_do"
+out=$(lint_repo NINE_REAL_DO); ok "lint warns for 9 real Do items despite nested and fenced numbering" "$(has "$out" 'warn: split before launch: 9 numbered Do items')|$(status_of "$out")" 'yes|0'
+base_brief ELEVEN_OWNS 'Suggested agent: agent-codex · Owns: `src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `src/local-only.ts`, `src/x.ts`, `src/y.ts`, `src/z.ts`, `README.md`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo ELEVEN_OWNS); ok "lint warns for 11 Owns paths" "$(has "$out" 'warn: split before launch: 11 Owns paths')|$(status_of "$out")" 'yes|0'
+
+owns10_annotated='`src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `README.md`, `src/keep.ts`, `src/local-only.ts`, `src/brand-new.ts` (only if x) `(only if x)` (`src/optional.ts` only if x)'
+base_brief OWNS_ANNOTATED "Size: M · Owns: $owns10_annotated" '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_ANNOTATED); ok "lint ignores annotation tokens when counting Owns paths" "$(has "$out" 'warn: split before launch:')|$(status_of "$out")" 'no|0'
+
+owns10='`src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `README.md`, `src/keep.ts`, `src/local-only.ts`, `src/brand-new.ts`'
+do8=$(for i in 1 2 3 4 5 6 7 8; do printf '%s. item\n' "$i"; done)
+base_brief UNDER_LIMITS "Size: M · Owns: $owns10" "## Do
+$do8
+## Verify
+
+\`\`\`sh
+bash test/ok.sh
+\`\`\`
+"
+out=$(lint_repo UNDER_LIMITS); ok "lint quiet at Size M and 8 Do / 10 Owns limits" "$(has "$out" 'warn: split before launch:')|$(status_of "$out")" 'no|0'
+
 base_brief EXTRA 'Base: release-x (cut from main)' '## Verify
 
 ```sh
@@ -610,7 +701,7 @@ S4="$T/start-many"; start_repo "$S4"
 { printf '# S4\nOwns:'; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf ' `ghost/n%s.ts`' "$n"; done; printf '\n\n## Verify\n\n```sh\ntrue\n```\n'; } >"$S4/docs/tasks/S4.md"
 many_start=0
 (cd "$S4" && agent-task start S4 >"$T/s4.out" 2>"$T/s4.err") || many_start=$?
-ok "start caps lint findings at ten" "$(grep -c '^lint: error:' "$T/s4.err")|$(grep -c '^lint: 12 errors, 0 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
+ok "start caps lint findings at ten" "$(grep -c '^lint: error:' "$T/s4.err")|$(grep -c '^lint: 12 errors, 1 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
 
 # Workspace start: the same advisory lint, resolved through the workspace root.
 WS="$T/workspace-start"; mkdir -p "$WS/app/a" "$WS/lib/b" "$WS/docs/tasks"
