@@ -1344,11 +1344,11 @@ cp "$HERE/bin/agent-agy" "$HERE/bin/agent-run" "$AGY_TEST_BIN/"
 rm -f "$EXIT_NOTIFY_LOG"
 (cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED --auto-resume 0 "prompt" >/dev/null); agy_verdict_blocked=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
-ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-4-argon-medium|--level|warn"
+ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-3.8-flash-high|--level|warn"
 rm -f "$EXIT_NOTIFY_LOG"
 (cd "$REPO" && env AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-CLEAN "prompt" >/dev/null); agy_verdict_clean=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
-ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-4-argon-medium|--level|ok"
+ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-3.8-flash-high|--level|ok"
 (cd "$REPO" && env AGY_NO_RESULT=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-NORESULT "prompt" >/dev/null); agy_verdict_noresult=$?
 ok "agy no result pm line" "$agy_verdict_noresult|$(grep -c ' worker exit 1$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm" || true)" "1|1|0"
 # A run killed at its cap keeps the killed: status and exit 124 even though the log holds a denial.
@@ -1424,7 +1424,7 @@ a=json.load(open(sys.argv[1]))[1]['argv']
 print('ok' if a[a.index('--conversation')+1]=='4e14eebf-6024-4fed-b2d8-2a7cc0c4a947' and 'sed -n 1p README.md' in a[1] and 'Edit with file tools' in a[1] and 'agent-ask AGY-AUTO-FIRST --inbox' in a[1] else 'bad')
 PY
 )"
-ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-4-argon-medium|--level|ok|exit 0|20|1|1"
+ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-3.8-flash-high|--level|ok|exit 0|20|1|1"
 agy_resume_prompt="$(python3 - "$AGY_STATE" <<'PYRESUMEPROMPT'
 import json, sys
 a = json.load(open(sys.argv[1]))[1]['argv']
@@ -1599,13 +1599,13 @@ agy_other_argv="$(python3 - "$AGY_STATE" "$agy_other_count_before" <<'PY'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2])]["argv"]
 parts = []
-parts.append("default-model" if argv[argv.index("--model") + 1] == "gemini-4-argon-medium" else "carried-model")
+parts.append("default-model" if argv[argv.index("--model") + 1] == "gemini-3.8-flash-high" else "carried-model")
 parts.append("no-effort" if "--effort" not in argv else "carried-effort")
 parts.append("conv" if argv[argv.index("--conversation") + 1] == "bbbbbbbb-cccc-dddd-eeee-ffffffffffff" else "bad-conv")
 print("|".join(parts))
 PY
 )"
-ok "agy resume ignores registry from other repo" "$agy_other_status|$agy_other_argv|$(field AGY-OTHER model)|$(field AGY-OTHER capMinutes)|$(grep -c "^agent-agy: ignoring registry of AGY-OTHER from another repo ($T/other-repo)$" "$T/resume-agy-other.err")" "0|default-model|no-effort|conv|gemini-4-argon-medium|20|1"
+ok "agy resume ignores registry from other repo" "$agy_other_status|$agy_other_argv|$(field AGY-OTHER model)|$(field AGY-OTHER capMinutes)|$(grep -c "^agent-agy: ignoring registry of AGY-OTHER from another repo ($T/other-repo)$" "$T/resume-agy-other.err")" "0|default-model|no-effort|conv|gemini-3.8-flash-high|20|1"
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES1 --resume not-a-uuid "p" >/dev/null 2>&1); agy_badres1=$?
 agy_badres_before="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
@@ -1615,7 +1615,7 @@ ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad 
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-OUT "out prompt" >/dev/null)
 agy_out_lines="$(tr '\n' '|' <"$REPO/build/logs/AGY-OUT.out")"
-ok "agy launcher writes out and usage" "$agy_out_lines" "Final agy answer|usage: model=gemini-4-argon-medium provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35|"
+ok "agy launcher writes out and usage" "$agy_out_lines" "Final agy answer|usage: model=gemini-3.8-flash-high provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35|"
 
 AGY_PWN="$T/agy-pwned"
 agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
@@ -1666,10 +1666,10 @@ ok "agy allow-claude low five-hour blocks" "$agy_cl_low_f_status|$(grep -c 'agen
 AGY_NO_CL="$T/agy-usage-no-cl.txt"
 printf "Gemini Models\tWeekly Limit Remaining\t99%%\t2026-11-13T05:56:41Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t87%%\t2026-11-13T06:00:15Z\n" >"$AGY_NO_CL"
 (cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_NO_CL" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MISS --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-miss.out" 2>"$T/agy-cl-miss.err"); agy_cl_miss_status=$?
-ok "agy allow-claude missing row blocks" "$agy_cl_miss_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=?%, min=20%): use real Claude' "$T/agy-cl-miss.err")" "4|1"
+ok "agy allow-claude missing row blocks" "$agy_cl_miss_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=n/a, min=20%): use real Claude' "$T/agy-cl-miss.err")" "4|1"
 
 (cd "$REPO" && env AGY_USAGE_EXIT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-FAIL --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-fail.out" 2>"$T/agy-cl-fail.err"); agy_cl_fail_status=$?
-ok "agy allow-claude usage failure blocks" "$agy_cl_fail_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=?%, min=20%): use real Claude' "$T/agy-cl-fail.err")" "4|1"
+ok "agy allow-claude usage failure blocks" "$agy_cl_fail_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=n/a, min=20%): use real Claude' "$T/agy-cl-fail.err")" "4|1"
 
 AGY_QUOTA_40="$T/agy-usage-40.txt"
 printf "Claude and GPT models\tWeekly Limit Remaining\t40%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%%\t2026-11-06T11:52:21Z\n" >"$AGY_QUOTA_40"

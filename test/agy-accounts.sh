@@ -159,12 +159,14 @@ PY
 # "-" omits that row, so a pool can be made deliberately incomplete. Values follow agy's shape.
 write_usage() {
     local file=$1 weekly=$2 wreset=$3 five=$4 freset=$5 argon=$6 areset=$7 claude=$8 creset=$9
+    local cfive
+    if (( $# >= 10 )); then cfive=${10}; else cfive=$claude; fi
     : >"$file"
     [[ "$weekly" != - ]] && printf 'Gemini Models\tWeekly Limit Remaining\t%s%%\t%s\n' "$weekly" "$wreset" >>"$file"
     [[ "$five" != - ]] && printf 'Gemini Models\tFive Hour Limit Remaining\t%s%%\t%s\n' "$five" "$freset" >>"$file"
     if [[ "$claude" != - ]]; then
         printf 'Claude and GPT models\tWeekly Limit Remaining\t%s%%\t%s\n' "$claude" "$creset" >>"$file"
-        printf 'Claude and GPT models\tFive Hour Limit Remaining\t%s%%\t%s\n' "$claude" "$creset" >>"$file"
+        [[ "$cfive" == - ]] || printf 'Claude and GPT models\tFive Hour Limit Remaining\t%s%%\t%s\n' "$cfive" "$creset" >>"$file"
     fi
     [[ "$argon" != - ]] && printf 'Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t%s%%\t%s\n' "$argon" "$areset" >>"$file"
     return 0
@@ -241,6 +243,60 @@ write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 90 2026-11-11T12:00:00Z -
 ok "accounts auto skips low five-hour" \
     "$skipfive|$(call_field -1 run-homes)|$(count_lines '^agent-agy: account b$' "$T/skipfive.err")" \
     "0|b|1"
+
+# ---- weekly-only auto account selection ----
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
+write_usage "$ACC/a/usage.txt" 95 2026-11-15T00:00:00Z - - - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-18T00:00:00Z - - - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-WEEKLY-AUTO --model gemini-3-pro --auto-resume 0 "p" >"$T/weekly-auto.out" 2>"$T/weekly-auto.err"); weekly_auto=$?
+ok "auto picks an account with weekly-only quota" "$weekly_auto|$(call_field -1 run-homes)" "0|a"
+
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
+write_usage "$ACC/a/usage.txt" 10 2026-11-15T00:00:00Z - - - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-18T00:00:00Z - - - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-WEEKLY-MIN --account auto --account-min 30 --model gemini-3-pro --auto-resume 0 "p" >"$T/weekly-min.out" 2>"$T/weekly-min.err"); weekly_min=$?
+ok "auto skips weekly-only account below account-min" "$weekly_min|$(call_field -1 run-homes)" "0|b"
+
+case_reset
+mkdir -p "$ACC/solo"
+ready_accounts solo
+write_usage "$ACC/solo/usage.txt" - - - - - - 99 2026-11-18T00:00:00Z - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-WEEKLY --allow-claude --model claude-sonnet-4-6 --auto-resume 0 "p" >"$T/claude-weekly.out" 2>"$T/claude-weekly.err"); claude_weekly=$?
+ok "allow-claude gate passes with weekly-only quota" "$claude_weekly|$(call_field -1 run-n)|$(grep -c '^agent-agy: Claude pool ok (weekly=99% five-hour=n/a)$' "$T/claude-weekly.err")|$(python3 - "$AGY_STATE" <<'PY'
+import json,sys
+calls=json.load(open(sys.argv[1],encoding="utf-8"))
+print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "claude-sonnet-4-6" for c in calls) else "no")
+PY
+)" "0|1|1|yes"
+
+case_reset
+mkdir -p "$ACC/solo"
+ready_accounts solo
+write_usage "$ACC/solo/usage.txt" - - - - - - 10 2026-11-18T00:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-LOW --account solo --allow-claude --min-quota 20 --model claude-sonnet-4-6 --auto-resume 0 "p" >"$T/claude-low.out" 2>"$T/claude-low.err"); claude_low=$?
+ok "allow-claude gate refuses weekly-only quota below min-quota" "$claude_low|$(grep -c 'five-hour=n/a' "$T/claude-low.err" || true)|$(call_field -1 run-n)" "4|1|0"
+
+case_reset
+mkdir -p "$ACC/solo"
+ready_accounts solo
+write_usage "$ACC/solo/usage.txt" - - - - - - 90 2026-11-18T00:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-THINK --account solo --allow-claude --model claude-opus-4-6-thinking --auto-resume 0 "p" >"$T/claude-think.out" 2>"$T/claude-think.err"); claude_think=$?
+ok "claude thinking id accepted" "$claude_think|$(call_field -1 run-n)|$(grep -c 'invalid model' "$T/claude-think.err" || true)" "0|1|0"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-BAD --account solo --allow-claude --model claude-foo --auto-resume 0 "p" >"$T/claude-bad.out" 2>"$T/claude-bad.err"); claude_bad=$?
+ok "claude bad id refused" "$claude_bad|$(call_field -1 run-n)|$(grep -c '^agent-agy: invalid model: claude-foo$' "$T/claude-bad.err" || true)" "2|1|1"
+
+case_reset
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DEFAULT --auto-resume 0 "p" >"$T/default.out" 2>"$T/default.err"); default_status=$?
+ok "default model is gemini-3.8-flash-high" "$default_status|$(python3 - "$AGY_STATE" <<'PY'
+import json,sys
+calls=json.load(open(sys.argv[1],encoding="utf-8"))
+print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "gemini-3.8-flash-high" for c in calls) else "no")
+PY
+)" "0|yes"
 
 # ---- accounts auto pool by model ----
 # Argon needs the Argon weekly row on top of both Gemini Models rows: a has perfect Gemini and Claude

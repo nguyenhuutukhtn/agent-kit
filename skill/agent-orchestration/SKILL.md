@@ -15,7 +15,7 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
-agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] "<prompt>"   # agy -p … stream-json, default gemini-4-argon-medium
+agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high
 ```
 
 `agent-codex` tier names and `--provider` gateway profiles: see [resume.md](resume.md). Pass `--role review` for AI code reviews, `--role qc` for writing/running tests, `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab. Wrappers append callback footers for `agent-ask <ID> --inbox` and `agent-ask <ID> "<question>"`. Default cap 20 min; watchdog kills stuck runs.
