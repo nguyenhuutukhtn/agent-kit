@@ -2,6 +2,7 @@
 set -uo pipefail
 SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/chain-test.XXXXXX")
+export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
 export T

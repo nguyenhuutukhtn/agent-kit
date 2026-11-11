@@ -11,6 +11,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 export AGENT_RUNS_DIR="$T/runs"
 real_user_turn_temp_leaks() { python3 - "$HOME/.agent-runs/user-turn.json" "$T" <<'PY'
 import json, os, sys

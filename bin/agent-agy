@@ -8,7 +8,7 @@ USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M]
 read_quota() {
     local mode="${1:-parse}"
     if [[ "$mode" == "raw" ]]; then
-        agy_call -p "/usage" || {
+        quota_call -p "/usage" || {
             local st=$?
             echo "agent-agy: could not read quota" >&2
             return "$st"
@@ -16,7 +16,7 @@ read_quota() {
         return 0
     fi
     local raw st=0
-    raw="$(agy_call -p "/usage" 2>/dev/null)" || st=$?
+    raw="$(quota_call -p "/usage" 2>/dev/null)" || st=$?
     if (( st != 0 )); then
         echo "? ?"
         return 1
@@ -53,6 +53,10 @@ REAL_HOME="${HOME:-}"
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNS="${AGENT_RUNS_DIR:-$REAL_HOME/.agent-runs}"
 AGY_ACCOUNTS_DIR="${AGENT_AGY_ACCOUNTS_DIR:-$REAL_HOME/.config/agent-kit/agy-accounts}"
+account_ready() {
+    [[ "$1" == default ]] && return 0
+    [[ -s "$AGY_ACCOUNTS_DIR/$1/.gemini/antigravity-cli/antigravity-oauth-token" ]]
+}
 KIT_LIB="$SCRIPT_ROOT/lib"
 [[ -d "$KIT_LIB" ]] || KIT_LIB="${AGENT_KIT_LIB:-$REAL_HOME/.local/share/agent-kit/lib}"
 AGY_ACCOUNT="default"
@@ -102,6 +106,35 @@ agy_call() {
         set_account_env "$AGY_ACCOUNT"
         env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@"
     fi
+}
+quota_call() {
+    if [[ "$AGY_ACCOUNT" == default ]]; then agy_call "$@"; return $?; fi
+    local seconds="${AGENT_AGY_QUOTA_SECONDS:-30}" pid watchdog status
+    [[ "$seconds" =~ ^[0-9]{1,4}$ ]] && (( 10#$seconds >= 1 )) || seconds=30
+    local out
+    out="$(mktemp "${TMPDIR:-/tmp}/agent-agy-quota.XXXXXX")" || return 1
+    set_account_env "$AGY_ACCOUNT"
+    env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@" >"$out" 2>/dev/null &
+    pid=$!
+    (
+        sleep "$seconds"
+        kill -0 "$pid" 2>/dev/null || exit 0
+        : >"$out.timeout"
+        pkill -TERM -P "$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 0.2
+        pkill -KILL -P "$pid" 2>/dev/null || true
+        kill -KILL "$pid" 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 &
+    watchdog=$!
+    wait "$pid"; status=$?
+    pkill -P "$watchdog" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    [[ -e "$out.timeout" ]] && status=124
+    cat "$out"
+    rm -f "$out" "$out".*
+    return "$status"
 }
 account_names() {
     printf '%s\n' default
@@ -202,6 +235,7 @@ pick_account() { # excluded names; echoes a name, or prints one stderr line per 
     while IFS= read -r name; do
         [[ -n "$name" ]] || continue
         case "$excluded" in *" $name "*) continue ;; esac
+        if ! account_ready "$name"; then diag+="$name: not logged in (run agent-agy --account-add $name)"$'\n'; continue; fi
         cache="$RUNS/agy-quota/$name.json"
         raw=""; exhausted=0
         if quota_cache_read "$cache" && (( now - CACHE_TIME < QUOTA_CACHE_SECONDS )); then
@@ -257,6 +291,9 @@ if [[ "${1:-}" == "--quota" ]]; then
         status=0
         while IFS= read -r name; do
             [[ -n "$name" ]] || continue
+            if ! account_ready "$name"; then
+                printf '== %s: not logged in\n' "$name"; status=1; continue
+            fi
             if table="$(AGY_ACCOUNT="$name" read_quota raw 2>/dev/null)"; then
                 printf '== %s\n%s\n' "$name" "$table"
             else
@@ -267,20 +304,42 @@ if [[ "${1:-}" == "--quota" ]]; then
     fi
     if [[ "$QACCOUNT" != default ]]; then
         [[ "$QACCOUNT" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && -d "$AGY_ACCOUNTS_DIR/$QACCOUNT" ]] || exit 2
+        if ! account_ready "$QACCOUNT"; then
+            echo "agent-agy: account $QACCOUNT not logged in (run agent-agy --account-add $QACCOUNT)" >&2
+            exit 2
+        fi
     fi
     AGY_ACCOUNT="$QACCOUNT" read_quota raw
     exit $?
 fi
 if [[ "${1:-}" == "--account-add" ]]; then
     name="${2:-}"
-    [[ $# -eq 2 && "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || exit 2
+    [[ $# -eq 2 && "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { echo "agent-agy: bad or missing account name" >&2; exit 2; }
     case "$name" in default|auto|all) echo "agent-agy: reserved account name: $name" >&2; exit 2 ;; esac
     mkdir -p "$AGY_ACCOUNTS_DIR" || exit 1
     dir="$AGY_ACCOUNTS_DIR/$name"
-    mkdir -m 700 "$dir" 2>/dev/null || exit 2
+    if [[ -L "$dir" ]]; then
+        echo "agent-agy: account $name is a symlink, refusing: $dir" >&2
+        exit 2
+    fi
+    if [[ -e "$dir" ]]; then
+        if account_ready "$name"; then echo "agent-agy: account $name already logged in: $dir" >&2; exit 2; fi
+        echo "agent-agy: account $name has no token, logging in again" >&2
+    else
+        mkdir -m 700 "$dir" || exit 1
+    fi
     AGY_ACCOUNT="$name"
     agy_call
     status=$?
+    if ! account_ready "$name"; then
+        if rm -rf -- "$dir"; then
+            echo "agent-agy: login for $name did not finish; removed $dir" >&2
+        else
+            echo "agent-agy: login for $name did not finish; could not remove $dir" >&2
+        fi
+        (( status != 0 )) && exit "$status"
+        exit 1
+    fi
     printf '%s\n' "$dir"
     exit "$status"
 fi
@@ -437,6 +496,10 @@ PY
         exit 2
     fi
     AGY_ACCOUNT="$recorded_account"
+    if ! account_ready "$AGY_ACCOUNT"; then
+        echo "agent-agy: account $AGY_ACCOUNT not logged in (run agent-agy --account-add $AGY_ACCOUNT)" >&2
+        exit 2
+    fi
     if [[ "$RESUME" == last ]]; then
         python3 - "$RUNS/$ID.run.json" <<'PYRESUME'
 import json, sys
@@ -536,6 +599,10 @@ if [[ "$AGY_ACCOUNT_MODE" != auto && "$AGY_ACCOUNT_MODE" != default ]]; then
         exit 2
     }
     AGY_ACCOUNT="$AGY_ACCOUNT_MODE"
+    if ! account_ready "$AGY_ACCOUNT"; then
+        echo "agent-agy: account $AGY_ACCOUNT not logged in (run agent-agy --account-add $AGY_ACCOUNT)" >&2
+        exit 2
+    fi
 elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
     # A fresh auto run picks an account now; it may later switch to another one if this account
     # runs dry mid-run, so remember that the selection was automatic.
@@ -548,7 +615,7 @@ elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
 fi
 
 if [[ "$MODEL" == claude-* ]]; then
-    quota_res="$(read_quota parse)" || true
+    if account_ready "$AGY_ACCOUNT"; then quota_res="$(read_quota parse)" || true; else quota_res="? ?"; fi
     read -r w f <<< "$quota_res"
     w="${w:-?}"
     f="${f:-?}"
@@ -909,7 +976,11 @@ raise SystemExit(0 if found_result else 1)
         stop_account=""
     fi
     if [[ -n "$stop_account" ]]; then
-        fresh_raw="$(AGY_ACCOUNT="$stop_account" read_quota raw 2>/dev/null)" || fresh_raw=""
+        if account_ready "$stop_account"; then
+            fresh_raw="$(AGY_ACCOUNT="$stop_account" read_quota raw 2>/dev/null)" || fresh_raw=""
+        else
+            fresh_raw=""
+        fi
         if [[ -n "$fresh_raw" ]]; then
             eval_out="$(quota_eval "$fresh_raw" "$POOL" "$AGY_ACCOUNT_MIN")" || eval_out=""
             IFS='|' read -r eligible reset five weekly low <<<"$eval_out"

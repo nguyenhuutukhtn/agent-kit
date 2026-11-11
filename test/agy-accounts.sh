@@ -46,6 +46,18 @@ with open(state_path, "w", encoding="utf-8") as handle:
 
 args = sys.argv[1:]
 home = os.environ.get("HOME", "")
+# A slow /usage on the account named by AGY_QUOTA_SLEEP_HOME ("<seconds>:<home suffix>").
+if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage" and os.environ.get("AGY_QUOTA_SLEEP"):
+    seconds, _, suffix = os.environ["AGY_QUOTA_SLEEP"].partition(":")
+    if home.endswith("/" + suffix):
+        import time
+        time.sleep(float(seconds))
+# A bare call is the interactive login of --account-add: write the token unless told not to.
+if not args and not os.environ.get("AGY_LOGIN_NO_TOKEN"):
+    token = os.path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+    os.makedirs(os.path.dirname(token), exist_ok=True)
+    with open(token, "w", encoding="utf-8") as handle:
+        handle.write("fake-token")
 if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage":
     text = None
     path = os.path.join(home, "usage.txt")
@@ -166,9 +178,13 @@ printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
 case_reset() {
     rm -rf "$T/runs" "$T/acc" "$T/home" "$AGY_STATE"
     mkdir -p "$T/home"
+    unset AGY_LOGIN_NO_TOKEN AGY_QUOTA_SLEEP
     unset AGENT_AGY_ACCOUNTS_DIR AGY_USAGE_FIXTURE AGY_FAIL_HOME AGY_DROP_TEXT
 }
 ACC="$T/acc"
+ready_accounts() {
+    for account in "$@"; do mkdir -p "$ACC/$account/.gemini/antigravity-cli"; printf token >"$ACC/$account/.gemini/antigravity-cli/antigravity-oauth-token"; done
+}
 
 # ---- accounts none keeps default env ----
 # Without an extra account a launch behaves exactly as before: one agy run, SSH unset, no /usage
@@ -206,6 +222,7 @@ ok "accounts none keeps default env" "$none1|$none2|$none_check" "0|0|calls=2|ki
 # ---- accounts auto picks soonest weekly reset ----
 case_reset
 mkdir -p "$ACC/a" "$ACC/b" "$ACC/c"
+ready_accounts a b c
 write_usage "$ACC/a/usage.txt" 95 2026-11-20T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-15T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/c/usage.txt" 95 2026-11-18T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
@@ -217,6 +234,7 @@ ok "accounts auto picks soonest weekly reset" \
 # ---- accounts auto skips low five-hour ----
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 10 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-SKIPFIVE --model gemini-3-pro --auto-resume 0 "p" >"$T/skipfive.out" 2>"$T/skipfive.err"); skipfive=$?
@@ -230,6 +248,7 @@ ok "accounts auto skips low five-hour" \
 # --min-quota then checks the account that was selected.
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - 100 2026-11-19T00:00:00Z
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z 90 2026-11-17T00:00:00Z 100 2026-11-17T00:00:00Z
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-POOL-ARGON --model gemini-4-argon-high --auto-resume 0 "p" >"$T/pool-argon.out" 2>"$T/pool-argon.err"); pool_argon=$?
@@ -243,6 +262,7 @@ ok "accounts auto pool by model" \
 # ---- accounts auto none eligible exits 4 ----
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 10 2026-11-13T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 5 2026-11-11T12:00:00Z - - - -
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOELIGIBLE --model gemini-3-pro --auto-resume 0 "p" >"$T/noeligible.out" 2>"$T/noeligible.err"); noeligible=$?
@@ -255,6 +275,7 @@ ok "accounts auto none eligible exits 4" \
 # caller's SSH_CONNECTION when there is one.
 case_reset
 mkdir -p "$ACC/solo"
+ready_accounts solo
 write_usage "$ACC/solo/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 (cd "$REPO" && env PATH="~/.local/bin:\$HOME/tools:$AGY_BIN:$HERE/bin:/usr/bin:/bin" AGENT_AGY_ACCOUNTS_DIR="$ACC" /bin/bash "$HERE/bin/agent-agy" AGY-ENV --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/env.out" 2>"$T/env.err"); env_status=$?
 env_check="$(printf '%s|%s|%s|%s|%s|%s' "$(call_field -1 kind)" "$(call_field -1 home)" "$(call_field -1 ssh)" "$(call_field -1 runs)" "$(call_field -1 gitcfg)" "$(call_field -1 realhome)")"
@@ -272,6 +293,7 @@ ok "accounts env for extra account" \
 # readable quota here) and the account that just ran.
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CACHE-1 --model gemini-3-pro --auto-resume 0 "p" >"$T/cache1.out" 2>"$T/cache1.err"); cache1=$?
@@ -303,6 +325,7 @@ ok "accounts quota cache reused" "$cache1|$cache2|$cache_check" "0|0|first-n=4|f
 # ---- accounts resume keeps account ----
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-RESUME --model gemini-3-pro --auto-resume 0 "p" >"$T/resume1.out" 2>"$T/resume1.err"); resume1=$?
@@ -321,6 +344,7 @@ ok "accounts resume keeps account" \
 # never switches.
 case_reset
 mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
 write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
 drop="$(printf 'Gemini Models\tWeekly Limit Remaining\t96%%\t2026-11-13T00:00:00Z\nGemini Models\tFive Hour Limit Remaining\t2%%\t2026-11-11T12:00:00Z\n')"
@@ -337,6 +361,7 @@ ok "accounts exhausted switches once" \
 # ---- accounts add rejects bad name ----
 case_reset
 mkdir -p "$ACC/taken"
+ready_accounts taken
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add Bad_Name >"$T/add1.out" 2>"$T/add1.err"); add_bad=$?
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add taken >"$T/add2.out" 2>"$T/add2.err"); add_taken=$?
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add >"$T/add3.out" 2>"$T/add3.err"); add_none=$?
@@ -347,10 +372,78 @@ ok "accounts add rejects bad name" \
     "$add_bad|$add_taken|$add_none|$add_reserved|$add_fresh|$(tail -n 1 "$T/add4.out")|$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$ACC/fresh")|$(call_field -1 kind)|$(call_field -1 home)|$([[ -d "$ACC/Bad_Name" ]] && echo dir || echo nodir)" \
     "2|2|2|2|0|$ACC/fresh|0o700|bare|fresh|nodir"
 
+# ---- requested account readiness and add cases ----
+case_reset
+mkdir -p "$ACC/ready/.gemini/antigravity-cli"
+printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"
+before="$(calls)"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add ready >"$T/ar.out" 2>"$T/ar.err"); st=$?
+ok "accounts add existing ready refuses" "$st|$(calls)|$(grep -c 'already logged in' "$T/ar.err")" "2|$before|1"
+
+case_reset
+mkdir -p "$ACC/retry"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add retry >"$T/retry.out" 2>"$T/retry.err"); st=$?
+ok "accounts add reruns tokenless login" "$st|$([[ -s "$ACC/retry/.gemini/antigravity-cli/antigravity-oauth-token" ]] && echo token)|$(grep -c 'logging in again' "$T/retry.err")" "0|token|1"
+
+case_reset
+mkdir -p "$ACC/fail"
+(cd "$REPO" && env AGY_LOGIN_NO_TOKEN=1 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add fail >"$T/fail.out" 2>"$T/fail.err"); st=$?
+ok "accounts add removes dir on failed login" "$st|$([[ -e "$ACC/fail" ]] && echo exists || echo removed)|$(grep -c 'did not finish; removed' "$T/fail.err")" "1|removed|1"
+
+case_reset
+mkdir -p "$ACC/linkparent"
+ln -s "$ACC/absent-target" "$ACC/linkparent/linked"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC/linkparent" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add linked >"$T/link.out" 2>"$T/link.err"); st=$?
+ok "accounts add refuses symlink" "$st|$(calls)|$(grep -c 'account linked is a symlink, refusing' "$T/link.err")|$([[ -L "$ACC/linkparent/linked" ]] && echo link || echo missing)" "2|0|1|link"
+
+case_reset
+mkdir -p "$ACC/ready/.gemini/antigravity-cli" "$ACC/unready"
+printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"
+write_usage "$ACC/ready/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOTREADY --account auto --model gemini-3-pro --auto-resume 0 p >"$T/nr.out" 2>"$T/nr.err"); st=$?
+ok "accounts auto skips not logged in" "$st|$(call_field -1 run-homes)|$(python3 -c 'import json,sys; print(sum(1 for c in json.load(open(sys.argv[1])) if c["env"].get("HOME","").endswith("/unready")))' "$AGY_STATE")" "0|ready|0"
+
+case_reset
+mkdir -p "$ACC/missing"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota --account missing >"$T/qnr.out" 2>"$T/qnr.err"); st=$?
+ok "accounts quota not logged in" "$st|$(calls)|$(grep -c 'account missing not logged in' "$T/qnr.err")" "2|0|1"
+
+case_reset
+mkdir -p "$ACC/missing"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota --account all >"$T/qallnr.out" 2>"$T/qallnr.err"); st=$?
+ok "accounts quota all not logged in" "$st|$(grep -c '^== missing: not logged in$' "$T/qallnr.out")|$(calls)" "1|1|1"
+
+case_reset
+mkdir -p "$ACC/missing"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-EXPLICIT --account missing p >"$T/enr.out" 2>"$T/enr.err"); st=$?
+ok "accounts explicit not logged in exits 2" "$st|$(calls)|$(grep -c 'account missing not logged in' "$T/enr.err")" "2|0|1"
+
+case_reset
+mkdir -p "$ACC/slow" "$ACC/ready/.gemini/antigravity-cli"
+ready_accounts slow
+mkdir -p "$T/qtmp"
+printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"
+write_usage "$ACC/ready/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+started="$(date +%s)"
+(cd "$REPO" && env TMPDIR="$T/qtmp" AGY_QUOTA_SLEEP=10:slow AGENT_AGY_QUOTA_SECONDS=1 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-TIMEOUT --account auto --model gemini-3-pro --auto-resume 0 p >"$T/to.out" 2>"$T/to.err"); st=$?
+elapsed=$(( $(date +%s) - started ))
+ok "accounts quota timeout leaves no temp" "$(find "$T/qtmp" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')" "0"
+ok "accounts quota read times out" "$st|$(call_field -1 run-homes)|$([[ $elapsed -le 7 ]] && echo fast || echo "slow ${elapsed}s")|$(python3 -c 'import json,sys; print(sum(1 for c in json.load(open(sys.argv[1])) if c["env"].get("HOME","").endswith("/slow")))' "$AGY_STATE")" "0|ready|fast|1"
+
+# A fast quota read must return at once even with a long cap (the watchdog must not hold the pipe).
+case_reset
+ready_accounts quick
+write_usage "$ACC/quick/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+started="$(date +%s)"
+(cd "$REPO" && env AGENT_AGY_QUOTA_SECONDS=20 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-QUICK --account auto --model gemini-3-pro --auto-resume 0 p >"$T/quick.out" 2>"$T/quick.err"); st=$?
+elapsed=$(( $(date +%s) - started ))
+ok "accounts quota read returns before cap" "$st|$([[ $elapsed -le 5 ]] && echo fast || echo "slow ${elapsed}s")|$(call_field -1 run-homes)" "0|fast|quick"
+
 # ---- accounts quota all ----
 # One header per account; the failing account prints "quota unavailable" and the others still print.
 case_reset
 mkdir -p "$ACC/a" "$ACC/b" "$ACC/c"
+ready_accounts a b c
 write_usage "$ACC/a/usage.txt" 91 2026-11-13T00:00:00Z 92 2026-11-11T12:00:00Z - - - -
 printf 'FAIL\n' >"$ACC/b/usage.txt"
 write_usage "$ACC/c/usage.txt" 93 2026-11-20T00:00:00Z 94 2026-11-11T12:00:00Z - - - -
