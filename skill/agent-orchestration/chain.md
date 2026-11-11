@@ -1,0 +1,32 @@
+# Chain, files and gotchas
+
+## Chain a task
+
+Run `agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model -- <coder command>` to run the coder, Verify, one cross-family review and at most one fix round. The summary in `build/logs/ID.chain.md` reports `READY` (`READY (1 fix round)` after a routed fix) or `NEEDS-PM`; exit codes are 0, 2 (invalid input), and 6 (needs PM). NEEDS-PM states: coder exit N, verify failed (before or after the fix), cannot read base branch, cannot determine review base, reviewer changed the tree, no reviewer verdict, design finding, FIX without precise findings, fix snapshot failed, route failed, fix failed. Workspace mode runs verification and review diffs in the task worktree; a multi-repo task runs each Verify group in its own worktree, guards and diffs every worktree, and asks findings to use `wt/<repo>@<branch>/path:line`. The PM still gives the verdict.
+
+## Claude subagents (read-only mirror)
+
+After the user runs `agent-kit install-hooks` once, each Claude subagent (Agent tool) opens a read-only tab (`claude <short id>`)
+via hooks/claude-subagent.sh. No input box: intervene by typing in the Claude chat. Remove the temporary payload dump with
+`agent-kit install-hooks --remove-sample`.
+
+`agent-run` sweeps the per-run token from worker environments on exit; dead registry PIDs are shown as `stale`; the
+`SessionEnd` hook removes the matching PM state.
+
+## Test the plumbing without quota
+
+`agent-fake <ID>` runs a 15-second scripted fake worker; the tab should open and fill.
+
+## Gotchas
+
+- Worker runs in the git toplevel of the directory you launched from; that path is `cwd` in the registry and decides which window shows the tab.
+- Codex only shows 💭 thinking because the wrapper passes `-c model_reasoning_summary=detailed`.
+- deepcode prints only its final answer to stdout; the tab reads its session file instead.
+
+## Files and registry
+
+A tab opens by itself in the editor window whose workspace contains the repo (extension "Agent Monitor").
+Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: `<ID>.log` (raw), `.out` (codex final message),
+`.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
+
+The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.md).
