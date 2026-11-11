@@ -1,0 +1,19 @@
+# Continuation and session reset
+
+## Continue or start fresh
+
+Continue the previous worker session when the next task or `-fix` uses mostly the same files and decisions, its
+context is still useful and uncompacted, and the same worker tier fits. State that choice explicitly.
+
+Start fresh when the area changes, most prior context is dead weight, the session was compacted, or another tier
+fits better. A fresh brief contains all required context; a continuation prompt names only new facts and files.
+
+## Session reset and /clear
+
+At the end of every reply, check whether to reset: context large or compacted, a task closed, the next topic unrelated.
+Never reset with an unanswered question or unsaved decision; first write decisions and the next action to PM state.
+Before `/clear` or a new session, stop every background shell and wait loop this session started (in the Cursor
+extension `/clear` leaves the old process alive and a finishing task can wake an invisible PM). Wait loops wait on a
+PID (`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`). One PM session owns a task:
+never Reload Window mid-turn. If a reset helps, give a short reason and a one-line opening prompt pointing to PM
+state and the active brief.

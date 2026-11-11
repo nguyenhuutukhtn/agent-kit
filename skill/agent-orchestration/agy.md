@@ -1,0 +1,25 @@
+# Antigravity (agy) worker reference
+
+`agent-agy` runs the Antigravity CLI (`agy`) on the Google AI plan quota with `gemini-4-argon-{low,medium,high}`,
+`gemini-3.8-flash-{low,medium,high}`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
+
+## Accounts and authentication
+
+With several Antigravity accounts, `--account auto` (the default once an extra account exists) picks the account whose
+weekly window resets soonest among those above `--account-min`. An extra account is logged in when its
+`.gemini/antigravity-cli/antigravity-oauth-token` file exists and is non-empty. Re-running
+`agent-agy --account-add <name>` retries login for a half-created account. Extra-account quota reads are capped by
+`AGENT_AGY_QUOTA_SECONDS` (30 seconds by default).
+
+## Permissions and presets
+
+Permission rules match prefixes per word list; `sed -n` and `find` require explicit rules or `--preset worktree`. The preset adds read helpers that can still write (`find -exec|-delete|-fprint`, `sed -n` with `w`); use it only in disposable worktrees. `--pnpm` adds project verification commands. A denied action exits 5 and records `blocked:` with the commands; a denied non-command tool records `blocked: denied <action>: <path>`; an unanswered `agent-ask` records `asked, no answer: <question>` (exit 5, no auto-resume; answer with `--resume last "<answer>"`); `--resume last` repeats the denial.
+
+## Quota habits, environment and resume
+
+PM habit: run `agent-agy --quota` before launching; use `--allow-claude` for Claude sub-agent work first, real Claude when exit 4. Denials resume automatically up to twice by default (`--auto-resume 0` disables this); add project command rules with `agy.allow`.
+A capped or killed agy run continues with agent-agy <ID> --resume last "<remaining steps>" in the same worktree; do not start a new pass.
+It unsets `SSH_*` variables, enforces a shell command allow-list via `--settings` (extendable with repeatable `--allow "<words>"`),
+supports `--resume last|<conversation-id>` (the last conversation id of any event in `build/logs/<ID>.log`, so it works after a cap kill), and writes
+`result.response` plus `usage: model=<m> provider=google requests=<n> prompt=<sum> cached=<sum> output=<sum> reasoning=<sum>`
+to `build/logs/<ID>.out`.
