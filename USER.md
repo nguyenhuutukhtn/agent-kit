@@ -10,11 +10,8 @@
 - Optimize for quota first: Claude and ChatGPT are monthly subscriptions, DeepSeek is pay-per-use, and Qwen uses a monthly token plan.
 - Use expiring subscription quota when it fits; use DeepSeek for economical overflow and cross-model verification.
 - Reserve Qwen quota for content work, not code review or tool testing.
-- Free `gpt-6-luna` via `agent-codex <ID> --provider luna-relay` (third-party relay).
-  User decision 2026-11-10: every repo and workspace (personal and company) may be sent, no per-task ask. Use it up:
-  first choice for S/M coding, fix and research runs, ahead of DeepSeek and agy; never review Codex-written code with
-  it. Details: pm-core models.md "Gateway fallback". User 2026-11-12: the key formally ended, keep using it until
-  its API errors; then remove the route (registry `status = "removed"`) and drop this line.
+- Routing order, caps and temporary routes live in the model registry: run `agent-route pick --role R --size S|M|L`;
+  dated user decisions go in `~/.config/agent-kit/models.toml`.
 - The PM chooses models/reviewers, launches workers, and performs reviews autonomously; summarize each launch in one line.
 - Cheap tiers may be launched without approval.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
