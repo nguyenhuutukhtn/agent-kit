@@ -326,6 +326,76 @@ write_workspace_config github
 restored_check=$(cd "$WS" && python3 "$HERE/lib/config.py" repo.check); restored_status=$?
 result "workspace check command restored after the cap cases" test "$restored_status|$restored_check" = "0|echo WORKSPACE-CHECK BASE=\$AGENT_TASK_BASE"
 
+# Workspace check reuse, failure, stale heads, selection, and dirty trees.
+export GH_STATE=OPEN GH_URL=https://example.test/pr/1
+export WS_CHECK_COUNTER="$T/ws-check-counter"
+ws_check_cmd='echo run >> $WS_CHECK_COUNTER; echo CHECK-OUTPUT; if test -f fail-marker; then exit 3; fi'
+write_workspace_config github "$ws_check_cmd"
+ws_fixture() {
+    local task=$1
+    write_brief "$task" 'apps/a, old/appconfigs' ''
+    (cd "$WS" && agent-task start "$task" >/dev/null 2>"$T/$task.start.err") || return
+    local wt
+    for wt in "$WS/wt/apps.a@task-$task" "$WS/wt/old.appconfigs@task-$task"; do
+        printf '%s\n' change >"$wt/task-change"
+        git -C "$wt" add task-change && git -C "$wt" commit -qm change || return
+    done
+}
+ws_fixture C1
+: >"$WS_CHECK_COUNTER"; : >"$GH_BODY_LOG"
+(cd "$WS" && agent-task check C1 >"$T/C1.check" 2>"$T/C1.check.err"); c1check=$?
+(cd "$WS" && agent-task pr C1 >"$T/C1.pr" 2>"$T/C1.pr.err"); c1pr=$?
+c1_ok() {
+    [[ $c1check == 0 && $c1pr == 0 ]] &&
+    grep -q '^CHECK PASS C1 apps/a ' "$T/C1.check" && grep -q '^CHECK PASS C1 old/appconfigs ' "$T/C1.check" &&
+    [[ -f $WS/build/logs/C1.apps__a.check.json && -f $WS/build/logs/C1.old__appconfigs.check.json ]] &&
+    [[ $(grep -c 'reusing check for' "$T/C1.pr.err") == 2 && $(wc -l <"$WS_CHECK_COUNTER") == 2 ]] && grep -q CHECK-OUTPUT "$GH_BODY_LOG"
+}
+result "workspace check prints one verdict per repo and pr reuses both" c1_ok
+
+ws_fixture C2
+c2a="$WS/wt/apps.a@task-C2"
+touch "$c2a/fail-marker"; git -C "$c2a" add fail-marker; git -C "$c2a" commit -qm marker
+: >"$WS_CHECK_COUNTER"
+(cd "$WS" && agent-task check C2 >"$T/C2.check" 2>"$T/C2.check.err"); c2check=$?
+c2_missing=no; [[ ! -e $WS/build/logs/C2.apps__a.check.json ]] && c2_missing=yes
+(cd "$WS" && agent-task pr C2 >"$T/C2.pr" 2>"$T/C2.pr.err"); c2pr=$?
+c2_ok() {
+    [[ $c2check != 0 && $c2pr == 0 && $c2_missing == yes ]] &&
+    grep -q '^CHECK FAIL C2 apps/a exit 3 ' "$T/C2.check" && grep -q '^CHECK PASS C2 old/appconfigs ' "$T/C2.check" &&
+    [[ $(wc -l <"$WS_CHECK_COUNTER") == 3 && $(grep -c 'reusing check for' "$T/C2.pr.err") == 1 ]] &&
+    grep -q 'reusing check for old/appconfigs' "$T/C2.pr.err"
+}
+result "workspace check failure in one repo exits non-zero and pr reruns it" c2_ok
+
+ws_fixture C3
+: >"$WS_CHECK_COUNTER"
+(cd "$WS" && agent-task check C3 >"$T/C3.check" 2>"$T/C3.check.err"); c3check=$?
+printf 'new\n' >>"$WS/wt/apps.a@task-C3/task-change"
+git -C "$WS/wt/apps.a@task-C3" commit -qam newer
+(cd "$WS" && agent-task pr C3 >"$T/C3.pr" 2>"$T/C3.pr.err"); c3pr=$?
+c3_ok() { [[ $c3check == 0 && $c3pr == 0 && $(wc -l <"$WS_CHECK_COUNTER") == 3 && $(grep -c 'reusing check for' "$T/C3.pr.err") == 1 ]] && grep -q 'reusing check for old/appconfigs' "$T/C3.pr.err"; }
+result "workspace check stamp goes stale after a new commit" c3_ok
+
+write_brief C4 'apps/a, old/appconfigs' ''
+(cd "$WS" && agent-task start C4 >/dev/null 2>"$T/C4.start.err")
+printf 'change\n' >"$WS/wt/apps.a@task-C4/task-change"
+git -C "$WS/wt/apps.a@task-C4" add task-change; git -C "$WS/wt/apps.a@task-C4" commit -qm change
+(cd "$WS" && agent-task check C4 >"$T/C4.check" 2>"$T/C4.check.err"); c4check=$?
+write_brief C5 'apps/a, old/appconfigs' ''
+(cd "$WS" && agent-task start C5 >/dev/null 2>"$T/C5.start.err")
+(cd "$WS" && agent-task check C5 >"$T/C5.check" 2>"$T/C5.check.err"); c5check=$?
+c4_ok() { [[ $c4check == 0 && $c5check == 1 ]] && grep -q '^CHECK PASS C4 apps/a ' "$T/C4.check" && grep -q 'skip old/appconfigs: no commits ahead of origin/dev' "$T/C4.check.err" && ! grep -q '^CHECK .* C4 old/appconfigs ' "$T/C4.check" && grep -q 'refusing: no repositories have commits ahead of origin/dev' "$T/C5.check.err"; }
+result "workspace check skips repos without commits and refuses when none" c4_ok
+
+ws_fixture C6
+printf 'dirty\n' >>"$WS/wt/apps.a@task-C6/task-change"
+(cd "$WS" && agent-task check C6 >"$T/C6.check" 2>"$T/C6.check.err"); c6check=$?
+c6_ok() { [[ $c6check == 0 && ! -e $WS/build/logs/C6.apps__a.check.json && -f $WS/build/logs/C6.old__appconfigs.check.json ]] && grep -q 'apps/a tree not clean; check not reusable' "$T/C6.check.err"; }
+result "workspace check on a dirty worktree is not reusable" c6_ok
+unset GH_STATE GH_URL
+write_workspace_config github
+
 # Done preserves unmerged state, then removes only the merged worktree/local branch.
 mkdir -p "$AGENT_RUNS_DIR"
 printf '[{"title":"PR ready for review: T1"},{"title":"PR ready for review: T10"},{"title":"other"}]\n' >"$AGENT_RUNS_DIR/user-turn.json"
