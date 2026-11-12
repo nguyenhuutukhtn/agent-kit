@@ -9,6 +9,7 @@ const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
+const { createAgyFormatter } = require('./format_agy.js');
 // The Office bubble uses the same sanitiser/60-char cap, so the action text cannot drift from it.
 // scene.js is dependency-free, so this is not a cycle.
 const { shortText } = require('./scene.js');
@@ -152,6 +153,7 @@ function formatter(agent) {
   if (agent === 'deepcode' || agent === 'glm') return formatRow;
   if (agent === 'qwen') return formatQwen;
   if (agent === 'claude') return formatClaude;
+  if (agent === 'agy') return createAgyFormatter();
   return (line) => { const row = formatLine(line); return row ? [row] : []; };
 }
 
