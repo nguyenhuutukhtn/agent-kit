@@ -130,11 +130,13 @@ PY
 }
 
 run_repo_check() {
-    local check_cwd=$1 check_base=$2 check_cmd=$3 task_base_sha
+    local check_cwd=$1 check_base=$2 check_cmd=$3 label=${4:-} task_base_sha
+    local -a command=(bash -c "$check_cmd")
+    if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
     if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
-        (cd "$check_cwd" && AGENT_TASK_BASE="$task_base_sha" bash -c "$check_cmd")
+        (cd "$check_cwd" && AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
     else
-        (cd "$check_cwd" && unset AGENT_TASK_BASE && bash -c "$check_cmd")
+        (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
     fi
 }
 
@@ -712,7 +714,7 @@ run_check_log() {
     head=$(git -C "$check_cwd" rev-parse HEAD)
     log_path="$root/build/logs/$log_name"
     python3 "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
-    run_repo_check "$check_cwd" "$check_base" "$check_cmd" 2>&1 | python3 -B -c '
+    run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" 2>&1 | python3 -B -c '
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
 directory = safe.logs_fd(sys.argv[2])
@@ -945,7 +947,7 @@ except (ValueError, AttributeError): sys.exit(1)
 ' "$(git rev-parse HEAD)" "$check_cmd" && python3 "$safe_file" --root "$root" read "$id.check.txt" >"$check_file" 2>/dev/null; then
             echo "agent-task: reusing check from $(git rev-parse --short HEAD)" >&2
         else
-            run_repo_check "$root" "$base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?
+            run_repo_check "$root" "$base" "$check_cmd" "$id" >"$check_file" 2>&1 || check_status=$?
         fi
     fi
 

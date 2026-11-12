@@ -442,6 +442,13 @@ def pick_main(argv):
     return 0 if candidates else 4
 
 
+def provider_matches(row, provider):
+    match = re.search(r"(?:^|\s)--provider\s+(\S+)", row["launch"])
+    if provider:
+        return bool(match and match.group(1) == provider)
+    return not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"])
+
+
 def addendum_main(argv):
     parser = argparse.ArgumentParser(prog="agent-route addendum")
     parser.add_argument("--tool", required=True)
@@ -456,9 +463,7 @@ def addendum_main(argv):
             rows = [(name, row) for name, row in rows if row["id"] == args.model]
         elif len(rows) != 1:
             rows = []
-        rows = [(name, row) for name, row in rows
-                if ((match := re.search(r"(?:^|\s)--provider\s+(\S+)", row["launch"])) and match.group(1) == args.provider
-                    if args.provider else not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"]))]
+        rows = [(name, row) for name, row in rows if provider_matches(row, args.provider)]
         if not rows:
             return 0
         name, row = rows[0]
@@ -477,8 +482,32 @@ def addendum_main(argv):
         return 2
 
 
+def pool_main(argv):
+    parser = argparse.ArgumentParser(prog="models pool")
+    parser.add_argument("--tool", required=True)
+    parser.add_argument("--model", default="")
+    parser.add_argument("--provider", default="")
+    args = parser.parse_args(argv)
+    try:
+        rows = [row for key, row in load_registry().items() if key.startswith("model.") and row["tool"] == args.tool]
+        if args.model:
+            rows = [row for row in rows if row["id"] == args.model]
+        elif len(rows) != 1:
+            rows = []
+        rows = [row for row in rows if provider_matches(row, args.provider)]
+        if len(rows) != 1:
+            return 1
+        print(rows[0]["quota_pool"])
+        return 0
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["pool"]:
+        return pool_main(argv[1:])
     if argv[:1] == ["pick"]:
         return pick_main(argv[1:])
     if argv[:1] == ["addendum"]:

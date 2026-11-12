@@ -8,6 +8,7 @@ export AGENT_AGY_NO_MODEL_CHECK=1
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
 export T
+export AGENT_RUNS_DIR="$T/runs"
 cd "$T/repo" || exit 1
 git init -q
 git config user.email test@example.com
@@ -20,7 +21,7 @@ git remote add origin "$T/repo"
 git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
-case $1 in root) pwd;; config) echo main;; esac
+case $1 in root) pwd;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -36,6 +37,7 @@ printf '\n' >> "$T/calls"
 case $name in
  agent-agy|agent-deepseek|agent-codex)
   if [[ $name == agent-agy && $1 != task-review ]]; then
+    [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
     if [[ -n ${REMOVE_CODER_DIR:-} ]]; then mv "$REMOVE_CODER_DIR" "$REMOVE_CODER_DIR.gone"; fi
     exit "${CODER_FAIL:-0}"
   fi
@@ -53,7 +55,7 @@ cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
 n=0; [[ -f "$T/check-count" ]] && n=$(cat "$T/check-count")
 n=$((n+1)); echo "$n" > "$T/check-count"
-[[ ${CHECK_FAIL:-0} != "$n" ]]
+[[ ${CHECK_FAIL:-0} != "$n" && ${CHECK_FAIL:-0} != always && ( ${CHECK_FAIL:-0} != after_first || $n -eq 1 ) ]]
 SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
@@ -83,13 +85,13 @@ PYTEST
 failed=0; EXTRA=()
 reset_case; run_chain; name='chain ready on pass'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'; check order_ok
 reset_case; CODER_FAIL=3; export CODER_FAIL; run_chain; name='chain stops on coder failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder exit 3'; check count_is agent-deepseek 0; check count_is agent-notify 1
-reset_case; CHECK_FAIL=1; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0
+reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0
 reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain routes precise findings once'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "a:1 — fix one"; check contains "$T/routed" "b:2 — fix two"; check contains build/logs/task.chain.md "READY (1 fix round)"
 reset_case; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT; run_chain; name='chain design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md 'DESIGN: decide'
 reset_case; REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain; name='chain missing verdict needs pm'; check count_is agent-deepseek 2; check resume_ok agent-deepseek; check count_is agent-route 0; check test "$code" -eq 6
 reset_case; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain reviewer resume yields verdict'; check test "$code" -eq 0; check count_is agent-deepseek 2; check contains build/logs/task.chain.md 'State: READY'
 reset_case; CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain reviewer changed the tree needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'reviewer changed the tree'
-reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=2; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
+reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 10; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"
 reset_case; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 15
@@ -161,7 +163,7 @@ reset_case; rm -f build/tasks/task.json; REVIEWER=deepseek; makebrief 'pwd -P > 
 reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
 # Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
 # safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$T/inst-lib/"; AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$T/inst-lib/"; AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 reset_case; printf '## Verify\r\n\r\n```sh\r\ntrue\r\n```\r\n' > brief.md; run_chain; name='chain CRLF verify'; check test "$code" -eq 0
 reset_case; printf '## Verify\n```sh\nVerify cwd: ../..\n- true\n' > brief.md; run_err; name='chain unclosed fence'; check test "$code" -eq 2; check contains "$T/stderr" '## Verify has no sh block or bullet commands'
 reset_case; printf '## Verify\n- echo one \\\n  two\n' > brief.md; run_err; name='chain bullet continuation rejected'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify bullet command cannot end with a continuation backslash'
@@ -178,4 +180,96 @@ run_err; check test "$code" -eq 2; check contains "$T/stderr" 'invalid workspace
 reset_case; printf 'null\n' > build/tasks/task.json; run_err; name='chain invalid workspace state'; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rm -f build/tasks/task.json; mkdir build/tasks/task.json; run_err; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rmdir build/tasks/task.json
 reset_case; workspace_state 1; REMOVE_CODER_DIR="$T/worktree"; export REMOVE_CODER_DIR; makebrief 'echo verify-command'; run_chain; name='chain missing verify cwd'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'verify failed: echo verify-command'; unset REMOVE_CODER_DIR; mv "$T/worktree.gone" "$T/worktree"
 reset_case; workspace_state 1; REMOVE_REVIEW_DIR="$T/worktree"; export REMOVE_REVIEW_DIR; run_chain; name='chain missing review tree'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot read tree'; unset REMOVE_REVIEW_DIR; mv "$T/worktree.gone" "$T/worktree"; rm -f build/tasks/task.json
+# Verify retries an individual failed command exactly once.
+reset_case; CHECK_FAIL=1; export CHECK_FAIL; run_chain; name='verify flaky rerun passes'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'Flaky:'
+reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='verify fails twice needs-pm'; check test "$code" -eq 6; check test "$(cat "$T/check-count")" -eq 2
+reset_case; run_chain; name='single chain unchanged'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+# A held lock prevents Verify from starting until the holder exits.
+reset_case; makebrief 'touch "$T/verify-started"'; rm -f "$T/verify-started" "$T/locked"
+python3 "$SOURCE/lib/hostlock.py" run heavy -- bash -c 'touch "$T/locked"; sleep 2' & holder=$!
+tries=0
+while [[ ! -e $T/locked && $tries -lt 50 ]]; do sleep 0.1; tries=$((tries + 1)); done
+if [[ ! -e $T/locked ]]; then kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true; echo 'FAIL verify waits for heavy lock (holder did not start)'; exit 1; fi
+run_chain & chain=$!; sleep 0.5
+name='verify waits for heavy lock'; check test ! -e "$T/verify-started"
+wait "$holder"; wait "$chain"; check test -e "$T/verify-started"
+reset_case; rm -f build/tasks/task.json; rm -rf "$AGENT_RUNS_DIR/chains"
+# Capture both directory snapshots before either admission writes when the lock is absent.
+mkdir -p "$T/race-python"
+cat > "$T/race-python/sitecustomize.py" <<'PYRACE'
+import os, time
+original = os.listdir
+def delayed(path):
+    result = original(path)
+    if str(path).endswith('/chains'):
+        time.sleep(0.8)
+    return result
+os.listdir = delayed
+PYRACE
+CODER_SLEEP=2 PYTHONPATH="$T/race-python${PYTHONPATH:+:$PYTHONPATH}"; export CODER_SLEEP PYTHONPATH
+"$SOURCE/bin/agent-chain" raceA --brief brief.md --reviewer deepseek -- agent-agy raceA >"$T/raceA.out" 2>&1 & race_a=$!
+"$SOURCE/bin/agent-chain" raceB --brief brief.md --reviewer deepseek -- agent-agy raceB >"$T/raceB.out" 2>&1 & race_b=$!
+wait "$race_a"; race_a_status=$?; wait "$race_b"; race_b_status=$?
+unset CODER_SLEEP PYTHONPATH
+race_results_ok() {
+    [[ ( $race_a_status == 0 && $race_b_status == 2 ) || ( $race_a_status == 2 && $race_b_status == 0 ) ]] &&
+    [[ $(find "$AGENT_RUNS_DIR/chains" -name '*.json' -type f | wc -l | tr -d ' ') == 1 ]]
+}
+name='parallel admission race'; check race_results_ok
+# Exercise admission and batch waiting against isolated registry records.
+python3 - "$SOURCE" "$T" <<'PYTEST' || failed=$((failed+1))
+import json, os, subprocess, sys, time
+source, tmp = sys.argv[1:]
+lib = os.path.join(source, 'lib')
+runs = os.path.join(tmp, 'parallel-runs')
+env = dict(os.environ, AGENT_RUNS_DIR=runs)
+registry = os.path.join(lib, 'chain_registry.py')
+lock = os.path.join(lib, 'hostlock.py')
+os.makedirs(runs, exist_ok=True)
+def brief(name, owns):
+ p = os.path.join(tmp, name + '.md')
+ open(p, 'w').write('# Brief\nOwns: `' + owns + '`\n\n## Goal\n')
+ return p
+a = brief('pa', 'test/')
+b = brief('pb', 'test/chain.sh')
+c = brief('pc', 'other/file')
+def clear():
+ import shutil
+ shutil.rmtree(os.path.join(runs, 'chains'), ignore_errors=True)
+def admit(ident, root, pool, path, maximum=2):
+ return subprocess.run([sys.executable, lock, 'run', 'chains', '--', sys.executable, registry, 'admit', ident, '/repo', root, str(os.getpid()), pool, path, str(maximum)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def check(name, condition):
+ print(('ok   ' if condition else 'FAIL ') + name, flush=True)
+ if not condition: failures.append(name)
+failures=[]
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c,1); check('parallel refuses max_workers', r.returncode == 2 and b'A' in r.stderr)
+clear(); admit('A', '/a', 'a', a); r=admit('B','/a','b',c); check('parallel refuses same root', r.returncode == 2 and b'A' in r.stderr)
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',b); check('parallel refuses owns overlap', r.returncode == 2 and b'test/chain.sh' in r.stderr)
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c); check('parallel allows disjoint owns', r.returncode == 0)
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and b'A' in r.stderr)
+clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); data['pid']=99999999; json.dump(data,open(path,'w')); r=admit('B','/b','a',a,1); check('parallel ignores dead record', r.returncode == 0)
+clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); data['pid_start']='recycled process'; json.dump(data,open(path,'w')); r=admit('B','/b','a',a,1); check('parallel ignores recycled pid', r.returncode == 0)
+annotated = os.path.join(tmp, 'annotated.md')
+open(annotated, 'w').write('# Brief\nOwns: `src/{one,two}/**` (`test/chain.sh`)\n\n## Goal\n')
+clear(); admit('A', '/a', 'a', annotated); r=admit('B','/b','b',b); check('parallel ignores owns annotations', r.returncode == 0)
+expanded = brief('expanded', 'src/two/file')
+clear(); admit('A', '/a', 'a', annotated); r=admit('B','/b','b',expanded); check('parallel expands owns braces', r.returncode == 2)
+clear(); processes=[]
+for ident in ('A','B'):
+ processes.append(subprocess.Popen([sys.executable, lock, 'run', 'chains', '--', sys.executable, registry, 'admit', ident, '/repo', '/'+ident, str(os.getpid()), ident, c, '1'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+check('registry admission serialization', sorted(p.wait() for p in processes) == [0,2])
+def state(ident, value):
+ path=os.path.join(runs,'chains',ident+'.json'); os.makedirs(os.path.dirname(path),exist_ok=True)
+ json.dump(dict(id=ident, root=tmp, state=value, pid=os.getpid(), pid_start=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip()),open(path,'w'))
+def wait(*ids):
+ return subprocess.run([sys.executable, registry, 'wait', *ids, '--minutes', '1'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+clear(); state('A','NEEDS-PM: failed'); state('B','running'); check('wait returns on first needs-pm', wait('A','B').returncode == 6)
+state('A','READY'); state('B','READY (1 fix round)'); check('wait returns when all ready', wait('A','B').returncode == 0)
+check('wait unknown id', wait('missing').returncode == 2)
+state('A','running'); os.makedirs(os.path.join(tmp,'build','logs'),exist_ok=True)
+open(os.path.join(tmp,'build','logs','A.ask'),'w').write('Which option?')
+json.dump(dict(id='A',status='running',runner=os.getpid(),cwd=tmp),open(os.path.join(runs,'A.run.json'),'w'))
+r=wait('A'); check('wait returns on question', r.returncode == 4 and b'question: Which option?' in r.stdout)
+sys.exit(bool(failures))
+PYTEST
 exit "$failed"

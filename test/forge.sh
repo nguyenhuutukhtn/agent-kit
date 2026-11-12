@@ -356,6 +356,18 @@ red_ok() {
 }
 result "check prints only red names in order and verbose restores all output" red_ok
 
+check_fixture heavy "touch $T/check-heavy-started"
+python3 "$HERE/lib/hostlock.py" run heavy -- bash -c "touch '$T/heavy-held'; sleep 2" & heavy_holder=$!
+heavy_tries=0
+while [[ ! -e $T/heavy-held && $heavy_tries -lt 50 ]]; do sleep 0.1; heavy_tries=$((heavy_tries + 1)); done
+if [[ ! -e $T/heavy-held ]]; then kill "$heavy_holder" 2>/dev/null || true; wait "$heavy_holder" 2>/dev/null || true; echo 'FAIL check waits for heavy lock (holder did not start)'; exit 1; fi
+(cd "$CHECK_REPO" && agent-task check C1 >"$T/heavy-check.out" 2>&1) & heavy_check=$!
+sleep 0.5
+heavy_waited=0; [[ ! -e $T/check-heavy-started ]] && heavy_waited=1
+wait "$heavy_holder"; heavy_holder_status=$?
+wait "$heavy_check"; heavy_status=$?
+result "check waits for heavy lock" test "$heavy_waited|$heavy_holder_status|$heavy_status|$([[ -e $T/check-heavy-started ]] && echo yes)" = '1|0|0|yes' 
+
 check_fixture newcommit "echo run >> $T/newcommit.count"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
 printf 'new\n' >"$CHECK_REPO/new"; git -C "$CHECK_REPO" add new; git -C "$CHECK_REPO" commit -qm new
