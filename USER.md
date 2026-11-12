@@ -12,7 +12,8 @@
 - Reserve Qwen quota for content work, not code review or tool testing.
 - Routing order, caps and temporary routes live in the model registry: run `agent-route pick --role R --size S|M|L`;
   dated user decisions go in `~/.config/agent-kit/models.toml`.
-- The PM chooses models/reviewers, launches workers, and performs reviews autonomously; summarize each launch in one line.
+- The PM chooses models/reviewers and launches coding tasks through `agent-chain` (coder, Verify, cross-family review)
+  autonomously, then gives the verdict from the chain summary; summarize each launch in one line.
 - Cheap tiers may be launched without approval.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
 - Always ask before spawning Claude subagents (Sonnet/Opus via the Agent tool); "sub agent" means agent-kit
