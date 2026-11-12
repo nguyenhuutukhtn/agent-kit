@@ -1,5 +1,7 @@
 # agent-kit
 
+- `agent-task ci <ID>` summarizes CI failures and saves full job logs under `build/logs`.
+
 `agent-task check <ID>` prints a verdict and red case names while saving full output under `build/logs`; pass `--verbose` to stream the full output.
 
 Launch worker agents (codex, deepcode/DeepSeek, qwen, agy) from any repo and watch them live in VSCode/Cursor.
