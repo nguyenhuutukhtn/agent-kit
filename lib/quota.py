@@ -162,6 +162,60 @@ def agy_rows():
     return rows
 
 
+N_A_POOLS = ("deepseek", "vercel", "glm", "luna-relay", "muse")
+AGY_POOLS = ("agy-gemini", "agy-claude")
+
+
+def collect_rows(pools):
+    """Rows for pools, plus the pools whose source failed (one agy read at most)."""
+    rows = []
+    errors = []
+    agy_snapshot = None
+    agy_error = None
+    for pool in pools:
+        if pool in N_A_POOLS:
+            rows.append({"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"})
+        elif pool in AGY_POOLS:
+            if agy_snapshot is None and agy_error is None:
+                try:
+                    agy_snapshot = agy_rows()
+                except Exception as exc:
+                    agy_error = str(exc)[:120].replace("\n", " ")
+            if agy_error is not None:
+                errors.append(pool)
+                rows.append({"pool":pool,"account":"-","window":"-","remaining":"error","reset":agy_error})
+            else:
+                rows.extend(r for r in agy_snapshot if r["pool"] == pool)
+        elif pool == "codex":
+            got = codex_rows()
+            rows.extend(got or [{"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"}])
+    return rows, errors
+
+
+def account_minima(rows, pool):
+    """(account, lowest remaining) per account of pool, in rows order; numeric rows only."""
+    result = []
+    for row in rows:
+        if row["pool"] != pool or not isinstance(row["remaining"], int):
+            continue
+        for index, (account, value) in enumerate(result):
+            if account == row["account"]:
+                result[index] = (account, min(value, row["remaining"]))
+                break
+        else:
+            result.append((row["account"], row["remaining"]))
+    return result
+
+
+def gate(rows, pool, pct):
+    """(status, passing account or None): 0 when the pool may run, 4 when every account is below pct."""
+    selected = [r for r in rows if r["pool"] == pool]
+    if selected and selected[0]["remaining"] == "n/a":
+        return 0, None
+    passing = next((account for account, value in account_minima(rows, pool) if value >= pct), None)
+    return (0, passing) if passing is not None else (4, None)
+
+
 def display(row):
     if row["remaining"] == "not-logged-in":
         return f"{row['pool']} {row['account']} - not-logged-in -"
@@ -197,46 +251,16 @@ def main(argv=None):
     if selected and selected not in pools:
         return 2
     chosen = [selected] if selected else pools
-    rows = []
-    errors = []
-    agy_snapshot = None
-    agy_error = None
-    for pool in chosen:
-        if pool in ("deepseek", "vercel", "glm", "luna-relay", "muse"):
-            rows.append({"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"})
-        elif pool in ("agy-gemini", "agy-claude"):
-            if agy_snapshot is None and agy_error is None:
-                try:
-                    agy_snapshot = agy_rows()
-                except Exception as exc:
-                    agy_error = str(exc)[:120].replace("\n", " ")
-            if agy_error is not None:
-                errors.append(pool)
-                rows.append({"pool":pool,"account":"-","window":"-","remaining":"error","reset":agy_error})
-            else:
-                rows.extend(r for r in agy_snapshot if r["pool"] == pool)
-        elif pool == "codex":
-            got = codex_rows()
-            rows.extend(got or [{"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"}])
+    rows, errors = collect_rows(chosen)
     if args.gate and not errors:
-        selected_rows = [r for r in rows if r["pool"] == selected]
-        if selected_rows and selected_rows[0]["remaining"] == "n/a":
-            pass
+        status, passing = gate(rows, selected, pct)
+        rows = [r for r in rows if r["pool"] == selected]
+        if status == 0 and passing is not None:
+            rows = [r for r in rows if r["account"] == passing]
+        if args.json: print(json.dumps(rows))
         else:
-            by_account = {}
-            for row in selected_rows:
-                if isinstance(row["remaining"], int):
-                    by_account.setdefault(row["account"], []).append(row["remaining"])
-            passing = next((a for a, vals in by_account.items() if vals and min(vals) >= pct), None)
-            if passing is not None:
-                rows = [r for r in selected_rows if r["account"] == passing]
-                status = 0
-            else:
-                status = 4
-            if args.json: print(json.dumps(rows))
-            else:
-                for row in rows: print(display(row))
-            return status
+            for row in rows: print(display(row))
+        return status
     if args.json:
         print(json.dumps(rows))
     else:

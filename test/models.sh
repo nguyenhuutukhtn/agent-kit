@@ -157,4 +157,168 @@ mkdir -p "$T/share-root/share"
 cp "$HERE/share/models.toml" "$T/share-root/share/models.toml"
 if AGENT_KIT_SHARE="$T/share-root" AGENT_KIT_MODELS="$T/no-file" run --all >/dev/null 2>&1; then echo 'ok AGENT_KIT_SHARE fallback'; else echo 'FAIL AGENT_KIT_SHARE fallback: registry did not load'; FAIL=1; fi
 if git -C "$HERE" diff --quiet -- lib/config.py; then echo 'ok config.py untouched'; else echo 'FAIL config.py untouched: config.py has changes'; FAIL=1; fi
+
+# ---- AK-route-pick: agent-route pick (registry only; fake agy and Codex sessions) ----
+export AGENT_KIT_NOW=2026-11-12T00:00:00Z
+export AGENT_QUOTA_CODEX_DIR="$T/sessions" AGENT_QUOTA_AGY="$T/bin/agy"
+mkdir -p "$AGENT_QUOTA_CODEX_DIR" "$T/bin"
+pick() { "$HERE/bin/agent-route" pick "$@"; }
+names_of() { sed -n 's/^[0-9][0-9]* \([^ ]*\) .*/\1/p'; }
+pick_names() { names_of <"$1" | paste -sd' '; }
+cat >"$T/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+cat <<'OUT'
+== default
+Gemini Models	Weekly Limit Remaining	40%	2026-11-18T14:28:42Z
+Claude and GPT models	Weekly Limit Remaining	40%	2026-11-18T14:29:53Z
+== acc2
+Gemini Models	Weekly Limit Remaining	100%	2026-11-18T16:54:05Z
+Gemini Models	Five Hour Limit Remaining	100%	2026-11-11T21:54:05Z
+Claude and GPT models	Weekly Limit Remaining	100%	2026-11-18T16:54:05Z
+Claude and GPT models	Five Hour Limit Remaining	100%	2026-11-11T21:54:05Z
+== acc4: not logged in
+OUT
+exit 1
+EOF
+cat >"$T/bin/agy-fail" <<'EOF'
+#!/usr/bin/env bash
+echo 'agy exploded' >&2
+exit 1
+EOF
+chmod +x "$T/bin/agy" "$T/bin/agy-fail"
+write_session() { file=$1; used1=$2; reset1=$3; used2=$4; reset2=$5; mkdir -p "$(dirname "$file")"; cat >"$file" <<EOF
+{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}
+{"rate_limits":{"primary":{"used_percent":$used1,"window_minutes":300,"resets_at":$reset1},"secondary":{"used_percent":$used2,"window_minutes":10080,"resets_at":$reset2}}}
+EOF
+}
+
+pick --role coding --size M --no-quota >"$T/pick-coding"
+ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol"
+pick --role coding --size M --risk high --no-quota >"$T/pick-high"
+pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
+if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
+   grep -q '^1 deepseek-flash .* effort=high .* ask=no$' "$T/pick-review-high" &&
+   grep -q '^3 codex-terra .* effort=high .* ask=yes$' "$T/pick-review-high"; then
+    echo 'ok pick risk high order'
+else
+    echo "FAIL pick risk high order: high=$(cat "$T/pick-high") review=$(cat "$T/pick-review-high")"; FAIL=1
+fi
+pick --role review --size M --no-quota >"$T/pick-review-low"
+if grep -q '^1 deepseek-flash .* effort=low .* ask=no$' "$T/pick-review-low" &&
+   grep -q '^  agent-deepseek <ID> --effort low --minutes 75$' "$T/pick-review-low"; then
+    echo 'ok pick review low effort'
+else
+    echo "FAIL pick review low effort: $(cat "$T/pick-review-low")"; FAIL=1
+fi
+pick --role review --size M --no-quota --not-family gpt >"$T/pick-nofamily"
+if ! grep -qE '^[0-9]+ [^ ]+ gpt ' "$T/pick-nofamily" &&
+   grep -q '^skip codex-luna family=gpt$' "$T/pick-nofamily" &&
+   grep -q '^skip codex-terra family=gpt$' "$T/pick-nofamily"; then
+    echo 'ok pick not-family'
+else
+    echo "FAIL pick not-family: $(cat "$T/pick-nofamily")"; FAIL=1
+fi
+cat >"$T/pick-ask.toml" <<'EOF'
+[model.codex-terra]
+ask_first = true
+EOF
+AGENT_KIT_MODELS="$T/pick-ask.toml" pick --role coding --size M --no-quota >"$T/pick-ask"
+AGENT_KIT_MODELS="$T/pick-ask.toml" pick --role coding --size M --no-quota --include-ask >"$T/pick-ask-yes"
+if ! grep -qE '^[0-9]+ codex-terra ' "$T/pick-ask" && grep -q '^skip codex-terra ask-first$' "$T/pick-ask" &&
+   grep -q '^2 codex-terra .* ask=yes$' "$T/pick-ask-yes"; then
+    echo 'ok pick ask-first'
+else
+    echo "FAIL pick ask-first: skip=$(cat "$T/pick-ask") ask=$(cat "$T/pick-ask-yes")"; FAIL=1
+fi
+cat >"$T/pick-expired.toml" <<'EOF'
+[model.luna-relay]
+until = "2026-11-01T00:00:00+00:00"
+EOF
+AGENT_KIT_MODELS="$T/pick-expired.toml" pick --role coding --size M --no-quota >"$T/pick-expired"
+if ! grep -qE '^[0-9]+ luna-relay ' "$T/pick-expired" &&
+   grep -q '^skip luna-relay status=expired$' "$T/pick-expired" &&
+   grep -q '^skip agy-argon status=removed$' "$T/pick-expired"; then
+    echo 'ok pick expired and removed'
+else
+    echo "FAIL pick expired and removed: $(cat "$T/pick-expired")"; FAIL=1
+fi
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 95 1794607200 95 1795194000
+pick --role coding --size M >"$T/pick-gate"
+if grep -q '^skip codex-terra quota codex 5% < 10%$' "$T/pick-gate" &&
+   grep -q '^skip codex-sol quota codex 5% < 10%$' "$T/pick-gate" &&
+   grep -q '^1 luna-relay .* quota=n/a ' "$T/pick-gate"; then
+    echo 'ok pick quota gate'
+else
+    echo "FAIL pick quota gate: $(cat "$T/pick-gate")"; FAIL=1
+fi
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-pass.jsonl" 5 1794607200 1 1795194000
+AGENT_QUOTA_AGY="$T/bin/agy-fail" pick --role coding --size M >"$T/pick-qerr"
+if [[ "$(pick_names "$T/pick-qerr" | awk '{print $NF}')" == "agy-flash-high" ]] &&
+   grep -qE '^[0-9]+ agy-flash-high .* quota=error ' "$T/pick-qerr" &&
+   grep -qE '^[0-9]+ codex-terra .* quota=95% ' "$T/pick-qerr"; then
+    echo 'ok pick quota error ranks last'
+else
+    echo "FAIL pick quota error ranks last: $(cat "$T/pick-qerr")"; FAIL=1
+fi
+pick --role coding --size M >"$T/pick-account"
+if grep -q '^  agent-agy <ID> --model gemini-3.8-flash-high --minutes 45 --account acc2$' "$T/pick-account"; then
+    echo 'ok pick agy account'
+else
+    echo "FAIL pick agy account: $(cat "$T/pick-account")"; FAIL=1
+fi
+pick --role coding --size S --id AK-x --no-quota >"$T/pick-id"
+if grep -q '^1 luna-relay ' "$T/pick-id" &&
+   grep -q '^  agent-codex AK-x --provider luna-relay --model gpt-6-luna --effort medium --minutes 30$' "$T/pick-id"; then
+    echo 'ok pick fills id and minutes'
+else
+    echo "FAIL pick fills id and minutes: $(cat "$T/pick-id")"; FAIL=1
+fi
+pick --role coding --size M --json >"$T/pick.json"
+python3 - "$T/pick.json" "$T/pick-account" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+text = open(sys.argv[2]).read().splitlines()
+assert set(data) == {"role", "size", "risk", "min_quota", "candidates", "skipped"}, sorted(data)
+keys = {"rank", "name", "tool", "id", "family", "cost_class", "quota_pool", "quota", "effort", "minutes",
+        "ask", "launch", "note"}
+assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["min_quota"] == 10
+assert all(set(c) == keys for c in data["candidates"]), data["candidates"][0]
+numbered = [l.split()[1] for l in text if l[:1].isdigit()]
+skips = [l.split()[1] for l in text if l.startswith("skip ")]
+assert [c["name"] for c in data["candidates"]] == numbered, (numbered, data["candidates"])
+assert [s["name"] for s in data["skipped"]] == skips
+assert all("  " + s["launch"] in text for s in data["candidates"])
+assert [c["rank"] for c in data["candidates"]] == list(range(1, len(data["candidates"]) + 1))
+assert all(isinstance(c["minutes"], int) and c["ask"] in ("yes", "no") for c in data["candidates"])
+assert all(s["reason"] for s in data["skipped"])
+PY
+if [[ $? -eq 0 ]]; then echo 'ok pick json'; else echo 'FAIL pick json: text and JSON disagree'; FAIL=1; fi
+pick --role research --size M --no-quota --not-family gpt --not-family deepseek --not-family gemini >"$T/pick-none"
+pick_none=$?
+if [[ $pick_none -eq 4 ]] && ! grep -qE '^[0-9]+ ' "$T/pick-none" && grep -q '^skip ' "$T/pick-none"; then
+    echo 'ok pick no candidates exits 4'
+else
+    echo "FAIL pick no candidates exits 4: status=$pick_none $(cat "$T/pick-none")"; FAIL=1
+fi
+pick_bad=0
+for args in '--role coding --size XL' '--size M' '--role coding --size M --min-quota 101'; do
+    output=$(pick $args 2>&1); status=$?
+    if [[ $status -ne 2 || "$output" != usage:* ]]; then pick_bad=1; echo "bad input case '$args': got '$status $output'"; fi
+done
+if [[ $pick_bad -eq 0 ]]; then echo 'ok pick bad input exits 2'; else echo 'FAIL pick bad input exits 2'; FAIL=1; fi
+mkdir -p "$T/inst/bin" "$T/inst/share/agent-kit/lib" "$T/inst/share/agent-kit/share"
+cp "$HERE/bin/agent-route" "$T/inst/bin/"
+cp "$HERE"/lib/*.py "$T/inst/share/agent-kit/lib/"
+cp "$HERE/share/models.toml" "$T/inst/share/agent-kit/share/"
+inst=$(AGENT_KIT_LIB="$T/inst/share/agent-kit/lib" HOME="$T/inst-home" "$T/inst/bin/agent-route" pick --role coding --size M --no-quota 2>&1)
+if [[ "$(printf '%s\n' "$inst" | names_of | head -1)" == "luna-relay" ]]; then echo 'ok pick installed layout'; else echo "FAIL pick installed layout: $inst"; FAIL=1; fi
+route_plain=$("$HERE/bin/agent-route" 2>&1); route_status=$?
+route_pick=$("$HERE/bin/agent-route" pick 2>&1); route_pick_status=$?
+if [[ $route_status -eq 2 && "$route_plain" == "usage: agent-route <ID> <findings-file> [--minutes N]" &&
+      $route_pick_status -eq 2 && "$route_pick" == "usage: agent-route pick"* &&
+      "$route_pick" != *"<findings-file>"* ]]; then
+    echo 'ok route findings form unchanged'
+else
+    echo "FAIL route findings form unchanged: plain='$route_plain' pick='$route_pick'"; FAIL=1
+fi
 exit "$FAIL"
