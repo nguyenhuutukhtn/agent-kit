@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -uo pipefail
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "agent-quota: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in /*) src=$target ;; *) src=$(dirname "$src")/$target ;; esac
+done
+HERE=$(cd -P "$(dirname "$src")/.." && pwd)
+LIB="$HERE/lib"
+[[ -f "$LIB/models.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+[[ -f "$LIB/quota.py" ]] || { echo 'agent-quota: quota reader missing; update agent-kit' >&2; exit 2; }
+exec python3 "$LIB/quota.py" "$@"

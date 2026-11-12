@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export HOME="$T/home" AGENT_KIT_MODELS="$T/no-models.toml" AGENT_QUOTA_CODEX_DIR="$T/sessions" AGENT_KIT_NOW=2026-11-12T00:00:00Z
+mkdir -p "$HOME" "$AGENT_QUOTA_CODEX_DIR" "$T/bin"
+CLI="$HERE/bin/agent-quota"
+FAIL=0
+ok() { if [[ "$2" == "$3" ]]; then echo "ok $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
+cat >"$T/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+cat <<'OUT'
+== default
+Gemini Models	Weekly Limit Remaining	98%	2026-11-18T14:28:42Z
+Claude and GPT models	Weekly Limit Remaining	90%	2026-11-18T14:29:53Z
+== acc2
+Gemini Models	Weekly Limit Remaining	100%	2026-11-18T16:54:05Z
+Gemini Models	Five Hour Limit Remaining	100%	2026-11-11T21:54:05Z
+Claude and GPT models	Weekly Limit Remaining	100%	2026-11-18T16:54:05Z
+Claude and GPT models	Five Hour Limit Remaining	100%	2026-11-11T21:54:05Z
+== acc4: not logged in
+OUT
+exit 1  # real agent-agy --account all exits 1 when an account is not logged in
+EOF
+chmod +x "$T/bin/agy"
+export AGENT_QUOTA_AGY="$T/bin/agy"
+"$CLI" --pool agy-claude >"$T/agy"
+if grep -q '^agy-claude default weekly 90% ' "$T/agy" && grep -q '^agy-claude acc2 5h 100% ' "$T/agy" && grep -q '^agy-claude acc4 - not-logged-in -$' "$T/agy"; then echo 'ok agy rows per account'; else echo "FAIL agy rows per account: $(cat "$T/agy")"; FAIL=1; fi
+write_session() { file=$1; provider=$2; used1=$3; reset1=$4; used2=$5; reset2=$6; mkdir -p "$(dirname "$file")"; cat >"$file" <<EOF
+{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"$provider"}}
+{"rate_limits":{"primary":{"used_percent":$used1,"window_minutes":300,"resets_at":$reset1},"secondary":{"used_percent":$used2,"window_minutes":10080,"resets_at":$reset2}}}
+EOF
+}
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/11/rollout-a.jsonl" openai 5 1794607200 1 1795194000
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 95% ' "$T/codex" && grep -q '^codex - weekly 99% ' "$T/codex"; then echo 'ok codex snapshot remaining'; else echo "FAIL codex snapshot remaining: $(cat "$T/codex")"; FAIL=1; fi
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/11/rollout-b.jsonl" luna-relay 88 1999999999 88 1999999999
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 95% ' "$T/codex"; then echo 'ok codex ignores relay sessions'; else echo "FAIL codex ignores relay sessions: $(cat "$T/codex")"; FAIL=1; fi
+export AGENT_KIT_NOW=2030-01-01T00:00:00Z
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 100% ' "$T/codex"; then echo 'ok codex past reset is full'; else echo "FAIL codex past reset is full: $(cat "$T/codex")"; FAIL=1; fi
+export AGENT_KIT_NOW=2026-11-12T00:00:00Z
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl" openai 90 1794434455 90 1795021255
+printf '%s\n' '{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}' 'hit your usage limit, try again at 2026-11-13T10:00:00Z' >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl"
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 0% 2026-11-13T10:00:00Z$' "$T/codex"; then echo 'ok codex limit hit'; else echo "FAIL codex limit hit: $(cat "$T/codex")"; FAIL=1; fi
+"$CLI" --pool deepseek >"$T/na"; ok 'n/a pools' "$(cat "$T/na")" 'deepseek - - n/a -'
+"$CLI" --gate agy-claude 95 >"$T/gate"; status=$?
+if [[ $status -eq 0 ]] && grep -q '^agy-claude acc2 ' "$T/gate" && ! grep -q '^agy-claude default ' "$T/gate"; then echo 'ok gate passes on one good account'; else echo "FAIL gate passes on one good account: status=$status $(cat "$T/gate")"; FAIL=1; fi
+"$CLI" --gate agy-claude 101 >/dev/null 2>&1; status=$?; ok 'gate bad pct' "$status" 2
+"$CLI" --gate agy-claude 101 >/dev/null 2>&1
+# Test a valid threshold failure using a separate fake with low quotas.
+cat >"$T/bin/low" <<'EOF'
+#!/usr/bin/env bash
+printf '== only\nClaude and GPT models\tWeekly Limit Remaining\t10%%\t2026-11-18T00:00:00Z\n'
+EOF
+chmod +x "$T/bin/low"; AGENT_QUOTA_AGY="$T/bin/low" "$CLI" --gate agy-claude 50 >"$T/gate"; status=$?
+if [[ $status -eq 4 ]] && grep -q ' 10% ' "$T/gate"; then echo 'ok gate fails below pct'; else echo "FAIL gate fails below pct: status=$status $(cat "$T/gate")"; FAIL=1; fi
+"$CLI" --gate deepseek 50 >"$T/gate"; status=$?; if [[ $status -eq 0 ]] && grep -q 'n/a' "$T/gate"; then echo 'ok gate n/a pool'; else echo "FAIL gate n/a pool: status=$status"; FAIL=1; fi
+"$CLI" --gate bogus 50 >/dev/null 2>&1; status=$?; ok 'gate unknown pool' "$status" 2
+cat >"$T/bin/fail" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$T/bin/fail"; AGENT_QUOTA_AGY="$T/bin/fail" "$CLI" --gate agy-claude 50 >/dev/null; status=$?; ok 'gate source error' "$status" 3
+D40="$T/codex40"; mkdir -p "$D40/2026/11/12"
+write_session "$D40/2026/11/12/rollout-openai.jsonl" openai 5.0 1894434455 1.0 1895021255
+sleep 1
+for i in $(seq 1 40); do write_session "$D40/2026/11/12/rollout-relay-$i.jsonl" luna-relay 0 1 0 1; done
+ok 'codex finds openai past 40 relay sessions' "$(AGENT_QUOTA_CODEX_DIR="$D40" "$CLI" --pool codex | head -1 | cut -d' ' -f3-4)" "5h 95%"
+"$CLI" --pool deepseek >"$T/filter"; ok 'pool filter' "$(wc -l <"$T/filter" | tr -d ' ')" 1
+"$CLI" --pool deepseek --json >"$T/json"
+python3 - "$T/json" "$T/filter" <<'PY'
+import json,sys
+rows=json.load(open(sys.argv[1]))
+assert isinstance(rows,list) and len(rows)==len(open(sys.argv[2]).read().splitlines())
+PY
+if [[ $? -eq 0 ]]; then echo 'ok json output'; else echo 'FAIL json output'; FAIL=1; fi
+exit "$FAIL"
