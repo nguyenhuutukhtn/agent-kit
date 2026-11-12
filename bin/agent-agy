@@ -59,7 +59,7 @@ account_ready() {
     [[ -s "$AGY_ACCOUNTS_DIR/$1/.gemini/antigravity-cli/antigravity-oauth-token" ]]
 }
 KIT_LIB="$SCRIPT_ROOT/lib"
-[[ -d "$KIT_LIB" ]] || KIT_LIB="${AGENT_KIT_LIB:-$REAL_HOME/.local/share/agent-kit/lib}"
+[[ -f "$KIT_LIB/models.py" ]] || KIT_LIB="${AGENT_KIT_LIB:-$REAL_HOME/.local/share/agent-kit/lib}"
 AGY_ACCOUNT="default"
 AGY_ACCOUNT_MODE=""
 AGY_ACCOUNT_MIN=30

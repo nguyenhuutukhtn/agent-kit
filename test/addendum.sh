@@ -51,6 +51,14 @@ ok 'deepseek resume no addendum' "$(grep -Fqx -- '-r' "$ARGV_FILE" 2>/dev/null &
 
 run_case agent-agy agy --auto-resume 0 'PROMPT'
 ok 'agy default addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1
+# Installed launcher layout can contain an unrelated sibling lib directory; registry lookup must
+# still use the configured agent-kit library so the default agy addendum is included.
+mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"
+cp "$HERE/bin/agent-agy" "$T/inst/bin/agent-agy"
+cp "$HERE"/lib/*.py "$T/inst-lib/"
+rm -f "$ARGV_FILE"
+run_case env AGENT_KIT_LIB="$T/inst-lib" AGENT_KIT_SHARE="$HERE" AGENT_KIT_MODELS="$HERE/share/models.toml" "$T/inst/bin/agent-agy" agy --auto-resume 0 'PROMPT'
+ok 'agy installed layout addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1
 run_case agent-agy agy --resume 12345678-1234-1234-1234-123456789abc --auto-resume 0 'PROMPT'
 ok 'agy continued conversation no addendum' "$(grep -Fq -- '--conversation' "$ARGV_FILE" 2>/dev/null && grep -Fq '12345678-1234-1234-1234-123456789abc' "$ARGV_FILE" && ! has 'Stay focused:' && echo yes || echo no)" yes
 

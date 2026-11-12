@@ -344,6 +344,22 @@ ok "accounts env for extra account" \
     "$env_status|$env_check|$env_path|$env_kitlib|$env2|$(call_field -1 ssh)" \
     "0|run|solo|127.0.0.1 0 127.0.0.1 22|$AGENT_RUNS_DIR|$HOME/.gitconfig|$HOME|$HOME/.local/bin:$HOME/tools:$AGY_BIN:$HERE/bin:/usr/bin:/bin|$HERE/lib|0|1.2.3.4 111 5.6.7.8 22"
 
+# ---- agy installed layout kitlib ----
+# The installed sibling lib directory exists but has no agent-kit files, so it must use the
+# explicit override or the real user's installed share path.
+case_reset
+mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"
+cp "$HERE/bin/agent-agy" "$T/inst/bin/agent-agy"
+cp "$HERE"/lib/*.py "$T/inst-lib/"
+mkdir -p "$ACC/solo"
+ready_accounts solo
+write_usage "$ACC/solo/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_KIT_LIB="$T/inst-lib" AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$T/inst/bin/agent-agy" AGY-INST-OVERRIDE --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-override.out" 2>"$T/inst-override.err"); inst_override=$?
+inst_override_check="$(call_field -1 kind)|$(call_field -1 kitlib)"
+rm -f "$AGY_STATE"
+(cd "$REPO" && env -u AGENT_KIT_LIB AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$T/inst/bin/agent-agy" AGY-INST-DEFAULT --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-default.out" 2>"$T/inst-default.err"); inst_default=$?
+ok "agy installed layout kitlib" "$inst_override_check|$(call_field -1 kind)|$(call_field -1 kitlib)" "run|$T/inst-lib|run|$HOME/.local/share/agent-kit/lib"
+
 # ---- accounts quota cache reused ----
 # The account a run just used has spent quota, so its cache entry is dropped; every other account
 # stays cached for 600 s. The second launch therefore asks only "default" (never cached: it has no
