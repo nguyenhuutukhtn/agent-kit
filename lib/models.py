@@ -442,10 +442,47 @@ def pick_main(argv):
     return 0 if candidates else 4
 
 
+def addendum_main(argv):
+    parser = argparse.ArgumentParser(prog="agent-route addendum")
+    parser.add_argument("--tool", required=True)
+    parser.add_argument("--model", default="")
+    parser.add_argument("--provider", default="")
+    parser.add_argument("--role", default="")
+    args = parser.parse_args(argv)
+    try:
+        data = load_registry()
+        rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row["tool"] == args.tool]
+        if args.model:
+            rows = [(name, row) for name, row in rows if row["id"] == args.model]
+        elif len(rows) != 1:
+            rows = []
+        rows = [(name, row) for name, row in rows
+                if ((match := re.search(r"(?:^|\s)--provider\s+(\S+)", row["launch"])) and match.group(1) == args.provider
+                    if args.provider else not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"]))]
+        if not rows:
+            return 0
+        name, row = rows[0]
+        text = row["prompt_addendum"]
+        review = row["prompt_addendum_review"] if args.role == "review" else ""
+        if text and review:
+            text += " " + review
+        else:
+            text += review
+        print(f"addendum: {name}", file=sys.stderr)
+        if text:
+            print(text)
+        return 0
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["pick"]:
         return pick_main(argv[1:])
+    if argv[:1] == ["addendum"]:
+        return addendum_main(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--role", choices=sorted(ROLES))
