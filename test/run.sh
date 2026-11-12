@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
+export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
 export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
 export AGENT_RUN_WATCHDOG_INTERVAL=0.05
 export AGENT_RUN_NETWATCH_INTERVAL=0.02
