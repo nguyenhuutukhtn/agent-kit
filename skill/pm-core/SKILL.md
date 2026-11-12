@@ -42,6 +42,8 @@ If a mapping or decision is missing, ask user; never infer from another repo.
 7. User decision needed: call `agent-notify "Decision needed" "<short question>"`. Run `agent-task pr <ID>`; submit findings via `agent-review`; user clears Draft. PM gives verdict; user reviews final PR/MR.
 8. After user merges all PRs/MRs, run `agent-task close <ID>` if open, then `agent-task done <ID>`. Do not merge, rebase, or manipulate a company flow owned by other people. Continuation/reset per [reset.md](reset.md).
 
+**Reset check (every reply):** at the end of each reply, check whether to reset: context large or compacted, a task or wave closed, the next topic unrelated. If yes, follow [reset.md](reset.md): save decisions to PM state, stop background shells, give a one-line opening prompt.
+
 ## UI work
 
 For UI tasks, read [ui.md](ui.md) first: user-approved ui-spec precedes brief.
