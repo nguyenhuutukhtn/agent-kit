@@ -1,5 +1,7 @@
 # Model scorecard (evidence from real agent-kit tasks)
 
+Routing data (order, caps, status, expiry, addenda) lives in `share/models.toml`; this file holds evidence only.
+
 Every PM reads this when routing. Add one row per task the PM reviewed; record facts, not impressions.
 Columns: task · size · what shipped · PM edits needed · quota cost · lesson for the next brief.
 
@@ -88,13 +90,7 @@ Routing (user decision 2026-11-06, Muse is currently cheap): prefer Muse over Co
 
 ## Gateway fallback
 
-**Temporary until 2026-11-13 11:50 +07 (profile auto-deleted then; delete this paragraph after):**
-`agent-codex <ID> --provider luna-relay …` runs `gpt-6-luna` through a free third-party relay (no Codex quota, no
-cost). User decision 2026-11-10: every repo and workspace, personal and company, may be sent; do not ask per task.
-Route order until it expires: luna-relay first for S/M coding, fix and research with a loud Verify, then DeepSeek
-(`--minutes 75`) or agy. Luna is GPT family: never use it to review Codex-written code (it may review DeepSeek/agy
-code). The relay may vanish at any time; on a connection error fall back to the normal route. Resume keeps the
-provider automatically.
+luna-relay (free `gpt-6-luna` relay): see the `luna-relay` registry row; user 2026-11-12: keep using it until its API errors, then set its `status = "removed"`. Luna is GPT family: never use it to review Codex-written code.
 
 When Codex quota is low, use `agent-codex <ID> --provider vercel …`, which runs MiniMax M3.1 Flash
 through Vercel AI Gateway, pay-per-token from Vercel credit.
