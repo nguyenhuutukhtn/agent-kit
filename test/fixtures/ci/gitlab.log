@@ -1,0 +1,4 @@
+2026-11-12T08:10:39.501483Z 00O [0Ksection_start:123:setup
+2026-11-12T08:11:59.370939Z 01E Error: neutral failure
+2026-11-12T08:11:58.100000Z 01O   ✘   3 [chromium] › tests/e2e/sample.spec.ts:5:1 › neutral red case (7.7s)
+2026-11-12T08:11:59.629217Z 00O [31;1mERROR: Job failed: command terminated with exit code 1[0;m

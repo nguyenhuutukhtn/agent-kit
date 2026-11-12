@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] | check <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] | check|ci <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
@@ -31,10 +31,10 @@ while [[ $# -gt 0 ]]; do
         *) usage ;;
     esac
 done
-[[ $action == start || $action == check || $action == pr || $action == done || $action == close ]] || usage
-[[ $verbose == no || $action == check ]] || { echo "agent-task: --verbose is only valid with check" >&2; exit 2; }
+[[ $action == start || $action == check || $action == ci || $action == pr || $action == done || $action == close ]] || usage
+[[ $verbose == no || $action == check || $action == ci ]] || { echo "agent-task: --verbose is only valid with check/ci" >&2; exit 2; }
 [[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
-[[ -z $base_override || $action != start && $action != check ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
+[[ -z $base_override || $action != start && $action != check && $action != ci ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 [[ -z $close_size$close_result$close_note$close_runs$close_force || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
 # Same alphabet as every other branch input: no option-like name, no parent traversal.
@@ -783,9 +783,36 @@ workspace_check_task() {
 }
 
 
+run_ci() {
+    local ci_cwd=$1 slug=${2:-} forge head
+    forge=$(cd "$ci_cwd" && config repo.forge) || return $?
+    case $forge in github|gitlab) ;; *) echo "agent-task: unsupported forge: $forge" >&2; return 2 ;; esac
+    head=$(git -C "$ci_cwd" rev-parse HEAD) || return $?
+    local args=(summary --forge "$forge" --branch "$branch" --id "$id" --logs-dir "$root/build/logs" --head "$head")
+    [[ -z $slug ]] || args+=(--repo-slug "$slug")
+    [[ $verbose == no ]] || args+=(--verbose)
+    (cd "$ci_cwd" && python3 "$lib/ci.py" "${args[@]}")
+}
+
+workspace_ci_task() {
+    local i status rank best=0 best_rank=0 slug
+    workspace_load_state || return $?
+    workspace_select_participants || return $?
+    for ((i=0; i<${#ws_participant_repos[@]}; i++)); do
+        slug=${ws_participant_repos[i]//\//__}
+        status=0
+        run_ci "${ws_participant_worktrees[i]}" "$slug" || status=$?
+        case $status in 1) rank=6 ;; 6) rank=5 ;; 5) rank=3 ;; 3) rank=2 ;; 4) rank=1 ;; 0) rank=0 ;; *) rank=4 ;; esac
+        if ((rank > best_rank)); then best=$status; best_rank=$rank; fi
+    done
+    return "$best"
+}
+
+
 if [[ $mode == workspace ]]; then
     case $action in
         check) workspace_check_task ;;
+        ci) workspace_ci_task ;;
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;
@@ -1124,6 +1151,7 @@ done_task() {
 case $action in
     start) start_task ;;
     check) check_task ;;
+    ci) run_ci "$root" ;;
     pr) pr_task ;;
     done) done_task ;;
     close) close_task ;;
