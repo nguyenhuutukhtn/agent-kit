@@ -22,6 +22,9 @@ addendum=$(run addendum --tool codex --model unknown --provider luna-relay 2>"$T
 ok "addendum helper no match" "$addendum|$status|$(cat "$T/no-match.err")" "|0|"
 addendum=$(run addendum --tool codex 2>"$T/ambiguous.err"); status=$?
 ok "addendum helper ambiguous empty model" "$addendum|$status|$(cat "$T/ambiguous.err")" "|0|"
+pool=$(run pool --tool codex --model gpt-6-luna --provider luna-relay); ok "pool codex luna-relay" "$pool" "luna-relay"
+pool=$(run pool --tool deepseek); ok "pool deepseek" "$pool" "deepseek"
+pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model" "$pool|$status" "|1"
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi

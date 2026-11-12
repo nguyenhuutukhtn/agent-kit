@@ -596,6 +596,17 @@ repo_mode_ok() {
     [[ $repo_start_parent == "$repo_dev_sha" && $repo_dev_sha != "$repo_main_sha" ]] &&
     grep -q -- '--base dev --head task/R1' "$GH_LOG"
 }
+if ! repo_mode_ok; then
+    for var in repo_start repo_pr repo_done repo_header; do
+        eval "value=\$$var"
+        want=0; [[ $var == repo_header ]] && want=2
+        [[ $value == "$want" ]] || printf '  %s=%s (want %s)\n' "$var" "$value" "$want"
+    done
+    [[ $repo_start_parent == "$repo_dev_sha" ]] || printf '  repo_start_parent=%s (want %s)\n' "$repo_start_parent" "$repo_dev_sha"
+    [[ $repo_dev_sha != "$repo_main_sha" ]] || printf '  repo_dev_sha=%s (want distinct from %s)\n' "$repo_dev_sha" "$repo_main_sha"
+    grep -q -- '--base dev --head task/R1' "$GH_LOG" || printf '  GH_LOG missing --base dev --head task/R1\n'
+    tail -10 "$T/repo-done.err"
+fi
 result "repo mode reads only Base, starts at distinct dev, and rejects Repo" repo_mode_ok
 result "repo-mode temporary brief is removed after metadata failure" test "$repo_temp_failure,$repo_temp_count" = 2,0
 

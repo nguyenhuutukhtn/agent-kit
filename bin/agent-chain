@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LIB="$SCRIPT_ROOT/lib"
+[[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
 BRIEF= REVIEWER= EFFORT=low REVIEW_MIN=15 VERIFY_MIN=20 FIX_MIN=20
@@ -96,6 +100,31 @@ pairs = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
     json.dump(pairs, f)
 PYCODE
+REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo 'agent-chain: cannot determine repository' >&2; exit 2; }
+MODEL= PROVIDER= TOOL=${1#agent-}
+args=("$@")
+i=0
+while (( i < ${#args[@]} )); do
+    case ${args[i]} in
+        --model|--provider)
+            option=${args[i]}; ((i+=1))
+            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+            fi
+            if [[ $option == --model ]]; then MODEL=${args[i]}; else PROVIDER=${args[i]}; fi ;;
+    esac
+    ((i+=1))
+done
+POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
+MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
+[[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1
+if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" 2>"$PRIVATE/admission.err"; then
+    admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
+    if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
+    else cat "$PRIVATE/admission.err" >&2; fi
+    exit 2
+fi
+cat "$PRIVATE/admission.err" >&2
 MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
 : > "$LOG"; : > "$FINDINGS"
 safe_write "$ID.chain.log" < "$LOG" || exit 6
@@ -106,37 +135,51 @@ printf -v CODER_CMD '%q ' "$@"
 finish() {
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; cat "$LOG"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
     safe_write "$ID.chain.log" < "$LOG" || true
+    python3 "$LIB/chain_registry.py" finish "$ID" "$STATE"
     [[ $STATE == READY* ]] && exit 0
     exit 6
 }
 verify() {
-    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" <<'PY'
+    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" <<'PY'
 import os, signal, subprocess, sys, time
-path, minutes, log, override = sys.argv[1:]
+path, minutes, log, override, hostlock, label, flaky = sys.argv[1:]
 duration = float(override) if override else int(minutes)*60
 deadline = time.monotonic() + duration
 with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as out:
  for line, cwd in __import__('json').load(src):
   if not line.strip() or line.lstrip().startswith('#'): continue
-  remaining = deadline - time.monotonic()
-  if remaining <= 0: code, data = 124, 'deadline expired\n'
-  else:
-   try:
-    p = subprocess.Popen(['bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd)
-    try: data, _ = p.communicate(timeout=remaining); code = p.returncode
-    except subprocess.TimeoutExpired:
-     os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
-    data = data.decode('utf-8', 'replace')
-   except OSError as e: code, data = 1, str(e) + '\n'
-  out.write('Verify %s: %s\n' % ('PASS' if code == 0 else 'FAIL', line))
-  if code:
-   out.write(''.join(data.splitlines(keepends=True)[-20:])); out.flush()
-   print(line); sys.exit(1)
+  first = ''
+  for attempt in range(2):
+   remaining = deadline - time.monotonic()
+   if remaining <= 0: code, data = 124, 'deadline expired\n'
+   else:
+    try:
+     env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label)
+     p = subprocess.Popen([sys.executable, hostlock, 'run', 'heavy', '--', 'bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd, env=env)
+     try: data, _ = p.communicate(timeout=remaining); code = p.returncode
+     except subprocess.TimeoutExpired:
+      os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
+     data = data.decode('utf-8', 'replace')
+    except OSError as e: code, data = 1, str(e) + '\n'
+   if code == 0:
+    if attempt:
+     out.write('Verify FLAKY: %s\n%s' % (line, first or '(first failure produced no output)\n'))
+     with open(flaky, 'a', encoding='utf-8') as f: f.write(line + '\n')
+    else: out.write('Verify PASS: %s\n' % line)
+    break
+   if code == 124:
+    out.write('Verify FAIL: %s\n%s' % (line, ''.join(data.splitlines(keepends=True)[-20:])))
+    out.flush(); print(line); sys.exit(1)
+   if not attempt:
+    first = ''.join(data.splitlines(keepends=True)[-20:])
+   else:
+    out.write('Verify FAIL: %s\n%s' % (line, ''.join(data.splitlines(keepends=True)[-20:])))
+    out.flush(); print(line); sys.exit(1)
 PY
 }
 tree() {
