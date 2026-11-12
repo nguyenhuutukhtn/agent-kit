@@ -104,6 +104,144 @@ defaults=$(cd "$R1" && {
 expected=$(printf 'main\ntask/\n%s/docs/tasks\ncodex\ndeepseek\nqwen\nclaude' "$R1")
 result "config defaults and four allowed agents" test "$defaults" = "$expected"
 
+# Worktree worker limit validation.
+RMW=$(new_repo max-workers)
+mw_default=$(cd "$RMW" && agent-kit config pm.max_workers)
+printf '[pm]\nmax_workers = 2\n' >"$RMW/.agent-kit.toml"
+mw_two=$(cd "$RMW" && agent-kit config pm.max_workers)
+printf '[pm]\nmax_workers = 0\n' >"$RMW/.agent-kit.toml"
+(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_zero=$?
+printf '[pm]\nmax_workers = 3\n' >"$RMW/.agent-kit.toml"
+(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_three=$?
+printf '[pm]\nmax_workers = "two"\n' >"$RMW/.agent-kit.toml"
+(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_word=$?
+result "config max_workers default and range" test "$mw_default:$mw_two:$mw_zero:$mw_three:$mw_word" = "1:2:2:2:2"
+
+# Worktree start while main is on another task with a tracked edit.
+RWT=$(new_repo wt-start)
+mkdir -p "$RWT/docs/tasks"
+printf '[pm]\nmax_workers = 2\n\n[repo]\ncheck = "echo fixture-check"\n' >"$RWT/.agent-kit.toml"
+printf '# W1 — Worktree\n\n## Goal\nG\n' >"$RWT/docs/tasks/W1.md"
+git -C "$RWT" add .agent-kit.toml; git -C "$RWT" commit -qm fixture; git -C "$RWT" push -q
+printf '# W2 — Other\n\n## Goal\nG\n' >"$RWT/docs/tasks/W2.md"; git -C "$RWT" add docs/tasks/W2.md; git -C "$RWT" commit -qm second; git -C "$RWT" push -q
+git -C "$RWT" switch -qc task/OTHER
+printf 'busy main\n' >>"$RWT/file.txt"
+(cd "$RWT" && agent-task start W1 --worktree >"$T/wt-start.out" 2>"$T/wt-start.err"); wt_start_status=$?
+WT_PATH="$(dirname "$RWT")/$(basename "$RWT")-W1"
+wt_start_ok() { [[ $wt_start_status == 0 && $(tail -n 1 "$T/wt-start.out") == "worktree: $WT_PATH" && $(git -C "$RWT" branch --show-current) == task/OTHER && $(git -C "$RWT" rev-parse HEAD) == $(git -C "$RWT" rev-parse task/OTHER) && -n $(git -C "$RWT" status --porcelain) && $(git -C "$WT_PATH" branch --show-current) == task/W1 && $(git -C "$WT_PATH" log -1 --format=%s | grep -F "W1: brief") ]]; }
+result "start worktree creates sibling" wt_start_ok
+(cd "$WT_PATH" && agent-task check W1 >"$T/wt-check.out" 2>"$T/wt-check.err"); wt_check_status=$?
+result "check runs inside worktree" test "$wt_check_status:$(grep -c '^CHECK PASS W1' "$T/wt-check.out")" = "0:1"
+
+RWR=$(new_repo wt-refuse)
+mkdir -p "$RWR/docs/tasks"; printf '# R1\n\n## Goal\nG\n' >"$RWR/docs/tasks/R1.md"
+(cd "$RWR" && agent-task start R1 --worktree >"$T/wt-limit.out" 2>"$T/wt-limit.err"); wt_limit=$?
+result "start worktree refused at max_workers 1" test "$wt_limit:$(cat "$T/wt-limit.err")" = "1:refusing: pm.max_workers is 1; set it to 2 in .agent-kit.toml to start a worktree task"
+result "start worktree refused leaves no path or branch" test ! -e "$(dirname "$RWR")/$(basename "$RWR")-R1" -a ! -e "$RWR/.git/refs/heads/task/R1"
+
+(cd "$RWT" && agent-task start W1 --worktree >"$T/wt-existing.out" 2>"$T/wt-existing.err"); wt_existing=$?
+result "start worktree refuses existing path" test "$wt_existing" = 1
+grep -q 'refusing: worktree path exists:' "$T/wt-existing.err"
+RWP=$(new_repo wt-path-only)
+mkdir -p "$RWP/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RWP/.agent-kit.toml"; printf '# Q1\n\n## Goal\nG\n' >"$RWP/docs/tasks/Q1.md"
+git -C "$RWP" add .agent-kit.toml docs/tasks/Q1.md; git -C "$RWP" commit -qm setup; git -C "$RWP" push -q
+mkdir -p "$(dirname "$RWP")/$(basename "$RWP")-Q1"
+(cd "$RWP" && agent-task start Q1 --worktree >"$T/wt-path.out" 2>"$T/wt-path.err"); wt_path=$?
+result "start worktree refuses path without branch" test "$wt_path" = 1
+grep -q 'refusing: worktree path exists:' "$T/wt-path.err"
+
+# Merged worktree cleanup must preserve the busy main checkout and copy task logs.
+printf 'task log\n' >"$WT_PATH/build/logs/W1.check.txt"
+printf 'worktree change\n' >"$WT_PATH/work.txt"
+git -C "$WT_PATH" add work.txt; git -C "$WT_PATH" commit -qm work
+git -C "$RWT" push -q origin task/W1:main
+main_head_before=$(git -C "$RWT" rev-parse HEAD); main_branch_before=$(git -C "$RWT" branch --show-current)
+(cd "$RWT" && agent-task done W1 >"$T/wt-done.out" 2>"$T/wt-done.err"); wt_done=$?
+result "done worktree removes merged" test "$wt_done" = 0
+done_merged_ok() { [[ ! -e $WT_PATH && ! -e $RWT/.git/worktrees/"$(basename "$WT_PATH")" && ! -e $RWT/.git/refs/heads/task/W1 && -f $RWT/build/logs/W1.check.txt && $(git -C "$RWT" branch --show-current) == "$main_branch_before" && $(git -C "$RWT" rev-parse HEAD) == "$main_head_before" && -n $(git -C "$RWT" status --porcelain) ]]; }
+result "done worktree leaves main checkout unchanged" done_merged_ok
+
+# Dirty and unmerged worktrees must remain intact.
+RWD=$(new_repo wt-dirty)
+mkdir -p "$RWD/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RWD/.agent-kit.toml"; printf '# D1\n\n## Goal\nG\n' >"$RWD/docs/tasks/D1.md"
+git -C "$RWD" add .agent-kit.toml docs/tasks/D1.md; git -C "$RWD" commit -qm setup; git -C "$RWD" push -q
+(cd "$RWD" && agent-task start D1 --worktree >/dev/null 2>&1)
+WD_PATH="$(dirname "$RWD")/$(basename "$RWD")-D1"
+git -C "$RWD" merge --no-edit task/D1 >/dev/null 2>&1
+git -C "$RWD" push -q origin main
+echo dirty >"$WD_PATH/loose.txt"
+(cd "$RWD" && agent-task done D1 >"$T/wt-dirty.out" 2>"$T/wt-dirty.err"); wt_dirty=$?
+result "done worktree refuses dirty" test "$wt_dirty" = 1
+dirty_ok() { [[ -d $WD_PATH && -f $WD_PATH/loose.txt ]] && git -C "$RWD" show-ref --verify --quiet refs/heads/task/D1 && grep -q loose.txt "$T/wt-dirty.err"; }
+result "dirty worktree and branch remain" dirty_ok
+
+RWN=$(new_repo wt-unmerged)
+mkdir -p "$RWN/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RWN/.agent-kit.toml"; printf '# N1\n\n## Goal\nG\n' >"$RWN/docs/tasks/N1.md"
+git -C "$RWN" add .agent-kit.toml docs/tasks/N1.md; git -C "$RWN" commit -qm setup; git -C "$RWN" push -q
+(cd "$RWN" && agent-task start N1 --worktree >/dev/null 2>&1)
+WN_PATH="$(dirname "$RWN")/$(basename "$RWN")-N1"
+printf 'task work\n' >>"$WN_PATH/file.txt"
+git -C "$WN_PATH" add file.txt; git -C "$WN_PATH" commit -qm work
+wt_unmerged=0
+(export GH_STATE=OPEN; cd "$RWN" && agent-task done N1 >"$T/wt-unmerged.out" 2>"$T/wt-unmerged.err") || wt_unmerged=$?
+unmerged_ok() { [[ $wt_unmerged == 1 && -d $WN_PATH ]] && git -C "$RWN" show-ref --verify --quiet refs/heads/task/N1; }
+result "done worktree refuses unmerged" unmerged_ok
+
+# Resolve task worktrees canonically when the main checkout is reached through a symlink.
+RSL_REAL="$T/symlinked-parent-real"; RSL_LINK="$T/symlinked-parent-link"
+mkdir -p "$RSL_REAL"; ln -s "$RSL_REAL" "$RSL_LINK"
+RSL=$(new_repo symlink-done)
+mkdir -p "$RSL/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RSL/.agent-kit.toml"; printf '# SLD1\n\n## Goal\nG\n' >"$RSL/docs/tasks/SLD1.md"
+git -C "$RSL" add .agent-kit.toml docs/tasks/SLD1.md; git -C "$RSL" commit -qm setup; git -C "$RSL" push -q
+mv "$RSL" "$RSL_REAL/repo"
+RSL_LINK_REPO="$RSL_LINK/repo"
+(cd "$RSL_LINK_REPO" && agent-task start SLD1 --worktree >"$T/symlink-done-start.out" 2>"$T/symlink-done-start.err"); symlink_start=$?
+SLD_WT="$(dirname "$RSL_REAL/repo")/repo-SLD1"
+git -C "$RSL_LINK_REPO" worktree remove "$SLD_WT"
+SLD_WT="$RSL_LINK/repo-SLD1"
+git -C "$RSL_LINK_REPO" worktree add -q "$SLD_WT" task/SLD1
+git -C "$SLD_WT" switch -q main
+git -C "$SLD_WT" merge -q --no-ff task/SLD1 -m merge
+git -C "$SLD_WT" push -q origin main
+git -C "$SLD_WT" switch -q task/SLD1
+symlink_main_branch_before=$(git -C "$RSL_LINK_REPO" branch --show-current)
+symlink_main_head_before=$(git -C "$RSL_LINK_REPO" rev-parse HEAD)
+(cd "$RSL_LINK_REPO" && agent-task done SLD1 >"$T/symlink-done.out" 2>"$T/symlink-done.err"); symlink_done=$?
+symlink_done_ok() {
+    [[ $symlink_start == 0 && $symlink_done == 0 && ! -e $SLD_WT && $(git -C "$RSL_LINK_REPO" branch --show-current) == "$symlink_main_branch_before" && $(git -C "$RSL_LINK_REPO" rev-parse HEAD) == "$symlink_main_head_before" ]] &&
+    ! git -C "$RSL_LINK_REPO" show-ref --verify --quiet refs/heads/task/SLD1
+}
+result "done worktree via symlinked parent" symlink_done_ok
+
+# A branch checked out in another worktree must be refused without switching the main checkout.
+REX=$(new_repo unexpected-worktree)
+mkdir -p "$REX/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$REX/.agent-kit.toml"; printf '# EX1\n\n## Goal\nG\n' >"$REX/docs/tasks/EX1.md"
+git -C "$REX" add .agent-kit.toml docs/tasks/EX1.md; git -C "$REX" commit -qm setup; git -C "$REX" push -q
+(cd "$REX" && agent-task start EX1 --worktree >/dev/null 2>&1)
+REX_EXPECTED="$(dirname "$REX")/$(basename "$REX")-EX1"
+git -C "$REX" worktree remove "$REX_EXPECTED"
+git -C "$REX" worktree add -q "$T/unexpected-EX1" task/EX1
+unexpected_main_branch_before=$(git -C "$REX" branch --show-current)
+unexpected_main_head_before=$(git -C "$REX" rev-parse HEAD)
+(cd "$REX" && agent-task done EX1 >"$T/unexpected-done.out" 2>"$T/unexpected-done.err"); unexpected_done=$?
+unexpected_done_ok() {
+    [[ $unexpected_done == 1 && $(git -C "$REX" branch --show-current) == "$unexpected_main_branch_before" && $(git -C "$REX" rev-parse HEAD) == "$unexpected_main_head_before" ]] &&
+    grep -q 'refusing: expected task worktree is not registered' "$T/unexpected-done.err" && [[ -d $T/unexpected-EX1 ]]
+}
+result "done refuses branch in unexpected worktree" unexpected_done_ok
+
+# PR chain log warning and silence when present.
+RPR=$(new_repo pr-chain-warning)
+mkdir -p "$RPR/docs/tasks"; printf '# P1\n\n## Goal\nG\n' >"$RPR/docs/tasks/P1.md"
+git -C "$RPR" add docs/tasks/P1.md; git -C "$RPR" commit -qm brief; git -C "$RPR" push -q
+(cd "$RPR" && agent-task start P1 >/dev/null 2>&1)
+(cd "$RPR" && agent-task pr P1 >"$T/pr-chain.out" 2>"$T/pr-chain.err"); pr_chain_status=$?
+result "pr warns missing chain log" test "$pr_chain_status" = 0
+grep -q 'warning: build/logs/P1.chain.md missing' "$T/pr-chain.err"
+mkdir -p "$RPR/build/logs"; : >"$RPR/build/logs/P1.chain.md"
+(cd "$RPR" && agent-task pr P1 >"$T/pr-chain2.out" 2>"$T/pr-chain2.err"); pr_chain2_status=$?
+result "pr no warning with chain log" test "$pr_chain2_status:$(grep -c 'warning: build/logs/P1.chain.md missing' "$T/pr-chain2.err" || true)" = "0:0"
+
 # 2. Invalid enum and unknown key.
 R2=$(new_repo invalid)
 printf '[review]\npost = "loud"\n' >"$R2/.agent-kit.toml"

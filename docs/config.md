@@ -1,7 +1,7 @@
 # Configuration
 
 Agent-kit reads `.agent-kit.toml` from the resolved repository or workspace root. The file uses a deliberately small
-TOML subset: section headers, quoted strings, booleans, arrays of quoted strings, and # comments.
+TOML subset: section headers, quoted strings, integers, booleans, arrays of quoted strings, and # comments.
 Unknown keys and invalid values are errors. Run agent-kit config --dump to see every effective
 value, or agent-kit config repo.base_branch to print one value. Array items print one per line;
 pm.pm_dir and pm.briefs_dir print as absolute paths.
@@ -18,6 +18,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
 | repo.regen_paths | [] | Paths the check may regenerate and commit when they are its only changes. |
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
+| pm.max_workers | 1 | Worktree task limit: 1 or 2. `agent-task start --worktree` checks it now; `agent-chain` enforces the live cap later (AK-parallel-b). |
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed launchers (`codex`, `deepseek`, `glm`, `qwen`, `agy`, `claude`). |

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start|check <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] | check <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
 verbose=no
+worktree_flag=no
 base_override= close_size= close_result= close_note= close_runs= close_force=
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --worktree) worktree_flag=yes; shift ;;
         --base)
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --base needs a branch name" >&2; exit 2; }
             base_override=$2; shift 2 ;;
@@ -31,6 +33,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $action == start || $action == check || $action == pr || $action == done || $action == close ]] || usage
 [[ $verbose == no || $action == check ]] || { echo "agent-task: --verbose is only valid with check" >&2; exit 2; }
+[[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
 [[ -z $base_override || $action != start && $action != check ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 [[ -z $close_size$close_result$close_note$close_runs$close_force || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
@@ -69,8 +72,26 @@ safe_file="$lib/safefile.py"
 brief_parser="$lib/brief.py"
 cd "$root"
 config() { python3 "$lib/config.py" "$1"; }
+main_root() {
+    local common_dir
+    common_dir=$(git rev-parse --git-common-dir)
+    case $common_dir in /*) ;; *) common_dir="$PWD/$common_dir" ;; esac
+    (cd "$(dirname "$common_dir")" && pwd -P)
+}
+task_worktree_path() {
+    local task_id=$1 checkout_root
+    checkout_root=$(main_root)
+    printf '%s/%s-%s\n' "$(dirname "$checkout_root")" "$(basename "$checkout_root")" "$task_id"
+}
 close_task() {
-    local close_args=(--root "$root" --pm-dir "$(config pm.pm_dir)" --id "$id" --result "${close_result:-pass}")
+    local close_root=$root close_pm_dir
+    if [[ $mode == repo ]]; then
+        local close_common
+        close_root=$(main_root)
+    fi
+    # PM state belongs to the main checkout, while the ledger root stays with the task.
+    close_pm_dir=$(cd "$close_root" && config pm.pm_dir)
+    local close_args=(--root "$root" --pm-dir "$close_pm_dir" --id "$id" --result "${close_result:-pass}")
     [[ -z $close_size ]] || close_args+=(--size "$close_size")
     [[ -z $close_note ]] || close_args+=(--note "$close_note")
     [[ -z $close_runs ]] || close_args+=(--runs "$close_runs")
@@ -569,6 +590,7 @@ workspace_pr_task() {
     trap 'rm -f ${check_files[@]+"${check_files[@]}"} ${body_files[@]+"${body_files[@]}"}' EXIT
     workspace_load_state || return $?
     [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; return 1; }
+    [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
     brief=$(cat "$brief_path")
     load_forge || return $?
     # Nothing may be pushed until every repository passes the shared preflight.
@@ -811,6 +833,38 @@ commit_with_attribution() {
 
 start_task() {
     if [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
+    if [[ $worktree_flag == yes ]]; then
+        [[ $mode == repo ]] || { echo "agent-task: --worktree is only valid for single-repo tasks" >&2; exit 2; }
+        local max_workers
+        max_workers=$(config pm.max_workers) || exit $?
+        [[ $max_workers == 2 ]] || { echo "refusing: pm.max_workers is 1; set it to 2 in .agent-kit.toml to start a worktree task" >&2; exit 1; }
+        [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
+        local checkout_root worktree_path rel origin_ref
+        checkout_root=$(main_root)
+        worktree_path=$(task_worktree_path "$id")
+        [[ ! -e $worktree_path && ! -L $worktree_path ]] || { echo "refusing: worktree path exists: $worktree_path" >&2; exit 1; }
+        ! git show-ref --verify --quiet "refs/heads/$branch" || { echo "refusing: branch exists: $branch" >&2; exit 1; }
+        if ! git fetch origin "$base"; then echo "warning: git fetch skipped (no network or remote)" >&2; fi
+        brief_lint
+        origin_ref="origin/$base"
+        git show-ref --verify --quiet "refs/remotes/$origin_ref" || origin_ref=$base
+        if [[ $origin_ref == "$base" && $(git -C "$checkout_root" branch --show-current) == "$base" ]]; then
+            echo "refusing: local base branch $base is checked out in the main checkout; cannot create the task worktree" >&2
+            exit 1
+        fi
+        git worktree add --no-track -b "$branch" "$worktree_path" "$origin_ref"
+        if [[ $(inside_repo "$brief_path") == yes ]]; then
+            rel=${brief_path#"$root"/}
+            mkdir -p "$worktree_path/$(dirname "$rel")"
+            cp "$brief_path" "$worktree_path/$rel"
+            git -C "$worktree_path" add -- "$rel"
+            if ! git -C "$worktree_path" diff --cached --quiet; then
+                (cd "$worktree_path" && commit_with_attribution "$id: brief" -- "$rel")
+            fi
+        fi
+        printf 'worktree: %s\n' "$worktree_path"
+        return
+    fi
     [[ $(git branch --show-current) == "$base" ]] || { echo "refusing: agent-task start must run on $base" >&2; exit 1; }
     [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "refusing: tracked working tree is dirty" >&2; exit 1; }
     [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
@@ -840,6 +894,7 @@ section() {
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "refusing: working tree is dirty" >&2; exit 1; }
+    [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
 
     local in_repo rel brief_commit pr_state check_cmd check_file check_status=0
     local code_delta delta_status=0 delta_out body_file report title_text title url
@@ -1007,8 +1062,45 @@ done_task() {
             apply_repo_headers_text "$done_brief"
         fi
     fi
-    local tip merged=false
+    local tip merged=false main_checkout worktree_path worktree_status source_file target_dir listed_path canonical_path
     tip=$(git rev-parse "$branch")
+    main_checkout=$(main_root)
+    worktree_path=$(task_worktree_path "$id")
+    listed_path=$(git -C "$main_checkout" worktree list --porcelain | awk -v branch_ref="refs/heads/$branch" '
+        /^worktree / { path=substr($0, 10); good=0; next }
+        /^branch / && substr($0, 8) == branch_ref { print path; exit }
+    ')
+    canonical_path=
+    if [[ -n $listed_path && -d $listed_path ]]; then canonical_path=$(cd "$listed_path" && pwd -P); fi
+    if [[ -n $listed_path && $canonical_path == $(cd "$(dirname "$worktree_path")" && pwd -P)/$(basename "$worktree_path") ]]; then
+        worktree_path=$canonical_path
+        [[ -d $worktree_path ]] || { echo "refusing: missing worktree: $worktree_path" >&2; exit 1; }
+        worktree_status=$(git -C "$worktree_path" status --porcelain)
+        [[ -z $worktree_status ]] || { echo "refusing: worktree is dirty:" >&2; printf '%s\n' "$worktree_status" >&2; exit 1; }
+        if ! git -C "$main_checkout" fetch origin "$base"; then
+            echo "refusing: cannot fetch origin/$base$(merged_base_hint "$base")" >&2; exit 1
+        fi
+        if git -C "$main_checkout" merge-base --is-ancestor "$branch" "origin/$base" 2>/dev/null; then merged=true
+        else
+            load_forge || return $?
+            [[ $(cd "$worktree_path" && forge_pr_merged_head "$branch" || true) == "MERGED $tip" ]] && merged=true
+        fi
+        [[ $merged == true ]] || { echo "refusing: $branch is not merged into $base" >&2; exit 1; }
+        mkdir -p "$main_checkout/build/logs"
+        for source_file in "$worktree_path"/build/logs/"$id".* "$worktree_path"/build/logs/"$id"-*; do
+            [[ -f $source_file && ! -L $source_file ]] || continue
+            target_dir="$main_checkout/build/logs/$(basename "$source_file")"
+            cp "$source_file" "$target_dir"
+        done
+        git -C "$main_checkout" worktree remove "$worktree_path" || { echo "refusing: failed to remove worktree" >&2; exit 1; }
+        git -C "$main_checkout" branch -D "$branch" || { echo "refusing: failed to remove branch $branch after worktree removal" >&2; exit 1; }
+        clear_review_notice
+        return
+    fi
+    if [[ -e $worktree_path || -L $worktree_path ]] || { [[ -n $listed_path ]] && [[ $(cd "$listed_path" && pwd -P) != "$main_checkout" ]]; }; then
+        echo "refusing: expected task worktree is not registered at $worktree_path" >&2
+        exit 1
+    fi
     git switch "$base" || { echo "refusing: cannot switch to base branch $base$(merged_base_hint "$base")" >&2; exit 1; }
     if ! git pull --ff-only; then
         echo "refusing: cannot fetch origin/$base$(merged_base_hint "$base")" >&2

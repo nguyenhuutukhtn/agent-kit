@@ -25,6 +25,7 @@ DEFAULTS = {
     "repo.code_delta": "",
     "repo.regen_paths": [],
     "pm.pm_dir": "docs",
+    "pm.max_workers": 1,
     "pm.briefs_dir": "",
     "pm.attribution": "default",
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
@@ -268,7 +269,14 @@ def load(root: str, mode: str) -> dict:
             if key in seen:
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
             try:
-                value = parse_value(match.group(2))
+                raw_value = match.group(2)
+                if key == "pm.max_workers" and re.fullmatch(r"-?[0-9]+", raw_value):
+                    try:
+                        value = int(raw_value)
+                    except ValueError as exc:
+                        raise ConfigError("expected a quoted string") from exc
+                else:
+                    value = parse_value(raw_value)
             except ConfigError as exc:
                 raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
             if mode == "repo" and key.startswith("workspace."):
@@ -276,6 +284,9 @@ def load(root: str, mode: str) -> dict:
             if key in BOOL_KEYS:
                 if not isinstance(value, bool):
                     raise ConfigError(f"{path}:{number}: {key}: expected a boolean")
+            elif key == "pm.max_workers":
+                if not isinstance(value, int) or isinstance(value, bool) or value not in (1, 2):
+                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected integer 1 or 2")
             elif (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
                 expected = "an array of strings" if key in ARRAY_KEYS else "a string"
                 raise ConfigError(f"{path}:{number}: {key}: expected {expected}")
