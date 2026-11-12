@@ -33,6 +33,19 @@ AGENT_NAME="${AGENT_DEEPSEEK_AGENT:-deepseek}"
 unset AGENT_DEEPSEEK_AGENT
 if ! agent-kit config agents.allowed | grep -qx "$AGENT_NAME"; then echo "agent-$AGENT_NAME: not in agents.allowed for $ROOT" >&2; exit 3; fi
 footer() { printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"; }
+registry_addendum() {
+    [[ "${AGENT_KIT_NO_ADDENDUM:-}" == 1 ]] && return 0
+    local lib helper output status text name result marker rest
+    lib="$SCRIPT_ROOT/lib"; [[ -f "$lib/models.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+    command -v python3 >/dev/null 2>&1 || { echo "agent-deepseek: registry addendum skipped: python3 unavailable" >&2; return 0; }
+    marker=$'\034AK_ADDENDUM_STREAM\034'
+    result="$( { text="$(python3 "$lib/models.py" addendum --tool deepseek --model "$MODEL_ARG" --provider "$PROVIDER" --role "$ROLE" 2>&1 1>&3)"; status=$?; printf '%s%s%s%d' "$marker" "$text" "$marker" "$status"; } 3>&1 )"
+    output=${result%%"$marker"*}; rest=${result#*"$marker"}; text=${rest%%"$marker"*}; status=${rest#*"$marker"}
+    output=${output%$'\n'}
+    if ((status != 0)); then IFS= read -r text <<< "$text" || text="registry helper failed"; echo "agent-deepseek: registry addendum skipped: $text" >&2; return 0; fi
+    IFS= read -r name <<< "$text" || name=""
+    if [[ -n "$output" ]]; then local chars; chars="$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.read()))')"; printf 'agent-deepseek: addendum %s (%s chars)\n' "${name#addendum: }" "$chars" >&2; printf '%s' "$output"; fi
+}
 cd "$ROOT" || exit 2  # deepcode keys its session dir on cwd; lookup and the monitor use the toplevel
 STARTED_EPOCH="$(date +%s)"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
@@ -143,7 +156,10 @@ RUN_EXTRA=(--launcher agent-deepseek); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--mo
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
-    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
+    ADDENDUM="$(registry_addendum)"; PROMPT="$1"; [[ -n "$ADDENDUM" ]] && PROMPT="$PROMPT
+
+$ADDENDUM"
+    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$PROMPT$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 fi
 STATUS=$?
 # 75 means agent-run refused the resume (run still alive, unsafe log): nothing ran, so leave .log/.out untouched.

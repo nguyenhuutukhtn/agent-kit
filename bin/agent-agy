@@ -644,6 +644,18 @@ footer() {
         printf "\nRun Verify only with \`agent-brief verify %s\` (all) or \`agent-brief verify %s <n>\` (one command); never cd, --dir or -C." "$1" "$1"
     fi
 }
+registry_addendum() {
+    [[ "${AGENT_KIT_NO_ADDENDUM:-}" == 1 ]] && return 0
+    local output status text name result marker rest
+    command -v python3 >/dev/null 2>&1 || { echo "agent-agy: registry addendum skipped: python3 unavailable" >&2; return 0; }
+    marker=$'\034AK_ADDENDUM_STREAM\034'
+    result="$( { text="$(HOME="$REAL_HOME" python3 "$KIT_LIB/models.py" addendum --tool agy --model "$MODEL" --role "$ROLE" 2>&1 1>&3)"; status=$?; printf '%s%s%s%d' "$marker" "$text" "$marker" "$status"; } 3>&1 )"
+    output=${result%%"$marker"*}; rest=${result#*"$marker"}; text=${rest%%"$marker"*}; status=${rest#*"$marker"}
+    output=${output%$'\n'}
+    if ((status != 0)); then IFS= read -r text <<< "$text" || text="registry helper failed"; echo "agent-agy: registry addendum skipped: $text" >&2; return 0; fi
+    IFS= read -r name <<< "$text" || name=""
+    if [[ -n "$output" ]]; then local chars; chars="$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.read()))')"; printf 'agent-agy: addendum %s (%s chars)\n' "${name#addendum: }" "$chars" >&2; printf '%s' "$output"; fi
+}
 
 PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.
 Do not probe for tools with which or command -v; run the command you need directly.'
@@ -667,9 +679,16 @@ prev_detail=""
 USAGE_LINE=""
 
 while true; do
+    PROMPT="$CURRENT_PROMPT"
+    if [[ -z "$CURRENT_CONVERSATION" ]]; then
+        ADDENDUM="$(registry_addendum)"
+        [[ -n "$ADDENDUM" ]] && PROMPT="$PROMPT
+
+$ADDENDUM"
+    fi
     AGY_ARGS=(-p "$PREAMBLE
 
-$CURRENT_PROMPT$(footer "$ID")" --model "$MODEL")
+$PROMPT$(footer "$ID")" --model "$MODEL")
     [[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
     AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${CURRENT_MIN}m" --settings "$SETTINGS_JSON")
     [[ -n "$CURRENT_CONVERSATION" ]] && AGY_ARGS+=(--conversation "$CURRENT_CONVERSATION")

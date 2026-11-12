@@ -14,6 +14,14 @@ expect_bad() {
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
 count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "12"
+addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
+ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
+addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
+ok "addendum helper minimax review" "$addendum" "Patch in small steps; never write a whole file. Stop exploring by minute 10 and write the verdict."
+addendum=$(run addendum --tool codex --model unknown --provider luna-relay 2>"$T/no-match.err"); status=$?
+ok "addendum helper no match" "$addendum|$status|$(cat "$T/no-match.err")" "|0|"
+addendum=$(run addendum --tool codex 2>"$T/ambiguous.err"); status=$?
+ok "addendum helper ambiguous empty model" "$addendum|$status|$(cat "$T/ambiguous.err")" "|0|"
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi
