@@ -473,6 +473,32 @@ PY
     done <<<"$rows"
 }
 
+workspace_select_participants() {
+    local i ahead
+    ws_participant_repos=(); ws_participant_worktrees=()
+    for ((i=0; i<${#ws_repos[@]}; i++)); do
+        workspace_worktree_matches "${ws_repo_abss[i]}" "${ws_worktrees[i]}" "$ws_branch" || { echo "missing worktree for ${ws_repos[i]}: ${ws_worktrees[i]}" >&2; return 1; }
+    done
+    if [[ $ws_base == task/* ]]; then
+        for ((i=0; i<${#ws_repos[@]}; i++)); do
+            if ! git -C "${ws_worktrees[i]}" fetch --quiet origin "$ws_base"; then
+                echo "refusing: cannot fetch ${ws_repos[i]} origin/$ws_base$(merged_base_hint "$ws_base")" >&2
+                return 1
+            fi
+        done
+    fi
+    for ((i=0; i<${#ws_repos[@]}; i++)); do
+        if ! git -C "${ws_worktrees[i]}" rev-parse --verify --quiet "origin/$ws_base^{commit}" >/dev/null; then
+            echo "refusing: missing origin/$ws_base for ${ws_repos[i]}$(merged_base_hint "$ws_base")" >&2
+            return 1
+        fi
+        ahead=$(git -C "${ws_worktrees[i]}" rev-list --count "origin/$ws_base..HEAD")
+        if ((ahead == 0)); then echo "skip ${ws_repos[i]}: no commits ahead of origin/$ws_base" >&2; continue; fi
+        ws_participant_repos+=("${ws_repos[i]}"); ws_participant_worktrees+=("${ws_worktrees[i]}")
+    done
+    ((${#ws_participant_repos[@]} > 0)) || { echo "refusing: no repositories have commits ahead of origin/$ws_base" >&2; return 1; }
+}
+
 workspace_section() {
     local name=$1
     printf '%s\n' "$brief" | awk -v heading="## $name" '
@@ -553,32 +579,33 @@ workspace_pr_task() {
         [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: MR for ${ws_repos[i]} is $pr_state" >&2; return 1; }
         pr_states+=("$pr_state")
     done
-    # A stacked base is short-lived: refresh it (or refuse with the --base hint) instead of trusting a stale ref.
-    if [[ $ws_base == task/* ]]; then
-        for ((i=0; i<${#ws_repos[@]}; i++)); do
-            if ! git -C "${ws_worktrees[i]}" fetch --quiet origin "$ws_base"; then
-                echo "refusing: cannot fetch ${ws_repos[i]} origin/$ws_base$(merged_base_hint "$ws_base")" >&2
-                return 1
-            fi
-        done
-    fi
-    for ((i=0; i<${#ws_repos[@]}; i++)); do
-        if ! git -C "${ws_worktrees[i]}" rev-parse --verify --quiet "origin/$ws_base^{commit}" >/dev/null; then
-            echo "refusing: missing origin/$ws_base for ${ws_repos[i]}$(merged_base_hint "$ws_base")" >&2
-            return 1
-        fi
-        ahead=$(git -C "${ws_worktrees[i]}" rev-list --count "origin/$ws_base..HEAD")
-        if ((ahead == 0)); then echo "skip ${ws_repos[i]}: no commits ahead of origin/$ws_base" >&2; continue; fi
-        pr_repos+=("${ws_repos[i]}"); pr_worktrees+=("${ws_worktrees[i]}"); participant_count=$((participant_count + 1))
-    done
-    ((participant_count > 0)) || { echo "refusing: no repositories have commits ahead of origin/$ws_base" >&2; return 1; }
+    workspace_select_participants || return $?
+    pr_repos=("${ws_participant_repos[@]}"); pr_worktrees=("${ws_participant_worktrees[@]}")
+    participant_count=${#pr_repos[@]}
 
     check_cmd=$(config repo.check)
     heading=${brief%%$'\n'*}; title_text=${heading#* — }; [[ $title_text != "$heading" ]] || title_text=${heading#* - }
     title="$id — $title_text"
     for ((i=0; i<participant_count; i++)); do
         check_file=$(mktemp); check_status=0
-        if [[ -n $check_cmd ]]; then run_repo_check "${pr_worktrees[i]}" "$ws_base" "$check_cmd" >"$check_file" 2>&1 || check_status=$?; fi
+        if [[ -n $check_cmd ]]; then
+            local stamp_name stamp_head
+            stamp_name="$id.${pr_repos[i]//\//__}.check.json"
+            stamp_head=$(git -C "${pr_worktrees[i]}" rev-parse HEAD)
+            if [[ -z $(git -C "${pr_worktrees[i]}" status --porcelain --untracked-files=no) && -z $(config repo.regen_paths) ]] &&
+                python3 "$safe_file" --root "$root" read "$stamp_name" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    value=json.load(sys.stdin)
+    sys.exit(0 if type(value.get("status")) is int and value["status"] == 0 and value.get("head") == sys.argv[1] and value.get("command") == sys.argv[2] and value.get("repo") == sys.argv[3] else 1)
+except (ValueError, AttributeError): sys.exit(1)
+' "$stamp_head" "$check_cmd" "${pr_repos[i]}" && python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null; then
+                echo "agent-task: reusing check for ${pr_repos[i]} from ${stamp_head:0:7}" >&2
+            else
+                run_check_log "${pr_worktrees[i]}" "$ws_base" "$check_cmd" "$id.${pr_repos[i]//\//__}.check.txt" "$stamp_name" "${pr_repos[i]}" "$id" >/dev/null || check_status=$?
+                python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null || true
+            fi
+        fi
         body_file=$(mktemp)
         check_files+=("$check_file"); check_statuses+=("$check_status"); body_files+=("$body_file")
         workspace_body_write "$body_file" "$check_file" "$check_status" no "${pr_repos[i]}"
@@ -655,9 +682,86 @@ workspace_done_task() {
     clear_review_notice
 }
 
+run_check_log() {
+    local check_cwd=$1 check_base=$2 check_cmd=$3 log_name=$4 stamp_name=$5 repo_name=$6 output_id=$7
+    local check_status=0 clean_before head stamp_tmp lines log_path
+    python3 "$safe_file" --root "$root" remove "$stamp_name" 2>/dev/null || true
+    clean_before=$(git -C "$check_cwd" status --porcelain --untracked-files=no)
+    head=$(git -C "$check_cwd" rev-parse HEAD)
+    log_path="$root/build/logs/$log_name"
+    python3 "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
+    run_repo_check "$check_cwd" "$check_base" "$check_cmd" 2>&1 | python3 -B -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
+directory = safe.logs_fd(sys.argv[2])
+fd = safe.open_file(directory, sys.argv[3], os.O_WRONLY | os.O_TRUNC)
+with os.fdopen(fd, "wb") as out:
+    while True:
+        data = os.read(0, 8192)
+        if not data: break
+        out.write(data); out.flush()
+        if sys.argv[4] == "yes": sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
+os.close(directory)
+' "$safe_file" "$root" "$log_name" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
+    if ((check_status != 0)); then
+        grep -E '^(FAIL |not ok |✖ )' "$log_path" | head -n 40 || true
+        if [[ -n $repo_name ]]; then printf 'CHECK FAIL %s %s exit %s (log: %s)\n' "$output_id" "$repo_name" "$check_status" "$log_path"
+        else printf 'CHECK FAIL %s exit %s (log: %s)\n' "$output_id" "$check_status" "$log_path"; fi
+    else
+        lines=$(grep -c '' "$log_path" 2>/dev/null) || lines=0
+        if [[ -n $repo_name ]]; then printf 'CHECK PASS %s %s (%s lines, log: %s)\n' "$output_id" "$repo_name" "$lines" "$log_path"
+        else printf 'CHECK PASS %s (%s lines, log: %s)\n' "$output_id" "$lines" "$log_path"; fi
+    fi
+    if [[ ( -z $repo_name || $check_status == 0 ) && -z $clean_before && -z $(git -C "$check_cwd" status --porcelain --untracked-files=no) && $(git -C "$check_cwd" rev-parse HEAD) == "$head" && -z $(config repo.regen_paths) ]]; then
+        stamp_tmp=$(mktemp)
+        python3 - "$head" "$check_status" "$check_cmd" "$repo_name" >"$stamp_tmp" <<'PYCODE'
+import datetime, json, sys
+value = dict(head=sys.argv[1], status=int(sys.argv[2]), command=sys.argv[3], finished=datetime.datetime.now(datetime.timezone.utc).isoformat())
+if sys.argv[4]: value["repo"] = sys.argv[4]
+json.dump(value, sys.stdout)
+print()
+PYCODE
+        python3 "$safe_file" --root "$root" write "$stamp_name" <"$stamp_tmp" || { rm -f "$stamp_tmp"; return 1; }
+        rm -f "$stamp_tmp"
+    elif [[ -n $clean_before || -n $(git -C "$check_cwd" status --porcelain --untracked-files=no) || $(git -C "$check_cwd" rev-parse HEAD) != "$head" || -n $(config repo.regen_paths) ]]; then
+        if [[ -n $repo_name ]]; then echo "agent-task: $repo_name tree not clean; check not reusable" >&2
+        else echo "agent-task: tree not clean; check not reusable" >&2; fi
+    fi
+    return "$check_status"
+}
+
+check_task() {
+    [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
+    local check_cmd rel brief_commit
+    if [[ $(inside_repo "$brief_path") == yes ]]; then
+        rel=${brief_path#"$root"/}; brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
+        if [[ -n $brief_commit ]]; then apply_repo_headers_text "$(git show "$brief_commit:$rel")"; fi
+    elif [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
+    python3 "$safe_file" --root "$root" remove "$id.check.json" 2>/dev/null || true
+    check_cmd=$(config repo.check)
+    [[ -n $check_cmd ]] || { echo "agent-task: repo.check is empty"; return 0; }
+    run_check_log "$root" "$base" "$check_cmd" "$id.check.txt" "$id.check.json" "" "$id"
+}
+
+workspace_check_task() {
+    local check_cmd i status first_status=0 slug
+    workspace_load_state || return $?
+    check_cmd=$(config repo.check)
+    [[ -n $check_cmd ]] || { echo "agent-task: repo.check is empty"; return 0; }
+    workspace_select_participants || return $?
+    for ((i=0; i<${#ws_participant_repos[@]}; i++)); do
+        slug=${ws_participant_repos[i]//\//__}
+        status=0
+        run_check_log "${ws_participant_worktrees[i]}" "$ws_base" "$check_cmd" "$id.$slug.check.txt" "$id.$slug.check.json" "${ws_participant_repos[i]}" "$id" || status=$?
+        ((status == 0 || first_status != 0)) || first_status=$status
+    done
+    return "$first_status"
+}
+
+
 if [[ $mode == workspace ]]; then
     case $action in
-        check) echo "agent-task: check is single-repo only" >&2; exit 2 ;;
+        check) workspace_check_task ;;
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;
@@ -732,61 +836,6 @@ section() {
     '
 }
 
-check_task() {
-    [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
-    local check_cmd check_status=0 clean_before head stamp_tmp rel brief_commit lines
-    if [[ $(inside_repo "$brief_path") == yes ]]; then
-        rel=${brief_path#"$root"/}
-        brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
-        if [[ -n $brief_commit ]]; then apply_repo_headers_text "$(git show "$brief_commit:$rel")"; fi
-    elif [[ -f $brief_path ]]; then
-        apply_repo_headers_file "$brief_path"
-    fi
-    check_cmd=$(config repo.check)
-    # An old result must never survive an attempted check.
-    python3 "$safe_file" --root "$root" remove "$id.check.json" 2>/dev/null || true
-    if [[ -z $check_cmd ]]; then echo "agent-task: repo.check is empty"; return 0; fi
-    # Tracked files only (pr uses the same rule): tests may create untracked caches such as __pycache__.
-    clean_before=$(git status --porcelain --untracked-files=no)
-    head=$(git rev-parse HEAD)
-    # Open safely before starting the check, and keep the descriptor for streaming.
-    python3 "$safe_file" --root "$root" write "$id.check.txt" </dev/null || return 1
-    run_repo_check "$root" "$base" "$check_cmd" 2>&1 | python3 -B -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
-directory = safe.logs_fd(sys.argv[2])
-fd = safe.open_file(directory, sys.argv[3], os.O_WRONLY | os.O_TRUNC)
-with os.fdopen(fd, "wb") as out:
-    while True:
-        data = os.read(0, 8192)
-        if not data: break
-        out.write(data); out.flush()
-        if sys.argv[4] == "yes": sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
-os.close(directory)
-' "$safe_file" "$root" "$id.check.txt" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
-    if ((check_status != 0)); then
-        grep -E '^(FAIL |not ok |✖ )' "$root/build/logs/$id.check.txt" | head -n 40 || true
-        printf 'CHECK FAIL %s exit %s (log: %s)\n' "$id" "$check_status" "$root/build/logs/$id.check.txt"
-    else
-        # grep -c counts a final line without a newline; a missing log must not abort the verdict.
-        lines=$(grep -c '' "$root/build/logs/$id.check.txt" 2>/dev/null) || lines=0
-        printf 'CHECK PASS %s (%s lines, log: %s)\n' "$id" "$lines" "$root/build/logs/$id.check.txt"
-    fi
-    # A check that regenerates files must run inside pr, which commits them; never reuse it.
-    if [[ -z $clean_before && -z $(git status --porcelain --untracked-files=no) && $(git rev-parse HEAD) == "$head" && -z $(config repo.regen_paths) ]]; then
-        stamp_tmp=$(mktemp)
-        python3 - "$head" "$check_status" "$check_cmd" >"$stamp_tmp" <<'PYCODE'
-import datetime, json, sys
-json.dump(dict(head=sys.argv[1], status=int(sys.argv[2]), command=sys.argv[3], finished=datetime.datetime.now(datetime.timezone.utc).isoformat()), sys.stdout)
-print()
-PYCODE
-        python3 "$safe_file" --root "$root" write "$id.check.json" <"$stamp_tmp" || { rm -f "$stamp_tmp"; return 1; }
-        rm -f "$stamp_tmp"
-    else
-        echo "agent-task: tree not clean; check not reusable" >&2
-    fi
-    return "$check_status"
-}
 
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }

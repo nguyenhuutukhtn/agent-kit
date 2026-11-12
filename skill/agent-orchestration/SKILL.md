@@ -11,6 +11,8 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 
 ## Launch (run in the background; exit notification is your "done" signal)
 
+Default for a coding task: `agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:model|agy:model [--review-effort E] -- <coder command>` (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). The single launchers below are for docs-only S tasks, reviews, and continuing after NEEDS-PM.
+
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
