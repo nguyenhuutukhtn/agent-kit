@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -18,6 +19,7 @@ MODEL_KEYS = {
     "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
 }
 ROLES = {"coding", "review", "research", "qc"}
+HIGH_ROLES = {role + "_high" for role in ROLES}
 CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
 ENUMS = {
     "tool": {"codex", "deepseek", "glm", "qwen", "agy", "muse"},
@@ -74,7 +76,7 @@ def parse_file(path: Path):
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
-        allowed = set(ROLES) if section == "routing" else MODEL_KEYS
+        allowed = set(ROLES) | HIGH_ROLES if section == "routing" else MODEL_KEYS
         if key not in allowed:
             fail(str(path), number, f"unknown key {key!r}")
         try:
@@ -116,6 +118,7 @@ def validate(data, lines, origins, section_origins):
     for section, values in data.items():
         if section == "routing":
             for role, names in values.items():
+                base_role = role[:-5] if role.endswith("_high") else role
                 path, line = origins[section].get(role, section_origins[section])
                 if not isinstance(names, list):
                     fail(path, line, f"routing {role} must be an array of model names")
@@ -123,8 +126,8 @@ def validate(data, lines, origins, section_origins):
                     model_key = "model." + name
                     if model_key not in data:
                         fail(path, line, f"routing {role} names unknown model {name!r}")
-                    if role not in data[model_key].get("roles", []):
-                        fail(path, line, f"routing {role} model {name!r} lacks role {role}")
+                    if base_role not in data[model_key].get("roles", []):
+                        fail(path, line, f"routing {role} model {name!r} lacks role {base_role}")
             continue
         missing = MODEL_KEYS - values.keys()
         path, line = section_origins[section]
@@ -206,7 +209,243 @@ def load_registry():
     return base
 
 
+EFFORT_RANK = {"": 0, "low": 1, "medium": 2, "high": 3, "max": 4}
+PICK_USAGE = (
+    "usage: agent-route pick --role coding|review|research|qc --size S|M|L [--risk low|high] "
+    "[--not-family F]... [--min-quota PCT] [--id ID] [--include-ask] [--no-quota] [--json]"
+)
+
+
+def routing_key(data, role, risk):
+    """The [routing] key pick reads: <role>_high on --risk high when it exists, else <role>."""
+    high = role + "_high"
+    return high if risk == "high" and high in data["routing"] else role
+
+
+def skip_reason(model, excluded, include_ask):
+    """A filter reason for a role member, or None when no filter removes it."""
+    if model["effective_status"] != "active":
+        return f"status={model['effective_status']}"
+    if not model["launch"]:
+        return "no-launcher"
+    if model["family"] in excluded:
+        return f"family={model['family']}"
+    if model["ask_first"] and not include_ask:
+        return "ask-first"
+    return None
+
+
+def rank(data, role, size, risk, not_families, include_ask):
+    """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
+    key = routing_key(data, role, risk)
+    names = data["routing"].get(key, [])
+    excluded = set(not_families or ())
+    candidates = []
+    skipped = []
+    seen = set()
+    # Only models in the order list are candidates. A role member outside it gets no candidate slot nor a
+    # file-order tail, but a filter that removes it still reports why (agy-argon status=removed).
+    order = list(names) + [k[6:] for k, v in data.items() if k.startswith("model.") and role in v["roles"]
+                           and k[6:] not in names]
+    for name in order:
+        if name in seen:
+            continue
+        seen.add(name)
+        model = data.get("model." + name)
+        if model is None:
+            skipped.append({"name": name, "reason": "unknown"})
+            continue
+        reason = skip_reason(model, excluded, include_ask)
+        if reason is None and name not in names:
+            continue
+        if reason is not None:
+            skipped.append({"name": name, "reason": reason})
+            continue
+        effort = model["effort"]
+        if role == "review" and model["tool"] == "deepseek":
+            effort = "low" if risk == "low" else "high"
+        if model["tool"] == "codex" and model["effort"] and risk == "high":
+            effort = "high"
+        launch = model["launch"]
+        if "{effort}" in launch and not effort:
+            skipped.append({"name": name, "reason": "no-effort"})
+            continue
+        minutes = model["minutes_" + size]
+        ask = "yes" if model["ask_first"] or EFFORT_RANK.get(effort, 0) > EFFORT_RANK.get(model["effort"], 0) else "no"
+        candidates.append({
+            "name": name,
+            "tool": model["tool"],
+            "id": model["id"],
+            "family": model["family"],
+            "cost_class": model["cost_class"],
+            "quota_pool": model["quota_pool"],
+            "effort": effort,
+            "minutes": minutes,
+            "ask": ask,
+            "quota": "skipped",
+            "launch": launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)),
+            "note": model["note"],
+        })
+    return candidates, skipped
+
+
+def load_quota_module():
+    here = Path(__file__).resolve().parent
+    spec = importlib.util.spec_from_file_location("agentkit_quota", here / "quota.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def apply_quota(quota, candidates, min_quota):
+    """Drop candidates below the gate, label the rest, return quota skips (candidate order)."""
+    pools = []
+    for candidate in candidates:
+        if candidate["quota_pool"] not in pools:
+            pools.append(candidate["quota_pool"])
+    rows, errors = quota.collect_rows(pools)
+    kept = []
+    skipped = []
+    for candidate in candidates:
+        pool = candidate["quota_pool"]
+        if pool in errors:
+            candidate["quota"] = "error"
+            kept.append(candidate)
+            continue
+        status, passing_account = quota.gate(rows, pool, min_quota)
+        minima = quota.account_minima(rows, pool)
+        if status == 0 and passing_account is None:
+            candidate["quota"] = "n/a"
+            kept.append(candidate)
+            continue
+        if status == 0:
+            best_account, best = max(((a, m) for a, m in minima if m >= min_quota), key=lambda item: item[1])
+            candidate["quota"] = f"{best}%"
+            if candidate["tool"] == "agy" and best_account != "-":
+                candidate["launch"] += f" --account {best_account}"
+            kept.append(candidate)
+            continue
+        best = max((m for _, m in minima), default=0)
+        skipped.append({"name": candidate["name"], "reason": f"quota {pool} {best}% < {min_quota}%"})
+    # Source errors rank after every candidate whose quota passed; the sort is stable.
+    kept.sort(key=lambda c: 1 if c["quota"] == "error" else 0)
+    return kept, skipped
+
+
+def pick_main(argv):
+    role = None
+    size = None
+    risk = "low"
+    not_families = []
+    min_quota = 10
+    ident = "<ID>"
+    include_ask = False
+    use_quota = True
+    as_json = False
+    pending = list(argv)
+
+    def bad_input():
+        print(PICK_USAGE, file=sys.stderr)
+        return 2
+
+    while pending:
+        arg = pending.pop(0)
+        if arg in ("--role", "--size", "--risk", "--min-quota", "--id", "--not-family"):
+            if not pending:
+                return bad_input()
+            value = pending.pop(0)
+            if arg == "--role":
+                if value not in ROLES:
+                    return bad_input()
+                role = value
+            elif arg == "--size":
+                if value not in ("S", "M", "L"):
+                    return bad_input()
+                size = value
+            elif arg == "--risk":
+                if value not in ("low", "high"):
+                    return bad_input()
+                risk = value
+            elif arg == "--min-quota":
+                if not re.fullmatch(r"[0-9]+", value) or not 0 <= int(value) <= 100:
+                    return bad_input()
+                min_quota = int(value)
+            elif arg == "--id":
+                if not re.fullmatch(r"[A-Za-z0-9._-]+", value):
+                    return bad_input()
+                ident = value
+            else:
+                if value not in ENUMS["family"]:
+                    return bad_input()
+                not_families.append(value)
+        elif arg == "--include-ask":
+            include_ask = True
+        elif arg == "--no-quota":
+            use_quota = False
+        elif arg == "--json":
+            as_json = True
+        else:
+            return bad_input()
+    if role is None or size is None:
+        return bad_input()
+    try:
+        data = load_registry()
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    candidates, skipped = rank(data, role, size, risk, not_families, include_ask)
+    if use_quota and candidates:
+        try:
+            quota_module = load_quota_module()
+        except Exception:
+            # A missing or broken quota.py must not hide the ranking: show the source as failed.
+            quota_module = None
+        if quota_module is None:
+            for candidate in candidates:
+                candidate["quota"] = "error"
+        else:
+            candidates, quota_skips = apply_quota(quota_module, candidates, min_quota)
+            skipped.extend(quota_skips)
+    order_names = data["routing"].get(routing_key(data, role, risk), [])
+
+    def order_of(row):
+        try:
+            return order_names.index(row["name"])
+        except ValueError:
+            return len(order_names)
+
+    skipped.sort(key=order_of)
+    for number, candidate in enumerate(candidates, 1):
+        candidate["rank"] = number
+        if ident != "<ID>":
+            candidate["launch"] = candidate["launch"].replace("<ID>", ident, 1)
+    if as_json:
+        print(json.dumps({
+            "role": role,
+            "size": size,
+            "risk": risk,
+            "min_quota": min_quota,
+            "candidates": [{key: c[key] for key in ("rank", "name", "tool", "id", "family", "cost_class",
+                                                    "quota_pool", "quota", "effort", "minutes", "ask", "launch", "note")}
+                           for c in candidates],
+            "skipped": skipped,
+        }, ensure_ascii=False))
+    else:
+        print(f"pick role={role} size={size} risk={risk} min-quota={min_quota}%")
+        for candidate in candidates:
+            print(f"{candidate['rank']} {candidate['name']} {candidate['family']} {candidate['cost_class']} "
+                  f"quota={candidate['quota']} effort={candidate['effort'] or '-'} "
+                  f"minutes={candidate['minutes']} ask={candidate['ask']}")
+            print(f"  {candidate['launch']}")
+        for row in skipped:
+            print(f"skip {row['name']} {row['reason']}")
+    return 0 if candidates else 4
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["pick"]:
+        return pick_main(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--role", choices=sorted(ROLES))
