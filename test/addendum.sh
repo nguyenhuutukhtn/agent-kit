@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_AGY_NO_MODEL_CHECK=1
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

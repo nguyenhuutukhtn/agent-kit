@@ -4,6 +4,7 @@
 `gemini-3.8-flash-medium`, `gemini-3.8-flash-low`, `claude-sonnet-4-6`,
 `claude-opus-4-6-thinking`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
 Argon and Claude 5.5 models are gone since 2026-11-11 (agy 1.5.5, promotion ended).
+`agent-agy --models [--account A]` lists accepted ids; launch refuses others.
 Measured 2026-11-11 on acc4: one ~41k-token Flash High call cost 2% of the weekly Gemini pool, one ~48k-token
 Sonnet 4.6 call 9% of the weekly Claude+GPT pool; Flash often answers `503 No capacity available` (retried by agy,
 quota still spent). Claude 4.6 and GPT-OSS are reported to leave free accounts on 2026-11-18.

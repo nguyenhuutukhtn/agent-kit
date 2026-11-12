@@ -3,6 +3,7 @@
 # stale-question cleanup at run start. No paid agents; every wait carries a --minutes bound.
 export AGENT_NOTIFY=0
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
+export AGENT_AGY_NO_MODEL_CHECK=1
 export AGENT_RUN_WATCHDOG_INTERVAL=0.1
 export AGENT_RUN_NETWATCH_INTERVAL=0.05
 set -uo pipefail

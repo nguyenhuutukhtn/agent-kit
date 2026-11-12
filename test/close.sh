@@ -2,6 +2,7 @@
 # Offline acceptance tests for the usage ledger, `agent-task close`, and quiet workspace setup.
 export AGENT_NOTIFY=0
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
+export AGENT_AGY_NO_MODEL_CHECK=1
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
