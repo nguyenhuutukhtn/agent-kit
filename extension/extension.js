@@ -9,6 +9,7 @@ const { formatLine } = require('./format.js');
 const { formatRow } = require('./format_deepcode.js');
 const { formatQwen } = require('./format_qwen.js');
 const { formatClaude } = require('./format_claude.js');
+const { createAgyFormatter } = require('./format_agy.js');
 const { parseBrief } = require('./brief.js');
 const runstate = require('./runstate.js');
 const office = require('./office.js');
@@ -155,6 +156,7 @@ function sourcesFor(run) {
   }
   if (run.agent === 'qwen') return [new Tail(log, formatQwen, run.cwd)];
   if (run.agent === 'claude') return [new Tail(log, formatClaude, run.cwd)];
+  if (run.agent === 'agy') return [new Tail(log, createAgyFormatter(), run.cwd)];
   return [new Tail(log, one(formatLine), run.cwd)];
 }
 

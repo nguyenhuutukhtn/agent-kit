@@ -259,3 +259,15 @@ test('closed run passes closed', () => {
     assert.strictEqual(rs.state(Object.assign({}, a.run, { closed: 1 })).closed, null);
   } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('agy tail yields progress and a fresh formatter on each pass', () => {
+  const rs = require('../extension/runstate.js');
+  const text = [
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'agent_response', text_delta: 'working' } }),
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'npm test' } } } })
+  ].join('\n');
+  const expected = { lastStep: '💬 working', action: { kind: 'run', text: '$ npm test' } };
+  assert.deepStrictEqual(rs.analyseTail(text, 'agy'), expected);
+  assert.deepStrictEqual(rs.analyseTail(text, 'agy'), expected);
+  assert.deepStrictEqual(rs.analyseTail(JSON.stringify({ event: 'result', result: { response: 'working' } }), 'agy').lastStep, '💬 working');
+});
