@@ -30,4 +30,4 @@ environment, never in an argv or a log, and a resume keeps the provider of the f
 
 Codex `--model` requires a full tier name: 6.1 has `gpt-6.1-sol` and `gpt-6.1-terra`; 6.0 has
 `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna`. Older tiers are `gpt-5.6-sol`, `gpt-5.6-terra`, and
-`gpt-5.6-luna`. Astra is expensive, ask first.
+`gpt-5.6-luna`. Astra is expensive, ask first. The registry rows (`agent-kit models --all`) list the tiers routing uses today.

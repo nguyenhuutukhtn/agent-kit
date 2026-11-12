@@ -1,5 +1,13 @@
 # Routing and model selection
 
+## Registry first
+
+Before routing run `agent-route pick --role <role> --size <S|M|L> --risk <low|high>` (add `--not-family gpt` when
+reviewing Codex/luna-written code, `--not-family deepseek` for DeepSeek-written code, and so on: reviewer family
+differs from the coder's); `agent-quota` for pool state; `agent-kit models --all` for every row with status;
+change routing by editing `share/models.toml` (shipped, via a task) or the user override
+`~/.config/agent-kit/models.toml` (dated user decisions, temporary routes); prompt addenda are applied by the launchers.
+
 ## Model per task
 
 Check current quotas before routing. Prefer subscriptions with expiring quota before pay-per-use capacity, while
@@ -14,8 +22,7 @@ accounting for rework risk.
 | Mechanical application of precise findings | script or cheap tier |
 
 DeepSeek review uses `--effort high` for security, state, or contract changes and `--effort low` otherwise; ask first before using `--effort max`. Review prompts forbid experiments
-and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first. Use GLM Flash
-(`--model zai-org/glm-5.3-flash`) for mechanical checks and Chinese-text review only.
+and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first.
 
 Model evidence: read [the model scorecard](models.md) before routing and add a row after every reviewed task.
 
@@ -24,8 +31,7 @@ Gateway fallback (Codex quota low): see "Gateway fallback" in [the model scoreca
 Use a cheap tier only when verification fails loudly, no state/timing/contract/new-interface risk exists, and a
 known pattern can be copied. Otherwise start higher. Every brief records worker, model, effort, and session choice.
 
-Cap each run with `--minutes` by task size: S=20, M=45, L=90. Exception (user decision): every DeepSeek run, review included,
-uses `--minutes` above 60 (e.g. 75); see [models.md](models.md).
+Caps, per-model limits and notes: the registry row (`agent-kit models --all`).
 
 ## Fixes and escalation
 

@@ -20,6 +20,8 @@ agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effor
 
 `agent-codex` tier names and `--provider` gateway profiles: see [resume.md](resume.md). Pass `--role review` for AI code reviews, `--role qc` for writing/running tests, `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab. Wrappers append callback footers for `agent-ask <ID> --inbox` and `agent-ask <ID> "<question>"`. Default cap 20 min; watchdog kills stuck runs.
 
+Which model: `agent-route pick --role R --size S|M|L` prints ranked launch lines from the registry; launchers append the row's prompt addendum on fresh runs (`AGENT_KIT_NO_ADDENDUM=1` skips it).
+
 ## Detached runs
 
 In an editor panel, detach launch so window reload does not kill worker:
