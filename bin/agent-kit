@@ -22,6 +22,12 @@ LIB="$HERE/lib"
 [[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 SHARE="$HERE"
 [[ -d "$SHARE/hooks" ]] || SHARE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}"
+if [[ "${1:-}" == "models" ]]; then
+    shift
+    [[ -f "$LIB/models.py" ]] || { echo "agent-kit models: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
+    exec python3 "$LIB/models.py" "$@"
+fi
+
 if [[ "${1:-}" == "config" ]]; then
     shift
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
@@ -249,7 +255,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi

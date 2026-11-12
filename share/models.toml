@@ -1,0 +1,269 @@
+# agent-kit model registry (shipped defaults).
+# Override: ~/.config/agent-kit/models.toml with the same sections; a key there replaces the shipped key of that
+# section, a new [model.<name>] section adds a model, and [routing] lists replace the shipped lists.
+# Evidence per task stays in skill/pm-core/models.md; this file holds what routing needs.
+#
+# Fields per [model.<name>]:
+#   tool        launcher word: codex | deepseek | glm | qwen | agy | muse (muse has no launcher yet: launch = "")
+#   id          model id passed to the launcher
+#   family      model family for cross-family review: gpt | deepseek | minimax | glm | gemini | claude | qwen | muse
+#   roles       subset of coding, review, research, qc
+#   cost_class  subscription | pay-per-use | free-temp | scarce
+#   quota_pool  pool name agent-quota reports: codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse
+#   effort      default effort ("" = launcher default)
+#   minutes_S / minutes_M / minutes_L   wall-clock caps per task size
+#   launch      command template; {ID} {effort} {minutes} are filled in
+#   prompt_addendum         appended to every prompt for this model
+#   prompt_addendum_review  appended only for --role review
+#   constraints subset of verify_one_command_per_line, no_localhost, no_shell_probe, small_patches
+#   ask_first   true when the user must approve each launch
+#   status      active | paused | removed
+#   until       ISO time after which the row counts as removed ("" = no end)
+#   note        dated reason, user decisions first
+
+[routing]
+# Ordered preference per role; agent-route pick filters by status, until, quota, size and family, then keeps this order.
+coding = ["luna-relay", "codex-terra", "deepseek-flash", "agy-flash-high", "codex-sol"]
+review = ["deepseek-flash", "agy-sonnet", "codex-luna", "minimax", "codex-terra"]
+research = ["luna-relay", "codex-luna", "deepseek-flash", "agy-flash-high"]
+qc = ["luna-relay", "codex-terra", "deepseek-flash"]
+
+[model.luna-relay]
+tool = "codex"
+id = "gpt-6-luna"
+family = "gpt"
+roles = ["coding", "research", "qc", "review"]
+cost_class = "free-temp"
+quota_pool = "luna-relay"
+effort = "medium"
+minutes_S = 30
+minutes_M = 45
+minutes_L = 90
+launch = "agent-codex {ID} --provider luna-relay --model gpt-6-luna --effort {effort} --minutes {minutes}"
+prompt_addendum = "Append to the report after each Do item; never rewrite earlier sections. Run the focused test once after each Do item that changes code. Keep mutation checks for the PM."
+prompt_addendum_review = ""
+constraints = []
+ask_first = false
+status = "active"
+until = ""
+note = "2026-11-12 user: the relay key formally ended, keep using it until its API errors, then set status = removed. 2026-11-10 user: free third-party relay, first choice for S/M in every repo; never reviews Codex-written code. Often killed at the cap before running the suite."
+
+[model.codex-terra]
+tool = "codex"
+id = "gpt-6.1-terra"
+family = "gpt"
+roles = ["coding", "qc", "review"]
+cost_class = "subscription"
+quota_pool = "codex"
+effort = "medium"
+minutes_S = 20
+minutes_M = 45
+minutes_L = 90
+launch = "agent-codex {ID} --model gpt-6.1-terra --effort {effort} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = ["no_localhost"]
+ask_first = false
+status = "active"
+until = ""
+note = "2026-11-06 user: newest Codex tier by default; the user watches the Codex quota."
+
+[model.codex-sol]
+tool = "codex"
+id = "gpt-6.1-sol"
+family = "gpt"
+roles = ["coding", "review"]
+cost_class = "subscription"
+quota_pool = "codex"
+effort = "medium"
+minutes_S = 20
+minutes_M = 45
+minutes_L = 90
+launch = "agent-codex {ID} --model gpt-6.1-sol --effort {effort} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = ["no_localhost"]
+ask_first = false
+status = "active"
+until = ""
+note = "Strong Codex tier for contract/state work."
+
+[model.codex-luna]
+tool = "codex"
+id = "gpt-6-luna"
+family = "gpt"
+roles = ["review", "research"]
+cost_class = "subscription"
+quota_pool = "codex"
+effort = "medium"
+minutes_S = 20
+minutes_M = 30
+minutes_L = 45
+launch = "agent-codex {ID} --model gpt-6-luna --effort {effort} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = ["no_localhost"]
+ask_first = false
+status = "active"
+until = ""
+note = "Cheap Codex review tier; never reviews Codex-written code (user 2026-11-06)."
+
+[model.codex-astra]
+tool = "codex"
+id = "gpt-6-astra"
+family = "gpt"
+roles = ["coding", "review"]
+cost_class = "scarce"
+quota_pool = "codex"
+effort = "medium"
+minutes_S = 20
+minutes_M = 45
+minutes_L = 90
+launch = "agent-codex {ID} --model gpt-6-astra --effort {effort} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = ["no_localhost"]
+ask_first = true
+status = "active"
+until = ""
+note = "Expensive: ask the user before every launch."
+
+[model.deepseek-flash]
+tool = "deepseek"
+id = "deepseek-v4.1-flash"
+family = "deepseek"
+roles = ["coding", "review", "research", "qc"]
+cost_class = "pay-per-use"
+quota_pool = "deepseek"
+effort = "high"
+minutes_S = 75
+minutes_M = 75
+minutes_L = 90
+launch = "agent-deepseek {ID} --effort {effort} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = "Write the findings and the PASS/FIX verdict by minute 8; no experiments."
+constraints = []
+ask_first = false
+status = "active"
+until = ""
+note = "2026-11-10 user: every DeepSeek run uses --minutes above 60, all roles. --effort accepts low|high|max; ask before max. Review effort high only for security, state or contract changes."
+
+[model.minimax]
+tool = "codex"
+id = "minimax/minimax-m3.1-flash"
+family = "minimax"
+roles = ["review"]
+cost_class = "pay-per-use"
+quota_pool = "vercel"
+effort = ""
+minutes_S = 15
+minutes_M = 15
+minutes_L = 15
+launch = "agent-codex {ID} --provider vercel --role review --minutes {minutes}"
+prompt_addendum = "Patch in small steps; never write a whole file."
+prompt_addendum_review = "Stop exploring by minute 10 and write the verdict."
+constraints = ["small_patches"]
+ask_first = false
+status = "active"
+until = ""
+note = "Fails with max_output_tokens on diffs above ~600 lines (AK-chain-multirepo); fine for small diffs."
+
+[model.glm-flash]
+tool = "glm"
+id = "zai-org/glm-5.3-flash"
+family = "glm"
+roles = ["review"]
+cost_class = "pay-per-use"
+quota_pool = "glm"
+effort = ""
+minutes_S = 75
+minutes_M = 75
+minutes_L = 75
+launch = "agent-glm {ID} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = false
+status = "active"
+until = ""
+note = "Mechanical checks and Chinese-text review only."
+
+[model.agy-flash-high]
+tool = "agy"
+id = "gemini-3.8-flash-high"
+family = "gemini"
+roles = ["coding", "review", "research"]
+cost_class = "subscription"
+quota_pool = "agy-gemini"
+effort = ""
+minutes_S = 20
+minutes_M = 45
+minutes_L = 90
+launch = "agent-agy {ID} --model gemini-3.8-flash-high --minutes {minutes}"
+prompt_addendum = "Stay focused: read only the files the brief names, use file tools not shell, never probe commands with which/ls/find. When compressing text, move rules verbatim; do not reword them."
+prompt_addendum_review = ""
+constraints = ["verify_one_command_per_line", "no_shell_probe"]
+ask_first = false
+status = "active"
+until = ""
+note = "2026-11-11: promotion ended; ~2% weekly per 41k-token call, frequent 503 capacity errors. S tasks and docs reviews only, not M coding."
+
+[model.agy-sonnet]
+tool = "agy"
+id = "claude-sonnet-4-6"
+family = "claude"
+roles = ["review"]
+cost_class = "subscription"
+quota_pool = "agy-claude"
+effort = ""
+minutes_S = 20
+minutes_M = 20
+minutes_L = 30
+launch = "agent-agy {ID} --allow-claude --model claude-sonnet-4-6 --role review --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = "Read-only: put findings as path:line — text and a last VERDICT line in your final message."
+constraints = ["verify_one_command_per_line", "no_shell_probe"]
+ask_first = false
+status = "active"
+until = "2026-11-18T00:00:00+00:00"
+note = "2026-11-11: ~9% weekly per 48k-token call; reported to leave free accounts on 2026-11-18 (acc2 is renewed). Good doc-diff reviewer."
+
+[model.agy-argon]
+tool = "agy"
+id = "gemini-4-argon-medium"
+family = "gemini"
+roles = ["coding"]
+cost_class = "scarce"
+quota_pool = "agy-gemini"
+effort = ""
+minutes_S = 20
+minutes_M = 45
+minutes_L = 90
+launch = "agent-agy {ID} --model gemini-4-argon-medium --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = ["verify_one_command_per_line", "no_shell_probe"]
+ask_first = false
+status = "removed"
+until = ""
+note = "2026-11-11 user: Google removed Argon temporarily; keep the row, set active when it returns."
+
+[model.muse]
+tool = "muse"
+id = "muse-spark-1.3"
+family = "muse"
+roles = ["review"]
+cost_class = "pay-per-use"
+quota_pool = "muse"
+effort = "medium"
+minutes_S = 15
+minutes_M = 15
+minutes_L = 15
+launch = ""
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = false
+status = "paused"
+until = ""
+note = "2026-11-06: credit used up; no launcher yet (P1 driver)."
