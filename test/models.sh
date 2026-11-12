@@ -20,11 +20,12 @@ if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then e
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role review >"$T/review"
 ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "deepseek-flash agy-sonnet codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-flash-high"
 ok "role filter excludes models without the role" "$(AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding | grep -cE '^(minimax|glm-flash|agy-sonnet|codex-luna) ')" "0"
-AGENT_KIT_NOW=2026-11-13T04:49:00Z run --role coding >"$T/utc-active"
-AGENT_KIT_NOW=2026-11-13T04:51:00Z run --role coding >"$T/utc-expired"
+printf '[model.luna-relay]\nuntil = "2026-11-13T11:50:00+07:00"\n' >"$T/until.toml"
+AGENT_KIT_NOW=2026-11-13T04:49:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-active"
+AGENT_KIT_NOW=2026-11-13T04:51:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-expired"
 if grep -q '^luna-relay ' "$T/utc-active" && ! grep -q '^luna-relay ' "$T/utc-expired"; then echo 'ok UTC expiry boundary'; else echo "FAIL UTC expiry boundary: active=$(grep '^luna-relay ' "$T/utc-active") expired=$(grep '^luna-relay ' "$T/utc-expired")"; FAIL=1; fi
-AGENT_KIT_NOW=2026-11-14T00:00:00+07:00 run --role coding >"$T/default"
-AGENT_KIT_NOW=2026-11-14T00:00:00+07:00 run --role coding --all >"$T/all"
+AGENT_KIT_NOW=2026-11-14T00:00:00+07:00 AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/default"
+AGENT_KIT_NOW=2026-11-14T00:00:00+07:00 AGENT_KIT_MODELS="$T/until.toml" run --role coding --all >"$T/all"
 if ! grep -q '^luna-relay ' "$T/default" && grep -q '^luna-relay .*status=expired$' "$T/all"; then echo 'ok until expiry'; else echo "FAIL until expiry: got default=$(cat "$T/default") all=$(grep '^luna-relay ' "$T/all")"; FAIL=1; fi
 cat >"$T/override.toml" <<'EOF'
 [model.codex-terra]

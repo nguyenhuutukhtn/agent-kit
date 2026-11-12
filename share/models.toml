@@ -45,8 +45,8 @@ prompt_addendum_review = ""
 constraints = []
 ask_first = false
 status = "active"
-until = "2026-11-13T11:50:00+07:00"
-note = "2026-11-10 user: free third-party relay, first choice for S/M in every repo until the end time; never reviews Codex-written code. Often killed at the cap before running the suite."
+until = ""
+note = "2026-11-12 user: the relay key formally ended, keep using it until its API errors, then set status = removed. 2026-11-10 user: free third-party relay, first choice for S/M in every repo; never reviews Codex-written code. Often killed at the cap before running the suite."
 
 [model.codex-terra]
 tool = "codex"
