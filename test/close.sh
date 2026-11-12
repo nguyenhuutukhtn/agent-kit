@@ -514,4 +514,15 @@ SH
     grep -q 'Do not probe for tools with which' "$T/preamble"
 }
 result "agy preamble forbids which" agy_preamble_case
+
+# Close from a linked task worktree reads its ledger there and writes PM data in main.
+git -C "$REPO" worktree add -q -b task/CLOSE-WT "$T/close-worktree" main
+mkdir -p "$T/close-worktree/build/logs"
+printf '{"id":"CLOSE-WT","time":"2026-11-12T00:00:00+0000","usage":{"requests":1,"prompt":2,"cached":0,"output":1}}\n' >"$T/close-worktree/build/logs/CLOSE-WT.usage.jsonl"
+token_rows_before=$(wc -l <"$TOKEN_LOG")
+(cd "$T/close-worktree" && agent-task close CLOSE-WT --force >/dev/null 2>&1)
+result "close worktree writes main pm_dir" test "$(wc -l <"$TOKEN_LOG")" -gt "$token_rows_before"
+result "close worktree writes main scorecard" grep -q '"task": "CLOSE-WT"' "$SCORECARD"
+result "close worktree leaves worktree docs unchanged" test ! -e "$T/close-worktree/docs/token_log.md"
+result "close worktree leaves worktree scorecard unchanged" test ! -e "$T/close-worktree/docs/scorecard.jsonl"
 exit "$FAIL"
