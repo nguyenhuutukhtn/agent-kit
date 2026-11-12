@@ -4,6 +4,7 @@ SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/chain-test.XXXXXX")
 export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
+export AGENT_AGY_NO_MODEL_CHECK=1
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
 export T

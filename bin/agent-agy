@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"
 # agent-agy --quota [--account NAME|all]
+# agent-agy --models [--account NAME]
 # agent-agy --account-add NAME
 set -uo pipefail
-USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --account-add NAME'
+USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME'
 
 read_quota() {
     local mode="${1:-parse}"
@@ -108,14 +109,17 @@ agy_call() {
         env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@"
     fi
 }
-quota_call() {
-    if [[ "$AGY_ACCOUNT" == default ]]; then agy_call "$@"; return $?; fi
+watched_call() {
     local seconds="${AGENT_AGY_QUOTA_SECONDS:-30}" pid watchdog status
     [[ "$seconds" =~ ^[0-9]{1,4}$ ]] && (( 10#$seconds >= 1 )) || seconds=30
     local out
     out="$(mktemp "${TMPDIR:-/tmp}/agent-agy-quota.XXXXXX")" || return 1
-    set_account_env "$AGY_ACCOUNT"
-    env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@" >"$out" 2>/dev/null &
+    if [[ "$AGY_ACCOUNT" == default ]]; then
+        env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy "$@" >"$out" 2>/dev/null &
+    else
+        set_account_env "$AGY_ACCOUNT"
+        env "${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"}" agy "$@" >"$out" 2>/dev/null &
+    fi
     pid=$!
     (
         sleep "$seconds"
@@ -136,6 +140,44 @@ quota_call() {
     cat "$out"
     rm -f "$out" "$out".*
     return "$status"
+}
+quota_call() {
+    if [[ "$AGY_ACCOUNT" == default ]]; then agy_call "$@"; return $?; fi
+    watched_call "$@"
+}
+model_list() { # refresh(0|1); sets MODEL_SLUGS and returns nonzero when unavailable
+    local refresh="${1:-0}" ttl="${AGENT_AGY_MODELS_TTL:-86400}" cache now age raw status tmp
+    [[ "$ttl" =~ ^[0-9]{1,9}$ ]] && (( 10#$ttl <= 2147483647 )) || ttl=86400
+    cache="$RUNS/agy-models/$AGY_ACCOUNT.txt"
+    MODEL_SLUGS=""
+    MODEL_LIST_LIVE=0
+    now="$(date +%s)"
+    if (( ! refresh )) && [[ -f "$cache" ]]; then
+        age="$(python3 - "$cache" "$now" <<'PY'
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        first = f.readline().strip()
+    stamp = int(first[2:]) if first.startswith("# ") else 0
+    print(max(0, int(sys.argv[2]) - stamp))
+except (OSError, ValueError):
+    print(2147483648)
+PY
+)"
+        if (( age < ttl )); then
+            MODEL_SLUGS="$(sed '1d' "$cache" | python3 -c 'import re,sys; p=re.compile(r"^[a-z0-9][a-z0-9.-]*$"); print("\n".join(line for line in sys.stdin.read().splitlines() if p.fullmatch(line)))')"
+            [[ -n "$MODEL_SLUGS" ]] && return 0
+        fi
+    fi
+    raw="$(watched_call models)"; status=$?
+    (( status == 0 )) || return 1
+    MODEL_LIST_LIVE=1
+    MODEL_SLUGS="$(printf '%s\n' "$raw" | python3 -c 'import re,sys; p=re.compile(r"^[a-z0-9][a-z0-9.-]*$"); print("\n".join(line.split("\t",1)[0] for line in sys.stdin.read().splitlines() if "\t" in line and p.fullmatch(line.split("\t",1)[0])))')"
+    [[ -n "$MODEL_SLUGS" ]] || return 1
+    mkdir -p "${cache%/*}" || return 1
+    tmp="$(mktemp "${cache}.XXXXXX")" || return 1
+    { printf '# %s\n' "$now"; printf '%s\n' "$MODEL_SLUGS"; } >"$tmp" && mv "$tmp" "$cache" || { rm -f "$tmp"; return 1; }
+    return 0
 }
 account_names() {
     printf '%s\n' default
@@ -277,6 +319,21 @@ for arg in "$@"; do
         exit 0
     fi
 done
+if [[ "${1:-}" == "--models" ]]; then
+    MACCOUNT="default"
+    if [[ $# -eq 3 && "$2" == "--account" && -n "$3" ]]; then MACCOUNT="$3"
+    elif [[ $# -ne 1 ]]; then echo "$USAGE" >&2; exit 2; fi
+    ROOT="$(agent-kit root)" || exit $?
+    if ! agent-kit config agents.allowed | grep -qx agy; then echo "agent-agy: not in agents.allowed for $ROOT" >&2; exit 3; fi
+    if [[ "$MACCOUNT" != default ]]; then
+        [[ "$MACCOUNT" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && -d "$AGY_ACCOUNTS_DIR/$MACCOUNT" ]] || { echo "agent-agy: no such account: $MACCOUNT" >&2; exit 2; }
+        if ! account_ready "$MACCOUNT"; then echo "agent-agy: account $MACCOUNT not logged in (run agent-agy --account-add $MACCOUNT)" >&2; exit 2; fi
+    fi
+    AGY_ACCOUNT="$MACCOUNT"
+    if model_list 1; then printf '%s\n' "$MODEL_SLUGS"; exit 0; fi
+    echo "agent-agy: model list unavailable (account $AGY_ACCOUNT)" >&2
+    exit 3
+fi
 if [[ "${1:-}" == "--quota" ]]; then
     QACCOUNT="default"
     if [[ $# -eq 1 ]]; then
@@ -617,6 +674,21 @@ elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
     chosen="$(pick_account "")" || exit 4
     AGY_ACCOUNT="$chosen"
     echo "agent-agy: account $chosen" >&2
+fi
+
+if [[ "${AGENT_AGY_NO_MODEL_CHECK:-}" != 1 ]]; then
+    if ! model_list 0; then
+        echo "agent-agy: model list unavailable (account $AGY_ACCOUNT); skipping model check" >&2
+    elif ! printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
+        if (( MODEL_LIST_LIVE )) || model_list 1; then
+            if ! printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
+                echo "agent-agy: model $MODEL not offered by agy (account $AGY_ACCOUNT); accepted: $(printf '%s\n' "$MODEL_SLUGS" | tr '\n' ' ' | sed 's/ $//')" >&2
+                exit 2
+            fi
+        else
+            echo "agent-agy: model list unavailable (account $AGY_ACCOUNT); skipping model check" >&2
+        fi
+    fi
 fi
 
 if [[ "$MODEL" == claude-* ]]; then

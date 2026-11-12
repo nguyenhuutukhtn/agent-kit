@@ -3,6 +3,7 @@
 # Usage: bash test/agy-accounts.sh
 export AGENT_NOTIFY=0 # tests never fire real desktop notifications or sounds
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
+export AGENT_AGY_NO_MODEL_CHECK=1
 export AGENT_NOTIFY_CHILD_TIMEOUT=0.2
 export AGENT_RUN_WATCHDOG_INTERVAL=0.05
 export AGENT_RUN_NETWATCH_INTERVAL=0.02
@@ -25,6 +26,7 @@ FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok $1"; else echo "FAIL $1: $2 != $3"; FAIL=1; fi; }
 calls() { python3 -c 'import json,os,sys; print(len(json.load(open(sys.argv[1]))) if os.path.exists(sys.argv[1]) else 0)' "$AGY_STATE"; }
 count_lines() { grep -c "$1" "$2" 2>/dev/null || true; }
+launch_model() { local env_args=() arg; for arg in "$@"; do case "$arg" in *=*) env_args+=("$arg") ;; *) break ;; esac; done; (cd "$REPO" && env -u AGENT_AGY_NO_MODEL_CHECK "${env_args[@]+"${env_args[@]}"}" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" "${@:${#env_args[@]}+1}"); }
 
 # Fake agy: records argv plus the environment an account needs, answers /usage from $HOME/usage.txt
 # (else $AGY_USAGE_FIXTURE), and emits stream-json like the real CLI. AGY_FAIL_HOME makes the run on
@@ -59,6 +61,20 @@ if not args and not os.environ.get("AGY_LOGIN_NO_TOKEN"):
     os.makedirs(os.path.dirname(token), exist_ok=True)
     with open(token, "w", encoding="utf-8") as handle:
         handle.write("fake-token")
+if args == ["models"]:
+    path = os.path.join(home, "models.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        if text.startswith("FAIL"):
+            raise SystemExit(1)
+        if text.startswith("SLEEP"):
+            import time
+            time.sleep(5)
+        sys.stdout.write(text)
+    else:
+        sys.stdout.write("Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n")
+    raise SystemExit(0)
 if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage":
     text = None
     path = os.path.join(home, "usage.txt")
@@ -118,13 +134,16 @@ def home_label(value):
 def is_usage(item):
     return item["argv"][:2] == ["-p", "/usage"]
 
+def is_models(item):
+    return item["argv"] == ["models"]
+
 
 def is_run(item):
-    return bool(item["argv"]) and not is_usage(item)
+    return bool(item["argv"]) and not is_usage(item) and not is_models(item)
 
 
 if field == "kind":
-    print("usage" if is_usage(call) else ("run" if is_run(call) else "bare"))
+    print("models" if is_models(call) else ("usage" if is_usage(call) else ("run" if is_run(call) else "bare")))
 elif field == "home":
     print(home_label(env.get("HOME")))
 elif field == "ssh":
@@ -139,6 +158,8 @@ elif field == "realhome":
     print(env.get("AGENT_REAL_HOME") or "unset")
 elif field == "kitlib":
     print(env.get("AGENT_KIT_LIB") or "unset")
+elif field == "models-n":
+    print(sum(1 for item in calls if is_models(item)))
 elif field == "usage-n":
     print(sum(1 for item in calls if is_usage(item)))
 elif field == "run-n":
@@ -537,5 +558,69 @@ PY
 ok "accounts quota all" \
     "$quota_all|$quota_check|$(call_field -1 usage-n)" \
     "1|default,a,c|1|== b: quota unavailable|99%,98%,91%,92%,93%,94%|4"
+
+# ---- model offer validation and listing ----
+case_reset
+(launch_model AGY-MODEL-BAD --model claude-sonnet-4-6-thinking --allow-claude --auto-resume 0 p >"$T/model-bad.out" 2>"$T/model-bad.err"); model_bad=$?
+ok "model check refuses unknown model" "$model_bad|$(grep -c 'model claude-sonnet-4-6-thinking not offered' "$T/model-bad.err")|$(grep -c 'accepted:.*claude-sonnet-4-6' "$T/model-bad.err")|$(call_field -1 kind)|$(call_field -1 models-n)|$(call_field -1 run-n)" "2|1|1|models|1|0"
+
+case_reset
+(launch_model AGY-MODEL-OK --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-ok.err"); model_ok=$?
+ok "model check accepts listed model" "$model_ok|$(call_field -1 kind)" "0|run"
+
+case_reset
+(launch_model AGY-MODEL-CACHE --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1)
+(launch_model AGY-MODEL-CACHE2 --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); cache_status=$?
+cache_format="$(head -1 "$T/runs/agy-models/default.txt" | grep -Ec '^# [0-9]+$')"
+cache_models_n="$(call_field -1 models-n)"
+(launch_model AGENT_AGY_MODELS_TTL=0 AGY-MODEL-TTL --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); ttl_status=$?
+ttl_models_n="$(call_field -1 models-n)"
+ok "model check uses cache" "$cache_status|$cache_models_n|$cache_format|$ttl_status|$ttl_models_n" "0|1|1|0|2"
+
+case_reset
+mkdir -p "$T/runs/agy-models"
+printf '# %s\ngemini-3.8-flash-high\n' "$(date +%s)" >"$T/runs/agy-models/default.txt"
+(launch_model AGY-MODEL-STALE --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); stale_status=$?
+ok "model check refreshes stale miss" "$stale_status|$(call_field 0 kind)|$(call_field -1 kind)" "0|models|run"
+
+case_reset
+printf 'FAIL\n' >"$HOME/models.txt"
+(launch_model AGY-MODEL-FAIL --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-fail.err"); fail_status=$?
+ok "model check list unavailable continues" "$fail_status|$(grep -c 'model list unavailable (account default); skipping model check' "$T/model-fail.err")|$(call_field -1 kind)" "0|1|run"
+
+case_reset
+printf 'SLEEP\n' >"$HOME/models.txt"
+started="$(date +%s)"
+(launch_model AGENT_AGY_QUOTA_SECONDS=1 AGY-MODEL-TIMEOUT --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-timeout.err"); timeout_status=$?
+elapsed=$(( $(date +%s) - started ))
+ok "model check timeout continues" "$timeout_status|$(grep -c 'model list unavailable (account default); skipping model check' "$T/model-timeout.err")|$(call_field -1 kind)|$([[ $elapsed -lt 10 ]] && echo fast || echo slow)" "0|1|run|fast"
+
+case_reset
+ready_accounts a b
+printf 'gemini-3.8-flash-low\tFlash Low\n' >"$ACC/a/models.txt"
+printf 'gemini-3.8-flash-high\tFlash High\n' >"$ACC/b/models.txt"
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-B --account b --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-b.err"); model_b=$?
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-A --account a --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-a.err"); model_a=$?
+ok "model check per account" "$model_b|$model_a|$(grep -c 'model gemini-3.8-flash-low not offered' "$T/model-b.err")|$(call_field -1 home)" "2|0|1|a"
+
+case_reset
+(launch_model --models >"$T/models.out" 2>"$T/models.err"); models_status=$?
+models_expected=$'gemini-3.8-flash-high\ngemini-3.8-flash-medium\ngemini-3.8-flash-low\nclaude-sonnet-4-6\nclaude-opus-4-6-thinking\ngpt-oss-120b-medium'
+ok "models flag lists slugs" "$models_status|$(cat "$T/models.out")|$(grep -c Fetching "$T/models.out")" "0|$models_expected|0"
+printf 'FAIL\n' >"$HOME/models.txt"
+(launch_model --models >/dev/null 2>"$T/models-fail.err"); models_fail=$?
+ok "models flag unavailable exits 3" "$models_fail" "3"
+
+case_reset
+ready_accounts a
+mkdir -p "$ACC/empty"
+printf 'gemini-3.8-flash-low\tFlash Low\n' >"$ACC/a/models.txt"
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" --models --account a >"$T/models-a.out" 2>"$T/models-a.err"); models_a=$?
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" --models --account empty >/dev/null 2>"$T/models-empty.err"); models_empty=$?
+ok "models flag per account" "$models_a|$(cat "$T/models-a.out")|$models_empty" "0|gemini-3.8-flash-low|2"
+
+case_reset
+(cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-MODEL-OPT --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); opt_status=$?
+ok "model check opt-out" "$opt_status|$(call_field -1 models-n)|$(call_field -1 kind)" "0|0|run"
 
 exit "$FAIL"
