@@ -9,6 +9,8 @@ set -uo pipefail
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
 [[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+CHAIN_LIB=$(python3 -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))), "lib"))' "${BASH_SOURCE[0]}")
+[[ -f "$CHAIN_LIB/chain_registry.py" ]] || CHAIN_LIB="$RUNSTATUS_LIB"
 
 # Open build/logs before the shell continuation starts, then inherit the trusted
 # descriptor as fd 9. This avoids validating a path and reopening it later.
@@ -123,6 +125,13 @@ USAGE="usage: agent-run <ID> [--append] [--role coding|review|qc|research] [--mi
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+python3 "$CHAIN_LIB/chain_registry.py" owner "$ID"
+owner_status=$?
+if [[ $owner_status -ne 0 ]]; then
+    if [[ $owner_status -eq 3 ]]; then exit 2; fi
+    echo 'agent-run: cannot check chain ownership' >&2
+    exit 1
+fi
 MINUTES=20
 ROLE=""
 BRIEF_ARG=""

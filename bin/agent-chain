@@ -140,6 +140,7 @@ if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "
     exit 2
 fi
 cat "$PRIVATE/admission.err" >&2
+export AGENT_CHAIN_OWNER="$ID"
 MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
 : > "$LOG"; : > "$FINDINGS"
 safe_write "$ID.chain.log" < "$LOG" || exit 6
@@ -200,17 +201,69 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
 PY
 }
 tree() {
- python3 - "$PRIVATE/repos.json" "$WORKTREE" <<'PYTREE'
-import hashlib,json,os,subprocess,sys
-repos=json.load(open(sys.argv[1]))
-if not repos: repos=[{'worktree':sys.argv[2]}]
+ python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" <<'PYTREE'
+import hashlib,json,os,stat,subprocess,sys
+sys.path.insert(0,sys.argv[5])
+import chain_registry
+record=chain_registry.read(os.path.join(sys.argv[6], 'chains', sys.argv[4]+'.json'),check_live=False)
+if not record or not isinstance(record.get('owns'),list): sys.exit(2)
+repos=json.load(open(sys.argv[1])) or [{'worktree':sys.argv[2]}]
+owns=record['owns'] if len(repos)==1 else []
+def owned(path): return any(not o or path==o or path.startswith(o+'/') for o in owns)
+def generated(path): return path.startswith('build/logs/'+sys.argv[4]+'-review.')
+result={}; outside=[]
 for entry in repos:
  wt=entry['worktree']
- status=subprocess.check_output(['git','status','--porcelain'],cwd=wt)
- diff=subprocess.check_output(['git','diff'],cwd=wt)
- print(hashlib.sha256(status+b'\0'+diff).hexdigest())
+ command=['git','ls-files','-z','--cached','--others','--exclude-standard']
+ if owns and all(owns): command+=['--']+[':(literal)'+p for p in owns]
+ paths=subprocess.check_output(command,cwd=wt).split(b'\0')
+ for raw in set(paths):
+  if not raw: continue
+  path=os.fsdecode(raw); full=os.path.join(wt,path)
+  if generated(path): continue
+  try:
+   st=os.lstat(full); digest=hashlib.sha256()
+   if stat.S_ISLNK(st.st_mode): digest.update(b'link:'+os.fsencode(os.readlink(full)))
+   elif stat.S_ISREG(st.st_mode):
+    digest.update(b'file:'+str(st.st_mode & 0o111).encode()+b':')
+    with open(full,'rb') as f:
+     while True:
+      block=f.read(1024*1024)
+      if not block: break
+      digest.update(block)
+   else: continue
+  except FileNotFoundError: continue
+  key=(entry.get('repo','')+'/' if len(repos)>1 else '')+path
+  result[key]=digest.hexdigest()
+ if owns:
+  status=subprocess.check_output(['git','status','--porcelain=v1','-z','--untracked-files=all'],cwd=wt).split(b'\0')
+  i=0
+  while i<len(status) and status[i]:
+   item=status[i]; i+=1; path=os.fsdecode(item[3:])
+   if not owned(path) and not generated(path): outside.append(path)
+   if item[:2].find(b'R')>=0 or item[:2].find(b'C')>=0:
+    if i<len(status):
+     path=os.fsdecode(status[i]); i+=1
+     if not owned(path) and not generated(path): outside.append(path)
+with open(sys.argv[3],'w') as f: json.dump({'files':result,'outside':sorted(set(outside))},f,sort_keys=True)
 PYTREE
 }
+check_tree() {
+ tree "$PRIVATE/after.json" || return 2
+ python3 - "$PRIVATE/before.json" "$PRIVATE/after.json" "$PRIVATE/outside-reported" >>"$LOG" <<'PYCOMPARE'
+import json,os,sys
+try:
+ before=json.load(open(sys.argv[1])); after=json.load(open(sys.argv[2]))
+ changed=sorted(k for k in before['files'].keys() | after['files'].keys() if before['files'].get(k)!=after['files'].get(k))
+ outside=sorted(set(before['outside']) ^ set(after['outside']))
+except (OSError,ValueError,KeyError,TypeError): sys.exit(2)
+if outside and not os.path.exists(sys.argv[3]):
+ print('Tree outside Owns changed during review: '+', '.join(outside[:10]))
+ open(sys.argv[3], 'w').close()
+if changed: print('Changed during review: '+', '.join(changed[:10])); sys.exit(1)
+PYCOMPARE
+}
+
 python3 "$LIB/chain_registry.py" phase "$ID" coding || true
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
 if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
@@ -265,11 +318,12 @@ printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 if [[ -e $OUT || -L $OUT ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 fi
-BEFORE=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
+tree "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
 python3 "$LIB/chain_registry.py" phase "$ID" review || true
 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
-AFTER=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
-[[ $AFTER == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+check_tree; tree_status=$?
+[[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+[[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
 verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
@@ -281,8 +335,9 @@ if [[ $VERDICT == none ]]; then
         elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
     fi
-    AFTER=$(tree) || { STATE='NEEDS-PM: cannot read tree'; finish; }
-    [[ $AFTER == "$BEFORE" ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+    check_tree; tree_status=$?
+    [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
     VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 fi
 [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
