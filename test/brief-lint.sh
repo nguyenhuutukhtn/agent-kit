@@ -319,7 +319,7 @@ npm --filter web run deploy
 ```
 '
 out=$(lint_repo GNOSCRIPT)
-ok "lint verify package flag value skipped" "$(has "$out" 'package.json has no script deploy')|$(has "$out" 'has no script web')|$(status_of "$out")" "yes|no|1"
+ok "lint verify workspace selection skipped" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
 
 base_brief NPMTEST 'Owns: `src/app.ts`' '## Verify
 
@@ -330,6 +330,31 @@ pnpm ls
 '
 out=$(lint_repo NPMTEST)
 ok "lint verify package skip list" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+# Separate base ref: package manifests exist only beneath web and sub/web.
+P="$T/package-dirs"; git_init "$P"
+mkdir -p "$P/web" "$P/sub/web" "$P/src" "$P/docs/tasks"
+printf '{"scripts":{"test":"true"}}\n' >"$P/web/package.json"
+printf '{"scripts":{"test":"true"}}\n' >"$P/sub/web/package.json"
+printf 'fixture\n' >"$P/src/app.ts"
+git -C "$P" add -A && git -C "$P" commit -qm base
+git -C "$P" branch -M main
+package_case() { # name, command, expected output, status
+    local name=$1 command=$2 expected=$3 status=$4 out
+    printf '# %s — fixture\nOwns: `src/app.ts`\n## Verify\n\n```sh\n%s\n```\n' "$name" "$command" >"$P/docs/tasks/$name.md"
+    out=$(lint_at "$P" "$name")
+    ok "lint package directory $name" "$(has "$out" "$expected")|$(status_of "$out")" "yes|$status"
+}
+package_case PNPMC 'pnpm -C web test' 'lint: 0 errors, 0 warnings' 0
+package_case PNPMDIR 'pnpm --dir=web run test' 'lint: 0 errors, 0 warnings' 0
+package_case PNPMSCRIPTARG 'pnpm -C web run test -- --dir=api' 'lint: 0 errors, 0 warnings' 0
+package_case NPMPREFIX 'npm --prefix web test' 'lint: 0 errors, 0 warnings' 0
+package_case YARNCWD 'yarn --cwd web test' 'lint: 0 errors, 0 warnings' 0
+package_case PNPMABSENT 'pnpm -C web run absent' 'pnpm run absent: package.json has no script absent' 1
+package_case PNPMNOPE 'pnpm -C nope test' 'no package.json at nope for pnpm test' 1
+package_case PNPMSUB 'cd sub && pnpm -C web test' 'lint: 0 errors, 0 warnings' 0
+package_case PNPMFILTER 'pnpm --filter web run deploy' 'lint: 0 errors, 0 warnings' 0
+package_case NPMWORKSPACE 'npm --workspace=web test' 'lint: 0 errors, 0 warnings' 0
 
 base_brief GHOSTTEST 'Owns: `src/app.ts`' '## Verify
 

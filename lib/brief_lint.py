@@ -44,7 +44,7 @@ PACKAGE_SKIP = {"exec", "dlx", "install", "i", "add", "ci", "remove", "update", 
                 "audit", "link", "unlink", "init", "publish", "pack", "store", "config",
                 "ls", "list", "outdated", "prune", "rebuild"}
 # Package-manager flags whose value is a path/scope, not a script name.
-PACKAGE_VALUE_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace"}
+PACKAGE_VALUE_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace", "--cwd"}
 META_CHARS = set("*?<>[]{}()$'\"`\\|&;=!\n\r\t")
 SELF_REFERENCE = re.compile(r"`?(^|[;&|(]\s*)agent-brief\s+verify\b")
 # A slash-less Read only token is a path only when it ends in a real file extension,
@@ -657,6 +657,21 @@ class Linter:
     def check_package(self, head: str, words: list[str], cwd: str) -> None:
         if any(word in ("exec", "dlx", "install") for word in words):
             return
+        directory_flags = {"pnpm": ("-C", "--dir"), "npm": ("--prefix",),
+                           "yarn": ("--cwd",)}.get(head, ())
+        package_cwd = cwd
+        i = 0
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            word = words[i]
+            flag, equals, value = word.partition("=")
+            if flag in ("--filter", "-F", "--workspace"):
+                return
+            if flag in directory_flags:
+                if not equals and i + 1 < len(words):
+                    value = words[i + 1]
+                if value:
+                    package_cwd = normalise_path(cwd, value)
+            i += 2 if word in PACKAGE_VALUE_FLAGS else 1
         index = self.skip_package_flags(words, 0)
         if index >= len(words):
             return
@@ -668,10 +683,10 @@ class Linter:
             if index >= len(words):
                 return
             sub = words[index]
-        scripts = self.package_scripts(cwd)
+        scripts = self.package_scripts(package_cwd)
         label = f"{head} run {sub}" if "run" in words[: index + 1] else f"{head} {sub}"
         if scripts is None:
-            self.error("Verify", f"no package.json at {cwd} for {label}")
+            self.error("Verify", f"no package.json at {package_cwd} for {label}")
         elif sub not in scripts:
             self.error("Verify", f"{label}: package.json has no script {sub}")
 

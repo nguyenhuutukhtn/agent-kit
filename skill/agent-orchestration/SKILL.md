@@ -14,7 +14,7 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 Default for a coding task: `agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:model|agy:model [--review-effort E] -- <coder command>` (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). The single launchers below are for docs-only S tasks, reviews, and continuing after NEEDS-PM.
 
 ```
-agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-5.6-luna / low
+agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high
