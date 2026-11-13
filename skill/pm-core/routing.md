@@ -38,7 +38,7 @@ Caps, per-model limits and notes: the registry row (`agent-kit models --all`).
 A `-fix` means the brief also failed: identify the missing expected value, real-path check, fixture, or constraint
 and repair the reusable brief guidance. Escalate one tier only when the worker missed or broke what the brief
 asked; when review findings are precise and name the fix, keep the tier or drop to low. Review effort is high only
-for security, state, or contract changes; otherwise medium.
+for security, state, or contract changes; otherwise low (the chain default).
 
 Precise `path:line` findings with a named fix go through `agent-review --route <ID> <findings-file>` and keep the
 tier. A design decision or tier escalation goes through a PM `-fix` brief instead.

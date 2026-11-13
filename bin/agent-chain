@@ -8,11 +8,11 @@ LIB="$SCRIPT_ROOT/lib"
 if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
-BRIEF= REVIEWER= EFFORT=low REVIEW_MIN=15 VERIFY_MIN=20 FIX_MIN=20
+BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN=15 VERIFY_MIN=20 FIX_MIN=20
 while [[ $# -gt 0 && $1 != -- ]]; do
     [[ $# -ge 2 ]] || usage
     case $1 in
-        --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2 ;; --review-effort) EFFORT=$2 ;;
+        --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2 ;; --review-effort) EFFORT=$2; EFFORT_GIVEN=1 ;;
         --review-minutes) REVIEW_MIN=$2 ;; --verify-minutes) VERIFY_MIN=$2 ;; --fix-minutes) FIX_MIN=$2 ;;
         *) usage ;;
     esac
@@ -26,6 +26,10 @@ BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF"
 [[ -f $BRIEF ]] || usage
 case $REVIEWER in deepseek|minimax) ;; codex:*|agy:*) [[ -n ${REVIEWER#*:} ]] || usage ;; *) usage ;; esac
 [[ $EFFORT == low || $EFFORT == high ]] || usage
+if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
+    echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
+    exit 2
+fi
 for n in "$REVIEW_MIN" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
 (( REVIEW_MIN >= 4 )) || usage
 if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
