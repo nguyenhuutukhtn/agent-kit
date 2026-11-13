@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Derive a run's display status without changing the registry."""
+import contextlib
 import json
 import os
 import re
@@ -75,13 +76,118 @@ def read_record(run_id):
     return record if isinstance(record, dict) and record.get("id") == run_id else None
 
 
+def notes(record):
+    if record.get("agent") != "agy":
+        return []
+    root, log = record.get("cwd"), record.get("log")
+    if not isinstance(root, str) or not root or not isinstance(log, str) or not log:
+        return []
+    try:
+        import safefile
+        with open(os.devnull, "w") as sink, contextlib.redirect_stderr(sink):
+            directory = safefile.logs_fd(root)
+            try:
+                descriptor = safefile.open_file(directory, os.path.basename(log), os.O_RDONLY)
+                with os.fdopen(descriptor, "rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    limit = 2 * 1024 * 1024
+                    handle.seek(max(0, size - limit))
+                    data = handle.read(limit)
+            finally:
+                os.close(directory)
+        if size > limit:
+            data = data.partition(b"\n")[2]
+        count = 0
+        target = ""
+        error_denial_seen = False
+        last_command = ""
+        last_command_has_error = False
+        last_tool_index = None
+        polls = 0
+        for raw in data.splitlines():
+            if raw.startswith(b"--- agent-run resume "):
+                last_command = ""
+                last_command_has_error = False
+            if b"jetski: no output produced" in raw:
+                if last_command and not last_command_has_error:
+                    count += 1
+                    target = last_command
+                elif not error_denial_seen:
+                    match = re.search(rb'the "([^"\r\n]+)" permission', raw)
+                    target = match.group(1).decode("utf-8", "replace") if match else "(unknown)"
+                    count += 1
+                last_command = ""
+            if not raw.lstrip().startswith(b"{"):
+                continue
+            try:
+                event = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                step = event.get("step") if isinstance(event.get("step"), dict) else event
+            state, info = step.get("state"), step.get("tool_info")
+            tool = step.get("tool_name")
+            if step.get("step_type") == "tool":
+                index = step.get("step_index")
+                if index != last_tool_index or tool != "run_command":
+                    last_command = ""
+                    last_command_has_error = False
+                last_tool_index = index
+                if state == "ACTIVE" and tool not in ("manage_task", "command_status", "wait", "wait_5_seconds"):
+                    polls = 0
+                if state in ("DONE", "ERROR"):
+                    polls = polls + 1 if tool in ("manage_task", "command_status", "wait", "wait_5_seconds") else 0
+            if tool == "run_command" and isinstance(info, dict):
+                params = info.get("parameters")
+                command = params.get("CommandLine") if isinstance(params, dict) else None
+                if isinstance(command, str):
+                    last_command = " ".join(command.splitlines())
+                    last_command_has_error = False
+            if state == "ERROR":
+                error = info.get("error") if isinstance(info, dict) else None
+                message = error.get("message") if isinstance(error, dict) else None
+                if isinstance(message, str):
+                    match = re.search(r'unsandboxed "(.*?)": user denied', message, re.DOTALL)
+                    if not match and tool == "run_command":
+                        match = re.search(r'denied permission to run command:\s*\n([^\n]+)', message)
+                    if not match:
+                        match = re.search(r'denied permission for (\S+)', message)
+                    if match:
+                        count += 1
+                        target = " ".join(match.group(1).splitlines())
+                        error_denial_seen = True
+                        if tool == "run_command":
+                            last_command_has_error = True
+        result = []
+        if count:
+            try:
+                from redact import redact
+                strip = dict.fromkeys([code for code in range(32) if code not in (9, 10)] + [127])
+                target = redact(target.translate(strip))[:80]
+            except Exception:
+                target = "(redaction unavailable)"
+            result.append("denied: %s x%d" % (target, count))
+        if polls >= 3 and derive(record) == "running":
+            result.append("waiting-background: %d polls" % polls)
+        return result
+    except (Exception, SystemExit):
+        return []
+
+
 def main(argv):
-    if len(argv) != 2:
+    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] not in ("--notes", "--notes-only")):
         return 2
     record = read_record(argv[1])
     if record is None:
         return 2
-    print(line(record))
+    if len(argv) == 2 or argv[2] == "--notes":
+        print(line(record))
+    if len(argv) == 3:
+        for note in notes(record):
+            print(note)
     return 0
 
 
