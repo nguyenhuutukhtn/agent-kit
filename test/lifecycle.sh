@@ -85,6 +85,51 @@ wait_for_file() {
     while ((tries < 200)) && [[ ! -e "$path" ]]; do tries=$((tries + 1)); sleep 0.05; done
     [[ -e "$path" ]]
 }
+status_write() {
+    python3 - "$1" "$2" "$$" <<'PY'
+import json, os, sys
+run_id, status, runner = sys.argv[1:]
+with open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w') as f:
+    json.dump({'id': run_id, 'cwd': os.environ['REPO'], 'status': status, 'runner': int(runner)}, f)
+PY
+}
+status_write Q1 running
+agent-ask Q1 'q?' >"$T/Q1.out" 2>&1 &
+q1_pid=$!; PIDS="$PIDS $q1_pid"
+if wait_for_file build/logs/Q1.ask; then
+    q1_answer=$(agent-answer Q1 'do X'); q1_answer_status=$?
+else
+    q1_answer=missing-ask; q1_answer_status=1
+fi
+tries=0
+while ((tries < 200)) && kill -0 "$q1_pid" 2>/dev/null; do tries=$((tries + 1)); sleep 0.05; done
+if kill -0 "$q1_pid" 2>/dev/null; then kill_tree "$q1_pid"; fi
+wait "$q1_pid"; q1_status=$?
+ok "blocking answer is labeled" "$q1_answer_status|$q1_answer|$q1_status|$(cat "$T/Q1.out")" "0|answered|0|ASK-PM: q?
+PM-ANSWER (the PM's reply to your question above; act on it now):
+do X"
+status_write Q2 running
+q2_answer=$(agent-answer Q2 'do Y'); q2_status=$?
+ok "late answer is queued and consumed once" "$q2_status|$q2_answer|$(agent-ask Q2 --inbox)|$(agent-ask Q2 --inbox)" "0|answered: no worker was waiting; queued in the inbox for its next agent-ask --inbox|PM-ANSWER to your earlier question: do Y|(no new notes)"
+agent-answer Q2 $'first\r\n\tsecond' >/dev/null
+ok "late multiline answer is one inbox line" "$(agent-ask Q2 --inbox)" 'PM-ANSWER to your earlier question: first second'
+status_write Q3 running
+agent-ask Q3 --no-wait 'q?' >/dev/null
+agent-answer Q3 'raw answer' >/dev/null
+q3_answer=$(agent-ask Q3 --await 1); q3_status=$?
+ok "await answer stays raw" "$q3_status|$q3_answer" '0|raw answer'
+status_write Q4 'exit 0'
+printf 'old question\n' > build/logs/Q4.ask
+q4_answer=$(agent-answer Q4 'resume work'); q4_status=$?
+ok "ended run queues stale ask answer" "$q4_status|$q4_answer|$(agent-ask Q4 --inbox)|$([[ -e build/logs/Q4.ask ]] && echo kept || echo removed)" "0|answered: no worker was waiting; queued in the inbox for its next agent-ask --inbox
+run Q4 is not running; resume it so the worker reads its inbox|PM-ANSWER to your earlier question: resume work|removed"
+status_write Q5 'exit 0'
+printf 'old question\n' > build/logs/Q5.ask
+printf 'untouched\n' > "$T/inbox-target"
+ln -s "$T/inbox-target" build/logs/Q5.inbox
+agent-answer Q5 'answer' >"$T/Q5.out" 2>"$T/Q5.err"; q5_status=$?
+ok "unsafe inbox preserves answer and removes ask" "$q5_status|$(grep -c 'agent-answer: could not append' "$T/Q5.err")|$([[ -e build/logs/Q5.ask ]] && echo kept || echo removed)|$(cat build/logs/Q5.answer)|$(cat "$T/inbox-target")|$(cat "$T/Q5.out")" "0|1|removed|answer|untouched|answered: no worker was waiting; queued in the inbox for its next agent-ask --inbox
+run Q5 is not running; resume it so the worker reads its inbox"
 wait_for_grep() {
     local path=$1 pattern=$2 tries=0
     while ((tries < 200)); do
@@ -104,14 +149,6 @@ start_wait() { # ID [flags]: always bounded, so a broken waiter fails instead of
     agent-status "$id" --wait "$@" --minutes 1 >"$T/$id.wait.out" 2>&1 &
     WAITPID=$!
     PIDS="$PIDS $WAITPID"
-}
-status_write() {
-    python3 - "$1" "$2" "$$" <<'PY'
-import json, os, sys
-run_id, status, runner = sys.argv[1:]
-with open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w') as f:
-    json.dump({'id': run_id, 'cwd': os.environ['REPO'], 'status': status, 'runner': int(runner)}, f)
-PY
 }
 agent-asking >"$T/asking.out" 2>"$T/asking.err"; code=$?
 ok "agent-asking requires ID" "$code|$(cat "$T/asking.err")|$(cat "$T/asking.out")" "2|usage: agent-asking <ID>|"

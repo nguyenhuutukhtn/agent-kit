@@ -388,6 +388,7 @@ PY
 asking_new=$(agent-asking ASK-NEW 2>/dev/null); asking_new_status=$?
 ok "asking reports fresh ask" "$asking_new_status|$asking_new" "0|fresh question"
 printf 'question to retire\n' >"$REPO/build/logs/ASK-RM.ask"
+status_write ASK-RM running "$$"
 answer_rm=$(agent-answer ASK-RM "the reply" 2>/dev/null); answer_rm_status=$?
 ok "agent-answer removes ask" "$answer_rm_status|$answer_rm|$(cat "$REPO/build/logs/ASK-RM.answer")|$([[ -e $REPO/build/logs/ASK-RM.ask ]] && echo ask-kept || echo ask-gone)" \
     "0|answered|the reply|ask-gone"
