@@ -26,3 +26,14 @@ extension `/clear` leaves the old process alive and a finishing task can wake an
 PID (`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`). One PM session owns a task:
 never Reload Window mid-turn. If a reset helps, give a short reason and a one-line opening prompt pointing to PM
 state and the active brief.
+
+## PM state hygiene
+
+Agents read PM state, skills and memory every session; old and new facts side by side cause wrong actions.
+- A rule, fact or handoff line that changed: replace the old line with the current one, short. No "Update <date>:",
+  no "(was X)", no incident story beside the rule; history belongs in git or `HISTORY.md`.
+- `STATUS.md`: the handoff/Now section is overwritten, never appended. The log keeps about 5 days; at each reset move
+  older lines to `HISTORY.md`. A log lesson that stays true becomes a rule in the overlay, then the log line goes.
+- Done task (after `agent-task done`): move durable decisions to the decisions/architecture doc, then remove its brief
+  and report from `docs/tasks/` and `docs/reports/`. Git repo: delete (git keeps them). Non-git PM dir: move to
+  `docs/archive/`, and `AGENTS.md` says agents never read `docs/archive/` unless a brief names a file there.
