@@ -11,6 +11,15 @@ fits better. A fresh brief contains all required context; a continuation prompt 
 ## Session reset and /clear
 
 At the end of every reply, check whether to reset: context large or compacted, a task closed, the next topic unrelated.
+
+Hard rule (user decision 2026-11-13): a warm context is not a reason to keep going.
+- A quiet point is: no worker running, no task awaiting PM review or in a `-fix`, every finished task's PR/MR open.
+  At a quiet point after a task closed or its PR opened, reset; do not start the next task in this session.
+- Parallel tasks: when one task closes while another still runs, do not start a new task in this session; finish
+  the running one to a quiet point, then reset.
+- Exceptions (state the reason in one line): the `-fix` of the same task, or a follow-up on the same files and
+  decisions launched at once.
+- Session compacted, or two tasks closed in it: reset at the next quiet point regardless.
 Never reset with an unanswered question or unsaved decision; first write decisions and the next action to PM state.
 Before `/clear` or a new session, stop every background shell and wait loop this session started (in the Cursor
 extension `/clear` leaves the old process alive and a finishing task can wake an invisible PM). Wait loops wait on a
