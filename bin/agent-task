@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] | check|ci <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] | check|ci <ID> [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
 verbose=no
 worktree_flag=no
-base_override= close_size= close_result= close_note= close_runs= close_force=
+base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --worktree) worktree_flag=yes; shift ;;
@@ -26,6 +26,9 @@ while [[ $# -gt 0 ]]; do
         --runs)
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --runs needs run ids" >&2; exit 2; }
             close_runs=$2; shift 2 ;;
+        --pm-since)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --pm-since needs an ISO timestamp" >&2; exit 2; }
+            close_pm_since=$2; shift 2 ;;
         --force) close_force=yes; shift ;;
         --verbose) verbose=yes; shift ;;
         *) usage ;;
@@ -35,7 +38,7 @@ done
 [[ $verbose == no || $action == check || $action == ci ]] || { echo "agent-task: --verbose is only valid with check/ci" >&2; exit 2; }
 [[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
 [[ -z $base_override || $action != start && $action != check && $action != ci ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
-[[ -z $close_size$close_result$close_note$close_runs$close_force || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
+[[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
 # Same alphabet as every other branch input: no option-like name, no parent traversal.
 valid_base() {
@@ -91,11 +94,12 @@ close_task() {
     fi
     # PM state belongs to the main checkout, while the ledger root stays with the task.
     close_pm_dir=$(cd "$close_root" && config pm.pm_dir)
-    local close_args=(--root "$root" --pm-dir "$close_pm_dir" --id "$id" --result "${close_result:-pass}")
+    local close_args=(--root "$root" --pm-dir "$close_pm_dir" --pm-cwd "$close_root" --id "$id" --result "${close_result:-pass}")
     [[ -z $close_size ]] || close_args+=(--size "$close_size")
     [[ -z $close_note ]] || close_args+=(--note "$close_note")
     [[ -z $close_runs ]] || close_args+=(--runs "$close_runs")
     [[ -z $close_force ]] || close_args+=(--force)
+    [[ -z $close_pm_since ]] || close_args+=(--pm-since "$close_pm_since")
     python3 "$lib/close.py" "${close_args[@]}"
 }
 
@@ -531,6 +535,45 @@ workspace_section() {
     '
 }
 
+# Apply the same byte limits to both forge body builders.
+forge_body_cap() {
+    python3 - "$@" <<'PYCODE'
+import sys
+mode, path = sys.argv[1:3]
+def head_lines(data, limit):
+    if len(data) <= limit:
+        return data
+    head = data[:limit]
+    boundary = head.rfind(b"\n")
+    return head[:boundary + 1] if boundary >= 0 else head
+if mode == "report":
+    data = open(path, "rb").read()
+    shown = head_lines(data, 20000)
+    sys.stdout.buffer.write(shown)
+    if len(shown) < len(data):
+        sys.stdout.buffer.write(("(worker report truncated: %d of %d bytes; full report in %s)\n" % (len(shown), len(data), sys.argv[3])).encode())
+else:
+    data = open(path, "rb").read()
+    if len(data) > 60000:
+        footer = b"\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n"
+        suffix = footer if data.endswith(footer) else b""
+        content = data[:-len(suffix)] if suffix else data
+        check_start = content.find(b"\n## Check\n")
+        check = b""
+        if check_start >= 0:
+            check = content[check_start:]
+            content = content[:check_start]
+            # Linked MRs may follow Check in workspace bodies; retain them when they fit.
+            linked = check.find(b"\n## Linked MRs\n")
+            if linked >= 0 and len(check) + len(suffix) + 100 > 60000:
+                check = check[:linked]
+        notice = b"\n(PR body truncated: byte limit)\n"
+        data = head_lines(content, 60000 - len(check) - len(suffix) - len(notice)) + notice + check + suffix
+        with open(path, "wb") as out:
+            out.write(data)
+PYCODE
+}
+
 workspace_body_write() {
     local body_file=$1 check_file=$2 check_status=$3 linked=$4 current=$5 report report_file report_error report_status i
     report_file=$(mktemp); report_error=$(mktemp)
@@ -544,7 +587,7 @@ workspace_body_write() {
         if [[ -n $report ]]; then
             report_status=0
             python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
-            if ((report_status == 0)); then echo "From \`$report\` (latest run):"; echo; cat "$report_file"; echo
+            if ((report_status == 0)); then echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
             elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
             else echo "(no report file)"; fi
         else echo "(no report file)"; fi
@@ -562,6 +605,7 @@ workspace_body_write() {
         fi
         if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
     } >"$body_file"
+    forge_body_cap body "$body_file"
     rm -f "$report_file" "$report_error"
 }
 
@@ -728,7 +772,7 @@ with os.fdopen(fd, "wb") as out:
 os.close(directory)
 ' "$safe_file" "$root" "$log_name" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
     if ((check_status != 0)); then
-        grep -E '^(FAIL |not ok |✖ )' "$log_path" | head -n 40 || true
+        grep -E '^(FAIL |[[:space:]]*(not ok |✖ ))' "$log_path" | head -n 40 || true
         if [[ -n $repo_name ]]; then printf 'CHECK FAIL %s %s exit %s (log: %s)\n' "$output_id" "$repo_name" "$check_status" "$log_path"
         else printf 'CHECK FAIL %s exit %s (log: %s)\n' "$output_id" "$check_status" "$log_path"; fi
     else
@@ -1026,7 +1070,7 @@ except (ValueError, AttributeError): sys.exit(1)
             report_status=0
             python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
             if ((report_status == 0)); then
-                echo "From \`$report\` (latest run):"; echo; cat "$report_file"; echo
+                echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
             elif ((report_status == 3)); then
                 echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
             else
@@ -1049,6 +1093,7 @@ except (ValueError, AttributeError): sys.exit(1)
         fi
         if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
     } >"$body_file"
+    forge_body_cap body "$body_file"
     # Keep the historical, inspectable PR body in build/logs when it is safe;
     # the private file remains the forge input if a worker planted a link.
     python3 "$safe_file" --root "$root" write "$id.pr.md" <"$body_file" >/dev/null 2>&1 || true
