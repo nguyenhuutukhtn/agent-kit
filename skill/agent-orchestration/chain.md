@@ -34,3 +34,5 @@ Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: 
 The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.md).
 
 `--review-effort low|high` (default `low`) applies only to the DeepSeek reviewer; other reviewers refuse it.
+
+A Codex worker exceeding three times the historical median uncached tokens for its model and role triggers a PM warning and continues. At six times the median, `caps.token_hard = true` enables a hard stop; the default is soft-only. A hard stop appears as `NEEDS-PM: coder exit 124` with `token cap:` in `<ID>.killed`. DeepSeek is checked after the run.

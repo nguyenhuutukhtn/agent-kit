@@ -550,6 +550,20 @@ fi
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
 # With --append (resume) the same descriptor is reopened O_APPEND, never unlinked,
 # and gets one resume marker before the worker starts.
+TOKEN_CAP_LIB="$SCRIPT_ROOT/lib/tokencap.py"
+[[ -f "$TOKEN_CAP_LIB" ]] || TOKEN_CAP_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/tokencap.py"
+TOKEN_CAPS=""
+TOKEN_HARD=false
+if [[ "$LAUNCHER" == agent-codex && -n "$MODEL" && -n "$ROLE" && -f "$TOKEN_CAP_LIB" ]]; then
+    PM_DIR=$(cd "$CWD" && python3 "$CONFIG" pm.pm_dir) || exit $?
+    case "$PM_DIR" in /*) ;; *) PM_DIR="$CWD/$PM_DIR" ;; esac
+    TOKEN_CAPS=$(python3 "$TOKEN_CAP_LIB" caps --scorecard "$PM_DIR/scorecard.jsonl" --model "$MODEL" --role "$ROLE")
+    if [[ "$TOKEN_CAPS" =~ ^cap\ soft=([0-9]+)\ hard=([0-9]+)\ median=([0-9]+)\ runs=([0-9]+)$ ]]; then
+        TOKEN_HARD=$(cd "$CWD" && python3 "$CONFIG" caps.token_hard) || exit $?
+    fi
+fi
+
+TOKEN_STARTED=$(date +%s)
 python3 - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$@" <<'PY' &
 import os, stat, sys, time
 name, root, token, append, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
@@ -809,6 +823,13 @@ disown "$NETWATCH" 2>/dev/null
     deadline=$(( run_started + cap_seconds ))
     soft_sent=0
     n=0
+    token_soft_sent=0; token_hard_sent=0; token_next=$TOKEN_STARTED
+    token_interval=${AGENT_RUN_TOKENCAP_INTERVAL:-30}
+    [[ "$token_interval" =~ ^[1-9][0-9]*$ ]] || token_interval=30
+    token_soft=; token_hard=; token_median=; token_thread=
+    if [[ "$TOKEN_CAPS" =~ ^cap\ soft=([0-9]+)\ hard=([0-9]+)\ median=([0-9]+)\ runs=([0-9]+)$ ]]; then
+        token_soft=${BASH_REMATCH[1]}; token_hard=${BASH_REMATCH[2]}; token_median=${BASH_REMATCH[3]}
+    fi
     watchdog_interval=${AGENT_RUN_WATCHDOG_INTERVAL:-1}
     [[ "$MINUTES" == 0 ]] && watchdog_interval=1
     while kill -0 "$PID" 2>/dev/null; do
@@ -831,6 +852,38 @@ disown "$NETWATCH" 2>/dev/null
         if (( $(date +%s) >= deadline )); then
             echo "wall-clock cap ${MINUTES}m reached" >"$KILLED_TMP"
             pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
+        fi
+        now=$(date +%s)
+        if [[ -n "$token_soft" ]] && (( now >= token_next )); then
+            token_next=$((now + token_interval))
+            if [[ -z "$token_thread" ]]; then
+                token_thread=$(python3 "$TOKEN_CAP_LIB" thread --log "/dev/fd/9/$ID.log")
+            fi
+            token_value=unknown
+            if [[ -n "$token_thread" ]]; then
+                token_value=$(python3 "$TOKEN_CAP_LIB" codex-live --thread "$token_thread" --since "$TOKEN_STARTED")
+            fi
+            token_value=${token_value#uncached=}
+            if [[ "$token_value" =~ ^[0-9]+$ ]]; then
+                if (( token_value > token_soft && token_soft_sent == 0 )); then
+                    token_message="token cap: $token_value uncached > soft $token_soft (3x median $token_median, $MODEL $ROLE)"
+                    pm_note "$token_message"
+                    notifier="$SCRIPT_ROOT/bin/agent-notify"
+                    [[ -x "$notifier" ]] || notifier=$(command -v agent-notify 2>/dev/null) || notifier=""
+                    [[ -z "$notifier" ]] || "$notifier" "$ID" "$token_message" --level warn </dev/null >/dev/null 2>&1 &
+                    token_soft_sent=1
+                fi
+                if (( token_value > token_hard )); then
+                    if [[ "$TOKEN_HARD" == true ]]; then
+                        echo "token cap: $token_value uncached > hard $token_hard (6x median $token_median, $MODEL $ROLE)" >"$KILLED_TMP"
+                        pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
+                    elif (( token_hard_sent == 0 )); then
+                        pm_note "token cap hard reached (soft-only mode)"
+                        token_hard_sent=1
+                        token_soft=  # Both soft-only notices are complete.
+                    fi
+                fi
+            fi
         fi
         (( n % 20 == 0 )) || continue
         repeats=$(python3 - "$ID.log" <<'PY'

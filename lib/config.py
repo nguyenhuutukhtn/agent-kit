@@ -33,6 +33,7 @@ DEFAULTS = {
     "sandbox.mise_dir": ".",
     "review.post": "inline",
     "review.label": "AI review",
+    "caps.token_hard": False,
     "notify.os": True,
     "notify.sound": True,
     "workspace.repos": [],
@@ -41,7 +42,7 @@ DEFAULTS = {
     "agy.allow": [],
 }
 ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow"}
-BOOL_KEYS = {"notify.os", "notify.sound"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard"}
 ENUMS = {
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},

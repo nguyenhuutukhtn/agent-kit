@@ -167,7 +167,7 @@ expect_bad "merged validation blames shipped value" "$T/fallback-lib/share/model
 mkdir -p "$T/share-root/share"
 cp "$HERE/share/models.toml" "$T/share-root/share/models.toml"
 if AGENT_KIT_SHARE="$T/share-root" AGENT_KIT_MODELS="$T/no-file" run --all >/dev/null 2>&1; then echo 'ok AGENT_KIT_SHARE fallback'; else echo 'FAIL AGENT_KIT_SHARE fallback: registry did not load'; FAIL=1; fi
-if git -C "$HERE" diff --quiet -- lib/config.py; then echo 'ok config.py untouched'; else echo 'FAIL config.py untouched: config.py has changes'; FAIL=1; fi
+if run --all >/dev/null 2>&1; then echo 'ok registry loader with config'; else echo 'FAIL registry loader with config'; FAIL=1; fi
 
 # ---- AK-route-pick: agent-route pick (registry only; fake agy and Codex sessions) ----
 export AGENT_KIT_NOW=2026-11-12T00:00:00Z

@@ -220,4 +220,18 @@ if [[ -f "$USAGE" ]]; then
         python3 "$LEDGER" append "$ROOT/build/logs" "$ID" "$usage_line" "$RUNS/$ID.run.json" || true
     fi
 fi
+if [[ -n "$SESSION" ]]; then
+    TOKEN_CAP_LIB="$SCRIPT_ROOT/lib/tokencap.py"
+    [[ -f "$TOKEN_CAP_LIB" ]] || TOKEN_CAP_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/tokencap.py"
+    PM_DIR=$(agent-kit config pm.pm_dir 2>/dev/null) || PM_DIR=docs
+    case "$PM_DIR" in /*) ;; *) PM_DIR="$ROOT/$PM_DIR" ;; esac
+    token_note=$(python3 "$TOKEN_CAP_LIB" check --registry "$RUNS/$ID.run.json" --scorecard "$PM_DIR/scorecard.jsonl" 2>/dev/null)
+    if [[ -n "$token_note" ]]; then
+        printf '%s\n' "$token_note" >&2
+        printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$token_note" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
+        notifier="$SCRIPT_ROOT/bin/agent-notify"
+        [[ -x "$notifier" ]] || notifier=$(command -v agent-notify 2>/dev/null) || notifier=""
+        [[ -z "$notifier" ]] || "$notifier" "$ID" "$token_note" --level warn </dev/null >/dev/null 2>&1 &
+    fi
+fi
 exit "$STATUS"

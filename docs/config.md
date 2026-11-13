@@ -25,6 +25,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | agy.allow | [] | Additional agy command allow rules (array of strings; repo and workspace). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
 | sandbox.mise_dir | "." | Relative directory under the repo root where mise resolves worker toolchains. |
+| caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
@@ -370,6 +371,8 @@ a worker-created symlink or hardlink.
 `notify.os` and `notify.sound` are booleans and default to `true`. Set either to
 `false` to disable OS notifications or their explicit sound. `AGENT_NOTIFY=0`
 temporarily disables the notifier for tests or a quiet session.
+
+`agent-run` warns when a Codex worker exceeds three times its historical median uncached tokens; `[caps] token_hard = true` enables a stop at six times the median.
 
 When a worker ends, `agent-run` sends a notification and appends its exit or watchdog
 result to `build/logs/<ID>.pm`. `AGENT_NOTIFY=0` silences the push, but not the `.pm` line.
