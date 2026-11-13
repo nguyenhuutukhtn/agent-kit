@@ -30,3 +30,5 @@ Registry: `~/.agent-runs/<ID>.run.json`. Files per run in `<repo>/build/logs/`: 
 `.pm` (what the user typed in the tab), `.ask` / `.answer` / `.inbox`, `.killed` (watchdog verdict).
 
 The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.md).
+
+`--review-effort low|high` (default `low`) applies only to the DeepSeek reviewer; other reviewers refuse it.

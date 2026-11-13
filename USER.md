@@ -21,7 +21,7 @@
 - Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
 - After a `-fix` caused by the worker missing or breaking the brief, escalate one tier instead of retrying the same route;
   precise review findings keep the tier or drop to low. Also repair the brief guidance that failed.
-- Use high review effort only for security, state, or contract changes; otherwise medium.
+- Use high review effort only for security, state, or contract changes; otherwise low (the chain default).
 - Run one coding worker at a time; the next task may start while the previous one is in cross-model review if
   their `Owns` do not overlap. Plan waves and review at dependency/contract checkpoints and wave end.
 
