@@ -100,7 +100,15 @@ pairs = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
     json.dump(pairs, f)
 PYCODE
-REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo 'agent-chain: cannot determine repository' >&2; exit 2; }
+if [[ -n $WORKSPACE_BASE ]]; then
+    REPO=$ROOT
+    ADMISSION_ROOTS=$(python3 -c 'import json,os,sys; print(json.dumps([os.path.realpath(r["worktree"]) for r in json.load(open(sys.argv[1]))]))' "$PRIVATE/repos.json") || exit 2
+    ADMISSION_ROOT=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[0])' "$ADMISSION_ROOTS") || exit 2
+else
+    REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo 'agent-chain: cannot determine repository' >&2; exit 2; }
+    ADMISSION_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
+    ADMISSION_ROOTS=$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
+fi
 MODEL= PROVIDER= TOOL=${1#agent-}
 args=("$@")
 i=0
@@ -118,7 +126,7 @@ done
 POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1
-if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" 2>"$PRIVATE/admission.err"; then
+if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" 2>"$PRIVATE/admission.err"; then
     admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
     if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
     else cat "$PRIVATE/admission.err" >&2; fi

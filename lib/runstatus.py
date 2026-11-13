@@ -49,14 +49,16 @@ def line(record):
         ask_name = record["id"] + ".ask"
         ask_path = os.path.join(root, "build", "logs", ask_name)
         try:
-            ask_mode = os.lstat(ask_path).st_mode
+            ask_stat = os.lstat(ask_path)
+            ask_mode = ask_stat.st_mode
         except OSError:
             ask_mode = None
         ask = _mtime(root, ask_name)
         answer = _mtime(root, record["id"] + ".answer")
         if ask is None and ask_mode is not None and not stat.S_ISREG(ask_mode):
             ask = 0  # Unsafe entries remain visible as pending; the waiter refuses their contents.
-        if ask is not None and (answer is None or ask > answer):
+        if (ask is not None and not (ask_mode is not None and stat.S_ISREG(ask_mode) and ask_stat.st_size == 0)
+                and (answer is None or ask > answer)):
             result += " asking"
     return result
 

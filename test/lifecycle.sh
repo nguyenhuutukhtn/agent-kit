@@ -100,6 +100,14 @@ with open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w')
     json.dump({'id': run_id, 'cwd': os.environ['REPO'], 'status': status, 'runner': int(runner)}, f)
 PY
 }
+agent-asking >"$T/asking.out" 2>"$T/asking.err"; code=$?
+ok "agent-asking requires ID" "$code|$(cat "$T/asking.err")|$(cat "$T/asking.out")" "2|usage: agent-asking <ID>|"
+status_write EMPTY-Q 'exit 0'
+: > build/logs/EMPTY-Q.ask
+ok "empty ask is not asking" "$(agent-status EMPTY-Q)" "EMPTY-Q exit 0"
+status_write EMPTY-Q running
+out="$(agent-status EMPTY-Q --wait --minutes 0.01 2>&1)"; code=$?
+ok "wait ignores empty ask" "$code|$out" "3|"
 status_write Q running
 printf 'please clarify\n' > build/logs/Q.ask
 out="$(agent-status Q --wait --minutes 0.2 2>&1)"; code=$?
