@@ -429,7 +429,17 @@ while [[ "${1:-}" == --* ]]; do
         --auto-resume) AUTO_RESUME="$2" ;;
         --role) ROLE="$2" ;;
         --resume) RESUME="$2" ;;
-        --allow) EXTRA_ALLOW+=("$2") ;;
+        --allow)
+            allow_first=1
+            for allow_word in $2; do
+                if (( allow_first )); then allow_first=0; continue; fi
+                case "$allow_word" in
+                    curl|jq|python3|python|node|npm|pnpm|mkdir|bash|sh|sed|awk|grep|find|git)
+                        printf 'agent-agy: --allow "%s" is one prefix rule; use one --allow per command (e.g. --allow curl --allow jq)\n' "$2" >&2
+                        break ;;
+                esac
+            done
+            EXTRA_ALLOW+=("$2") ;;
         --preset) PRESET="$2" ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
@@ -499,6 +509,8 @@ if ! printf '%s\n' "$ALLOWED_AGENTS" | grep -qx agy; then echo "agent-agy: not i
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 [[ -f "$SAFEFILE" ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+REDACTFILE="$SCRIPT_ROOT/lib/redact.py"
+[[ -f "$REDACTFILE" ]] || REDACTFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/redact.py"
 LEDGER="$SCRIPT_ROOT/lib/ledger.py"
 [[ -f "$LEDGER" ]] || LEDGER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/ledger.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
@@ -710,8 +722,12 @@ chmod 700 "$PRIVATE_OUT"
 cleanup_out() { rm -rf "$PRIVATE_OUT"; }
 trap cleanup_out EXIT
 
+if [[ -n "$RESUME" ]]; then
+    python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null || true
+fi
+
 footer() {
-    printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+    printf "\n\nRun at most one agent-ask %s --inbox per major step (new notes = instructions); if a question is open, end the run.\nMissing information? Run: agent-ask %s --no-wait \"<question>\", then end the run unless a task step can still be done without the answer. Never poll for an answer or use manage_task to check agent-ask." "$1" "$1"
     if [[ -n "$TASK_BRIEF" ]]; then
         printf "\nRun Verify only with \`agent-brief verify %s\` (all) or \`agent-brief verify %s <n>\` (one command); never cd, --dir or -C." "$1" "$1"
     fi
@@ -730,7 +746,7 @@ registry_addendum() {
 }
 
 PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.
-Do not probe for tools with which or command -v; run the command you need directly.'
+Do not probe for tools with which or command -v; run the command you need directly. Run one-line commands only, no \ line continuations.'
 if [[ "$PRESET" == worktree ]]; then
     PREAMBLE="$PREAMBLE
 Do not run \`git -C\`; your branch is checked by the PM. Run commands from the current directory only."
@@ -818,10 +834,28 @@ PY
     fi
 
     has_result=0
+    ask_mtime=$(python3 "$SAFEFILE" --root "$ROOT" mtime "$ID.ask" 2>/dev/null) || ask_mtime=""
+    if [[ -n "$ask_mtime" ]] && (( ask_mtime / 1000000000 >= START_TIME )); then
+        python3 "$SAFEFILE" --root "$ROOT" read "$ID.ask" >"$PRIVATE_OUT/question" 2>/dev/null || : >"$PRIVATE_OUT/question"
+    else
+        : >"$PRIVATE_OUT/question"
+    fi
     if (python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null || true) | python3 -c '
 import json, re, sys
 
-out_path, model, blocked_path, detail_path, cid_path, usage_path, run_id, asked_path = sys.argv[1:]
+out_path, model, blocked_path, detail_path, cid_path, usage_path, run_id, asked_path, redact_dir, ask_file = sys.argv[1:]
+try:
+    import importlib.util, os
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("agent_kit_redact", os.path.join(redact_dir, "redact.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    redact = module.redact
+    redactor_available = True
+except Exception:
+    redactor_available = False
+    def redact(value):
+        return "denied command (redaction unavailable)"
 raw_lines = sys.stdin.buffer.read().splitlines()
 marker = b"--- agent-run resume "
 for idx in range(len(raw_lines) - 1, -1, -1):
@@ -852,7 +886,7 @@ unanswered = ""
 
 
 def single_line(value):
-    return " ".join(value.splitlines())[:200]
+    return " ".join(value.splitlines())
 
 
 def denied_detail(entries):
@@ -869,9 +903,9 @@ def denied_detail(entries):
             text = "denied " + action
             params = last_tool_params.get(action)
             path = params.get("Path") if isinstance(params, dict) else None
-            if isinstance(path, str) and path:
-                text += ": " + single_line(path)
-        parts.append(text)
+            if redactor_available and isinstance(path, str) and path:
+                text += ": " + redact(single_line(path))
+        parts.append(text if len(text) <= 200 else text[:200] + "…")
     return ", ".join(parts) if parts else "denied action (command unknown)"
 
 
@@ -880,7 +914,7 @@ for raw in raw_lines:
     if b"jetski: no output produced" in raw:
         denied = True
         if last_command and not last_command_has_error and len(commands) < 3:
-            commands.append(last_command)
+            commands.append(redact(last_command))
         last_command = ""
     if not raw.startswith(b"{"):
         continue
@@ -920,15 +954,17 @@ for raw in raw_lines:
                     if len(question) >= 2 and question.startswith("\"") and question.endswith("\""):
                         question = question[1:-1]
                     if question:
-                        unanswered = question[:200]
+                        unanswered = redact(question)
     if state == "ERROR":
         info = step.get("tool_info")
         error = info.get("error") if isinstance(info, dict) else None
         message = error.get("message") if isinstance(error, dict) else None
         if isinstance(message, str):
             match = re.search(r"unsandboxed \"(.*?)\": user denied", message, re.DOTALL)
+            if not match and step.get("tool_name") == "run_command":
+                match = re.search(r"denied permission to run command:\s*\n([^\n]+)", message)
             if match and len(commands) < 3:
-                commands.append(single_line(match.group(1)))
+                commands.append(redact(single_line(match.group(1))))
                 last_command_has_error = True
     usage = step.get("usage")
     if state == "DONE" and isinstance(usage, dict):
@@ -957,6 +993,14 @@ for raw in raw_lines:
             resp = event.get("response")
             response_text = resp if isinstance(resp, str) else ""
         conv_id = cid if isinstance(cid, str) and pattern.match(cid) else ""
+
+try:
+    with open(ask_file, encoding="utf-8") as f:
+        question = f.read().strip()
+    if question:
+        unanswered = redact(single_line(question))
+except OSError:
+    pass
 
 blocked = denied or denied_result
 verdict_line = ""
@@ -1016,7 +1060,7 @@ with open(out_path, "w", encoding="utf-8") as handle:
         )
 
 raise SystemExit(0 if found_result else 1)
-' "$PRIVATE_OUT/result.out" "$MODEL" "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/usage" "$ID" "$PRIVATE_OUT/asked"
+' "$PRIVATE_OUT/result.out" "$MODEL" "$PRIVATE_OUT/blocked" "$PRIVATE_OUT/detail" "$PRIVATE_OUT/cid" "$PRIVATE_OUT/usage" "$ID" "$PRIVATE_OUT/asked" "$(dirname "$REDACTFILE")" "$PRIVATE_OUT/question"
     then
         has_result=1
     fi
@@ -1055,7 +1099,7 @@ raise SystemExit(0 if found_result else 1)
         prev_detail="$detail"
         printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "worker blocked: $detail (auto-resume $resumes_used/$AUTO_RESUME)" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
         CURRENT_CONVERSATION="$(cat "$PRIVATE_OUT/cid")"
-        CURRENT_PROMPT="Your last action was denied by policy: $detail. Do not run it again or rephrase it. Use file tools (read_file, grep, edit) or run agent-ask $ID \"<question>\" for anything you need, then continue the task from where you stopped."
+        CURRENT_PROMPT="Your last action was denied by policy: $detail. Do not run it again or rephrase it. Use file tools (read_file, grep, edit) to continue the task from where you stopped; if you need an answer, run agent-ask $ID --no-wait \"<question>\", then end the run."
         CURRENT_MIN="$rem_min"
         IS_RESUME=1
         continue

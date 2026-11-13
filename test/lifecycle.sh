@@ -67,6 +67,19 @@ while ((tries < 200)) && [[ ! -f build/logs/HELPCHKQ.ask ]]; do tries=$((tries +
 ok "agent-ask accepts dash question after separator" "$(cat build/logs/HELPCHKQ.ask 2>/dev/null)" "-x"
 kill_tree "$help_question_pid"; wait "$help_question_pid" 2>/dev/null || true
 rm -f build/logs/HELPCHKQ.ask
+printf 'original question\n' > build/logs/ASK-GUARD.ask
+agent-ask ASK-GUARD --list >"$T/guard.out" 2>&1; guard_status=$?
+ok "unknown flag preserves question" "$guard_status|$(cat build/logs/ASK-GUARD.ask)" "2|original question"
+no_wait_status=$(bounded_run "$T/no-wait.out" agent-ask ASK-GUARD --no-wait 'q?')
+ok "no-wait records question" "$no_wait_status|$(cat build/logs/ASK-GUARD.ask)" "0|q?"
+agent-ask ASK-GUARD --inbox >/dev/null
+agent-ask ASK-GUARD --inbox >/dev/null
+idle_out=$(agent-ask ASK-GUARD --inbox)
+ok "third empty inbox poll warns" "$idle_out" "(no new notes) No answer yet: end the run now and state the open question in your final message."
+printf 'note\n' > build/logs/ASK-GUARD.inbox
+agent-ask ASK-GUARD --inbox >/dev/null
+idle_out=$(agent-ask ASK-GUARD --inbox)
+ok "delivered note resets idle count" "$idle_out" "(no new notes)"
 wait_for_file() {
     local path=$1 tries=0
     while ((tries < 200)) && [[ ! -e "$path" ]]; do tries=$((tries + 1)); sleep 0.05; done

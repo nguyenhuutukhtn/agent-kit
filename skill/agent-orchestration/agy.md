@@ -12,7 +12,7 @@ quota still spent). Claude 4.6 and GPT-OSS are reported to leave free accounts o
 ## Accounts and authentication
 
 With several Antigravity accounts, `--account auto` (the default once an extra account exists) picks the account whose
-weekly window resets soonest among those above `--account-min`. An extra account is logged in when its
+weekly window resets soonest among those above `--account-min`, using expiring quota first. It is not round-robin; pin `--account accN` to rotate or spread load. An extra account is logged in when its
 `.gemini/antigravity-cli/antigravity-oauth-token` file exists and is non-empty. Re-running
 `agent-agy --account-add <name>` retries login for a half-created account. Extra-account quota reads are capped by
 `AGENT_AGY_QUOTA_SECONDS` (30 seconds by default).
@@ -29,3 +29,5 @@ It unsets `SSH_*` variables, enforces a shell command allow-list via `--settings
 supports `--resume last|<conversation-id>` (the last conversation id of any event in `build/logs/<ID>.log`, so it works after a cap kill), and writes
 `result.response` plus `usage: model=<m> provider=google requests=<n> prompt=<sum> cached=<sum> output=<sum> reasoning=<sum>`
 to `build/logs/<ID>.out`.
+
+Use one `--allow` per command prefix, for example `--allow curl --allow jq`. HTTP probes need explicit rules and one-line commands; agy denies `\` continuations and pipes into unlisted commands. A worker asks with `agent-ask <ID> --no-wait "<question>"` and ends the run with `asked, no answer`; answer with `--resume last "<answer>"`.
