@@ -27,7 +27,7 @@ PY
     esac
 done
 if [[ -z "$WAIT" ]]; then
-    python3 "$RUNSTATUS_LIB/runstatus.py" "$ID"
+    python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes
     exit $?
 fi
 deadline=$(python3 -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
@@ -78,6 +78,7 @@ while :; do
     state="${status% asking}"
     if [[ "$state" != running ]]; then
         echo "$line"
+        python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
         # An ended run can still leave a question behind; the PM should see it without losing the exit code.
         [[ -n "$asking" && -z "$IGNORE_ASK" ]] && echo "question: $(question_text)"
         [[ "$state" == "exit 0" || "$state" == done ]] && exit 0
@@ -85,6 +86,7 @@ while :; do
     fi
     if [[ -n "$asking" && -z "$IGNORE_ASK" ]]; then
         echo "$line"
+        python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
         echo "question: $(question_text)"
         exit 4
     fi

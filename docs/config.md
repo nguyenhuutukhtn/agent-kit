@@ -435,8 +435,10 @@ rules as `lib/safefile.py`, so a symlinked, hardlinked or special `.ask` yields 
 unreadable ask file)` without following the link. Newlines and other control characters become spaces, and the text
 is cut to 300 characters without splitting a UTF-8 character. An end state that still has a pending question
 (`exit 0 asking`, `stale asking`) prints the `question:` line too, with its exit code unchanged (0 or 1).
-`--ignore-ask` with `--wait` keeps waiting for the run to end while a question is pending. Without `--wait`, status
-output is unchanged.
+`--ignore-ask` with `--wait` keeps waiting for the run to end while a question is pending. For agy runs, status
+may include `denied: <target> xN` and `waiting-background: N polls` lines, in that order, after the status line.
+The denial count covers the last 2 MiB of the log and can drop as long logs grow.
+With `--wait`, these notes appear before any `question:` line.
 
 For runs capped at 10 seconds or more, `agent-run` sends one automatic inbox note after 70% of the cap has elapsed,
 asking the worker to update its report and verdict. Caps under two minutes express the remaining time in seconds;
