@@ -71,7 +71,9 @@ if [[ $ACTION == verify ]]; then
 fi
 
 BASE_BRANCH=$(agent-kit config repo.base_branch) || exit 2
-args=(lint --root "$ROOT" --mode "$MODE" --brief "$BRIEF" --base-branch "$BASE_BRANCH")
+BRANCH_PREFIX=$(agent-kit config repo.branch_prefix) || exit 2
+BRANCH_PREFIX=${BRANCH_PREFIX:-task/}
+args=(lint --root "$ROOT" --mode "$MODE" --brief "$BRIEF" --base-branch "$BASE_BRANCH" --branch-prefix "$BRANCH_PREFIX")
 [[ -n $ID ]] && args+=(--id "$ID")
 [[ -n $TOOL ]] && args+=(--tool "$TOOL")
 if [[ $MODE == workspace ]]; then

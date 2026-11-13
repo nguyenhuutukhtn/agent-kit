@@ -23,7 +23,7 @@ import brief as brief_lib  # noqa: E402
 
 USAGE = (
     "usage: brief_lint.py lint --root R --mode repo|workspace --brief PATH "
-    "[--id ID] [--tool T] [--base-branch B] [--repo REL]... | "
+    "[--id ID] [--tool T] [--base-branch B] [--branch-prefix P] [--repo REL]... | "
     "verify --root R --id ID --brief PATH [--index N]"
 )
 
@@ -72,14 +72,16 @@ def git(repo: str, *args: str) -> subprocess.CompletedProcess:
 class Ref:
     """One repository's base ref and the read-only queries lint needs."""
 
-    def __init__(self, repo: str, base: str) -> None:
+    def __init__(self, repo: str, base: str, name: str | None = None) -> None:
         self.repo = repo
         self.base = base
         self.label = repo
         self.valid = False
-        remotes = git(repo, "remote").stdout.split()
-        prefix = "refs/remotes/origin/" if "origin" in remotes else "refs/heads/"
-        self.name = prefix + base
+        if name is None:
+            remotes = git(repo, "remote").stdout.split()
+            prefix = "refs/remotes/origin/" if "origin" in remotes else "refs/heads/"
+            name = prefix + base
+        self.name = name
 
     def exists(self) -> bool:
         return git(self.repo, "rev-parse", "--verify", "--quiet", self.name).returncode == 0
@@ -471,6 +473,12 @@ class Linter:
         section = section_text(text, "Read only")
         if section is None:
             return
+        task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
+        task_refs = []
+        for ref in self.refs:
+            task_ref = Ref(ref.repo, "", name="refs/heads/" + self.args.branch_prefix + task_id)
+            task_ref.resolve()
+            task_refs.append(task_ref)
         for match in re.finditer(r"`([^`\n]+)`", section):
             token = match.group(1).strip()
             tail = section[match.end():].split("`", 1)[0].split("\n", 1)[0]
@@ -482,6 +490,11 @@ class Linter:
                 content = self.refs[index].show(candidate)
                 if content is not None:
                     break
+            if content is None:
+                for index, candidate in self.stripped_forms(path):
+                    content = task_refs[index].show(candidate)
+                    if content is not None:
+                        break
             if content is None and self.workspace_root_path(path):
                 try:
                     with open(os.path.join(self.args.root, path), encoding="utf-8") as handle:
@@ -797,13 +810,14 @@ def parse(argv: list[str]):
     args.id = ""
     args.tool = ""
     args.base_branch = "main"
+    args.branch_prefix = "task/"
     args.repo = []
     args.index = None
     index = 0
     while index < len(rest):
         item = rest[index]
         if item in ("--root", "--mode", "--brief", "--id", "--tool", "--base-branch",
-                    "--repo", "--index"):
+                    "--branch-prefix", "--repo", "--index"):
             if index + 1 >= len(rest):
                 print(USAGE, file=sys.stderr)
                 raise SystemExit(2)
@@ -821,6 +835,8 @@ def parse(argv: list[str]):
                 args.tool = value
             elif item == "--base-branch":
                 args.base_branch = value
+            elif item == "--branch-prefix":
+                args.branch_prefix = value or "task/"
             elif item == "--repo":
                 args.repo.append(value)
             else:

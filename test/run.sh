@@ -1162,17 +1162,26 @@ export ROUTE_LOG="$T/route.log"
 route_record ROUTE-CODEX codex 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-review --route ROUTE-CODEX "$T/route-findings.md" --minutes 7 >/dev/null)
 ok "route resumes codex with findings" "$(head -1 "$ROUTE_LOG")|$(grep -c 'arg=--resume' "$ROUTE_LOG")|$(grep -c 'src/app.js:7 — use the named fix' "$ROUTE_LOG")" "codex|1|1"
+ok "route prompt forbids pm files" "$(grep -c 'never edit STATUS.md or token_log.md in any folder' "$ROUTE_LOG")|$(grep -c 'STATUS and token_log' "$ROUTE_LOG")" "1|0"
+printf 'Review context\n- src/a.js:1 — first\n* src/b.js:2 — second\nVerify: run tests\n' >"$T/route-context.md"
+route_record ROUTE-CONTEXT codex running $$
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-CONTEXT "$T/route-context.md" >/dev/null); route_context=$?
+ok "route skips prose context" "$route_context" "0"
+printf 'Context\n- src/a.js:1 — first\n- bad finding\n' >"$T/route-invalid.md"
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-CODEX "$T/route-invalid.md" >/dev/null 2>"$T/route-invalid.err"); route_invalid=$?
+ok "route names the bad list item" "$route_invalid|$(grep -c 'line 3: - bad finding' "$T/route-invalid.err")" "3|1"
 route_record ROUTE-DEEP deepcode 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-DEEP "$T/route-findings.md" >/dev/null)
 ok "route resumes deepcode via agent-deepseek" "$(grep -c '^deepseek$' "$ROUTE_LOG")" "1"
 route_record ROUTE-LIVE codex running $$
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-LIVE "$T/route-findings.md" >"$T/route-live.out")
-ok "route running run goes to inbox" "$(cat "$T/route-live.out")|$(grep -c '^tell$' "$ROUTE_LOG")" "routed to inbox of running ROUTE-LIVE|1"
+route_live_message=$(awk '/^id=ROUTE-LIVE$/ { found=1; next } found && /^tell$/ { exit } found { print }' "$ROUTE_LOG")
+ok "route running run goes to inbox" "$(cat "$T/route-live.out")|$(grep -c '^id=ROUTE-LIVE$' "$ROUTE_LOG")|$(printf '%s\n' "$route_live_message" | grep -c 'token_log.md')|$(printf '%s\n' "$route_live_message" | grep -c 'src/app.js:7 — use the named fix')" "routed to inbox of running ROUTE-LIVE|1|1|1"
 route_record ROUTE-STALE codex running
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-STALE "$T/route-findings.md" >/dev/null)
 ok "route stale run resumes" "$(grep -c '^codex$' "$ROUTE_LOG")" "2"
 printf 'not a finding\n' >"$T/route-bad.md"
-(cd "$ROUTE_ROOT" && agent-route ROUTE-CODEX "$T/route-bad.md" >/dev/null 2>&1); route_bad_findings=$?
+(cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-CODEX "$T/route-bad.md" >/dev/null 2>&1); route_bad_findings=$?
 ok "route refuses findings without path:line" "$route_bad_findings" "3"
 route_record ROUTE-UNKNOWN qwen 'exit 1'
 (cd "$ROUTE_ROOT" && agent-route ROUTE-UNKNOWN "$T/route-findings.md" >/dev/null 2>&1); route_unknown=$?

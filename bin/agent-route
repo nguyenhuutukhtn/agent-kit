@@ -37,15 +37,19 @@ if record is None:
 finding = re.compile(r"^(.*):(\d+) — (.*)$")
 valid = 0
 with open(sys.argv[2], encoding="utf-8") as handle:
-    for row in handle.read().splitlines():
+    for number, row in enumerate(handle.read().splitlines(), 1):
         stripped = row.strip()
         if not stripped or re.match(r"^#{1,6}(?:\s|$)", stripped):
             continue
-        item = re.sub(r"^(?:- |\* |[0-9]+\. )", "", row)
-        if not finding.match(item):
+        list_item = re.match(r"^(?:- |\* |[0-9]+\. )", stripped)
+        item = stripped[list_item.end():] if list_item else stripped
+        if finding.match(item):
+            valid += 1
+        elif list_item:
+            print(f"findings need path:line — text; line {number}: {row[:120]}; write a -fix brief instead", file=sys.stderr)
             raise SystemExit(3)
-        valid += 1
 if not valid:
+    print("findings need path:line — text; write a -fix brief instead", file=sys.stderr)
     raise SystemExit(3)
 print(derive(record))
 print(record.get("agent", ""))
@@ -53,7 +57,6 @@ print(record.get("cwd", ""))
 PY
 ) || {
     status=$?
-    if [[ $status -eq 3 ]]; then echo "findings need path:line — text; write a -fix brief instead" >&2; fi
     exit "$status"
 }
 STATUS=$(printf '%s\n' "$META" | sed -n '1p')
@@ -66,7 +69,7 @@ case "$AGENT" in
 esac
 TEXT=$(<"$FINDINGS")
 PROMPT="Review findings for $ID. Fix exactly these, nothing else: $TEXT
-Then rerun the brief's Verify, update the report, STATUS and token_log. Leave changes uncommitted. If a finding needs a decision, ask with agent-ask instead of guessing."
+Then rerun the brief's Verify, update the report, and never edit STATUS.md or token_log.md in any folder (the PM records them). Leave changes uncommitted. If a finding needs a decision, ask with agent-ask instead of guessing."
 mkdir -p "$ROOT/build/logs"
 EPOCH=$(date +%s)
 printf '%s' "$TEXT" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.route.$EPOCH.md"
@@ -74,7 +77,7 @@ printf '%s' "$TEXT" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.route
 [[ -d "$ROOT" ]] || { echo "recorded run directory is gone: $ROOT" >&2; exit 2; }
 cd "$ROOT"
 if [[ "$STATUS" == running ]]; then
-    agent-tell "$ID" "$TEXT"
+    agent-tell "$ID" "$PROMPT"
     echo "routed to inbox of running $ID"
     exit 0
 fi

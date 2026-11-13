@@ -31,6 +31,7 @@ case $1 in
         case ${2:-} in
             pm.briefs_dir) printf '%s\n' "$here/docs/tasks" ;;
             repo.base_branch) printf '%s\n' "${AGENT_KIT_FAKE_BASE:-main}" ;;
+            repo.branch_prefix) printf '%s\n' "${AGENT_KIT_FAKE_PREFIX:-task/}" ;;
             *) printf '\n' ;;
         esac ;;
 esac
@@ -464,6 +465,35 @@ bash test/ok.sh
 '
 out=$(lint_repo ORIGIN)
 ok "lint follows origin not local branch" "$(has "$out" 'error: Owns: src/local-only/deep.ts')|$(has "$out" 'error: Read only: src/local-only.ts does not exist')|$(has "$out" 'Owns: src/local-only.ts does not')" "yes|yes|no"
+
+# A Read only file committed on the matching task branch is visible by ID and --brief.
+git -C "$R" branch task/TASKREAD refs/remotes/origin/main
+printf 'task branch only\n' >"$R/src/task-only.ts"
+git -C "$R" add src/task-only.ts
+task_tree=$(git -C "$R" write-tree)
+task_commit=$(printf 'task fixture\n' | git -C "$R" commit-tree "$task_tree" -p refs/remotes/origin/main)
+git -C "$R" update-ref refs/heads/task/TASKREAD "$task_commit"
+git -C "$R" reset -q HEAD -- src/task-only.ts
+rm -f "$R/src/task-only.ts"
+base_brief TASKREAD 'Owns: `src/app.ts`' '## Read only
+- `src/task-only.ts`
+- `src/absent-everywhere.ts`
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo TASKREAD)
+out_id=$(lint_id TASKREAD)
+ok "lint read only sees task branch" "$(has "$out" 'Read only: src/task-only.ts does not exist')|$(has "$out_id" 'Read only: src/task-only.ts does not exist')|$(has "$out" 'Read only: src/absent-everywhere.ts does not exist')" "no|no|yes"
+
+git -C "$R" update-ref refs/heads/custom/TASKREAD "$task_commit"
+git -C "$R" update-ref -d refs/heads/task/TASKREAD
+out=$(AGENT_KIT_FAKE_PREFIX=custom/ lint_repo TASKREAD)
+out_id=$(AGENT_KIT_FAKE_PREFIX=custom/ lint_id TASKREAD)
+ok "lint read only sees configured task branch" "$(has "$out" 'Read only: src/task-only.ts does not exist')|$(has "$out_id" 'Read only: src/task-only.ts does not exist')|$(has "$out" 'Read only: src/absent-everywhere.ts does not exist')" "no|no|yes"
 
 { printf '# NOORIGIN\nOwns: `src/keep.ts`, `src/fresh.ts`\n\n## Verify\n\n```sh\nbash -n src/keep.ts\n```\n'; } >"$N/docs/tasks/NOORIGIN.md"
 out=$(lint_at "$N" NOORIGIN)
