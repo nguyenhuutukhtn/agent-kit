@@ -502,7 +502,7 @@ fi
 
 [[ -z "$PRESET" || "$PRESET" == worktree ]] || { echo "agent-agy: invalid preset: $PRESET" >&2; exit 2; }
 if [[ "$PRESET" == worktree ]]; then
-    EXTRA_ALLOW+=("git branch --show-current" "git rev-parse" "find" "sed -n" "rg" "grep -rn" "pwd")
+    EXTRA_ALLOW+=("git branch --show-current" "git rev-parse" "find" "grep -rn" "pwd")
 fi
 if (( PNPM )); then
     EXTRA_ALLOW+=("pnpm run verify" "pnpm run test" "pnpm run typecheck" "pnpm run lint" "pnpm run format" "pnpm exec vitest" "pnpm exec prettier" "bash scripts/check.sh")

@@ -1419,8 +1419,9 @@ agy_preset_check="$(python3 - "$AGY_STATE" <<'PYPRESET'
 import json, sys
 args = json.load(open(sys.argv[1]))[-1]['argv']
 allow = json.loads(args[args.index('--settings')+1])['permissions']['allow']
-required = ['git branch --show-current','git rev-parse','find','sed -n','rg','grep -rn','pwd','pnpm run verify','pnpm run test','pnpm run typecheck','pnpm run lint','pnpm run format','pnpm exec vitest','pnpm exec prettier','bash scripts/check.sh']
+required = ['git branch --show-current','git rev-parse','find','grep -rn','pwd','pnpm run verify','pnpm run test','pnpm run typecheck','pnpm run lint','pnpm run format','pnpm exec vitest','pnpm exec prettier','bash scripts/check.sh']
 assert all('command('+x+')' in allow for x in required)
+assert 'command(sed -n)' not in allow and 'command(rg)' not in allow
 assert all('*' not in rule and 'git -C' not in rule and not set(rule[8:-1].split()) & {'push','commit','checkout','reset','rm','mv','curl'} for rule in allow)
 assert 'Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.' in args[args.index('-p')+1]
 print('ok')
