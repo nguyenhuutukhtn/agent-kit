@@ -57,7 +57,9 @@ def write(record):
 
 
 def admit(args):
-    ident, repo, root, pid, pool, brief, maximum = args
+    ident, repo, root, pid, pool, brief, maximum = args[:7]
+    logs_root = args[7] if len(args) > 7 else root
+    roots = json.loads(args[8]) if len(args) > 8 else [root]
     with open(brief, encoding='utf-8') as f:
         segment = header_segment(f.read(), 'Owns') or ''
     owns = []
@@ -78,7 +80,7 @@ def admit(args):
         return refuse('pm.max_workers=%s reached: %s' % (maximum, ', '.join(r['id'] for r in live)))
     for other in live:
         name = other['id']
-        if other['root'] == root:
+        if {os.path.realpath(path) for path in other.get('roots', [other['root']])} & set(roots):
             return refuse(name + ' needs its own worktree: agent-task start ' + ident + ' --worktree')
         if not owns or not other.get('owns'):
             return refuse(name + ' has unknown Owns')
@@ -91,7 +93,7 @@ def admit(args):
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
-    write(dict(id=ident, repo=repo, root=root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running'))
+    write(dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running'))
     return 0
 
 
@@ -116,7 +118,7 @@ def wait(args):
             for r in records:
                 print(r['id'], r['state'])
                 if r['state'] != 'running':
-                    print('chain: ' + os.path.join(r['root'], 'build/logs', r['id'] + '.chain.md'))
+                    print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
                 run = runstatus.read_record(asking[0])
                 try:

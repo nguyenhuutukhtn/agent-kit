@@ -9,6 +9,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
 export T
 export AGENT_RUNS_DIR="$T/runs"
+export AGENT_KIT_MODELS="$T/no-model-override.toml"
 cd "$T/repo" || exit 1
 git init -q
 git config user.email test@example.com
@@ -216,6 +217,54 @@ race_results_ok() {
     [[ $(find "$AGENT_RUNS_DIR/chains" -name '*.json' -type f | wc -l | tr -d ' ') == 1 ]]
 }
 name='parallel admission race'; check race_results_ok
+# Workspace root is not a repository; tasks use independent external worktrees.
+mkdir -p "$T/workspace/build/tasks"
+git -C "$T/worktree" worktree add -q -b workspace-second "$T/worktree-second" HEAD
+ln -s "$T/worktree" "$T/worktree-link"
+for task in wsA wsB wsSame; do
+    wt="$T/worktree"; [[ $task == wsB ]] && wt="$T/worktree-second"
+    [[ $task == wsSame ]] && wt="$T/worktree-link/"
+    python3 - "$T/workspace/build/tasks/$task.json" "$wt" <<'PYWORKSPACE'
+import json, sys
+with open(sys.argv[1], 'w') as f:
+    json.dump({'base': 'dev', 'repos': [{'repo': 'app', 'worktree': sys.argv[2]}]}, f)
+PYWORKSPACE
+done
+printf 'Owns: `alpha/`\n\n## Verify\n- true\n' > "$T/workspace/a.md"
+printf 'Owns: `beta/`\n\n## Verify\n- true\n' > "$T/workspace/b.md"
+: > "$T/calls"
+( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-3.8-flash-high >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
+name='non-git workspace reaches coder and ready'; check test "$ws_ready" -eq 0; check contains "$T/calls" 'agent-agy'; check contains "$T/workspace/build/logs/wsA.chain.md" 'State: READY'
+rm -rf "$AGENT_RUNS_DIR/chains"
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-3.8-flash-high >"$T/wsA.out" 2>&1 ) & ws_pid=$!
+tries=0
+while [[ ! -f $AGENT_RUNS_DIR/chains/wsA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-4-6 >"$T/wsSame.out" 2>&1 ); ws_same=$?
+name='non-git workspace refuses symlinked same worktree'; check test "$ws_same" -eq 2; check contains "$T/wsSame.out" 'needs its own worktree'
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-4-6 >"$T/wsB.out" 2>&1 ); ws_b=$?
+name='non-git workspace admits distinct worktree while live'; check test "$ws_b" -eq 0; check kill -0 "$ws_pid"; check contains "$T/workspace/build/logs/wsB.chain.md" 'State: READY'
+wait "$ws_pid"; ws_a=$?; check test "$ws_a" -eq 0
+ws_wait=$("$SOURCE/bin/agent-chain" --wait wsA --minutes 1); ws_wait_status=$?
+name='workspace wait prints workspace report path'; check test "$ws_wait_status" -eq 0; check test "$ws_wait" = "$(printf 'wsA READY\nchain: %s/build/logs/wsA.chain.md' "$T/workspace")"
+
+# Each task has two repos; their first worktrees differ but their second is shared.
+git -C "$T/worktree" worktree add -q -b workspace-third "$T/worktree-third" HEAD
+python3 - "$T/workspace/build/tasks" "$T/worktree" "$T/worktree-second" "$T/worktree-third" <<'PYMULTI'
+import json, os, sys
+state_dir, first, shared, third = sys.argv[1:]
+for ident, wt in [('multiA', first), ('multiB', third)]:
+    with open(os.path.join(state_dir, ident + '.json'), 'w') as f:
+        json.dump({'base': 'dev', 'repos': [{'repo': 'first', 'worktree': wt}, {'repo': 'shared', 'worktree': shared}]}, f)
+PYMULTI
+printf 'Owns: `alpha/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-a.md"
+printf 'Owns: `beta/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-b.md"
+rm -rf "$AGENT_RUNS_DIR/chains"
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" multiA --brief multi-a.md --reviewer deepseek -- agent-agy multiA --model gemini-3.8-flash-high >"$T/multiA.out" 2>&1 ) & multi_pid=$!
+tries=0
+while [[ ! -f $AGENT_RUNS_DIR/chains/multiA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-4-6 >"$T/multiB.out" 2>&1 ); multi_status=$?
+name='workspace refuses shared second worktree'; check test "$multi_status" -eq 2; check contains "$T/multiB.out" 'needs its own worktree'; check kill -0 "$multi_pid"
+wait "$multi_pid"; multi_a=$?; check test "$multi_a" -eq 0
 # Exercise admission and batch waiting against isolated registry records.
 python3 - "$SOURCE" "$T" <<'PYTEST' || failed=$((failed+1))
 import json, os, subprocess, sys, time
@@ -243,7 +292,7 @@ def check(name, condition):
  if not condition: failures.append(name)
 failures=[]
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c,1); check('parallel refuses max_workers', r.returncode == 2 and b'A' in r.stderr)
-clear(); admit('A', '/a', 'a', a); r=admit('B','/a','b',c); check('parallel refuses same root', r.returncode == 2 and b'A' in r.stderr)
+clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); del data['roots']; json.dump(data,open(path,'w')); r=admit('B','/a','b',c); check('parallel refuses legacy same root', r.returncode == 2 and b'A' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',b); check('parallel refuses owns overlap', r.returncode == 2 and b'test/chain.sh' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c); check('parallel allows disjoint owns', r.returncode == 0)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and b'A' in r.stderr)

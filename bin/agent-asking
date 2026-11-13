@@ -6,7 +6,8 @@ SAFEFILE="$SCRIPT_ROOT/lib/safefile.py"
 # agent-asking <ID>: what is the worker waiting for, if anything?
 # A stopped or resumed worker can leave a stale <ID>.ask behind; an <ID>.answer at least as new as the ask means
 # that question was already answered, so report "(not waiting)" instead of a question nobody is waiting on.
-ID="${1:?usage: agent-asking <ID>}"
+[[ $# -gt 0 && -n $1 ]] || { echo 'usage: agent-asking <ID>' >&2; exit 2; }
+ID=$1
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-asking: cannot resolve run root" >&2; exit 2; fi
