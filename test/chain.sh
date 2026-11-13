@@ -22,7 +22,7 @@ git remote add origin "$T/repo"
 git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
-case $1 in root) pwd;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; else echo main; fi;; esac
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; elif [[ $2 == agents.allowed ]]; then echo codex; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -44,7 +44,11 @@ case $name in
     exit "${CODER_FAIL:-0}"
   fi
   if [[ -n ${REMOVE_REVIEW_DIR:-} ]]; then mv "$REMOVE_REVIEW_DIR" "$REMOVE_REVIEW_DIR.gone"; fi
+  if [[ ${REMOVE_CHAIN_RECORD:-0} == 1 ]]; then rm -f "$AGENT_RUNS_DIR/chains/task.json"; fi
   if [[ ${CHANGE_TREE:-0} == 1 ]]; then echo changed >> "${CHANGE_PATH:-tracked}"; fi
+  if [[ ${OUTSIDE_CHANGE:-0} == 1 ]]; then echo outside > outside-review; fi
+  if [[ ${EMPTY_COMMIT:-0} == 1 ]]; then git commit --allow-empty -qm outside; fi
+  if [[ -n ${REVIEW_SLEEP:-} ]]; then sleep "$REVIEW_SLEEP"; fi
   if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
   { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out" ;;
  agent-route) cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then echo fix >> "$FIX_PATH"; fi ;;
@@ -52,7 +56,7 @@ esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
 for x in agent-agy agent-qwen agent-deepseek agent-codex agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
-export PATH="$T/bin:$PATH"
+export PATH="$T/bin:$SOURCE/bin:$PATH"
 cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
 n=0; [[ -f "$T/check-count" ]] && n=$(cat "$T/check-count")
@@ -67,6 +71,7 @@ check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$na
 contains() { grep -Fq -- "$2" "$1"; }
 not_contains() { ! contains "$@"; }
 count_is() { [[ $(grep -c "^$1" "$T/calls" || true) -eq $2 ]]; }
+not_running() { ! kill -0 "$1" 2>/dev/null; }
 no_sleep() { ! pgrep -f '^[s]leep 600$' >/dev/null; }
 order_ok() { [[ $(sed -n '1s/	.*//p' "$T/calls") == agent-agy && $(sed -n '2s/	.*//p' "$T/calls") == agent-deepseek ]]; }
 argv_ok() { python3 - "$T/review-$1.argv" "${@:2}" <<'PYTEST'
@@ -387,4 +392,71 @@ json.dump(dict(id='A',status='running',runner=os.getpid(),cwd=tmp),open(os.path.
 r=wait('A'); check('wait returns on question', r.returncode == 4 and b'question: Which option?' in r.stdout)
 sys.exit(bool(failures))
 PYTEST
+# Owns snapshots compare actual content, including across commits.
+reset_case; rm -f build/tasks/task.json; printf 'Owns: `tracked`\n\n## Verify\n- true\n' > brief.md
+CHANGE_TREE=1; export CHANGE_TREE; run_chain
+name='review owns edit reports path'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'Changed during review: tracked'
+reset_case; printf 'Owns: `tracked`\n\n## Verify\n- true\n' > brief.md
+OUTSIDE_CHANGE=1; export OUTSIDE_CHANGE; run_chain; unset OUTSIDE_CHANGE
+name='review outside commit preserves owns'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'Tree outside Owns changed during review: outside-review'
+rm -f outside-review
+reset_case; printf 'Owns: `tracked`\n\n## Verify\n- true\n' > brief.md
+EMPTY_COMMIT=1; export EMPTY_COMMIT; run_chain; unset EMPTY_COMMIT
+name='empty HEAD change preserves owns'; check test "$code" -eq 0; check not_contains build/logs/task.chain.md 'Tree outside Owns changed during review:'
+git reset -q --hard HEAD~1
+reset_case; REMOVE_CHAIN_RECORD=1; export REMOVE_CHAIN_RECORD; run_chain; unset REMOVE_CHAIN_RECORD
+name='missing review registry is infrastructure failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot read tree'
+# A real chain record guards manual run IDs, and stopping prevents the next stage.
+reset_case; CODER_SLEEP=15; export CODER_SLEEP
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stop-chain.out" 2>&1 & chain_pid=$!
+tries=0; while [[ ! -f $AGENT_RUNS_DIR/chains/task.json || ! -s $T/calls ]] && [[ $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+for run_id in task task-p1; do
+ "$SOURCE/bin/agent-run" "$run_id" -- true >"$T/owner.out" 2>&1; owner_code=$?
+ name='live chain refuses manual run'; check test "$owner_code" -eq 2; check contains "$T/owner.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/$run_id.run.json"
+done
+for mode in fresh resume; do
+ args=(); [[ $mode == resume ]] && args=(--resume session123)
+ "$SOURCE/bin/agent-codex" task-p2 "${args[@]+"${args[@]}"}" prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
+ name='codex launch and resume obey chain owner'; check test "$owner_code" -eq 2; check contains "$T/owner-wrapper.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/task-p2.run.json"
+done
+for run_id in task2 taskX-review; do
+ python3 "$SOURCE/lib/chain_registry.py" owner "$run_id"; owner_code=$?
+ name='chain owner respects hyphen boundary'; check test "$owner_code" -eq 0
+done
+AGENT_CHAIN_OWNER=task python3 "$SOURCE/lib/chain_registry.py" owner task-review; owner_code=$?
+name='chain owner permits its launches'; check test "$owner_code" -eq 0
+"$SOURCE/bin/agent-stop" task >"$T/stop.out" 2>&1; stop_code=$?; wait "$chain_pid" 2>/dev/null || true; unset CODER_SLEEP
+name='stop chain in coding'; check test "$stop_code" -eq 0; check contains "$T/stop.out" 'stopped chain task'; check contains build/logs/task.chain.md 'State: NEEDS-PM: stopped by agent-stop'; check count_is agent-deepseek 0
+python3 "$SOURCE/lib/chain_registry.py" owner task; owner_code=$?
+name='finished chain does not own id'; check test "$owner_code" -eq 0
+"$SOURCE/bin/agent-chain" --wait task >"$T/stopped-wait" 2>&1; wait_code=$?; check test "$wait_code" -eq 6; check contains "$T/stopped-wait" 'task NEEDS-PM: stopped by agent-stop'
+reset_case; REVIEW_SLEEP=15; export REVIEW_SLEEP
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stop-review.out" 2>&1 & chain_pid=$!
+tries=0; while [[ ! -f $T/review-count && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+AGENT_CHAIN_OWNER=task "$SOURCE/bin/agent-run" task-review --minutes 1 -- bash -c 'sleep 30' >"$T/review-run.out" 2>&1 & review_runner=$!
+tries=0; while [[ ! -f $AGENT_RUNS_DIR/task-review.run.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+review_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$AGENT_RUNS_DIR/task-review.run.json")
+"$SOURCE/bin/agent-stop" task >"$T/stop.out" 2>&1; stop_code=$?; wait "$chain_pid" 2>/dev/null || true; unset REVIEW_SLEEP
+wait "$review_runner" 2>/dev/null || true
+name='stop chain in review'; check test "$stop_code" -eq 0; check contains "$T/stop.out" 'stopped task-review (pid '; check not_running "$review_pid"; check contains build/logs/task.chain.md 'State: NEEDS-PM: stopped by agent-stop'; sleep 0.2; check test "$(cat "$T/review-count")" -eq 1; check count_is agent-route 0
+# An orphaned review run is still stopped when its chain is gone.
+"$SOURCE/bin/agent-run" orphan-review --minutes 1 -- bash -c 'sleep 30' >"$T/orphan.out" 2>&1 & orphan_runner=$!
+tries=0; while [[ ! -f $AGENT_RUNS_DIR/orphan-review.run.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+orphan_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$AGENT_RUNS_DIR/orphan-review.run.json")
+"$SOURCE/bin/agent-stop" orphan >"$T/orphan-stop.out" 2>&1; orphan_code=$?; wait "$orphan_runner" 2>/dev/null || true
+name='stop orphan review without live chain'; check contains "$T/orphan-stop.out" 'no run file for orphan'; check contains "$T/orphan-stop.out" 'stopped orphan-review (pid '; check not_running "$orphan_pid"
+python3 - "$SOURCE/lib" <<'PYGUARD' || failed=$((failed+1))
+import os, signal, sys
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+import chain_registry as c
+record={'id':'T','pid':12345,'pid_start':'original','state':'running'}
+signals=[]
+with mock.patch.object(c,'live_records',return_value=[record]), mock.patch.object(c,'process_start',return_value='original'), mock.patch.object(c.os,'kill',side_effect=lambda p,s: signals.append((p,s))), mock.patch.object(c.subprocess,'check_output',side_effect=OSError('failure')):
+ assert c.stop(['T']) == 1
+assert signals == [(12345,signal.SIGSTOP),(12345,signal.SIGCONT)]
+with mock.patch.object(c,'live_records',return_value=[dict(record,pid=None)]):
+ assert c.stop(['T']) == 0
+print('ok   stop resumes on failure and skips malformed pid')
+PYGUARD
 exit "$failed"

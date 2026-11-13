@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
+import io
 import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -171,9 +173,123 @@ def wait(args):
         time.sleep(2)
 
 
+def live_records():
+    try:
+        names = sorted(os.listdir(DIRECTORY))
+    except FileNotFoundError:
+        return []
+    return [r for name in names if name.endswith('.json')
+            for r in [read(os.path.join(DIRECTORY, name))]
+            if r and r.get('state') == 'running']
+
+
+def owner(args):
+    if len(args) != 1:
+        return 2
+    for record in live_records():
+        ident = record['id']
+        # This prevents accidental PM relaunches, not hostile workers.
+        if (args[0] == ident or args[0].startswith(ident + '-')) and os.environ.get('AGENT_CHAIN_OWNER') != ident:
+            print('agent-run: agent-chain %s is running (phase %s); stop it first: agent-stop %s' %
+                  (ident, record.get('phase', 'starting'), ident), file=sys.stderr)
+            return 3
+    return 0
+
+
+def stop(args):
+    if len(args) > 1:
+        return 2
+    failures = 0
+    for record in live_records():
+        frozen = False
+        killed = False
+        try:
+            ident = record['id']
+            if args and ident != args[0]:
+                continue
+            try:
+                pid = int(record['pid'])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if pid <= 1 or process_start(pid) != record.get('pid_start'):
+                continue
+            frozen = True
+            os.kill(pid, signal.SIGSTOP)
+            output = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True)
+            processes = [tuple(map(int, line.split())) for line in output.splitlines() if len(line.split()) == 2]
+            descendants = {pid}
+            while True:
+                found = descendants | {p for p, parent in processes if parent in descendants}
+                if found == descendants:
+                    break
+                descendants = found
+            # Leave run processes to agent-stop so it can report and terminate them normally.
+            runs = set()
+            for name in os.listdir(os.path.dirname(DIRECTORY)):
+                if not name.endswith('.run.json'):
+                    continue
+                run_id = name[:-9]
+                if run_id != ident and not run_id.startswith(ident + '-'):
+                    continue
+                run = runstatus.read_record(run_id)
+                if run and runstatus.derive(run) == 'running':
+                    try:
+                        for key in ('pid', 'runner'):
+                            run_pid = int(run[key])
+                            if run_pid in descendants:
+                                runs.add(run_pid)
+                    except (KeyError, TypeError, ValueError):
+                        pass
+            while True:
+                found = runs | {p for p, parent in processes if parent in runs}
+                if found == runs:
+                    break
+                runs = found
+            os.kill(pid, signal.SIGKILL)
+            killed = True
+            for child, parent in reversed(processes):
+                if child in descendants and child != pid and child not in runs:
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            state = 'NEEDS-PM: stopped by agent-stop'
+            record.update(state=state, phase='done')
+            write(record)
+            directory = safefile.logs_fd(os.path.abspath(record.get('logs_root', record['root'])))
+            try:
+                name = ident + '.chain.md'
+                try:
+                    with os.fdopen(safefile.open_file(directory, name, os.O_RDONLY), 'r', encoding='utf-8') as f:
+                        content = f.read()
+                except FileNotFoundError:
+                    content = ''
+                if re.search(r'^State:.*$', content, re.M):
+                    content = re.sub(r'^State:.*$', 'State: ' + state, content, count=1, flags=re.M)
+                else:
+                    content = '# Chain %s\n\nState: %s\n\n%s' % (ident, state, content)
+                safefile.atomic_write(directory, name, io.BytesIO(content.encode()).read)
+            finally:
+                os.close(directory)
+            print('stopped chain %s (pid %s)' % (ident, pid))
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, SystemExit) as exc:
+            print('agent-stop: cannot stop chain: %s' % exc, file=sys.stderr)
+            failures = 1
+        finally:
+            if frozen and not killed:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+    return failures
+
 def main(args):
     if not args:
         return 2
+    if args[0] == 'owner':
+        return owner(args[1:])
+    if args[0] == 'stop':
+        return stop(args[1:])
     if args[0] == 'admit':
         return admit(args[1:])
     if args[0] == 'finish':
