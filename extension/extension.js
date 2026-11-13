@@ -13,6 +13,7 @@ const { createAgyFormatter } = require('./format_agy.js');
 const { parseBrief } = require('./brief.js');
 const runstate = require('./runstate.js');
 const office = require('./office.js');
+const chains = require('./chains.js');
 const scene = require('./scene.js');
 
 const STALE_MS = 10 * 60 * 1000;
@@ -227,8 +228,25 @@ function activate(context) {
         item.show();
       } else if (statusItems.has(run.id)) { statusItems.get(run.id).dispose(); statusItems.delete(run.id); }
     }
-    for (const [id, item] of statusItems) if (!runs.some((r) => r.id === id)) { item.dispose(); statusItems.delete(id); }
-    return runs.some((r) => r.status === 'running');
+    const chainRecords = chains.readChains().filter((chain) => chains.inWorkspace(chain,
+      (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath)));
+    const chainKeys = new Set();
+    for (const chain of chainRecords) {
+      const key = 'chain:' + chain.id;
+      chainKeys.add(key);
+      let item = statusItems.get(key);
+      if (!item) {
+        item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
+        statusItems.set(key, item);
+      }
+      const running = chain.state === 'running';
+      const icon = running ? '$(sync~spin)' : chain.state.startsWith('READY') ? '$(check)' : '$(warning)';
+      item.text = icon + ' ' + chain.id + ' · ' + (running ? chains.chainLabel(chain) : chain.state);
+      item.tooltip = chain.state + (chain.detail ? ' · ' + chain.detail : '');
+      item.show();
+    }
+    for (const [id, item] of statusItems) if (!runs.some((r) => r.id === id) && !chainKeys.has(id)) { item.dispose(); statusItems.delete(id); }
+    return runs.some((r) => r.status === 'running') || chainRecords.some((chain) => chain.state === 'running');
   }
   let notifyMode = 'all';
   try { notifyMode = vscode.workspace.getConfiguration('agentMonitor').get('notify', 'all'); } catch (e) {}
@@ -417,22 +435,23 @@ function activate(context) {
   function refreshOffice() {
     if (!officeVisible() || officeRefreshing) return;
     officeRefreshing = true;
-    let runs; let pmStates; let userTurn; let repos;
+    let runs; let pmStates; let userTurn; let repos; let chainRecords;
     let syncReady = false; let syncPrKey;
     try {
+      chainRecords = chains.readChains();
       runs = runstate.readRuns(); pmStates = office.readPmStates(); userTurn = office.readUserTurn();
       repos = office.prRepos((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), runs, pmStates, userTurn);
       const cachedPrs = [];
       for (const repo of repos) { const cached = prCache.get(repo); if (cached) cached.value.forEach((x) => cachedPrs.push(Object.assign({}, x, { cwd: repo, repo: path.basename(repo) }))); }
       const now = Date.now();
-      officeModel = office.buildOffice({ runs, pmStates, userTurn, prs: cachedPrs, now });
+      officeModel = office.buildOffice({ runs, chains: chainRecords, pmStates, userTurn, prs: cachedPrs, now });
       officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) });
       syncPrKey = officePrKey(cachedPrs);
       syncReady = true;
     } catch (e) { return; }
     finally { if (!syncReady) officeRefreshing = false; }
     let i = 0; const prs = [];
-    const finish = () => { try { if (officePrKey(prs) !== syncPrKey) { const now = Date.now(); officeModel = office.buildOffice({ runs, pmStates, userTurn, prs, now }); officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) }); } } finally { officeRefreshing = false; } };
+    const finish = () => { try { if (officePrKey(prs) !== syncPrKey) { const now = Date.now(); officeModel = office.buildOffice({ runs, chains: chainRecords, pmStates, userTurn, prs, now }); officePost({ type: 'office', desks: officeModel, scene: scene.buildScene(officeModel, now) }); } } finally { officeRefreshing = false; } };
     const next = () => {
       if (i >= repos.length) { finish(); return; }
       const repo = repos[i++];

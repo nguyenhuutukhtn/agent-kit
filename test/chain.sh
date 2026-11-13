@@ -38,6 +38,7 @@ printf '\n' >> "$T/calls"
 case $name in
  agent-agy|agent-deepseek|agent-codex)
   if [[ $name == agent-agy && $1 != task-review ]]; then
+    if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
     if [[ -n ${REMOVE_CODER_DIR:-} ]]; then mv "$REMOVE_CODER_DIR" "$REMOVE_CODER_DIR.gone"; fi
     exit "${CODER_FAIL:-0}"
@@ -268,13 +269,29 @@ while [[ ! -f $AGENT_RUNS_DIR/chains/multiA.json && $tries -lt 100 ]]; do sleep 
 ( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-4-6 >"$T/multiB.out" 2>&1 ); multi_status=$?
 name='workspace refuses shared second worktree'; check test "$multi_status" -eq 2; check contains "$T/multiB.out" 'needs its own worktree'; check kill -0 "$multi_pid"
 wait "$multi_pid"; multi_a=$?; check test "$multi_a" -eq 0
+# Capture the registry from inside each stage, including the fix Verify.
+reset_case; CAPTURE_PHASE=1; export CAPTURE_PHASE
+makebrief 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"'
+REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+run_chain; name='chain phase captures'; check test "$code" -eq 0
+python3 - "$T" "$AGENT_RUNS_DIR" <<'PYPHASE' || failed=$((failed+1))
+import json, os, sys
+root, runs = sys.argv[1:]
+assert json.load(open(os.path.join(root, 'coder-phase.json')))['phase'] == 'coding'
+records = [json.loads(line) for line in open(os.path.join(root, 'verify-phases.jsonl'))]
+assert [r['phase'] for r in records] == ['verify', 'verify-fix']
+command = 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"'
+assert all(r['phase_detail'] == command and r['phase_started'] for r in records)
+assert json.load(open(os.path.join(runs, 'chains', 'task.json')))['phase'] == 'done'
+PYPHASE
+unset CAPTURE_PHASE
 # Exercise admission and batch waiting against isolated registry records.
 python3 - "$SOURCE" "$T" <<'PYTEST' || failed=$((failed+1))
 import json, os, subprocess, sys, time
 source, tmp = sys.argv[1:]
 lib = os.path.join(source, 'lib')
 runs = os.path.join(tmp, 'parallel-runs')
-env = dict(os.environ, AGENT_RUNS_DIR=runs)
+env = dict(os.environ, AGENT_RUNS_DIR=runs, AGENT_CHAIN_WAIT_REGISTER_SECONDS='1')
 registry = os.path.join(lib, 'chain_registry.py')
 lock = os.path.join(lib, 'hostlock.py')
 os.makedirs(runs, exist_ok=True)
@@ -318,6 +335,49 @@ def wait(*ids):
 clear(); state('A','NEEDS-PM: failed'); state('B','running'); check('wait returns on first needs-pm', wait('A','B').returncode == 6)
 state('A','READY'); state('B','READY (1 fix round)'); check('wait returns when all ready', wait('A','B').returncode == 0)
 check('wait unknown id', wait('missing').returncode == 2)
+r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','NOPE'],env=env,capture_output=True,timeout=5); check('wait missing prints diagnostic', r.returncode == 2 and b'no chain NOPE' in r.stderr)
+r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait'],env=env,capture_output=True); check('wait no ID prints usage', r.returncode == 2 and b'usage:' in r.stderr)
+for args in [('A','--minutes','0'), ('A','--minutes'), ('bad/id',)]:
+ r=subprocess.run([sys.executable,registry,'wait',*args],env=env,capture_output=True)
+ check('wait invalid arguments print usage',r.returncode == 2 and b'usage:' in r.stderr)
+import threading
+writer=threading.Thread(target=lambda: (time.sleep(1),state('delayed','READY')))
+writer.start()
+r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','delayed'],env=dict(env,AGENT_CHAIN_WAIT_REGISTER_SECONDS='3'),capture_output=True,timeout=5)
+writer.join(); check('wait picks up delayed registration',r.returncode == 0 and b'delayed READY' in r.stdout)
+state('dead','running'); dead_path=os.path.join(runs,'chains','dead.json'); data=json.load(open(dead_path)); data['pid']=99999999; json.dump(data,open(dead_path,'w'))
+r=wait('dead'); check('wait persists dead chain',r.returncode == 6 and b'dead NEEDS-PM: chain died' in r.stdout and json.load(open(dead_path))['state'] == 'NEEDS-PM: chain died')
+sys.path.insert(0, lib)
+import chain_registry
+from unittest import mock
+import contextlib, io
+chain_registry.DIRECTORY = os.path.join(runs, 'chains')
+for value, expected in [('60s', 60), ('', 60), ('nan', 60), ('inf', 60), ('-5', 0)]:
+ out, err = io.StringIO(), io.StringIO()
+ with mock.patch.dict(os.environ, {'AGENT_CHAIN_WAIT_REGISTER_SECONDS': value}), mock.patch.object(chain_registry.time, 'monotonic', side_effect=[0, 0, expected]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+  code = chain_registry.wait(['not-registered'])
+ check('wait registration value '+repr(value), code == 2 and 'no chain not-registered' in err.getvalue())
+data['state'] = 'running'; json.dump(data,open(dead_path,'w'))
+out = io.StringIO()
+with mock.patch.object(chain_registry, 'write', side_effect=OSError('disk full')), contextlib.redirect_stdout(out):
+ code = chain_registry.wait(['dead'])
+check('wait reports dead when persistence fails', code == 6 and 'dead NEEDS-PM: chain died' in out.getvalue())
+for args in ([], ['phase'], ['phase', 'missing']):
+ r=subprocess.run([sys.executable,registry,*args],env=env,capture_output=True)
+ check('registry incomplete arguments '+repr(args), r.returncode == 2 and b'Traceback' not in r.stderr)
+state('reused','running'); reused_path=os.path.join(runs,'chains','reused.json'); data=json.load(open(reused_path)); data['pid_start']='recycled'; json.dump(data,open(reused_path,'w'))
+r=wait('reused'); check('wait persists reused pid',r.returncode == 6 and json.load(open(reused_path))['state'] == 'NEEDS-PM: chain died')
+state('finished','READY'); finished_path=os.path.join(runs,'chains','finished.json'); before=open(finished_path,'rb').read()
+for ident in ('absent','finished'):
+ r=subprocess.run([sys.executable,registry,'phase',ident,'verify','ignored'],env=env,capture_output=True)
+ check('phase ignores '+ident,r.returncode == 0)
+check('phase preserves finished bytes',open(finished_path,'rb').read() == before and not os.path.exists(os.path.join(runs,'chains','absent.json')))
+state('phase','running')
+r=subprocess.run([sys.executable,registry,'phase','phase','verify','a\n\t\x1b'+('x'*210)],env=env,capture_output=True)
+data=json.load(open(os.path.join(runs,'chains','phase.json')))
+check('phase sanitizes and caps detail',r.returncode == 0 and data['phase_detail'] == ('a   '+('x'*210))[:200] and bool(data['phase_started']))
+r=subprocess.run([sys.executable,registry,'phase','phase','review'],env=env,capture_output=True)
+check('phase clears absent detail',r.returncode == 0 and json.load(open(os.path.join(runs,'chains','phase.json')))['phase_detail'] == '')
 state('A','running'); os.makedirs(os.path.join(tmp,'build','logs'),exist_ok=True)
 open(os.path.join(tmp,'build','logs','A.ask'),'w').write('Which option?')
 json.dump(dict(id='A',status='running',runner=os.getpid(),cwd=tmp),open(os.path.join(runs,'A.run.json'),'w'))

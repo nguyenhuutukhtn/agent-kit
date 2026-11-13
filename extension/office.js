@@ -66,6 +66,13 @@ function buildOffice(input) {
     else if (running.length) desk.state = 'working';
     else if (items.length && !items[0].closed && (items[0].killed || !['done', 'exit 0'].includes(items[0].status))) desk.state = 'failed';
   }
+  const qc = desks.find((desk) => desk.id === 'qc');
+  for (const chain of (input.chains || [])) {
+    if (chain.state !== 'running' || runs.some((run) => run.status === 'running' && (run.id === chain.id || run.id.startsWith(chain.id + '-')))) continue;
+    qc.items.push({ id: chain.id, kind: 'chain', repo: repoOf(chain.root), label: 'chain ' + chain.phase,
+      lastStep: chain.detail, status: 'running', elapsedMs: chain.elapsedMs });
+    if (qc.state === 'idle') qc.state = 'working';
+  }
   desks[0].items = pm.map((s) => {
     const itemRepo = repoOf(s.cwd); const age = Math.max(0, now - new Date(s.updated).getTime()); const state = age > 30 * 60 * 1000 ? 'idle' : s.state;
     return Object.assign({}, s, { repo: itemRepo, state, title: itemRepo + ' · ' + state + ' · ' + Math.floor(age / 60000) + 'm ago' });

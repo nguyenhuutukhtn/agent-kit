@@ -365,3 +365,20 @@ test('hung git is killed by the resolver timeout', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('running chains occupy QC between workers and render without an agent', () => {
+  const chain = { id: 'AK-chain', root: '/one/repo-a', state: 'running', phase: 'verify', detail: 'bash test/chain.sh', elapsedMs: 60000 };
+  const build = (runs, chains = [chain]) => office.buildOffice({ now, runs, chains, repoOf: () => 'repo-a' });
+  const desks = build([]);
+  const qc = desks.find((d) => d.id === 'qc');
+  assert.equal(qc.state, 'working');
+  assert.deepStrictEqual(qc.items, [{ id: 'AK-chain', kind: 'chain', repo: 'repo-a', label: 'chain verify', lastStep: 'bash test/chain.sh', status: 'running', elapsedMs: 60000 }]);
+  const scene = require('../extension/scene.js').buildScene(desks, now);
+  assert.ok(!JSON.stringify(scene).includes('undefined'));
+  const worker = { id: 'AK-chain-review', cwd: chain.root, role: 'review', status: 'running', started: at(1000) };
+  assert.equal(build([worker]).find((d) => d.id === 'qc').items.length, 0);
+  assert.equal(build([{ ...worker, id: chain.id }]).find((d) => d.id === 'qc').items.length, 0);
+  assert.equal(build([{ ...worker, id: 'AK-10' }], [{ ...chain, id: 'AK-1' }]).find((d) => d.id === 'qc').items.length, 1);
+  assert.equal(build([], [{ ...chain, state: 'READY' }]).find((d) => d.id === 'qc').items.length, 0);
+  assert.equal(build([{ ...worker, status: 'done', ended: at(500) }]).find((d) => d.id === 'qc').items.length, 1);
+});
