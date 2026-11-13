@@ -2,6 +2,7 @@
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,11 +27,11 @@ def process_start(pid):
         return None
 
 
-def read(path):
+def read(path, check_live=True, persist_dead=False):
     try:
         with open(path, encoding='utf-8') as f:
             record = json.load(f)
-        if record['state'] == 'running':
+        if check_live and record['state'] == 'running':
             try:
                 os.kill(int(record['pid']), 0)
             except ProcessLookupError:
@@ -39,6 +40,11 @@ def read(path):
                 pass
             if not record.get('pid_start') or process_start(record['pid']) != record['pid_start']:
                 record['state'] = 'NEEDS-PM: chain died'
+            if persist_dead and record['state'] == 'NEEDS-PM: chain died':
+                try:
+                    write(record)
+                except OSError:
+                    pass
         return record
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -93,24 +99,52 @@ def admit(args):
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
-    write(dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running'))
+    write(dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting'))
+    return 0
+
+
+def phase(args):
+    if len(args) < 2:
+        return 2
+    record = read(os.path.join(DIRECTORY, args[0] + '.json'), check_live=False)
+    if record and record['state'] == 'running':
+        detail = args[2] if len(args) > 2 else ''
+        record.update(phase=args[1], phase_detail=re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', detail)[:200],
+                      phase_started=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        write(record)
     return 0
 
 
 def wait(args):
+    def usage():
+        print('usage: agent-chain --wait ID [ID...] [--minutes N]', file=sys.stderr)
+        return 2
     minutes = 240
     if '--minutes' in args:
         i = args.index('--minutes')
         if i != len(args)-2 or not args[-1].isdigit() or int(args[-1]) < 1:
-            return 2
+            return usage()
         minutes = int(args[-1]); args = args[:i]
     if not args or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
-        return 2
+        return usage()
     deadline = time.monotonic() + minutes * 60
+    try:
+        register_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS', '60'))
+        if not math.isfinite(register_seconds):
+            register_seconds = 60
+    except ValueError:
+        register_seconds = 60
+    register_deadline = time.monotonic() + max(0, register_seconds)
     while True:
-        records = [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
-        if any(r is None for r in records):
-            return 2
+        records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
+        missing = [ident for ident, record in zip(args, records) if record is None]
+        if missing:
+            if time.monotonic() >= register_deadline:
+                for ident in missing:
+                    print('no chain ' + ident, file=sys.stderr)
+                return 2
+            time.sleep(min(2, max(0, register_deadline - time.monotonic())))
+            continue
         asking = [x for x in args if (r := runstatus.read_record(x)) and runstatus.line(r).endswith(' asking')]
         states = [r['state'] for r in records]
         code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
@@ -138,13 +172,17 @@ def wait(args):
 
 
 def main(args):
+    if not args:
+        return 2
     if args[0] == 'admit':
         return admit(args[1:])
     if args[0] == 'finish':
         record = read(os.path.join(DIRECTORY, args[1] + '.json'))
         if record:
-            record['state'] = args[2]; write(record)
+            record['state'] = args[2]; record['phase'] = 'done'; write(record)
         return 0
+    if args[0] == 'phase':
+        return phase(args[1:])
     if args[0] == 'wait':
         return wait(args[1:])
     return 2
