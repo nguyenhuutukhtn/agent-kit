@@ -101,6 +101,7 @@ fi
 for ((poll=0; poll<4500; poll++)); do
     if [[ -f "$ANSWER" ]]; then
         rm -f "$ASK"
+        echo "PM-ANSWER (the PM's reply to your question above; act on it now):"
         cat "$ANSWER"
         exit 0
     fi
