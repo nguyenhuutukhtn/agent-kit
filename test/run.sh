@@ -1437,10 +1437,10 @@ with_preset = records[-2]["argv"]
 without = records[-1]["argv"]
 with_prompt = with_preset[with_preset.index("-p") + 1]
 without_prompt = without[without.index("-p") + 1]
-print("ok" if "Do not run `git -C`; " in with_prompt and "Do not run `git -C`" not in without_prompt else "bad")
+print("ok" if "Do not run `git -C`; " in with_prompt and "Do not run `git -C`" in without_prompt else "bad")
 PYGITC
 )"
-ok "agy worktree preset forbids git -C" "$agy_gitc_check" "ok"
+ok "agy preamble forbids git -C" "$agy_gitc_check" "ok"
 rm -f "$AGY_STATE"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" T9 --auto-resume 0 "prompt" >/dev/null)
 agy_brief_check="$(python3 - "$AGY_STATE" <<'PYBRIEF'
@@ -1679,7 +1679,7 @@ agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
 agy_prompt_check="$(python3 - "$AGY_STATE" "$agy_tricky_prompt" <<'PY'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding="utf-8"))[-1]["argv"]
-want = "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.\nDo not probe for tools with which or command -v; run the command you need directly. Run one-line commands only, no \\ line continuations.\n\n" + sys.argv[2] + "\n\nRun at most one agent-ask AGY-PROMPT --inbox per major step (new notes = instructions); if a question is open, end the run.\nMissing information? Run: agent-ask AGY-PROMPT --no-wait \"<question>\", then end the run unless a task step can still be done without the answer. Never poll for an answer or use manage_task to check agent-ask."
+want = "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.\nDo not probe for tools with which or command -v; run the command you need directly. Run one-line commands only, no \\ line continuations.\nDo not run `git -C`; your branch is checked by the PM. Run commands from the current directory only.\n\n" + sys.argv[2] + "\n\nRun at most one agent-ask AGY-PROMPT --inbox per major step (new notes = instructions); if a question is open, end the run.\nMissing information? Run: agent-ask AGY-PROMPT --no-wait \"<question>\", then end the run unless a task step can still be done without the answer. Never poll for an answer or use manage_task to check agent-ask."
 print("ok" if argv[0] == "-p" and argv[1] == want and argv[2] == "--model" else f"bad:{argv[:3]}")
 PY
 )"
