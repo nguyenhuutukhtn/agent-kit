@@ -19,7 +19,7 @@ weekly window resets soonest among those above `--account-min`, using expiring q
 
 ## Permissions and presets
 
-Permission rules match prefixes per word list; `sed -n` and `find` require explicit rules or `--preset worktree`. The preset adds read helpers that can still write (`find -exec|-delete|-fprint`, `sed -n` with `w`); use it only in disposable worktrees. `--pnpm` adds project verification commands. A denied action exits 5 and records `blocked:` with the commands; a denied non-command tool records `blocked: denied <action>: <path>`; an unanswered `agent-ask` records `asked, no answer: <question>` (exit 5, no auto-resume; answer with `--resume last "<answer>"`); `--resume last` repeats the denial.
+Permission rules match prefixes per word list; `find` requires an explicit rule or `--preset worktree`, `sed -n` an explicit rule. The preset adds `git branch --show-current`, `git rev-parse`, `find`, `grep -rn` and `pwd`, not `rg` (`--pre` runs programs) or `sed -n` (`w` writes); `find` can still write (`-exec|-delete|-fprint`), so use it only in disposable worktrees. `--pnpm` adds project verification commands. A denied action exits 5 and records `blocked:` with the commands; a denied non-command tool records `blocked: denied <action>: <path>`; an unanswered `agent-ask` records `asked, no answer: <question>` (exit 5, no auto-resume; answer with `--resume last "<answer>"`); `--resume last` repeats the denial.
 
 ## Quota habits, environment and resume
 
