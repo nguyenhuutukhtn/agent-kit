@@ -281,10 +281,103 @@ def already_closed(path, task_id):
     return False
 
 
-def scorecard(task_id, size, result, note, records, totals, date, path):
+def parse_iso(value):
+    parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp has no timezone: %s" % value)
+    return parsed
+
+
+def pm_usage(scorecard_path, records, cwd, since_override, until):
+    root = os.environ.get("AGENT_CLAUDE_PROJECTS", os.path.expanduser("~/.claude/projects"))
+    if not os.path.exists(root):
+        return None
+    try:
+        if since_override:
+            since = parse_iso(since_override)
+        else:
+            previous = []
+            try:
+                with open(scorecard_path, encoding="utf-8") as handle:
+                    for line in handle:
+                        try:
+                            entry = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(entry, dict) and entry.get("closed_at"):
+                            try:
+                                previous.append(parse_iso(entry["closed_at"]))
+                            except (ValueError, TypeError, AttributeError):
+                                continue
+            except FileNotFoundError:
+                pass
+            if previous:
+                since = max(previous)
+            else:
+                since = min((parse_iso(entry["started"]) for entry in records if entry.get("started")),
+                            default=parse_iso(until))
+        end = parse_iso(until)
+        target = os.path.realpath(cwd)
+        result = {"source": "claude-transcript", "since": since.isoformat(), "until": until,
+                  "requests": 0, "input": 0, "cache_read": 0, "cache_write": 0,
+                  "output": 0, "by_model": {}}
+        seen = set()
+        for directory, _, files in os.walk(root):
+            for name in files:
+                if not name.endswith(".jsonl"):
+                    continue
+                path = os.path.join(directory, name)
+                try:
+                    if os.stat(path).st_mtime < since.timestamp():
+                        continue
+                    with open(path, encoding="utf-8") as handle:
+                        for line in handle:
+                            try:
+                                entry = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(entry, dict) or entry.get("type") != "assistant":
+                                continue
+                            message = entry.get("message")
+                            if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+                                continue
+                            ident = message.get("id") or entry.get("requestId")
+                            if not ident or ident in seen or not entry.get("timestamp") or not entry.get("cwd"):
+                                continue
+                            try:
+                                stamp = parse_iso(entry["timestamp"])
+                                location = os.path.realpath(entry["cwd"])
+                                inside = os.path.commonpath([target, location]) == target
+                            except (ValueError, TypeError, AttributeError):
+                                continue  # one malformed record never voids the rest
+                            if not since < stamp <= end or not inside:
+                                continue
+                            seen.add(ident)
+                            usage = message["usage"]
+                            read = ledger_number(usage, "cache_read_input_tokens")
+                            write = ledger_number(usage, "cache_creation_input_tokens")
+                            incoming = ledger_number(usage, "input_tokens") + read + write
+                            output = ledger_number(usage, "output_tokens")
+                            model = str(message.get("model") or "-")
+                            model_totals = result["by_model"].setdefault(model, {"requests": 0, "input": 0, "output": 0})
+                            for values in (result, model_totals):
+                                values["requests"] += 1
+                                values["input"] += incoming
+                                values["output"] += output
+                            result["cache_read"] += read
+                            result["cache_write"] += write
+                except OSError:
+                    continue
+        return result if result["requests"] else None
+    except (OSError, ValueError, StopIteration, UnicodeError) as error:
+        print("close: PM usage unavailable: %s" % error, file=sys.stderr)
+        return None
+
+
+def scorecard(task_id, size, result, note, records, totals, date, path, pm, closed_at):
     """Append one scorecard line through the O_NOFOLLOW append, so a planted symlink is refused."""
     entry = {"date": date, "task": task_id, "size": size, "result": result, "note": note,
-             "runs": records, "totals": totals}
+             "runs": records, "totals": totals, "pm": pm, "closed_at": closed_at}
     directory_path = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory_path, exist_ok=True)
     name = os.path.basename(path)
@@ -352,16 +445,21 @@ def mark_closed(run_id, stamp):
     return "closed"
 
 
-def status_line(task_id, result, records, totals, date):
-    return "STATUS: - %s (%s, closed): %s; %d runs, %d req, %s prompt / %s out." % (
+def status_line(task_id, result, records, totals, date, pm):
+    line = "STATUS: - %s (%s, closed): %s; %d runs, %d req, %s prompt / %s out." % (
         task_id, date, result, len(records), totals["requests"],
         fmt_num(totals["prompt"]), fmt_num(totals["output"]))
+    if pm is not None:
+        line = line[:-1] + "; PM %d req, %s in / %s out." % (pm["requests"], fmt_num(pm["input"]), fmt_num(pm["output"]))
+    return line
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="close.py")
     parser.add_argument("--root", required=True)
     parser.add_argument("--pm-dir", required=True)
+    parser.add_argument("--pm-cwd", required=True)
+    parser.add_argument("--pm-since")
     parser.add_argument("--id", required=True)
     parser.add_argument("--size", default="")
     parser.add_argument("--result", default="pass")
@@ -392,11 +490,13 @@ def main(argv=None):
         return fail("already closed: %s; use --force" % args.id)
 
     date = today()
+    stamp = now_iso()
+    pm = pm_usage(scorecard_path, records, args.pm_cwd, args.pm_since, stamp)
     totals = totals_of(records)
     row = token_row(args.id, records, totals, args.note, date)
     # Scorecard first: the idempotence guard reads it, so a failure here must leave no row behind.
     try:
-        scorecard(args.id, args.size or "-", args.result, args.note, records, totals, date, scorecard_path)
+        scorecard(args.id, args.size or "-", args.result, args.note, records, totals, date, scorecard_path, pm, stamp)
     except (OSError, SystemExit):
         return fail("cannot write %s" % scorecard_path)
     try:
@@ -404,7 +504,6 @@ def main(argv=None):
     except OSError:
         return fail("cannot write %s" % token_log)
 
-    stamp = now_iso()
     closed, running, missing = [], [], []
     for run_id in sorted({str(entry.get("id") or "") for entry in records}):
         if not run_id:
@@ -425,7 +524,7 @@ def main(argv=None):
     print(counted)
     print("token_log: " + row)
     print("scorecard: " + scorecard_path)
-    print(status_line(args.id, args.result, records, totals, date))
+    print(status_line(args.id, args.result, records, totals, date, pm))
     return 0
 
 

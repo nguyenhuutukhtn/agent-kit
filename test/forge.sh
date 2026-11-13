@@ -295,20 +295,45 @@ result "PR body includes check output and honors attribution none" body_ok
 
 # Check stamps: independent repos keep the counter outside each working tree.
 check_fixture() {
-    local name=$1 command=$2
+    local name=$1 command=$2 attribution_setting=${3:-none}
     CHECK_REPO=$(new_repo "$name")
     CHECK_PM="$T/$name-pm"; mkdir -p "$CHECK_PM/tasks"
     printf '# C1 — Check\n\n## Goal\nG\n' >"$CHECK_PM/tasks/C1.md"
-    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$command" "$CHECK_PM" >"$CHECK_REPO/.agent-kit.toml"
+    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
     git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
     git -C "$CHECK_REPO" switch -qc task/C1
 }
 
-check_fixture cap-pass 'i=1; while ((i <= 3000)); do echo cap-line-$i; i=$((i + 1)); done'
+check_fixture cap-pass 'i=1; while ((i <= 3000)); do echo cap-line-$i; i=$((i + 1)); done' default
 : >"$GH_BODY_LOG"
 (cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-pass-pr.out" 2>"$T/cap-pass-pr.err"); cap_pass_status=$?
 cap_pass_ok() { [[ $cap_pass_status == 0 ]] && grep -q 'showing the last 60 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^cap-line-' "$GH_BODY_LOG") == 60 ]] && grep -q '^cap-line-3000$' "$GH_BODY_LOG"; }
 result "PR body keeps last 60 lines of long passing check" cap_pass_ok
+
+python3 -c 'print("w" * 30000, end="")' >"$CHECK_REPO/build/logs/C1.out"
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/report-cap.out" 2>&1); report_cap_status=$?
+result "PR body caps huge worker report" python3 - "$report_cap_status" "$CHECK_REPO/build/logs/C1.pr.md" <<'PYBODY'
+import sys
+body = open(sys.argv[2], 'rb').read()
+assert sys.argv[1] == '0' and b'w' * 20000 in body
+assert b'worker report truncated: 20000 of 30000 bytes; full report in ' in body
+PYBODY
+
+python3 - "$CHECK_PM/tasks/C1.md" <<'PYBODY'
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("# C1\n\n## Goal\n" + "long goal line\n" * 6000)
+PYBODY
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/total-cap.out" 2>&1); total_cap_status=$?
+result "PR body stays under total byte cap" python3 - "$total_cap_status" "$CHECK_REPO/build/logs/C1.pr.md" <<'PYBODY'
+import sys
+body = open(sys.argv[2], 'rb').read()
+assert sys.argv[1] == '0' and len(body) <= 60000
+assert b'(PR body truncated: byte limit)' in body
+assert b'## Check\n\n```\n(output truncated: showing the last 60 of 3000 lines)\n' in body
+assert b'cap-line-2941\n' in body and b'cap-line-3000\n```\n' in body
+assert body.endswith('🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'.encode())
+PYBODY
 
 check_fixture cap-fail 'i=1; while ((i <= 3000)); do echo fail-line-$i; i=$((i + 1)); done; exit 1'
 : >"$GH_BODY_LOG"
@@ -316,7 +341,7 @@ check_fixture cap-fail 'i=1; while ((i <= 3000)); do echo fail-line-$i; i=$((i +
 cap_fail_ok() { [[ $cap_fail_status == 0 ]] && grep -q 'showing the last 200 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^fail-line-' "$GH_BODY_LOG") == 200 ]] && grep -q '^fail-line-3000$' "$GH_BODY_LOG"; }
 result "PR body keeps last 200 lines of long failing check" cap_fail_ok
 
-check_fixture cap-bytes 's=$(printf %2000s x); s=${s// /y}; i=0; while ((i < 30)); do echo $s; i=$((i + 1)); done'
+check_fixture cap-bytes 's=$(printf %2000s x); s=${s// /y}; i=0; while ((i < 30)); do echo $s; i=$((i + 1)); done' default
 : >"$GH_BODY_LOG"
 (cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-bytes-pr.out" 2>"$T/cap-bytes-pr.err"); cap_bytes_status=$?
 cap_bytes_ok() { [[ $cap_bytes_status == 0 ]] && [[ $(wc -c <"$CHECK_REPO/build/logs/C1.pr.md" | tr -d ' ') -lt 60000 ]] && grep -q 'truncated by byte limit' "$CHECK_REPO/build/logs/C1.pr.md"; }
@@ -339,8 +364,9 @@ check_fixture no-newline "printf 'a\\nb'"
 no_newline_ok() { [[ $no_newline_status == 0 ]] && grep -q '^CHECK PASS C1 (2 lines, log: ' "$T/no-newline.out"; }
 result "check counts a final line without a trailing newline" no_newline_ok
 
-check_fixture red "printf 'FAIL alpha\\nINFO gamma\\nnot ok 3 - beta\\n'; exit 1"
+check_fixture red "printf 'FAIL alpha\\nINFO gamma\\nnot ok 3 - beta\\n    not ok 2 - nested\\n  ✖ nested\\n  FAIL hidden\\n'; exit 1"
 (cd "$CHECK_REPO" && agent-task check C1 >"$T/red.out"); red_status=$?
+result "check shows indented not ok lines" sh -c 'test "$1" = 1 && grep -q "^    not ok 2 - nested$" "$2" && grep -q "^  ✖ nested$" "$2" && ! grep -q "FAIL hidden" "$2"' sh "$red_status" "$T/red.out"
 (cd "$CHECK_REPO" && agent-task check C1 --verbose >"$T/red-verbose.out"); verbose_status=$?
 red_ok() {
     local alpha beta verdict

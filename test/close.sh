@@ -10,6 +10,7 @@ T="$(mktemp -d)"
 export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 T="$(cd "$T" && pwd -P)"
 export AGENT_RUNS_DIR="$T/runs"
+export AGENT_CLAUDE_PROJECTS="$T/no-transcripts"
 trap 'rm -rf "$T"' EXIT
 FAIL=0
 
@@ -525,4 +526,94 @@ result "close worktree writes main pm_dir" test "$(wc -l <"$TOKEN_LOG")" -gt "$t
 result "close worktree writes main scorecard" grep -q '"task": "CLOSE-WT"' "$SCORECARD"
 result "close worktree leaves worktree docs unchanged" test ! -e "$T/close-worktree/docs/token_log.md"
 result "close worktree leaves worktree scorecard unchanged" test ! -e "$T/close-worktree/docs/scorecard.jsonl"
+# PM transcript accounting uses isolated fixtures and never reads the host transcripts.
+export AGENT_CLAUDE_PROJECTS="$T/claude-projects"
+mkdir -p "$AGENT_CLAUDE_PROJECTS/project/session/subagents" "$REPO/subdir"
+python3 - "$AGENT_CLAUDE_PROJECTS/project/session/subagents/agent.jsonl" "$REPO" "$T" <<'PYPM'
+import datetime, json, sys
+path, repo, other = sys.argv[1:]
+now = datetime.datetime.now(datetime.timezone.utc)
+def row(ident, seconds, cwd, model, side=False):
+    return {"type":"assistant", "timestamp":(now + datetime.timedelta(seconds=seconds)).isoformat(),
+            "cwd":cwd, "isSidechain":side, "message":{"id":ident,"model":model,
+            "usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":4}}}
+a = row("a", -10, repo, "opus")
+with open(path, "w") as f:
+    f.write("invalid json\n")
+    for item in (a, a, row("b", -9, repo + "/subdir", "sonnet", True),
+                 row("old", -1000, repo, "opus"), row("other", -8, other, "opus")):
+        f.write(json.dumps(item) + "\n")
+with open(path + ".times", "w") as f:
+    json.dump({"since":(now - datetime.timedelta(seconds=20)).isoformat(),
+               "override":(now - datetime.timedelta(seconds=9.5)).isoformat()}, f)
+PYPM
+pm_since=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["since"])' "$AGENT_CLAUDE_PROJECTS/project/session/subagents/agent.jsonl.times")
+pm_override=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["override"])' "$AGENT_CLAUDE_PROJECTS/project/session/subagents/agent.jsonl.times")
+seed_run PM-ONE 1 1 0 1
+PM_SCORECARD="$T/pm-fixture/scorecard.jsonl"
+mkdir -p "$T/pm-fixture"
+printf '{"task":"previous", "closed_at":"%s"}\n' "$pm_since" >>"$PM_SCORECARD"
+pm_out=$(python3 "$HERE/lib/close.py" --root "$REPO" --pm-dir "$T/pm-fixture" --pm-cwd "$REPO" --id PM-ONE 2>"$T/pm.err")
+pm_check() {
+    python3 - "$PM_SCORECARD" "$1" <<'PYPM'
+import json, sys
+entry = [x for x in map(json.loads, open(sys.argv[1])) if x.get("task") == "PM-ONE"][-1]
+p = entry["pm"]
+checks = {
+ "usage": p["source"] == "claude-transcript" and p["input"] == 120 and p["cache_read"] == 60 and p["cache_write"] == 40 and p["output"] == 8 and set(p["by_model"]) == {"opus", "sonnet"},
+ "dedup": p["requests"] == 2,
+ "window": p["since"] == [x for x in map(json.loads, open(sys.argv[1])) if x.get("task") == "previous"][-1]["closed_at"],
+ "cwd": p["by_model"]["opus"]["requests"] == 1,
+}
+assert checks[sys.argv[2]], p
+PYPM
+}
+result "close records pm usage from transcripts" pm_check usage
+result "close counts each message id once" pm_check dedup
+result "close pm window starts at previous closed_at" pm_check window
+result "close pm ignores other cwd" pm_check cwd
+result "close status line includes pm usage" sh -c 'printf "%s\n" "$1" | grep -q "PM 2 req, 120 in / 8 out"' sh "$pm_out"
+seed_run PM-OVERRIDE 1 1 0 1
+python3 "$HERE/lib/close.py" --root "$REPO" --pm-dir "$T/pm-fixture" --pm-cwd "$REPO" --id PM-OVERRIDE --pm-since "$pm_override" >/dev/null 2>&1
+result "close pm-since overrides window" python3 - "$PM_SCORECARD" <<'PYPM'
+import json, sys
+p = [x for x in map(json.loads, open(sys.argv[1])) if x.get("task") == "PM-OVERRIDE"][-1]["pm"]
+assert p["requests"] == 1 and list(p["by_model"]) == ["sonnet"]
+PYPM
+seed_run PM-NULL 1 1 0 1
+AGENT_CLAUDE_PROJECTS="$T/missing-transcripts" python3 "$HERE/lib/close.py" --root "$REPO" --pm-dir "$T/pm-fixture" --pm-cwd "$REPO" --id PM-NULL >/dev/null 2>&1
+result "close pm null without transcripts" python3 - "$PM_SCORECARD" <<'PYPM'
+import json, sys
+assert [x for x in map(json.loads, open(sys.argv[1])) if x.get("task") == "PM-NULL"][-1]["pm"] is None
+PYPM
+
+result "close pm skips invalid windows and unreadable transcripts" python3 - "$HERE/lib/close.py" "$T" "$REPO" <<'PYPM'
+import builtins, datetime, importlib.util, json, os, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("close_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+base, cwd = sys.argv[2:]
+root = os.path.join(base, "pm-errors"); os.makedirs(root)
+now = datetime.datetime.now(datetime.timezone.utc)
+since = now - datetime.timedelta(seconds=30)
+score = os.path.join(base, "pm-errors-score.jsonl")
+with open(score, "w") as f:
+    for value in (since.isoformat(), "2025-01-01T00:00:00", "broken"):
+        f.write(json.dumps({"closed_at": value}) + "\n")
+entry = {"type": "assistant", "timestamp": (now - datetime.timedelta(seconds=1)).isoformat(),
+         "cwd": cwd, "message": {"id": "ok", "model": "m", "usage": {"input_tokens": 1}}}
+good = os.path.join(root, "good.jsonl"); bad = os.path.join(root, "bad.jsonl")
+with open(good, "w") as f: f.write(json.dumps(entry) + "\n")
+with open(bad, "w") as f: f.write("unreadable\n")
+real_open = builtins.open
+def selective_open(path, *args, **kwargs):
+    if path == bad: raise PermissionError("unreadable fixture")
+    return real_open(path, *args, **kwargs)
+with patch.dict(os.environ, {"AGENT_CLAUDE_PROJECTS": root}), patch("builtins.open", side_effect=selective_open):
+    usage = module.pm_usage(score, [], cwd, None, now.isoformat())
+    assert usage["requests"] == 1 and usage["since"] == since.isoformat(), usage
+    empty = os.path.join(base, "missing-scorecard")
+    assert module.pm_usage(empty, [{"started": None}], cwd, None, now.isoformat()) is None
+PYPM
+
 exit "$FAIL"

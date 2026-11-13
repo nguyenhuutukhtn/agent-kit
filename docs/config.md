@@ -208,7 +208,7 @@ remains the user's decision.
 
 ## Task close, usage ledger and scorecard
 
-`agent-task close <ID> [--size S|M|L] [--result pass|fix|fail] [--note "<text>"] [--runs <id>[,<id>…]] [--force]`
+`agent-task close <ID> [--size S|M|L] [--result pass|fix|fail] [--note "<text>"] [--runs <id>[,<id>…]] [--pm-since <ISO>] [--force]`
 does the PM's bookkeeping after a task verdict, in one command and at most four output lines:
 
 - it sums every usage-ledger record of the task, inserts one `token_log.md` row directly below the table header
@@ -226,6 +226,10 @@ does the PM's bookkeeping after a task verdict, in one command and at most four 
   percentage in first-seen order, such as `(cached api.deploy.com 90.0%, google 75.0%)`;
 - the row is `| <date> | <ID> | <launcher/model (role)> per run, repeated runs as ×N | <requests> req,
   <input> prompt (<cached>), <output> out | <note> |`, with pipes in note and model text escaped;
+- PM usage comes from Claude transcripts under `AGENT_CLAUDE_PROJECTS`, or `~/.claude/projects` by default.
+  The window starts at `--pm-since` when supplied, otherwise at the latest valid scorecard `closed_at`, or the
+  earliest task run `started` (the close time if none exists). It ends at the close time. Matching transcript
+  records must have a cwd at or under the main checkout; streamed messages are counted once by message ID;
 - a registry record whose status is `running` is skipped and named in the output, so a live run is never claimed.
   Closed runs are not failures in the Monitor: a handled `killed` run shows as finished for its linger, then leaves;
 - a `--runs` id must match `^[A-Za-z0-9._-]+$` (the task-ID alphabet); anything else is exit 1
@@ -246,8 +250,10 @@ changes a launcher's exit status. The registry itself keeps only the last run's 
 exists.
 
 The scorecard record is `{"date", "task", "size", "result", "note", "runs": [<ledger records>], "totals":
-{"requests", "prompt", "cached", "output", "by_provider": {"<provider>": {"prompt", "cached"}}}}`; `prompt`
-is normalized input tokens and provider entries retain first-seen order. `size` is `-` when `--size` was not given.
+{"requests", "prompt", "cached", "output", "by_provider": {"<provider>": {"prompt", "cached"}}},
+"pm": <PM usage or null>, "closed_at": <ISO time>}`; `prompt` is normalized input tokens and provider entries
+retain first-seen order. `size` is `-` when `--size` was not given. PM usage includes the transcript source,
+window, request and token counts, and request, input and output totals by model.
 
 ## Brief lint and Verify runner
 
