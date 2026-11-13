@@ -5,16 +5,20 @@
 # Files live in <run root>/build/logs/: <ID>.ask, .answer (agent-answer), .inbox (agent-tell).
 set -uo pipefail
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox'
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)'
     exit 0
 fi
 
-ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox}"
+ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait \"question\" (flags immediately after <ID>)}"
 shift
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox'
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)'
     exit 0
 fi
+case "${1:-}" in
+    --inbox|--no-wait|--|"") ;;
+    -*) echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)' >&2; exit 2 ;;
+esac
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
@@ -25,28 +29,48 @@ LOGS="$ROOT/build/logs"
 mkdir -p "$LOGS"
 INBOX="$LOGS/$ID.inbox"
 SEEN="$LOGS/$ID.inbox.seen"
+IDLE="$LOGS/$ID.inbox.idle"
+ASK="$LOGS/$ID.ask"
 
 if [[ "${1:-}" == "--inbox" ]]; then
-    [[ -f "$INBOX" ]] || { echo "(no notes)"; exit 0; }
+    if [[ ! -f "$INBOX" && ! -f "$ASK" ]]; then echo "(no notes)"; exit 0; fi
     seen=0
     [[ -f "$SEEN" ]] && seen=$(cat "$SEEN")
-    total=$(wc -l <"$INBOX" | tr -d ' ')
+    total=0
+    [[ -f "$INBOX" ]] && total=$(wc -l <"$INBOX" | tr -d ' ')
     if (( total > seen )); then
         tail -n $(( total - seen )) "$INBOX"
         echo "$total" >"$SEEN"
+        rm -f "$IDLE"
     else
-        echo "(no new notes)"
+        if [[ -f "$ASK" ]]; then
+            idle=0
+            [[ -f "$IDLE" ]] && read -r idle <"$IDLE"
+            [[ "$idle" =~ ^[0-9]+$ ]] || idle=0
+            idle=$((idle + 1))
+            echo "$idle" >"$IDLE"
+            if (( idle >= 3 )); then
+                echo "(no new notes) No answer yet: end the run now and state the open question in your final message."
+            else echo "(no new notes)"; fi
+        else echo "(no new notes)"; fi
     fi
     exit 0
 fi
 
+no_wait=0
+if [[ "${1:-}" == "--no-wait" ]]; then no_wait=1; shift; fi
 if [[ "${1:-}" == "--" ]]; then shift; fi
 QUESTION="$*"
 ASK="$LOGS/$ID.ask"
 ANSWER="$LOGS/$ID.answer"
-rm -f "$ANSWER"
+rm -f "$ANSWER" "$IDLE"
 printf '%s\n' "$QUESTION" >"$ASK"
 echo "ASK-PM: $QUESTION"   # shows up in the live log and in the PM's monitor
+
+if (( no_wait )); then
+    echo "Question recorded. End the run now with a one-line final message; the PM answers and resumes you. Do not poll for the answer."
+    exit 0
+fi
 
 # Wait up to 15 minutes for an answer, then say so and let the agent decide.
 for ((poll=0; poll<4500; poll++)); do
