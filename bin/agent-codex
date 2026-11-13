@@ -4,7 +4,7 @@
 set -uo pipefail
 RESUME=""
 ID="${1:?usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--provider NAME] [--gradle] [--go] [--pnpm] [--flutter] [--npm] \"<prompt>\"}"; shift
-MODEL=gpt-5.6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; FLUTTER=0; NPM=0; ROLE=""; PROVIDER=""
+MODEL=gpt-6-luna; EFFORT=low; MIN=20; SANDBOX=workspace-write; GRADLE=0; GO=0; PNPM=0; FLUTTER=0; NPM=0; ROLE=""; PROVIDER=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0; SANDBOX_SET=0; CACHE_SET=0
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
