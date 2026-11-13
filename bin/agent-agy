@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>"
+# agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"
 # agent-agy --quota [--account NAME|all]
 # agent-agy --models [--account NAME]
 # agent-agy --account-add NAME
 set -uo pipefail
-USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME'
+USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME'
 
 read_quota() {
     local mode="${1:-parse}"
@@ -410,7 +410,10 @@ ID="${1:?$USAGE}"; shift
 MODEL="gemini-3.8-flash-high"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
 ALLOW_CLAUDE=0; MIN_QUOTA=20; PRESET=""; PNPM=0; AUTO_RESUME=2
+EDIT_ONLY=0
 EXTRA_ALLOW=()
+USER_ALLOW=()
+USER_ALLOW_SET=0
 while [[ "${1:-}" == --* ]]; do
     if [[ "$1" == "--allow-claude" ]]; then
         ALLOW_CLAUDE=1
@@ -419,6 +422,7 @@ while [[ "${1:-}" == --* ]]; do
     fi
     if [[ "$1" == "--account" ]]; then AGY_ACCOUNT_MODE="${2:-}"; [[ -n "$AGY_ACCOUNT_MODE" ]] || exit 2; shift 2; continue; fi
     if [[ "$1" == "--account-min" ]]; then AGY_ACCOUNT_MIN="${2:-}"; [[ -n "$AGY_ACCOUNT_MIN" ]] || exit 2; shift 2; continue; fi
+    if [[ "$1" == "--edit-only" ]]; then EDIT_ONLY=1; shift; continue; fi
     if [[ "$1" == "--pnpm" ]]; then PNPM=1; shift; continue; fi
     [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
@@ -439,7 +443,8 @@ while [[ "${1:-}" == --* ]]; do
                         break ;;
                 esac
             done
-            EXTRA_ALLOW+=("$2") ;;
+            EXTRA_ALLOW+=("$2")
+            USER_ALLOW+=("$2"); USER_ALLOW_SET=1 ;;
         --preset) PRESET="$2" ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
@@ -531,23 +536,6 @@ if [[ -n "$CFG_ALLOW" ]]; then
     done <<< "$CFG_ALLOW"
 fi
 
-SETTINGS_JSON="$(python3 -c '
-import json, sys
-bad = set("*\r\n&;|$`><")
-allow = [
-    "git status", "git diff", "git log", "git show", "git ls-files",
-    "ls", "cat", "head", "tail", "wc", "grep",
-    "agent-ask", "agent-status", "node --test",
-    "bash test/run.sh", "bash test/forge.sh", "bash test/cache.sh",
-    "bash test/task-ws.sh", "bash test/gitlab.sh",
-]
-for extra in sys.argv[1:]:
-    if not extra.strip() or any(ch in bad for ch in extra):
-        sys.stderr.write("agent-agy: unsafe --allow value\n")
-        raise SystemExit(2)
-    allow.append(extra)
-sys.stdout.write(json.dumps({"permissions": {"allow": [f"command({w})" for w in allow]}}, separators=(",", ":")))
-' ${EXTRA_ALLOW[@]+"${EXTRA_ALLOW[@]}"})" || exit 2
 
 if [[ -n "$RESUME" ]]; then
     recorded_account="$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
@@ -569,6 +557,17 @@ PY
         echo "agent-agy: account $AGY_ACCOUNT_MODE differs from recorded run account $recorded_account" >&2
         exit 2
     fi
+    if python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PYEDIT'
+import json, os, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f: record = json.load(f)
+    cwd = record.get("cwd")
+    valid = not cwd or (isinstance(cwd, str) and os.path.realpath(cwd) == os.path.realpath(sys.argv[2]))
+    sys.exit(0 if valid and record.get("edit_only") is True else 1)
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+PYEDIT
+    then EDIT_ONLY=1; fi
     AGY_ACCOUNT="$recorded_account"
     if ! account_ready "$AGY_ACCOUNT"; then
         echo "agent-agy: account $AGY_ACCOUNT not logged in (run agent-agy --account-add $AGY_ACCOUNT)" >&2
@@ -726,6 +725,42 @@ if [[ -n "$RESUME" ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null || true
 fi
 
+if (( ! EDIT_ONLY )); then
+SETTINGS_JSON="$(python3 -c '
+import json, sys
+bad = set("*\r\n&;|$`><")
+allow = [
+    "git status", "git diff", "git log", "git show", "git ls-files",
+    "ls", "cat", "head", "tail", "wc", "grep",
+    "agent-ask", "agent-status", "node --test",
+    "bash test/run.sh", "bash test/forge.sh", "bash test/cache.sh",
+    "bash test/task-ws.sh", "bash test/gitlab.sh",
+]
+for extra in sys.argv[1:]:
+    if not extra.strip() or any(ch in bad for ch in extra):
+        sys.stderr.write("agent-agy: unsafe --allow value\n")
+        raise SystemExit(2)
+    allow.append(extra)
+sys.stdout.write(json.dumps({"permissions": {"allow": [f"command({w})" for w in allow]}}, separators=(",", ":")))
+' ${EXTRA_ALLOW[@]+"${EXTRA_ALLOW[@]}"})" || exit 2
+
+fi
+
+if (( EDIT_ONLY )); then
+    SETTINGS_JSON='{"permissions":{"allow":["mcp(agentkit/ask_pm)"]}}'
+    python3 -c '
+import sys
+bad = set("*\r\n&;|$`><")
+for value in sys.argv[1:]:
+    if not value.strip() or any(ch in bad for ch in value):
+        sys.stderr.write("agent-agy: unsafe --allow value\n")
+        raise SystemExit(2)
+' ${USER_ALLOW[@]+"${USER_ALLOW[@]}"} || exit 2
+    if (( USER_ALLOW_SET || PNPM )) || [[ -n "$CFG_ALLOW" ]]; then
+        echo 'agent-agy: edit-only ignores --allow, agy.allow, and --pnpm' >&2
+    fi
+fi
+
 footer() {
     printf "\n\nRun at most one agent-ask %s --inbox per major step (new notes = instructions); if a question is open, end the run.\nMissing information? Run: agent-ask %s --no-wait \"<question>\", then end the run unless a task step can still be done without the answer. Never poll for an answer or use manage_task to check agent-ask." "$1" "$1"
     if [[ -n "$TASK_BRIEF" ]]; then
@@ -747,9 +782,11 @@ registry_addendum() {
 
 PREAMBLE='Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry it: use another tool or run `agent-ask`.
 Do not probe for tools with which or command -v; run the command you need directly. Run one-line commands only, no \ line continuations.'
-if [[ "$PRESET" == worktree ]]; then
+if (( ! EDIT_ONLY )); then
     PREAMBLE="$PREAMBLE
 Do not run \`git -C\`; your branch is checked by the PM. Run commands from the current directory only."
+else
+    PREAMBLE="No shell: you have file tools only. When information is missing, call the ask_pm tool; if it says the PM has not answered yet, call it again with the same question. Do not run checks or Verify; the PM runs them after you finish. Do not use manage_task."
 fi
 
 START_TIME="$(date +%s)"
@@ -774,9 +811,19 @@ while true; do
 
 $ADDENDUM"
     fi
+    FOOTER=""
+    if (( ! EDIT_ONLY )); then FOOTER="$(footer "$ID")"; fi
+    if (( EDIT_ONLY )); then
+        AGY_MCP="$SCRIPT_ROOT/lib/agy_ask_mcp.py"
+        [[ -f "$AGY_MCP" ]] || AGY_MCP="$KIT_LIB/agy_ask_mcp.py"
+        AGY_HOME="$REAL_HOME"
+        [[ "$AGY_ACCOUNT" == default ]] || AGY_HOME="$AGY_ACCOUNTS_DIR/$AGY_ACCOUNT"
+        python3 "$AGY_MCP" --setup "$AGY_HOME" || exit 2
+    fi
     AGY_ARGS=(-p "$PREAMBLE
 
-$PROMPT$(footer "$ID")" --model "$MODEL")
+$PROMPT$FOOTER" --model "$MODEL")
+    (( EDIT_ONLY )) && AGY_ARGS+=(--agent agent-kit-edit-only)
     [[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
     AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${CURRENT_MIN}m" --settings "$SETTINGS_JSON")
     [[ -n "$CURRENT_CONVERSATION" ]] && AGY_ARGS+=(--conversation "$CURRENT_CONVERSATION")
@@ -786,24 +833,27 @@ $PROMPT$(footer "$ID")" --model "$MODEL")
     [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
     RUN_ARGS+=(--minutes "$CURRENT_MIN" --model "$MODEL" --launcher agent-agy)
     [[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
+    ASK_ENV=()
+    (( EDIT_ONLY )) && ASK_ENV+=("AGENT_KIT_ASK_ID=$ID")
     if [[ "$AGY_ACCOUNT" == default ]]; then
-        RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy)
+        RUN_ARGS+=(-- env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK ${ASK_ENV[@]+"${ASK_ENV[@]}"} agy)
     else
         set_account_env "$AGY_ACCOUNT"
-        RUN_ARGS+=(-- env ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} agy)
+        RUN_ARGS+=(-- env ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} ${ASK_ENV[@]+"${ASK_ENV[@]}"} agy)
     fi
 
     AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
     STATUS=$?
-    python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" <<'PY'
+    python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" <<'PY'
 import json, os, sys, tempfile
-path, account = sys.argv[1:]
+path, account, edit_only = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as handle:
         record = json.load(handle)
     if not isinstance(record, dict):
         raise ValueError("registry record is not an object")
     record["account"] = account
+    record["edit_only"] = edit_only == "1"
     mode = os.stat(path).st_mode
     descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".agy-account-")
     try:
@@ -1100,6 +1150,7 @@ raise SystemExit(0 if found_result else 1)
         printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "worker blocked: $detail (auto-resume $resumes_used/$AUTO_RESUME)" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.pm" || true
         CURRENT_CONVERSATION="$(cat "$PRIVATE_OUT/cid")"
         CURRENT_PROMPT="Your last action was denied by policy: $detail. Do not run it again or rephrase it. Use file tools (read_file, grep, edit) to continue the task from where you stopped; if you need an answer, run agent-ask $ID --no-wait \"<question>\", then end the run."
+        if (( EDIT_ONLY )); then CURRENT_PROMPT="Your last action was denied by policy: $detail. Continue with file tools; ask the PM with ask_pm if needed."; fi
         CURRENT_MIN="$rem_min"
         IS_RESUME=1
         continue

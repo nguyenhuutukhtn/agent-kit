@@ -2,22 +2,25 @@
 # Worker side of the callback channel. A worker that is missing information asks here instead of guessing:
 #   agent-ask <ID> "question"     # blocks until an answer arrives (max 15 min)
 #   agent-ask <ID> --inbox        # prints new notes, never blocks
+#   agent-ask <ID> --no-wait "question" # records a question without waiting
+#   agent-ask <ID> --pending      # prints the pending question
+#   agent-ask <ID> --await <seconds> # waits for a pending answer
 # Files live in <run root>/build/logs/: <ID>.ask, .answer (agent-answer), .inbox (agent-tell).
 set -uo pipefail
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)'
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" | agent-ask <ID> --pending | agent-ask <ID> --await <seconds> (flags immediately after <ID>)'
     exit 0
 fi
 
-ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait \"question\" (flags immediately after <ID>)}"
+ID="${1:?usage: agent-ask <ID> \"question\" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait \"question\" | agent-ask <ID> --pending | agent-ask <ID> --await <seconds> (flags immediately after <ID>)}"
 shift
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)'
+    echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" | agent-ask <ID> --pending | agent-ask <ID> --await <seconds> (flags immediately after <ID>)'
     exit 0
 fi
 case "${1:-}" in
-    --inbox|--no-wait|--|"") ;;
-    -*) echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" (flags immediately after <ID>)' >&2; exit 2 ;;
+    --inbox|--no-wait|--pending|--await|--|"") ;;
+    -*) echo 'usage: agent-ask <ID> "question" | agent-ask <ID> --inbox | agent-ask <ID> --no-wait "question" | agent-ask <ID> --pending | agent-ask <ID> --await <seconds> (flags immediately after <ID>)' >&2; exit 2 ;;
 esac
 SCRIPT_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
@@ -55,6 +58,28 @@ if [[ "${1:-}" == "--inbox" ]]; then
         else echo "(no new notes)"; fi
     fi
     exit 0
+fi
+
+if [[ "${1:-}" == --pending ]]; then
+    [[ $# -eq 1 ]] || exit 2
+    [[ -f "$ASK" ]] || exit 1
+    cat "$ASK"
+    exit 0
+fi
+if [[ "${1:-}" == --await ]]; then
+    [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || { echo "agent-ask: invalid await seconds" >&2; exit 2; }
+    seconds="$2"
+    [[ ${#seconds} -le 3 ]] && (( 10#$seconds >= 1 && 10#$seconds <= 900 )) || { echo "agent-ask: invalid await seconds" >&2; exit 2; }
+    ANSWER="$LOGS/$ID.answer"
+    # An answer is consumed when read, so a leftover one can never answer the next, different question.
+    [[ -f "$ASK" || -f "$ANSWER" ]] || { echo "agent-ask: no pending question" >&2; exit 2; }
+    for ((poll=0; poll<10#$seconds*5; poll++)); do
+        if [[ -f "$ANSWER" ]]; then cat "$ANSWER"; rm -f "$ASK" "$ANSWER"; exit 0; fi
+        sleep 0.2
+    done
+    if [[ -f "$ANSWER" ]]; then cat "$ANSWER"; rm -f "$ASK" "$ANSWER"; exit 0; fi
+    echo "NO ANSWER YET"
+    exit 3
 fi
 
 no_wait=0

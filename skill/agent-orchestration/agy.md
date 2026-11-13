@@ -31,3 +31,7 @@ supports `--resume last|<conversation-id>` (the last conversation id of any even
 to `build/logs/<ID>.out`.
 
 Use one `--allow` per command prefix, for example `--allow curl --allow jq`. HTTP probes need explicit rules and one-line commands; agy denies `\` continuations and pipes into unlisted commands. A worker asks with `agent-ask <ID> --no-wait "<question>"` and ends the run with `asked, no answer`; answer with `--resume last "<answer>"`.
+
+## Edit-only runs
+
+`agent-agy <ID> --edit-only "<prompt>"` removes the shell tool and exposes the blocking `ask_pm` tool, which waits up to 150 seconds per call (configurable to at most 170); call it again with the same question if no answer arrives. The PM answers with `agent-answer`. Edit-only coders always go through `agent-chain` so Verify runs on the host. The launcher writes `.gemini/config/agents/agent-kit-edit-only.md` and merges the `agentkit` server into `.gemini/config/mcp_config.json` in the selected account HOME.
