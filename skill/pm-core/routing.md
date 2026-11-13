@@ -33,6 +33,10 @@ known pattern can be copied. Otherwise start higher. Every brief records worker,
 
 Caps, per-model limits and notes: the registry row (`agent-kit models --all`).
 
+agy coding workers launch only through `agent-chain`. Do not route shell-heavy work to agy (API probes with curl
+scripts, shell variables, pipes, redirects, multi-line commands): its headless allow-list denies them (client-b
+P4-API-P, 2026-11-13). Use Codex or DeepSeek for that work.
+
 ## Fixes and escalation
 
 A `-fix` means the brief also failed: identify the missing expected value, real-path check, fixture, or constraint
