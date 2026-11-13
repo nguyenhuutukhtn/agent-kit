@@ -8,7 +8,7 @@ LIB="$SCRIPT_ROOT/lib"
 if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
-BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN=15 VERIFY_MIN=20 FIX_MIN=20
+BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= VERIFY_MIN=20 FIX_MIN=
 while [[ $# -gt 0 && $1 != -- ]]; do
     [[ $# -ge 2 ]] || usage
     case $1 in
@@ -30,6 +30,9 @@ if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
     exit 2
 fi
+# DeepSeek is slow (user decision): its review and fix rounds get 60 minutes unless set explicitly.
+[[ -n $REVIEW_MIN ]] || { if [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
+[[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
 for n in "$REVIEW_MIN" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
 (( REVIEW_MIN >= 4 )) || usage
 if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
