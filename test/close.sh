@@ -616,4 +616,9 @@ with patch.dict(os.environ, {"AGENT_CLAUDE_PROJECTS": root}), patch("builtins.op
     assert module.pm_usage(empty, [{"started": None}], cwd, None, now.isoformat()) is None
 PYPM
 
+printf '%s\n' '{"type":"turn.failed","error":{"message":"max_output_tokens"}}' >"$T/codex-failed.log"
+result "codex run without a completed turn reports usage unavailable" \
+    test "$(python3 "$HERE/lib/usage.py" codex --log "$T/codex-failed.log" --model m --registry "$T/failed.json")|$([[ -e "$T/failed.json" ]] && echo reg || echo noreg)" \
+    = "usage: unavailable (no completed turn)|noreg"
+
 exit "$FAIL"
