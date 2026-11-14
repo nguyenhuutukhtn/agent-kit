@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] | check|ci <ID> [--verbose] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
 verbose=no
-comments_action=list comments_run=
+comments_action=list comments_run= ci_route=no
 worktree_flag=no
 base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --fix|--done) [[ $comments_action == list ]] || usage; comments_action=${1#--}; shift ;;
+        --route) ci_route=yes; shift ;;
         --run) [[ $# -ge 2 && -n ${2:-} ]] || usage; comments_run=$2; shift 2 ;;
         --worktree) worktree_flag=yes; shift ;;
         --base)
@@ -39,7 +40,9 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $action == start || $action == check || $action == ci || $action == comments || $action == pr || $action == done || $action == close ]] || usage
 [[ $verbose == no || $action == check || $action == ci || $action == comments ]] || { echo "agent-task: --verbose is only valid with check/ci/comments" >&2; exit 2; }
-[[ $action == comments || $comments_action == list && -z $comments_run ]] || usage
+[[ $action == comments || $comments_action == list ]] || usage
+[[ $ci_route == no || $action == ci ]] || usage
+[[ -z $comments_run || $action == comments || $action == ci && $ci_route == yes ]] || usage
 [[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
 [[ -z $base_override || $action != start && $action != check && $action != ci ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 [[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
@@ -840,6 +843,8 @@ run_ci() {
     local args=(summary --forge "$forge" --branch "$branch" --id "$id" --logs-dir "$root/build/logs" --head "$head")
     [[ -z $slug ]] || args+=(--repo-slug "$slug")
     [[ $verbose == no ]] || args+=(--verbose)
+    [[ $ci_route == no ]] || args+=(--route)
+    [[ -z $comments_run ]] || args+=(--run "$comments_run")
     (cd "$ci_cwd" && python3 "$lib/ci.py" "${args[@]}")
 }
 
@@ -862,7 +867,7 @@ if [[ $mode == workspace ]]; then
     case $action in
         comments) echo "agent-task: comments is single-repo only" >&2; exit 2 ;;
         check) workspace_check_task ;;
-        ci) workspace_ci_task ;;
+        ci) [[ $ci_route == no ]] || { echo "agent-task: ci --route is single-repo only" >&2; exit 2; }; workspace_ci_task ;;
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;

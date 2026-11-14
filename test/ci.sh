@@ -12,7 +12,7 @@ if [[ $1 == pr && $2 == view ]]; then
 fi
 if [[ $1 == api ]]; then
     if [[ ${SCENARIO:-} == unavailable ]]; then echo 'log not found: 123' >&2; exit 1; fi
-    cat "$CI_FIXTURES/github.log"; exit
+    if [[ ${SCENARIO:-} == injection ]]; then cat "$CI_FIXTURES/route-injection.log"; elif [[ ${SCENARIO:-} == noerror ]]; then cat "$CI_FIXTURES/noerror.log"; elif [[ ${FAKE_REMOTE:-} == yes ]]; then cat "$CI_FIXTURES/route.log"; else cat "$CI_FIXTURES/github.log"; fi; exit
 fi
 if [[ ${SCENARIO:-} == workspace && $PWD == *apps.b@task-X ]]; then
     echo '[{"name":"green","bucket":"pass","link":"https://github.com/o/r/actions/runs/1/job/2"}]'; exit
@@ -23,6 +23,7 @@ case ${SCENARIO:-} in
     success) echo '[{"name":"green","bucket":"pass","link":"https://github.com/o/r/actions/runs/1/job/2"}]' ;;
     cancel) echo '[{"name":"green","bucket":"pass"},{"name":"cancel","bucket":"cancel"}]' ;;
     enterprise) echo '[{"name":"red job","bucket":"fail","link":"https://ghe.example.test/o/r/actions/runs/1/job/2"}]' ;;
+    injection) echo '[{"name":"red:77 — job\nline","bucket":"fail","link":"https://github.com/o/r/actions/runs/1/job/2"}]' ;;
     pending) echo '[{"name":"pending","bucket":"pending","link":"https://github.com/o/r/actions/runs/1/job/2"}]' ;;
     *) echo '[{"name":"red job","bucket":"fail","link":"https://github.com/o/r/actions/runs/1/job/2"}]' ;;
 esac
@@ -55,6 +56,38 @@ if [[ ${SCENARIO:-} == unknown && $1 == */ci.py && $PWD == *apps.a@task-X ]]; th
 fi
 exec "$REAL_PYTHON" "$@"
 FAKE
+export REAL_GIT=$(command -v git)
+cat >"$T/bin/git" <<'FAKE'
+#!/usr/bin/env bash
+if [[ ${FAKE_REMOTE:-} == yes && $1 == branch && ${2:-} == --show-current ]]; then
+    printf '%s\n' "${CURRENT_BRANCH:-task/X}"; exit
+fi
+if [[ ${FAKE_REMOTE:-} == yes && $1 == ls-remote ]]; then
+    printf '%s\trefs/heads/task/X\n' "${REMOTE_HEAD:-bbbbbbbbbbbbbbbb}"; exit
+fi
+exec "$REAL_GIT" "$@"
+FAKE
+cat >"$T/bin/agent-route" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$ROUTE_CALLS"
+cp "$2" "$ROUTE_FINDINGS"
+"$REAL_PYTHON" - "$2" "${EXPECTED_PATH:-build/logs/X.ci.red_job.txt}" "${EXPECTED_LINE:-3}" <<'PYROUTE'
+import pathlib, re, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+assert len(raw) <= 20000
+lines = raw.decode().splitlines()
+assert lines
+for line in lines:
+    if not line: continue
+    match = re.fullmatch(r'- (.*):([0-9]+) — (.*)', line)
+    assert match and match.group(1) == sys.argv[2] and match.group(2) == sys.argv[3], line
+PYROUTE
+[[ $? == 0 ]] || exit 3
+if [[ ${ROUTE_FAIL:-} == yes ]]; then echo 'worker unavailable' >&2; exit 4; fi
+echo 'route accepted'
+FAKE
+export ROUTE_CALLS="$T/route-calls" ROUTE_FINDINGS="$T/findings"
+chmod +x "$T/bin/git" "$T/bin/agent-route"
 chmod +x "$T/bin/gh" "$T/bin/glab" "$T/bin/python3"
 fail=0
 run() { : >"$CI_CALLS"; status=0; python3 "$HERE/lib/ci.py" summary --forge "$1" --branch task/X --id X --logs-dir "$T/repo/build/logs" --head bbbbbbbbbbbbbbbb "${@:2}" >"$T/out" 2>"$T/err" || status=$?; }
@@ -92,7 +125,56 @@ mv "$T/repo/build/logs" "$T/saved-logs"
 ln -s "$T/saved-logs" "$T/repo/build/logs"
 export SCENARIO=red; run github
 check 'unsafe logs refused' bash -c 'test "$1" = 6 && grep -q "refusing build/logs/logs: symlink" "$2" && test -s "$3"' _ "$status" "$T/err" "$CI_CALLS"
+export SCENARIO=unavailable; run github --route
+check 'unsafe route logs refused' bash -c 'test "$1" = 6 && grep -q "refusing build/logs/logs: symlink" "$2"' _ "$status" "$T/err"
 rm "$T/repo/build/logs"; mv "$T/saved-logs" "$T/repo/build/logs"
+export FAKE_REMOTE=yes SCENARIO=red
+rm -f "$T/repo/build/logs/X.ci-route.json" "$ROUTE_CALLS"
+run github --route --run worker-X
+check 'route raw line and override' bash -c 'test "$1" = 0 && grep -Fxq worker-X "$2" && grep -Fxq -- "- build/logs/X.ci.red_job.txt:3 — CI job red job failed: ##[error] broken; read the log from this line" "$3" && grep -q "routed 1 CI job(s) to worker-X" "$4"' _ "$status" "$ROUTE_CALLS" "$ROUTE_FINDINGS" "$T/out"
+check 'route ledger' python3 - "$T/repo/build/logs/X.ci-route.json" <<'PYTEST'
+import json, sys
+r = json.load(open(sys.argv[1]))['rounds'][0]
+assert r['sha'] == 'bbbbbbbbbbbbbbbb' and r['run'] == 'worker-X' and r['jobs'] == ['red job']
+PYTEST
+: >"$ROUTE_CALLS"; run github --route
+check 'second route refused' bash -c 'test "$1" = 4 && grep -q "NEEDS-PM: CI still failing after one routed round" "$2" && test ! -s "$3"' _ "$status" "$T/out" "$ROUTE_CALLS"
+rm "$T/repo/build/logs/X.ci-route.json"
+export SCENARIO=success; run github --route
+check 'success nothing routed' bash -c 'test "$1" = 0 && grep -q "route: nothing to route (CI success)" "$2"' _ "$status" "$T/out"
+export SCENARIO=red ROUTE_FAIL=yes; run github --route
+check 'route failure no ledger' bash -c 'test "$1" = 4 && grep -q "NEEDS-PM: route failed (exit 4): worker unavailable" "$2" && test ! -e "$3"' _ "$status" "$T/out" "$T/repo/build/logs/X.ci-route.json"
+unset ROUTE_FAIL
+export REMOTE_HEAD=wrong; : >"$ROUTE_CALLS"; run github --route
+check 'unpushed refused' bash -c 'test "$1" = 5 && grep -q "refusing: HEAD not pushed" "$2" && test ! -s "$3" && test ! -e "$4"' _ "$status" "$T/out" "$ROUTE_CALLS" "$T/repo/build/logs/X.ci-route.json"
+unset REMOTE_HEAD
+run gitlab --route
+check 'gitlab stale refused' bash -c 'test "$1" = 4 && grep -q "NEEDS-PM: CI result is stale" "$2" && test ! -e "$3"' _ "$status" "$T/out" "$T/repo/build/logs/X.ci-route.json"
+export REMOTE_HEAD=aaaaaaaaaaaaaaaa EXPECTED_PATH=build/logs/X.ci.red.txt EXPECTED_LINE=2
+status=0; python3 "$HERE/lib/ci.py" summary --forge gitlab --branch task/X --id X --logs-dir "$T/repo/build/logs" --head aaaaaaaaaaaaaaaa --route >"$T/out" 2>"$T/err" || status=$?
+check 'gitlab allowed failure excluded' bash -c 'test "$1" = 0 && grep -q "CI job red failed" "$2" && ! grep -q optional "$2"' _ "$status" "$ROUTE_FINDINGS"
+rm "$T/repo/build/logs/X.ci-route.json"; unset REMOTE_HEAD EXPECTED_PATH EXPECTED_LINE
+export SCENARIO=unavailable; run github --route
+check 'unavailable no route' bash -c 'test "$1" = 4 && grep -q "NEEDS-PM: no CI log to route" "$2" && test ! -e "$3"' _ "$status" "$T/out" "$T/repo/build/logs/X.ci-route.json"
+printf 'invalid\n' >"$T/repo/build/logs/X.ci-route.json"
+export SCENARIO=red; run github --route
+check 'invalid ledger untouched' bash -c 'test "$1" = 3 && grep -q "ci: invalid ledger" "$2" && grep -Fxq invalid "$3"' _ "$status" "$T/err" "$T/repo/build/logs/X.ci-route.json"
+rm "$T/repo/build/logs/X.ci-route.json"
+export SCENARIO=noerror EXPECTED_LINE=2; run github --route
+check 'no error uses last raw line' bash -c 'test "$1" = 0 && grep -q "X.ci.red_job.txt:2 — CI job red job failed: no error line matched" "$2" && grep -q "to X" "$3"' _ "$status" "$ROUTE_FINDINGS" "$T/out"
+rm "$T/repo/build/logs/X.ci-route.json"
+export SCENARIO=injection EXPECTED_PATH=build/logs/X.ci.red_77___job_line.txt EXPECTED_LINE=2
+run github --route
+check 'finding sanitizes job and excerpt' bash -c 'test "$1" = 0 && grep -Fxq -- "- build/logs/X.ci.red_77___job_line.txt:2 — CI job red:77 - job line failed: ERROR: see fake:99 - misleading; read the log from this line" "$2"' _ "$status" "$ROUTE_FINDINGS"
+rm -f "$T/repo/build/logs/X.ci-route.json"
+unset EXPECTED_PATH EXPECTED_LINE
+export SCENARIO=red CURRENT_BRANCH=other
+: >"$ROUTE_CALLS"; run github --route
+check 'wrong branch refused' bash -c 'test "$1" = 5 && grep -Fxq "refusing: on other, not task/X" "$2" && test ! -s "$3" && test ! -e "$4"' _ "$status" "$T/out" "$ROUTE_CALLS" "$T/repo/build/logs/X.ci-route.json"
+unset CURRENT_BRANCH
+run github --run worker-X; check 'run requires route' test "$status" = 2
+run github --route --repo-slug repo; check 'route rejects repo slug' test "$status" = 2
+unset FAKE_REMOTE
 status=0; agent-task ci X --base main >"$T/out" 2>&1 || status=$?; check 'reject base' test "$status" = 2
 WS="$T/ws"; mkdir -p "$WS/docs/tasks" "$WS/apps"
 cat >"$WS/.agent-kit.toml" <<'CONF'
@@ -126,6 +208,9 @@ for repo in a b; do
     printf 'change\n' >>"$WS/wt/apps.$repo@task-X/file"
     git -C "$WS/wt/apps.$repo@task-X" commit -qam change
 done
+status=0
+(cd "$WS" && agent-task ci X --route >"$T/out" 2>"$T/err") || status=$?
+check 'workspace route refused' bash -c 'test "$1" = 2 && grep -q "agent-task: ci --route is single-repo only" "$2"' _ "$status" "$T/err"
 export SCENARIO=workspace
 : >"$CI_CALLS"; status=0
 (cd "$WS" && agent-task ci X >"$T/out" 2>"$T/err") || status=$?
