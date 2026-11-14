@@ -585,7 +585,8 @@ printf '%s\n' '# R3 — Temp cleanup' 'Repo: apps/a · Base: dev' '## Goal' >"$R
 git -C "$R" add docs/tasks/R3.md; git -C "$R" commit -qm 'R3 brief'
 rm "$R/docs/tasks/R3.md"; git -C "$R" add -u; git -C "$R" commit -qm 'R3 remove brief'
 mkdir -p "$T/repo-fail-tmp"
-repo_temp_failure=$(status_of bash -c 'cd "$1" && TMPDIR="$2" agent-task pr R3' sh "$R" "$T/repo-fail-tmp")
+repo_temp_failure=0
+(cd "$R" && TMPDIR="$T/repo-fail-tmp" agent-task pr R3 >/dev/null 2>"$T/repo-fail.err") || repo_temp_failure=$?
 repo_temp_count=$(find "$T/repo-fail-tmp" -mindepth 1 -maxdepth 1 | wc -l)
 git -C "$R" switch -q dev
 mkdir -p "$R/docs/tasks"
@@ -605,9 +606,14 @@ if ! repo_mode_ok; then
     [[ $repo_start_parent == "$repo_dev_sha" ]] || printf '  repo_start_parent=%s (want %s)\n' "$repo_start_parent" "$repo_dev_sha"
     [[ $repo_dev_sha != "$repo_main_sha" ]] || printf '  repo_dev_sha=%s (want distinct from %s)\n' "$repo_dev_sha" "$repo_main_sha"
     grep -q -- '--base dev --head task/R1' "$GH_LOG" || printf '  GH_LOG missing --base dev --head task/R1\n'
-    tail -10 "$T/repo-done.err"
+    tail -10 "$T/repo-done.err" 2>/dev/null || true
 fi
 result "repo mode reads only Base, starts at distinct dev, and rejects Repo" repo_mode_ok
+if [[ $repo_temp_failure,$repo_temp_count != 2,0 ]]; then
+    printf '  repo_temp_failure=%s (want 2)\n  repo_temp_count=%s (want 0)\n' "$repo_temp_failure" "$repo_temp_count"
+    tail -10 "$T/repo-fail.err" 2>/dev/null || true
+    find "$T/repo-fail-tmp" -mindepth 1 -maxdepth 1 -print
+fi
 result "repo-mode temporary brief is removed after metadata failure" test "$repo_temp_failure,$repo_temp_count" = 2,0
 
 # Repo mode: --base wins over the brief's Base for that call and is not persisted anywhere.
@@ -625,6 +631,16 @@ repo_override_ok() {
     grep -q -- '--base main --head task/R4' "$GH_LOG" && ! grep -q -- '--base dev --head task/R4' "$GH_LOG" &&
     ! git -C "$R" show-ref --verify --quiet refs/heads/task/R4
 }
+if ! repo_override_ok; then
+    for var in repo_override_start repo_override_pr repo_override_done; do
+        eval "value=\$$var"
+        printf '  %s=%s (want 0)\n' "$var" "$value"
+    done
+    grep -q -- '--base main --head task/R4' "$GH_LOG" || printf '  GH_LOG missing --base main --head task/R4\n'
+    ! grep -q -- '--base dev --head task/R4' "$GH_LOG" || printf '  GH_LOG contains unexpected --base dev --head task/R4\n'
+    ! git -C "$R" show-ref --verify --quiet refs/heads/task/R4 || printf '  task/R4 branch still exists\n'
+    for err in "$T"/repo-override-*.err; do printf '  %s:\n' "$err"; tail -10 "$err" 2>/dev/null || true; done
+fi
 result "repo-mode --base overrides the brief base for pr and done" repo_override_ok
 git -C "$R" switch -q dev
 
