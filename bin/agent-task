@@ -737,7 +737,8 @@ workspace_done_task() {
         [[ $merged == true ]] || { echo "refusing: $repo_rel $ws_branch is not merged into $ws_base" >&2; issue=true; }
         other=$(git -C "$repo_abs" worktree list --porcelain | awk -v state="$worktree" -v branch="refs/heads/$ws_branch" '
             /^worktree / { path=substr($0, 10); next }
-            /^branch / && substr($0, 8) == branch && path != state { print path; exit }
+            /^branch / && substr($0, 8) == branch && path != state && !found { first=path; found=1 }
+            END { if (found) print first }
         ')
         [[ -z $other ]] || { echo "refusing: $repo_rel $ws_branch is checked out in another worktree: $other" >&2; issue=true; }
     done
@@ -810,7 +811,7 @@ check_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
     local check_cmd rel brief_commit
     if [[ $(inside_repo "$brief_path") == yes ]]; then
-        rel=${brief_path#"$root"/}; brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
+        rel=${brief_path#"$root"/}; brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | sed -n '1p')
         if [[ -n $brief_commit ]]; then apply_repo_headers_text "$(git show "$brief_commit:$rel")"; fi
     elif [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
     python3 "$safe_file" --root "$root" remove "$id.check.json" 2>/dev/null || true
@@ -989,7 +990,7 @@ pr_task() {
         # Never require the brief on disk: it may already be removed from the
         # branch by a first `pr`; history still has what the PR body needs.
         rel=${brief_path#"$root"/}
-        brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | head -n 1)
+        brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | sed -n '1p')
         [[ -n $brief_commit ]] || { echo "missing brief history: $rel" >&2; exit 1; }
         brief=$(git show "$brief_commit:$rel")
     else
@@ -1141,7 +1142,7 @@ done_task() {
         apply_repo_headers_file "$brief_path"
     elif [[ $(inside_repo "$brief_path") == yes ]]; then
         done_rel=${brief_path#"$root"/}
-        done_commit=$(git log --reverse --format=%H "$branch" -- "$done_rel" | head -n 1)
+        done_commit=$(git log --reverse --format=%H "$branch" -- "$done_rel" | sed -n '1p')
         if [[ -n $done_commit ]]; then
             done_brief=$(git show "$done_commit:$done_rel")
             apply_repo_headers_text "$done_brief"
@@ -1153,7 +1154,8 @@ done_task() {
     worktree_path=$(task_worktree_path "$id")
     listed_path=$(git -C "$main_checkout" worktree list --porcelain | awk -v branch_ref="refs/heads/$branch" '
         /^worktree / { path=substr($0, 10); good=0; next }
-        /^branch / && substr($0, 8) == branch_ref { print path; exit }
+        /^branch / && substr($0, 8) == branch_ref && !found { first=path; found=1 }
+        END { if (found) print first }
     ')
     canonical_path=
     if [[ -n $listed_path && -d $listed_path ]]; then canonical_path=$(cd "$listed_path" && pwd -P); fi
