@@ -150,6 +150,9 @@ def validate(data, lines, origins, section_origins):
                 fail(*origins[section].get(key, (path, line)), f"{key} must be a string")
         if type(values["ask_first"]) is not bool:
             fail(*origins[section].get("ask_first", (path, line)), "ask_first must be true or false")
+        # User rule 2026-11-14: every Claude-family launch (any tool or pool) needs the user's approval first.
+        if values["family"] == "claude" and not values["ask_first"]:
+            fail(*origins[section].get("ask_first", (path, line)), "family claude requires ask_first = true")
         until = values["until"]
         if until:
             try:
