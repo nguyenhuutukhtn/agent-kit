@@ -1189,6 +1189,8 @@ route_record ROUTE-UNKNOWN qwen 'exit 1'
 ok "route refuses unknown agent" "$route_unknown" "4"
 (cd "$ROUTE_ROOT" && agent-route 'bad/id' "$T/route-findings.md" >/dev/null 2>&1); route_id=$?
 ok "route bad ID refused" "$route_id" "2"
+(cd "$ROUTE_ROOT" && agent-route ROUTE-NORUN "$T/route-findings.md" >/dev/null 2>"$T/route-norun.err"); route_norun=$?
+ok "route names a missing run" "$route_norun:$(cat "$T/route-norun.err")" "2:agent-route: no recorded run: ROUTE-NORUN"
 printf 'src/a.js:1 — $(touch %s) "quoted"\n' "$T/route-pwned" >"$T/route-quoted.md"
 route_record ROUTE-QUOTED codex 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-QUOTED "$T/route-quoted.md" >/dev/null)

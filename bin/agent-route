@@ -33,6 +33,7 @@ sys.path.insert(0, sys.argv[3])
 from runstatus import derive, read_record
 record = read_record(sys.argv[1])
 if record is None:
+    print(f"agent-route: no recorded run: {sys.argv[1]}", file=sys.stderr)
     raise SystemExit(2)
 finding = re.compile(r"^(.*):(\d+) — (.*)$")
 valid = 0
