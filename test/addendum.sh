@@ -37,6 +37,7 @@ run_case() { rm -f "$ARGV_FILE"; "$@" >"$T/out" 2>"$T/err"; }
 
 run_case agent-codex luna --provider luna-relay --model gpt-6-luna 'PROMPT'
 ok 'codex luna-relay addendum' "$(ordered)" yes
+ok 'codex filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
 run_case agent-codex luna --model gpt-6-luna 'PROMPT'
 ok 'codex luna subscription no addendum' "$(has 'Append to the report after each Do item'; echo $?)" 1
 run_case agent-codex luna --resume abc --provider luna-relay --model gpt-6-luna 'PROMPT'
@@ -45,6 +46,7 @@ ok 'codex resume no addendum' "$(grep -qx resume "$ARGV_FILE" 2>/dev/null && ! h
 
 run_case agent-deepseek ds --model deepseek-v4.1-flash --role review 'PROMPT'
 ok 'deepseek review addendum' "$(has 'Write the findings and the PASS/FIX verdict by minute 8'; echo $?)" 0
+ok 'deepseek filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
 run_case agent-deepseek ds --model deepseek-v4.1-flash 'PROMPT'
 ok 'deepseek non-review omits review addendum' "$(has 'Write the findings and the PASS/FIX verdict by minute 8'; echo $?)" 1
 run_case agent-deepseek ds --resume session-123 --role review --model deepseek-v4.1-flash 'PROMPT'
@@ -52,6 +54,7 @@ ok 'deepseek resume no addendum' "$(grep -Fqx -- '-r' "$ARGV_FILE" 2>/dev/null &
 
 run_case agent-agy agy --auto-resume 0 'PROMPT'
 ok 'agy default addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1
+ok 'agy filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
 # Installed launcher layout can contain an unrelated sibling lib directory; registry lookup must
 # still use the configured agent-kit library so the default agy addendum is included.
 mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"

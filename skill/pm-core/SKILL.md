@@ -15,7 +15,7 @@ Work in this order:
 2. Route implementation: self-contained brief; cheapest worker likely to finish once.
 3. Review evidence: verify brief against checks and diffs; never trust report alone.
 
-Minimize PM context cost while staying effective. Do a tiny, obvious edit inline only when that is cheaper than a handoff. New test infrastructure, fixtures, wiring, or more than about ten lines belongs in a worker brief. If review reveals larger work, stop and offer a fix brief instead of silently becoming the implementer. Improve the brief template or process whenever underspecification causes rework.
+Minimize PM context cost while staying effective. Filter large output (JSON, logs, lists) with a short `python3`/`jq` command that prints only the answer, never read it raw; the read-guard hook denies full Reads over 16 KB and `build/logs/*.log`. Do a tiny, obvious edit inline only when that is cheaper than a handoff. New test infrastructure, fixtures, wiring, or more than about ten lines belongs in a worker brief. If review reveals larger work, stop and offer a fix brief instead of silently becoming the implementer. Improve the brief template or process whenever underspecification causes rework.
 
 Ask only questions changing the result: at most three numbered lines, answerable as `1a 2b`.
 

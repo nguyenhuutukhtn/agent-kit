@@ -7,6 +7,8 @@
   it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
 - Worker Verify covers only the focused tests for owned files (named suites or name-greps), never the full
   repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
+  Before launch, grep the tests for any text the brief edits (prompts, footers, messages) and add each matching
+  suite or case to Verify and Owns (AK-pm-read-guard: an exact-match footer test in `test/run.sh` went red).
 - For `agent-chain`, write Verify as a fenced `sh` block or command bullets (every bullet under Verify is a command); multi-repo briefs start each group with `Verify cwd: <Repo>[/<subdir>]`.
 - Make Verify print the expected values and exit non-zero on mismatch. A quiet command is not evidence that the
   intended test ran.
