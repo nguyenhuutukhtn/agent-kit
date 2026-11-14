@@ -493,7 +493,7 @@ printf '#!/usr/bin/env bash\nexit 7\n' >"$DOCTOR_BIN/qwen"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_BIN/gh"
 chmod +x "$DOCTOR_BIN/codex" "$DOCTOR_BIN/qwen" "$DOCTOR_BIN/gh"
 DOCTOR_LOG="$T/doctor.log"; export DOCTOR_LOG
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor.out" 2>&1); doctor_status=$?
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor.out" 2>&1); doctor_status=$?
 ok "doctor missing CLI exits 1" "$doctor_status" "1"
 ok "doctor deepseek MISSING line" "$(grep -Ec '^MISSING agent deepseek ' "$T/doctor.out")" "1"
 ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doctor.out")" "1"
@@ -505,7 +505,7 @@ DOCTOR_PATH_HOME="$T/doctor-path-home"; DOCTOR_PATH_BIN="$T/doctor-path-bin"
 mkdir -p "$DOCTOR_PATH_HOME/.local/bin" "$DOCTOR_PATH_BIN"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_PATH_BIN/claude"
 chmod +x "$DOCTOR_PATH_BIN/claude"
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_PATH_HOME" PATH="$DOCTOR_PATH_BIN:$DOCTOR_PATH_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-path.out" 2>&1)
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_PATH_HOME" PATH="$DOCTOR_PATH_BIN:$DOCTOR_PATH_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-path.out" 2>&1)
 ok "doctor finds PATH claude" "$(grep -Fxc "ok agent claude $DOCTOR_PATH_BIN/claude --version" "$T/doctor-path.out")|$(grep -c '^info agent claude ' "$T/doctor-path.out")" "1|0"
 
 DOCTOR_FALL_HOME="$T/doctor-fall-home"; DOCTOR_FALL_BIN="$T/doctor-fall-bin"
@@ -513,28 +513,65 @@ mkdir -p "$DOCTOR_FALL_HOME/.local/bin" "$DOCTOR_FALL_HOME/.claude/local" "$DOCT
 printf '#!/usr/bin/env bash\nexit 1\n' >"$DOCTOR_FALL_BIN/claude"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_FALL_HOME/.claude/local/claude"
 chmod +x "$DOCTOR_FALL_BIN/claude" "$DOCTOR_FALL_HOME/.claude/local/claude"
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FALL_HOME" PATH="$DOCTOR_FALL_BIN:$DOCTOR_FALL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fall.out" 2>&1)
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_FALL_HOME" PATH="$DOCTOR_FALL_BIN:$DOCTOR_FALL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fall.out" 2>&1)
 ok "doctor falls through failing PATH claude" "$(grep -Fxc "ok agent claude $DOCTOR_FALL_HOME/.claude/local/claude --version" "$T/doctor-fall.out")" "1"
 
 DOCTOR_LOCAL_HOME="$T/doctor-local-home"; mkdir -p "$DOCTOR_LOCAL_HOME/.claude/local" "$DOCTOR_LOCAL_HOME/.local/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_LOCAL_HOME/.claude/local/claude"
 chmod +x "$DOCTOR_LOCAL_HOME/.claude/local/claude"
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_LOCAL_HOME" PATH="$DOCTOR_LOCAL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-local.out" 2>&1)
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_LOCAL_HOME" PATH="$DOCTOR_LOCAL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-local.out" 2>&1)
 ok "doctor finds local claude" "$(grep -Fxc "ok agent claude $DOCTOR_LOCAL_HOME/.claude/local/claude --version" "$T/doctor-local.out")" "1"
 
 DOCTOR_OVERRIDE_HOME="$T/doctor-override-home"; mkdir -p "$DOCTOR_OVERRIDE_HOME/.claude/local" "$DOCTOR_OVERRIDE_HOME/.local/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_OVERRIDE_HOME/.claude/local/claude"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/claude-override"
 chmod +x "$DOCTOR_OVERRIDE_HOME/.claude/local/claude" "$T/claude-override"
-(cd "$REPO" && env CLAUDE_BIN="$T/claude-override" HOME="$DOCTOR_OVERRIDE_HOME" PATH="$DOCTOR_OVERRIDE_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-override.out" 2>&1)
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN="$T/claude-override" HOME="$DOCTOR_OVERRIDE_HOME" PATH="$DOCTOR_OVERRIDE_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-override.out" 2>&1)
 ok "doctor prefers CLAUDE_BIN" "$(grep -Fxc "ok agent claude $T/claude-override --version" "$T/doctor-override.out")" "1"
 
 DOCTOR_FAIL_HOME="$T/doctor-fail-home"; mkdir -p "$DOCTOR_FAIL_HOME/.claude/local" "$DOCTOR_FAIL_HOME/.local/bin"
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-absent.out" 2>&1); doctor_absent_status=$?
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-absent.out" 2>&1); doctor_absent_status=$?
 printf '#!/usr/bin/env bash\nexit 1\n' >"$DOCTOR_FAIL_HOME/.claude/local/claude"
 chmod +x "$DOCTOR_FAIL_HOME/.claude/local/claude"
-(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fail.out" 2>&1); doctor_fail_status=$?
+(cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fail.out" 2>&1); doctor_fail_status=$?
 ok "doctor failing claude is informational and leaves other output unchanged" "$(grep -Fxc 'info agent claude not found (PM-side only; no worker launcher)' "$T/doctor-fail.out")|$(diff <(grep -v '^[^ ]* agent claude ' "$T/doctor-absent.out") <(grep -v '^[^ ]* agent claude ' "$T/doctor-fail.out") >/dev/null && echo same || echo different)|$doctor_fail_status" "1|same|$doctor_absent_status"
+
+# Source freshness uses only local scratch repositories.
+DOCTOR_ORIGIN="$T/doctor-origin.git"; DOCTOR_SRC="$T/doctor source"; DOCTOR_WRITER="$T/doctor-writer"
+git init -q --bare "$DOCTOR_ORIGIN"
+git clone -q "$DOCTOR_ORIGIN" "$DOCTOR_WRITER" 2>/dev/null
+git -C "$DOCTOR_WRITER" checkout -q -b main
+printf 'initial\n' >"$DOCTOR_WRITER/file"
+git -C "$DOCTOR_WRITER" add file
+git -C "$DOCTOR_WRITER" -c user.name=t -c user.email=t@t commit -qm initial
+git -C "$DOCTOR_WRITER" push -q -u origin main
+git --git-dir="$DOCTOR_ORIGIN" symbolic-ref HEAD refs/heads/main
+git clone -q "$DOCTOR_ORIGIN" "$DOCTOR_SRC"
+DOCTOR_HEAD=$(git -C "$DOCTOR_SRC" rev-parse --short HEAD)
+(cd "$REPO" && env AGENT_KIT_SOURCE="$DOCTOR_SRC" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-current.out" 2>&1); doctor_current_status=$?
+ok "doctor source up to date" "$(grep -Fxc "ok agent-kit source $DOCTOR_HEAD up to date with origin/main" "$T/doctor-current.out")" "1"
+printf 'second\n' >>"$DOCTOR_WRITER/file"
+git -C "$DOCTOR_WRITER" -c user.name=t -c user.email=t@t commit -qam second
+printf 'third\n' >>"$DOCTOR_WRITER/file"
+git -C "$DOCTOR_WRITER" -c user.name=t -c user.email=t@t commit -qam third
+git -C "$DOCTOR_WRITER" push -q
+(cd "$REPO" && env AGENT_KIT_SOURCE="$DOCTOR_SRC" CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-behind.out" 2>&1)
+ok "doctor branch behind" "$(grep -Fxc "WARN agent-kit source $DOCTOR_HEAD 2 commits behind origin/main — git -C \"$DOCTOR_SRC\" pull --ff-only && bash \"$DOCTOR_SRC/install.sh\"" "$T/doctor-behind.out")" "1"
+git -C "$DOCTOR_SRC" checkout -q --detach origin/main~1
+DOCTOR_HEAD=$(git -C "$DOCTOR_SRC" rev-parse --short HEAD)
+(cd "$REPO" && env AGENT_KIT_SOURCE="$DOCTOR_SRC" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-detached.out" 2>&1)
+ok "doctor detached behind" "$(grep -Fxc "WARN agent-kit source $DOCTOR_HEAD 1 commit behind origin/main — git -C \"$DOCTOR_SRC\" checkout --detach origin/main && bash \"$DOCTOR_SRC/install.sh\"" "$T/doctor-detached.out")" "1"
+rm -rf "$DOCTOR_ORIGIN"
+(cd "$REPO" && env AGENT_KIT_SOURCE="$DOCTOR_SRC" CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-offline.out" 2>&1); doctor_offline_status=$?
+ok "doctor failed fetch is informational" "$(grep -Fxc "info agent-kit source $DOCTOR_HEAD (fetch failed; behind not checked)" "$T/doctor-offline.out")|$(grep -c '^WARN agent-kit source ' "$T/doctor-offline.out")|$doctor_offline_status" "1|0|$doctor_current_status"
+mkdir "$T/doctor-nongit"
+(cd "$REPO" && env AGENT_KIT_SOURCE="$T/doctor-nongit" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-nongit.out" 2>&1)
+ok "doctor non-git source" "$(grep -Fxc "info agent-kit source $T/doctor-nongit (not a git checkout)" "$T/doctor-nongit.out")" "1"
+(cd "$REPO" && env AGENT_KIT_SOURCE="$T/doctor-missing" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-missing.out" 2>&1)
+ok "doctor missing source" "$(grep -Fxc "info agent-kit source $T/doctor-missing (source missing; re-run install.sh)" "$T/doctor-missing.out")" "1"
+git -C "$DOCTOR_SRC" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/renamed
+(cd "$REPO" && env AGENT_KIT_SOURCE="$DOCTOR_SRC" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-dangling.out" 2>&1)
+ok "doctor dangling remote HEAD" "$(grep -Fxc "info agent-kit source $DOCTOR_HEAD (cannot compare with origin/renamed; behind not checked)" "$T/doctor-dangling.out")" "1"
 
 # ---- launchers: agents.allowed enforcement and Codex fresh/resume registry ----
 printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
@@ -1099,7 +1136,7 @@ ok "workspace mode" "$(cd "$WS/svc/a" && agent-kit root --mode)" "workspace"
 ok "workspace repos sorted" "$(cd "$WS" && agent-kit workspace repos | tr '\n' '|')" "svc/a|svc/b|wt/a@feat|"
 ok "workspace config from repo" "$(cd "$WS/svc/a" && agent-kit config agents.allowed | tr '\n' '|')" "codex|deepseek|"
 DOCTOR_WS_HOME="$T/doctor-ws-home"; mkdir -p "$DOCTOR_WS_HOME/.local/bin"
-(cd "$WS" && HOME="$DOCTOR_WS_HOME" PATH="$HERE/bin:/usr/bin:/bin" agent-kit doctor >"$T/doctor-ws.out" 2>&1); doctor_ws=$?
+(cd "$WS" && AGENT_KIT_DOCTOR_FETCH=0 HOME="$DOCTOR_WS_HOME" PATH="$HERE/bin:/usr/bin:/bin" agent-kit doctor >"$T/doctor-ws.out" 2>&1); doctor_ws=$?
 ok "workspace doctor reports repo count" "$(grep -c '^ok mode workspace (3 repos)$' "$T/doctor-ws.out")" "1"
 rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
 (cd "$WS/svc/b" && agent-run WS-RUN -- sh -c 'pwd' >/dev/null)
