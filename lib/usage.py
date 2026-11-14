@@ -259,6 +259,8 @@ def cmd_codex(args):
             output += int_of(usage.get("output_tokens"))
             reasoning += int_of(usage.get("reasoning_output_tokens"))
             requests += 1
+        if not requests:
+            return unavailable("no completed turn")
         provider = args.provider or "openai"
         print(line_of(args.model, provider, requests, prompt, cached, output, reasoning))
     except Exception as exc:  # noqa: BLE001
