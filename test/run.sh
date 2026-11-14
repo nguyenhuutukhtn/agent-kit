@@ -755,8 +755,11 @@ ARG_LOG="${*//$'\n'/ }"
 printf 'argv=%s\nDEEPCODE_REASONING_EFFORT=%s\nDEEPCODE_MODEL=%s\nDEEPCODE_BASE_URL=%s\nDEEPCODE_API_KEY_LEN=%s\n' "$ARG_LOG" "${DEEPCODE_REASONING_EFFORT:-}" "${DEEPCODE_MODEL:-}" "${DEEPCODE_BASE_URL:-}" "${#DEEPCODE_API_KEY}" >>"$DEEP_LOG"
 if [[ "${FAKE_LEGACY:-}" == 1 ]]; then DIR="$HOME/.deepcode/projects/${PWD//\//-}"; else DIR="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.getcwd().encode()).hexdigest()[:16])')"; fi
 mkdir -p "$DIR"
-if [[ -n "${DEEP_SESSION_SETUP:-}" ]]; then eval "$DEEP_SESSION_SETUP"; else printf 'fake\n' >"$DIR/fake-session.jsonl"; fi
+# The wrapper records only a session file that carries this run's footer, so the fake writes the
+# prompt it received (which contains the footer) into its session file.
+if [[ -n "${DEEP_SESSION_SETUP:-}" ]]; then eval "$DEEP_SESSION_SETUP"; else printf '%s\n' "$ARG_LOG" >"$DIR/fake-session.jsonl"; fi
 printf 'agent-run=%s\nagent-deepseek=%s\n' "${AGENT_RUN_AGENT:-}" "${AGENT_DEEPSEEK_AGENT:-}" >>"$DEEP_LOG"
+[[ -n "${DEEP_STDERR:-}" ]] && printf '%s\n' "$DEEP_STDERR" >&2
 printf 'answer %s\n' "$ARG_LOG"
 exit "${DEEP_EXIT:-0}"
 EOF
@@ -819,8 +822,23 @@ ok "deepseek picks footer-matching session" "$(grep '^session:' "$REPO/build/log
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=124 DEEP_SESSION_SETUP='printf "deep\\n"; sleep 30' /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED --minutes 0 "prompt" >/dev/null); deep_killed_status=$?
 ok "deepseek killed status" "$deep_killed_status" "124"
 ok "deepseek killed marker" "$(grep -c '^KILLED: wall-clock cap 0m reached$' "$REPO/build/logs/DS-KILLED.out")" "1"
+ok "deepseek killed is not a start failure" "$(grep -c '^FAILED: ' "$REPO/build/logs/DS-KILLED.out")" "0"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-KILLED "normal" >/dev/null)
 ok "deepseek stale marker ignored" "$(grep -c '^KILLED: ' "$REPO/build/logs/DS-KILLED.out")" "0"
+# Issue #114: deepcode can exit before a session exists. No unrelated .jsonl may become the session,
+# and the failure is recorded next to the usage line so the chain can name the reason.
+DEEP_SESSION_SETUP='printf "unrelated run\n" >"$DIR/other-session.jsonl"'
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=1 DEEP_STDERR='Execution failed before a session was created.' DEEP_SESSION_SETUP="$DEEP_SESSION_SETUP" /bin/bash "$HERE/bin/agent-deepseek" DS-STARTFAIL "prompt" >/dev/null); deep_startfail_status=$?
+unset DEEP_SESSION_SETUP
+ok "deepseek start failure invents no session" "$(grep -c '^session:' "$REPO/build/logs/DS-STARTFAIL.out")" "0"
+ok "deepseek start failure marker" "$(grep -c '^FAILED: deepcode start failed (no session created)$' "$REPO/build/logs/DS-STARTFAIL.out")" "1"
+ok "deepseek start failure usage line" "$(grep -c '^usage: unavailable (no session)$' "$REPO/build/logs/DS-STARTFAIL.out")" "1"
+ok "deepseek start failure keeps exit" "$deep_startfail_status" "1"
+# A resume of an unknown session fails the same way and must not re-record a session line.
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=1 DEEP_STDERR='No saved session found with ID "ghost".' /bin/bash "$HERE/bin/agent-deepseek" DS-RESUMEFAIL --resume ghost "again" >/dev/null); deep_resumefail_status=$?
+ok "deepseek resume failure marker" "$(grep -c '^FAILED: deepcode resume failed (unknown session)$' "$REPO/build/logs/DS-RESUMEFAIL.out")" "1"
+ok "deepseek resume failure records no session" "$(grep -c '^session:' "$REPO/build/logs/DS-RESUMEFAIL.out")" "0"
+ok "deepseek resume failure keeps exit" "$deep_resumefail_status" "1"
 (cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" BAD --effort medium prompt >/dev/null 2>&1); ok "medium rejected" "$?" "2"
 mkdir -p "$REPO/sub"
 (cd "$REPO/sub" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-SUB "prompt" >/dev/null)

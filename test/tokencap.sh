@@ -107,7 +107,8 @@ import hashlib,json,os
 root=os.getcwd()
 directory=os.path.join(os.path.expanduser('~'),'.deepcode','projects',os.path.basename(root)+'-'+hashlib.sha256(root.encode()).hexdigest()[:16])
 os.makedirs(directory,exist_ok=True)
-with open(os.path.join(directory,'fake-session.jsonl'),'w') as f: f.write('session\n')
+# The wrapper accepts a session file only when it carries the run's footer (issue #114).
+with open(os.path.join(directory,'fake-session.jsonl'),'w') as f: f.write('agent-ask ds --inbox\n')
 entry={'id':'fake-session','usage':{'prompt_tokens':30000,'prompt_tokens_details':{'cached_tokens':0},'completion_tokens':0},'usagePerModel':{'m':{'total_reqs':1}}}
 with open(os.path.join(directory,'sessions-index.json'),'w') as f: json.dump({'entries':[entry]},f)
 PYWORKER

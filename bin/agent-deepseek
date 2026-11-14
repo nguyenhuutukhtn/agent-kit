@@ -174,8 +174,37 @@ append_killed_marker() {
     message="${message%%$'\n'*}"
     printf 'KILLED: %s\n' "$message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out"
 }
+# Only what this run printed: on a resume the log still holds the earlier runs, and a failure
+# marker left by one of them must not be read as this run's failure.
+current_run_log() {
+    python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 -c '
+import sys
+lines = sys.stdin.read().splitlines()
+start = 0
+for index, line in enumerate(lines):
+    if line.startswith("--- agent-run resume "):
+        start = index + 1
+sys.stdout.write("".join(line + "\n" for line in lines[start:]))
+'
+}
+# deepcode can fail before a session exists. That failure gets a marker with the reason, and the
+# wrapper never substitutes a session ID the run did not create.
+START_FAILED=""
+run_text="$(current_run_log)" || run_text=""
+if [[ -n "$RESUME" && $STATUS -ne 0 ]]; then
+    case $run_text in
+        *"Execution failed before a session was created."*) START_FAILED='deepcode resume failed (no session created)' ;;
+        *"No saved session found"*) START_FAILED='deepcode resume failed (unknown session)' ;;
+    esac
+fi
+append_failed_marker() {
+    [[ -n "$START_FAILED" ]] || return 0
+    printf 'FAILED: %s\n' "$START_FAILED" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out"
+}
 SESSION="$RESUME"
-if [[ -z "$SESSION" ]]; then SESSION="$(python3 - "$ROOT" "$STARTED_EPOCH" "agent-ask $ID --inbox" <<'PY'
+# A resume that never reached its session is not re-recorded: the ID may not exist at all.
+[[ -z "$START_FAILED" ]] || SESSION=""
+if [[ -z "$SESSION" && -z "$START_FAILED" ]]; then SESSION="$(python3 - "$ROOT" "$STARTED_EPOCH" "agent-ask $ID --inbox" <<'PY'
 import hashlib, os, sys
 root, started, footer = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 projects = os.path.join(os.path.expanduser('~'), '.deepcode', 'projects')
@@ -193,15 +222,19 @@ for name in names:
         try:
             with open(path, 'rb') as handle: content = handle.read(256 * 1024)
         except OSError: content = b''
-        matching = footer.encode() in content
-        if best is None or (matching and not best[2]) or (matching == best[2] and mtime > best[0]):
-            best = (mtime, entry[:-6], matching)
+        # Only the session this run wrote carries the footer. Any other fresh file belongs to a
+        # different run, and recording it would let a later resume target the wrong conversation.
+        if footer.encode() not in content: continue
+        if best is None or mtime > best[0]: best = (mtime, entry[:-6])
 print(best[1] if best else '')
 PY
 )"; fi
+# A wall-clock kill is not a start failure: it already gets its KILLED marker below.
+if [[ -z "$SESSION" && -z "$START_FAILED" && $STATUS -ne 0 && $STATUS -ne 124 ]]; then START_FAILED='deepcode start failed (no session created)'; fi
 if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.log" || exit 3; fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
 append_killed_marker || exit 3
+append_failed_marker || exit 3
 # One usage line per run (deepcode keeps usage in the session index); a resume
 # reports only its delta. Collection must never change the wrapper's exit status.
 if [[ -f "$USAGE" ]]; then

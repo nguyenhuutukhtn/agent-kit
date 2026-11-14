@@ -315,9 +315,47 @@ case $REVIEWER in
  codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
 esac
 printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
+# A review run only counts sessions it recorded itself: the log survives earlier chain runs for
+# the same ID, and an old session ID must never be resumed (issue #114).
+review_log_offset() {
+    python3 - "$ROOT" "$ID" <<'PY'
+import os, stat, sys
+path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
+try:
+    metadata = os.stat(path)
+except OSError:
+    print(0)
+else:
+    print(metadata.st_size if stat.S_ISREG(metadata.st_mode) else 0)
+PY
+}
+review_session() { # byte offset recorded before the review run
+    python3 - "$ROOT" "$ID" "$1" <<'PY'
+import os, sys
+path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
+offset = int(sys.argv[3])
+try:
+    with open(path, 'rb') as handle:
+        if os.fstat(handle.fileno()).st_size < offset:
+            offset = 0  # this run replaced the log, so all of it belongs to the run
+        handle.seek(offset)
+        data = handle.read(1024 * 1024)
+except OSError:
+    data = b''
+found = ''
+for line in data.decode('utf-8', 'replace').splitlines():
+    if not line.startswith('session: '):
+        continue
+    candidate = line[len('session: '):].strip()
+    if candidate:
+        found = candidate
+print(found)
+PY
+}
 if [[ -e $OUT || -L $OUT ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 fi
+REVIEW_LOG_OFFSET=$(review_log_offset) || REVIEW_LOG_OFFSET=0
 tree "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
 python3 "$LIB/chain_registry.py" phase "$ID" review || true
 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
@@ -328,17 +366,32 @@ verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tai
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
     RESUME=last
-    if [[ $REVIEWER == deepseek ]]; then RESUME=$(sed -n 's/^session: //p' "$OUT" 2>/dev/null | tail -1); RESUME=${RESUME:-last}; fi
-    RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
-    if [[ -n $RESUME ]]; then
+    if [[ $REVIEWER == deepseek ]]; then
+        RESUME=$(review_session "$REVIEW_LOG_OFFSET")
+        if [[ -z $RESUME ]]; then
+            # Only a recorded start failure is retried. No session without that marker means deepcode
+            # ran and simply produced no verdict, so a second fresh run would just burn another call.
+            if [[ -f $OUT ]] && grep -q '^FAILED: deepcode start failed' "$OUT"; then
+                printf 'Reviewer start failed; retrying fresh\n' >>"$LOG"
+                "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+                check_tree; tree_status=$?
+                [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+                [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+                VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+                [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict (reviewer start failed)'; finish; }
+            fi
+        fi
+    fi
+    if [[ $VERDICT == none && -n $RESUME ]]; then
+        RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
+        check_tree; tree_status=$?
+        [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+        [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+        VERDICT=$(verdict); VERDICT=${VERDICT:-none}
     fi
-    check_tree; tree_status=$?
-    [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
-    [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
-    VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 fi
 [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 if [[ $VERDICT == PASS ]]; then STATE=READY; finish; fi
@@ -358,7 +411,90 @@ for i,r in enumerate(repos):
  subprocess.run(['git','add','-A'],cwd=r['worktree'],env=dict(os.environ,GIT_INDEX_FILE=index),check=True)
 PYFIX
 python3 "$LIB/chain_registry.py" phase "$ID" fix || true
-agent-route "$ID" "build/logs/$ID.chain-findings.txt" --minutes "$FIX_MIN" >>"$LOG" 2>&1 || { STATE='NEEDS-PM: route failed'; finish; }
+# The route resumes the coder. A deepcode start/resume failure there gets exactly one retry, and a
+# final failure states the exit status and the reason instead of a bare "route failed".
+failed_marker() { # $1 = .out byte offset, $2 = .log byte offset, both recorded before the attempt
+    python3 - "$ROOT" "$ID" "$1" "$2" <<'PY'
+import os, sys
+root, ident = sys.argv[1], sys.argv[2]
+offsets = {'.out': int(sys.argv[3]), '.log': int(sys.argv[4])}
+found = ''
+# Each file is scanned only from its own offset, so a marker already present before the attempt (an
+# earlier chain run, or an earlier attempt) can never be read as this attempt's reason. A file that
+# shrank was replaced by this attempt, so all of it belongs to the attempt.
+for suffix in ('.out', '.log'):
+    path = os.path.join(root, 'build', 'logs', ident + suffix)
+    try:
+        with open(path, 'rb') as handle:
+            offset = offsets[suffix]
+            if os.fstat(handle.fileno()).st_size < offset:
+                offset = 0
+            data = handle.read(1024 * 1024)
+    except OSError:
+        continue
+    position = 0
+    for raw in data.splitlines(keepends=True):
+        start, end = position, position + len(raw)
+        position = end
+        # .out is rewritten rather than appended, so the offset can fall inside a fresh line; that line
+        # belongs to this attempt. A line ending exactly at the offset does not.
+        if not (start >= offset or start < offset < end):
+            continue
+        line = raw.decode('utf-8', 'replace')
+        if line.startswith('FAILED: '):
+            found = ' '.join(line[len('FAILED: '):].split())
+    if found:
+        break
+print(found[:160])
+PY
+}
+route_last_line() {
+    python3 - "$1" <<'PY'
+import sys
+try:
+    with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
+        lines = [' '.join(line.split()) for line in handle.read().splitlines() if line.strip()]
+except OSError:
+    lines = []
+print((lines[-1] if lines else 'no output')[:160])
+PY
+}
+log_size() { # $1 = file name under build/logs; a missing file is size 0
+    python3 - "$ROOT" "$1" <<'PY'
+import os, sys
+try:
+    print(os.stat(os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2])).st_size)
+except OSError:
+    print(0)
+PY
+}
+route_attempt() { # $1 = file receiving this attempt's output
+    ROUTE_OUT_OFFSET="$(log_size "$ID.out")" || ROUTE_OUT_OFFSET=0
+    ROUTE_LOG_OFFSET="$(log_size "$ID.log")" || ROUTE_LOG_OFFSET=0
+    agent-route "$ID" "build/logs/$ID.chain-findings.txt" --minutes "$FIX_MIN" >"$1" 2>&1
+    local status=$?
+    cat "$1" >>"$LOG"
+    return "$status"
+}
+route_reason() {
+    local reason
+    reason="$(failed_marker "$ROUTE_OUT_OFFSET" "$ROUTE_LOG_OFFSET")" || reason=""
+    if [[ -z $reason ]]; then reason="$(route_last_line "$PRIVATE/route.out")" || reason=''; fi
+    [[ -n $reason ]] || reason='no output'
+    printf '%s' "$reason"
+}
+route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+if [[ $ROUTE_STATUS -ne 0 ]]; then
+    ROUTE_REASON="$(route_reason)"
+    case $ROUTE_REASON in
+        'deepcode start failed'*|'deepcode resume failed'*)
+            printf 'Fix start failed; retrying route\n' >>"$LOG"
+            route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+            if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
+            ;;
+    esac
+fi
+[[ $ROUTE_STATUS -eq 0 ]] || { STATE="NEEDS-PM: route failed (exit $ROUTE_STATUS: $ROUTE_REASON)"; finish; }
 agent-status "$ID" --wait >>"$LOG" 2>&1 || { STATE='NEEDS-PM: fix failed'; finish; }
 python3 - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_STAT" "$FIX_INDEX" <<'PYSTAT' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 import json,os,subprocess,sys

@@ -49,9 +49,40 @@ case $name in
   if [[ ${OUTSIDE_CHANGE:-0} == 1 ]]; then echo outside > outside-review; fi
   if [[ ${EMPTY_COMMIT:-0} == 1 ]]; then git commit --allow-empty -qm outside; fi
   if [[ -n ${REVIEW_SLEEP:-} ]]; then sleep "$REVIEW_SLEEP"; fi
+  # A start-failing reviewer writes the provider error and a FAILED marker to the log and stops:
+  # no session line, no verdict. REVIEW_START_FAIL=always fails the fresh retry too.
+  if [[ -n ${REVIEW_START_FAIL:-} ]]; then
+    fresh=0; [[ -f "$T/review-started" ]] || fresh=1; : >"$T/review-started"
+    if [[ $fresh == 1 || $REVIEW_START_FAIL == always ]]; then
+      printf 'Execution failed before a session was created.\n' >>"build/logs/$1.log"
+      printf 'Execution failed before a session was created.\nFAILED: deepcode start failed (no session created)\n' >"build/logs/$1.out"
+      exit 1
+    fi
+  fi
+  # A reviewer that ran but recorded no session and no FAILED marker: no verdict, nothing to resume,
+  # and no start failure to retry.
+  if [[ -n ${REVIEW_NO_SESSION:-} ]]; then
+    printf 'I did not get to a verdict.\n' >"build/logs/$1.out"
+    exit 0
+  fi
   if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
-  { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out" ;;
- agent-route) cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then echo fix >> "$FIX_PATH"; fi ;;
+  # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
+  { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
+  echo 'session: abc' >> "build/logs/$1.log" ;;
+ agent-route)
+  attempt=0; [[ -f "$T/route-attempts" ]] && attempt=$(cat "$T/route-attempts"); attempt=$((attempt + 1)); echo "$attempt" >"$T/route-attempts"
+  if [[ -n ${ROUTE_FAIL:-} ]]; then
+    if [[ $ROUTE_FAIL == plain ]]; then printf 'boom\n' >&2; exit 3; fi
+    if [[ $ROUTE_FAIL == always || $attempt == 1 ]]; then
+      # agent-deepseek (via agent-route) logs the provider error and appends the marker to .out.
+      printf 'Execution failed before a session was created.\n' >>"build/logs/task.log"
+      cp "build/logs/task.log" "build/logs/task.out"
+      printf 'FAILED: deepcode resume failed (no session created)\n' >>"build/logs/task.out"
+      printf 'Execution failed before a session was created.\n' >&2
+      exit 1
+    fi
+  fi
+  cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then echo fix >> "$FIX_PATH"; fi ;;
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
@@ -65,7 +96,7 @@ n=$((n+1)); echo "$n" > "$T/check-count"
 SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
-reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS; makebrief '"$T/check"'; }
+reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL; makebrief '"$T/check"'; }
 run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
 check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
 contains() { grep -Fq -- "$2" "$1"; }
@@ -99,6 +130,31 @@ reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain"
 reset_case; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT; run_chain; name='chain design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md 'DESIGN: decide'
 reset_case; REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain; name='chain missing verdict needs pm'; check count_is agent-deepseek 2; check resume_ok agent-deepseek; check count_is agent-route 0; check test "$code" -eq 6
 reset_case; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain reviewer resume yields verdict'; check test "$code" -eq 0; check count_is agent-deepseek 2; check contains build/logs/task.chain.md 'State: READY'
+# Issue #114: the review log still holds the previous chain run's session, and a start-failing
+# reviewer must not resume it. The retry runs the reviewer fresh (no --resume), and its verdict wins.
+stale_review_log() { mkdir -p build/logs; printf 'session: old\n' > build/logs/task-review.log; }
+reset_case; stale_review_log; REVIEW_START_FAIL=once; export REVIEW_START_FAIL; run_chain
+name='chain stale review session not resumed'; check test "$code" -eq 0; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'Reviewer start failed; retrying fresh'; check contains build/logs/task.chain.md 'State: READY'
+reset_case; stale_review_log; REVIEW_START_FAIL=always; export REVIEW_START_FAIL; run_chain
+name='chain reviewer start fails twice needs pm'; check test "$code" -eq 6; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (reviewer start failed)'
+unset REVIEW_START_FAIL
+# A reviewer that ran without recording a session and without a start-failure marker produced no
+# verdict; that is not a start failure, so it is not retried.
+reset_case; stale_review_log; REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run_chain
+name='chain reviewer no session without marker not retried'; check test "$code" -eq 6; check count_is agent-deepseek 1; check not_contains build/logs/task.chain.md 'retrying fresh'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+unset REVIEW_NO_SESSION
+# Issue #115: a route whose deepcode resume fails at start is retried once; a second failure names
+# the exit status and the reason from the FAILED marker in the chain state.
+reset_case; REVIEW_VERDICT=FIX ROUTE_FAIL=once; export REVIEW_VERDICT ROUTE_FAIL; run_chain
+name='chain route start failure retries once'; check test "$code" -eq 0; check count_is agent-route 2; check contains build/logs/task.chain.md 'Fix start failed; retrying route'; check contains build/logs/task.chain.md 'READY (1 fix round)'
+reset_case; REVIEW_VERDICT=FIX ROUTE_FAIL=always; export REVIEW_VERDICT ROUTE_FAIL; run_chain
+name='chain route start failure names exit and reason'; check test "$code" -eq 6; check count_is agent-route 2; check contains build/logs/task.chain.md 'NEEDS-PM: route failed (exit 1: deepcode resume failed (no session created))'
+# A FAILED marker an earlier run or chain left in .out must not become this attempt's reason, or the
+# chain would retry a route failure that has nothing to do with a start failure.
+reset_case; REVIEW_VERDICT=FIX ROUTE_FAIL=plain; export REVIEW_VERDICT ROUTE_FAIL
+mkdir -p build/logs; printf 'FAILED: deepcode start failed (no session created)\n' > build/logs/task.out; run_chain
+name='chain old out marker not read as route reason'; check test "$code" -eq 6; check count_is agent-route 1; check not_contains build/logs/task.chain.md 'retrying route'; check contains build/logs/task.chain.md 'NEEDS-PM: route failed (exit 3: boom)'
+unset ROUTE_FAIL
 reset_case; CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain reviewer changed the tree needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'reviewer changed the tree'
 reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 10; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
