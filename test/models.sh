@@ -131,6 +131,11 @@ cat >"$T/bad-bool.toml" <<'EOF'
 ask_first="true"
 EOF
 expect_bad "quoted boolean refused" "ask_first must be true or false" env AGENT_KIT_MODELS="$T/bad-bool.toml" python3 "$HERE/lib/models.py"
+cat >"$T/claude-no-ask.toml" <<'EOF'
+[model.agy-sonnet]
+ask_first = false
+EOF
+expect_bad "claude family requires ask_first" "family claude requires ask_first = true" env AGENT_KIT_MODELS="$T/claude-no-ask.toml" python3 "$HERE/lib/models.py"
 cat >"$T/bad-launch.toml" <<'EOF'
 [model.codex-terra]
 launch="agent-codex"
@@ -209,7 +214,7 @@ pick --role coding --size M --risk high --no-quota >"$T/pick-high"
 pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
 if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
    grep -q '^1 deepseek-flash .* effort=high .* ask=no$' "$T/pick-review-high" &&
-   grep -q '^3 codex-terra .* effort=high .* ask=yes$' "$T/pick-review-high"; then
+   grep -q '^2 codex-terra .* effort=high .* ask=yes$' "$T/pick-review-high"; then
     echo 'ok pick risk high order'
 else
     echo "FAIL pick risk high order: high=$(cat "$T/pick-high") review=$(cat "$T/pick-review-high")"; FAIL=1
