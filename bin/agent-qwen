@@ -17,6 +17,7 @@ if ! agent-kit config agents.allowed | grep -qx qwen; then echo "agent-qwen: not
 
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nBefore each major step run: agent-ask %s --inbox (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+    printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
 }
 # Headless Qwen hides shell/write tools unless yolo (`auto` still hides them: AM-T6). The macOS seatbelt sandbox keeps
 # writes inside the project + tmp, like codex workspace-write.

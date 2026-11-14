@@ -112,8 +112,8 @@ Office 3D build-test prerequisite: `cd office3d && npm install`.
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
 
 ## Claude subagent tabs (read-only)
-`agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges two hooks
-into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`.
+`agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges hooks
+into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`. The PreToolUse Read guard denies unbounded text Reads over 16 KB and Reads of `build/logs/*.log` in an agent-kit root. Set `AGENT_KIT_READ_GUARD=0` to disable it or `AGENT_KIT_READ_GUARD_BYTES` to change the size threshold.
 Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.
 The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
 `agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one.

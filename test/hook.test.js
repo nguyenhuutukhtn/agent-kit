@@ -14,8 +14,8 @@ const spawnSync = (command, args, options) => {
   return result;
 };
 const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
-const guardedSpawn = (script, dir, input) => new Promise((resolve, reject) => {
-  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }) });
+const guardedSpawn = (script, dir, input, extraEnv = {}) => new Promise((resolve, reject) => {
+  const child = spawn('bash', [script], { detached: true, env: Object.assign({}, process.env, { AGENT_RUNS_DIR: dir, AGENT_KIT_SESSION_REAP: '0' }, extraEnv) });
   let stdout = ''; let stderr = ''; let fired = false;
   const timer = setTimeout(() => { fired = true; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {} }, 5000);
   child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
@@ -263,4 +263,48 @@ test('hook tests do not leak temp-directory items into the real user-turn regist
   let items = []; try { items = JSON.parse(fs.readFileSync(realUserTurn, 'utf8')); } catch (e) {}
   const suitePrefix = path.join(os.tmpdir(), 'hook-');
   assert.ok(!items.some((x) => x && typeof x.cwd === 'string' && x.cwd.startsWith(suitePrefix)));
+});
+
+test('read guard denies unbounded large text and worker logs, and fails open', async () => {
+  const root = tmp(); const outside = tmp(); const sub = path.join(root, 'sub');
+  fs.writeFileSync(path.join(root, '.agent-kit.toml'), ''); fs.mkdirSync(sub);
+  const large = path.join(root, 'large.txt'); const small = path.join(root, 'small.txt'); const png = path.join(root, 'image.png');
+  fs.writeFileSync(large, Buffer.alloc(20 * 1024));
+  fs.writeFileSync(small, Buffer.alloc(10 * 1024)); fs.writeFileSync(png, Buffer.alloc(20 * 1024));
+  const logs = path.join(root, 'build', 'logs'); fs.mkdirSync(logs, { recursive: true });
+  const log = path.join(logs, 'X.log'); const chain = path.join(logs, 'X.chain.md');
+  fs.writeFileSync(log, 'log'); fs.writeFileSync(chain, 'chain');
+  const payload = { hook_event_name: 'PreToolUse', tool_name: 'Read', cwd: root, tool_input: { file_path: large } };
+  const script = path.join(__dirname, '..', 'hooks', 'claude-read-guard.sh');
+  const check = async (p, env = {}, reason = null) => {
+    const r = await guardedSpawn(script, root, typeof p === 'string' ? p : JSON.stringify(p), env);
+    assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr, '');
+    if (reason) {
+      const decision = JSON.parse(r.stdout).hookSpecificOutput;
+      assert.strictEqual(decision.hookEventName, 'PreToolUse'); assert.strictEqual(decision.permissionDecision, 'deny');
+      assert.match(decision.permissionDecisionReason, reason);
+    } else assert.strictEqual(r.stdout, '');
+  };
+  const withInput = (input) => ({ ...payload, tool_input: { ...payload.tool_input, ...input } });
+  await check(payload, {}, /offset\/limit.*grep.*agent-task ci.*agent-task check/);
+  await check(withInput({ limit: 10 })); await check(withInput({ offset: 1 }));
+  await check(withInput({ file_path: small }));
+  await check(withInput({ file_path: small }), { AGENT_KIT_READ_GUARD_BYTES: '4096' }, /offset\/limit/);
+  await check(withInput({ file_path: png }));
+  await check(withInput({ file_path: log, offset: 1 }), {}, /agent-status/);
+  await check(withInput({ file_path: log }), {}, /agent-status/);
+  await check(withInput({ file_path: chain }));
+  await check({ ...payload, cwd: outside }); await check({ ...payload, cwd: sub }, {}, /offset\/limit/);
+  await check({ ...payload, tool_name: 'Bash' }); await check(payload, { AGENT_KIT_READ_GUARD: '0' });
+  await check('{bad'); await check(withInput({ file_path: path.join(root, 'missing') }));
+});
+
+test('install-hooks adds exactly one Read guard on repeated installs', () => {
+  const dir = tmp(); const settings = path.join(dir, 'settings.json'); const installer = path.join(__dirname, '..', 'hooks', 'install_hooks.py');
+  for (let i = 0; i < 2; i++) {
+    assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
+    const groups = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks.PreToolUse;
+    assert.strictEqual(groups.length, 1); assert.strictEqual(groups[0].matcher, 'Read');
+    assert.strictEqual(groups[0].hooks.length, 1); assert.match(groups[0].hooks[0].command, /claude-read-guard\.sh/);
+  }
 });

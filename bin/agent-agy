@@ -766,6 +766,7 @@ footer() {
     if [[ -n "$TASK_BRIEF" ]]; then
         printf "\nRun Verify only with \`agent-brief verify %s\` (all) or \`agent-brief verify %s <n>\` (one command); never cd, --dir or -C." "$1" "$1"
     fi
+    printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
 }
 registry_addendum() {
     [[ "${AGENT_KIT_NO_ADDENDUM:-}" == 1 ]] && return 0
