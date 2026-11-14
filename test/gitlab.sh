@@ -219,7 +219,7 @@ result "summary posts a note and inline falls back to summary" review_ok
 
 # Doctor must select the configured GitLab hostname. Other doctor checks may fail in the fixture.
 write_review_config inline git.example.org
-(cd "$R" && agent-kit doctor >"$T/doctor.out" 2>"$T/doctor.err") || true
+(cd "$R" && AGENT_KIT_DOCTOR_FETCH=0 agent-kit doctor >"$T/doctor.out" 2>"$T/doctor.err") || true
 doctor_ok() { grep -q $'^.*\tauth status --hostname git.example.org$' "$GLAB_LOG" && grep -q 'forge glab auth status --hostname git.example.org' "$T/doctor.out"; }
 result "doctor probes configured GitLab hostname" doctor_ok
 

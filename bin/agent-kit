@@ -187,8 +187,36 @@ if [[ "${1:-}" == "doctor" ]]; then
         check ok mode repo
     fi
     case ":$PATH:" in *":$HOME/.local/bin:"*) check ok '~/.local/bin on PATH' present;; *) check MISSING '~/.local/bin on PATH' 'add it to PATH';; esac
-    src=$(cat "$SHARE/source" 2>/dev/null || echo "$HERE"); bins_ok=1; for f in "$src"/bin/agent-*; do b=$(basename "$f"); [[ -f "$HOME/.local/bin/$b" ]] && cmp -s "$f" "$HOME/.local/bin/$b" || bins_ok=0; done
+    src=${AGENT_KIT_SOURCE:-$(cat "$SHARE/source" 2>/dev/null || echo "$HERE")}; bins_ok=1; for f in "$src"/bin/agent-*; do b=$(basename "$f"); [[ -f "$HOME/.local/bin/$b" ]] && cmp -s "$f" "$HOME/.local/bin/$b" || bins_ok=0; done
     ((bins_ok)) && check ok 'installed bin copies' match || check WARN 'installed bin copies' 're-run install.sh'
+    if [[ ! -d $src ]]; then
+        check info 'agent-kit source' "$src (source missing; re-run install.sh)"
+    elif ! git -C "$src" rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then
+        check info 'agent-kit source' "$src (not a git checkout)"
+    else
+        head=$(git -C "$src" rev-parse --short HEAD 2>/dev/null)
+        ref=$(git -C "$src" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) ||
+            ref=$(git -C "$src" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || ref=
+        if [[ -z $ref ]]; then
+            check info 'agent-kit source' "$head (no upstream; behind not checked)"
+        elif [[ ${AGENT_KIT_DOCTOR_FETCH:-1} != 0 ]] && ! GIT_TERMINAL_PROMPT=0 probe git -C "$src" fetch --quiet >/dev/null 2>&1; then
+            check info 'agent-kit source' "$head (fetch failed; behind not checked)"
+        else
+            behind=$(git -C "$src" rev-list --count "HEAD..$ref" 2>/dev/null)
+            if [[ $behind == 0 ]]; then
+                check ok 'agent-kit source' "$head up to date with $ref"
+            elif [[ $behind =~ ^[0-9]+$ ]] && ((behind > 0)); then
+                if [[ $behind == 1 ]]; then commit_word=commit; else commit_word=commits; fi
+                if git -C "$src" symbolic-ref -q HEAD >/dev/null 2>&1; then
+                    check WARN 'agent-kit source' "$head $behind $commit_word behind $ref — git -C \"$src\" pull --ff-only && bash \"$src/install.sh\""
+                else
+                    check WARN 'agent-kit source' "$head $behind $commit_word behind $ref — git -C \"$src\" checkout --detach $ref && bash \"$src/install.sh\""
+                fi
+            else
+                check info 'agent-kit source' "$head (cannot compare with $ref; behind not checked)"
+            fi
+        fi
+    fi
     ext=0; for d in "$HOME/.vscode/extensions" "$HOME/.cursor/extensions" "$HOME/.vscode-server/extensions" "$HOME/.cursor-server/extensions"; do [[ -d "$d" ]] && compgen -G "$d/local.agent-monitor-*" >/dev/null && ext=1; done
     ((ext)) && check ok extension installed || check MISSING extension 'install.sh'
     [[ -L "$HOME/.claude/skills/agent-orchestration" ]] && check ok agent-orchestration linked || check MISSING agent-orchestration 'run install.sh'
