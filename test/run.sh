@@ -493,13 +493,48 @@ printf '#!/usr/bin/env bash\nexit 7\n' >"$DOCTOR_BIN/qwen"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_BIN/gh"
 chmod +x "$DOCTOR_BIN/codex" "$DOCTOR_BIN/qwen" "$DOCTOR_BIN/gh"
 DOCTOR_LOG="$T/doctor.log"; export DOCTOR_LOG
-(cd "$REPO" && env HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor.out" 2>&1); doctor_status=$?
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_HOME" PATH="$DOCTOR_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor.out" 2>&1); doctor_status=$?
 ok "doctor missing CLI exits 1" "$doctor_status" "1"
 ok "doctor deepseek MISSING line" "$(grep -Ec '^MISSING agent deepseek ' "$T/doctor.out")" "1"
 ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doctor.out")" "1"
-ok "doctor claude is WARN, never MISSING" "$(grep -Ec '^WARN agent claude ' "$T/doctor.out")|$(grep -Ec '^MISSING agent claude ' "$T/doctor.out")" "1|0"
+ok "doctor claude is info, never WARN or MISSING" "$(grep -Fxc 'info agent claude not found (PM-side only; no worker launcher)' "$T/doctor.out")|$(grep -Ec '^(WARN|MISSING) agent claude ' "$T/doctor.out")" "1|0"
 ok "doctor runs --version probe" "$(cat "$DOCTOR_LOG")" "--version"
 ok "doctor claude sessions line" "$(grep -Ec '^(ok|WARN) claude sessions [0-9]+ in this repo' "$T/doctor.out")" "1"
+
+DOCTOR_PATH_HOME="$T/doctor-path-home"; DOCTOR_PATH_BIN="$T/doctor-path-bin"
+mkdir -p "$DOCTOR_PATH_HOME/.local/bin" "$DOCTOR_PATH_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_PATH_BIN/claude"
+chmod +x "$DOCTOR_PATH_BIN/claude"
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_PATH_HOME" PATH="$DOCTOR_PATH_BIN:$DOCTOR_PATH_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-path.out" 2>&1)
+ok "doctor finds PATH claude" "$(grep -Fxc "ok agent claude $DOCTOR_PATH_BIN/claude --version" "$T/doctor-path.out")|$(grep -c '^info agent claude ' "$T/doctor-path.out")" "1|0"
+
+DOCTOR_FALL_HOME="$T/doctor-fall-home"; DOCTOR_FALL_BIN="$T/doctor-fall-bin"
+mkdir -p "$DOCTOR_FALL_HOME/.local/bin" "$DOCTOR_FALL_HOME/.claude/local" "$DOCTOR_FALL_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$DOCTOR_FALL_BIN/claude"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_FALL_HOME/.claude/local/claude"
+chmod +x "$DOCTOR_FALL_BIN/claude" "$DOCTOR_FALL_HOME/.claude/local/claude"
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FALL_HOME" PATH="$DOCTOR_FALL_BIN:$DOCTOR_FALL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fall.out" 2>&1)
+ok "doctor falls through failing PATH claude" "$(grep -Fxc "ok agent claude $DOCTOR_FALL_HOME/.claude/local/claude --version" "$T/doctor-fall.out")" "1"
+
+DOCTOR_LOCAL_HOME="$T/doctor-local-home"; mkdir -p "$DOCTOR_LOCAL_HOME/.claude/local" "$DOCTOR_LOCAL_HOME/.local/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_LOCAL_HOME/.claude/local/claude"
+chmod +x "$DOCTOR_LOCAL_HOME/.claude/local/claude"
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_LOCAL_HOME" PATH="$DOCTOR_LOCAL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-local.out" 2>&1)
+ok "doctor finds local claude" "$(grep -Fxc "ok agent claude $DOCTOR_LOCAL_HOME/.claude/local/claude --version" "$T/doctor-local.out")" "1"
+
+DOCTOR_OVERRIDE_HOME="$T/doctor-override-home"; mkdir -p "$DOCTOR_OVERRIDE_HOME/.claude/local" "$DOCTOR_OVERRIDE_HOME/.local/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DOCTOR_OVERRIDE_HOME/.claude/local/claude"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$T/claude-override"
+chmod +x "$DOCTOR_OVERRIDE_HOME/.claude/local/claude" "$T/claude-override"
+(cd "$REPO" && env CLAUDE_BIN="$T/claude-override" HOME="$DOCTOR_OVERRIDE_HOME" PATH="$DOCTOR_OVERRIDE_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-override.out" 2>&1)
+ok "doctor prefers CLAUDE_BIN" "$(grep -Fxc "ok agent claude $T/claude-override --version" "$T/doctor-override.out")" "1"
+
+DOCTOR_FAIL_HOME="$T/doctor-fail-home"; mkdir -p "$DOCTOR_FAIL_HOME/.claude/local" "$DOCTOR_FAIL_HOME/.local/bin"
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-absent.out" 2>&1); doctor_absent_status=$?
+printf '#!/usr/bin/env bash\nexit 1\n' >"$DOCTOR_FAIL_HOME/.claude/local/claude"
+chmod +x "$DOCTOR_FAIL_HOME/.claude/local/claude"
+(cd "$REPO" && env CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fail.out" 2>&1); doctor_fail_status=$?
+ok "doctor failing claude is informational and leaves other output unchanged" "$(grep -Fxc 'info agent claude not found (PM-side only; no worker launcher)' "$T/doctor-fail.out")|$(diff <(grep -v '^[^ ]* agent claude ' "$T/doctor-absent.out") <(grep -v '^[^ ]* agent claude ' "$T/doctor-fail.out") >/dev/null && echo same || echo different)|$doctor_fail_status" "1|same|$doctor_absent_status"
 
 # ---- launchers: agents.allowed enforcement and Codex fresh/resume registry ----
 printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"

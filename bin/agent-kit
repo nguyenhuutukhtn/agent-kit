@@ -196,11 +196,23 @@ if [[ "${1:-}" == "doctor" ]]; then
     [[ -f "$HOME/.claude/settings.json" ]] && grep -q claude-subagent.sh "$HOME/.claude/settings.json" && grep -q claude-read-guard.sh "$HOME/.claude/settings.json" && check ok hooks installed || check WARN hooks 'run agent-kit install-hooks'
     allowed=(); while IFS= read -r a; do allowed+=("$a"); done < <(python3 "$LIB/config.py" agents.allowed 2>/dev/null) || { check MISSING config 'does not parse'; exit 1; }
     for a in ${allowed[@]+"${allowed[@]}"}; do
+        if [[ "$a" == claude ]]; then
+            claude_bin=
+            for candidate in "${CLAUDE_BIN:-}" "$(command -v claude 2>/dev/null || :)" "$HOME/.claude/local/claude"; do
+                if [[ -n $candidate && -f $candidate && -x $candidate ]] && probe "$candidate" --version >/dev/null 2>&1; then
+                    claude_bin=$candidate; break
+                fi
+            done
+            if [[ -n $claude_bin ]]; then
+                check ok 'agent claude' "$claude_bin --version"
+            else
+                check info 'agent claude' 'not found (PM-side only; no worker launcher)'
+            fi
+            continue
+        fi
         cli=$a; [[ "$a" == deepseek || "$a" == glm ]] && cli=deepcode
         if command -v "$cli" >/dev/null 2>&1 && probe "$cli" --version >/dev/null 2>&1; then
             check ok "agent $a" "$cli --version"
-        elif [[ "$a" == claude ]]; then
-            check WARN "agent $a" "$cli --version"
         else
             check MISSING "agent $a" "$cli --version"
         fi
