@@ -322,7 +322,7 @@ if [[ "${1:-}" == "doctor" ]]; then
             if [[ -n $claude_bin ]]; then
                 check ok 'agent claude' "$claude_bin --version"
             else
-                check info 'agent claude' 'not found (PM-side only; no worker launcher)'
+                check info 'agent claude' 'not found (required for agent-claude)'
             fi
             continue
         fi

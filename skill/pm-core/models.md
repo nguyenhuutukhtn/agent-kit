@@ -63,6 +63,13 @@ Routing guidance (update as rows are added):
   AK-agy-ask it was killed at 30 and 25 min caps; reviews hit 12-15 min caps on AK-chain and AK-tail-exit. Review prompts
   still ask for the verdict early; the long cap only stops a kill before the verdict is written.
 
+## Claude Code (`agent-claude`, subscription shared with the PM, ask first)
+
+| Model | Task | Result | Usage | Note |
+|---|---|---|---|---|
+
+- Not yet measured: no review run through `agent-claude` yet (launcher added 2026-11-15, AK-claude-launcher). Add rows like the Codex review rows.
+
 ## Muse Code (Meta, `muse` 1.4.14, API key, pay-per-token; trial 2026-11-06, no launcher yet)
 
 Headless: `muse exec --json --effort <e> --max-model-steps N --no-foreign-personal-context [--disable-write]`. JSONL records carry

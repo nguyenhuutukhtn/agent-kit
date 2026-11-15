@@ -19,6 +19,7 @@ accounting for rework risk.
 | Runtime behavior, multi-file change, or weak verification | middle tier; launch autonomously when not expensive |
 | Contract/state/timing or hard design work | strong tier with a time cap; ask only when expensive or effort is raised |
 | Review | fresh different tier, then an allowed cross-model reviewer |
+| Claude reviewer (ask the user first) | security/state/money changes only: `--reviewer claude:sonnet` or `claude:opus`; shares the PM's quota |
 | Mechanical application of precise findings | script or cheap tier |
 
 DeepSeek review uses `--effort high` for security, state, or contract changes and `--effort low` otherwise; ask first before using `--effort max`. Review prompts forbid experiments

@@ -497,7 +497,7 @@ DOCTOR_LOG="$T/doctor.log"; export DOCTOR_LOG
 ok "doctor missing CLI exits 1" "$doctor_status" "1"
 ok "doctor deepseek MISSING line" "$(grep -Ec '^MISSING agent deepseek ' "$T/doctor.out")" "1"
 ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doctor.out")" "1"
-ok "doctor claude is info, never WARN or MISSING" "$(grep -Fxc 'info agent claude not found (PM-side only; no worker launcher)' "$T/doctor.out")|$(grep -Ec '^(WARN|MISSING) agent claude ' "$T/doctor.out")" "1|0"
+ok "doctor claude is info, never WARN or MISSING" "$(grep -Fxc 'info agent claude not found (required for agent-claude)' "$T/doctor.out")|$(grep -Ec '^(WARN|MISSING) agent claude ' "$T/doctor.out")" "1|0"
 ok "doctor runs --version probe" "$(cat "$DOCTOR_LOG")" "--version"
 ok "doctor claude sessions line" "$(grep -Ec '^(ok|WARN) claude sessions [0-9]+ in this repo' "$T/doctor.out")" "1"
 
@@ -534,7 +534,7 @@ DOCTOR_FAIL_HOME="$T/doctor-fail-home"; mkdir -p "$DOCTOR_FAIL_HOME/.claude/loca
 printf '#!/usr/bin/env bash\nexit 1\n' >"$DOCTOR_FAIL_HOME/.claude/local/claude"
 chmod +x "$DOCTOR_FAIL_HOME/.claude/local/claude"
 (cd "$REPO" && env AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_FAIL_HOME" PATH="$DOCTOR_FAIL_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-fail.out" 2>&1); doctor_fail_status=$?
-ok "doctor failing claude is informational and leaves other output unchanged" "$(grep -Fxc 'info agent claude not found (PM-side only; no worker launcher)' "$T/doctor-fail.out")|$(diff <(grep -v '^[^ ]* agent claude ' "$T/doctor-absent.out") <(grep -v '^[^ ]* agent claude ' "$T/doctor-fail.out") >/dev/null && echo same || echo different)|$doctor_fail_status" "1|same|$doctor_absent_status"
+ok "doctor failing claude is informational and leaves other output unchanged" "$(grep -Fxc 'info agent claude not found (required for agent-claude)' "$T/doctor-fail.out")|$(diff <(grep -v '^[^ ]* agent claude ' "$T/doctor-absent.out") <(grep -v '^[^ ]* agent claude ' "$T/doctor-fail.out") >/dev/null && echo same || echo different)|$doctor_fail_status" "1|same|$doctor_absent_status"
 
 # Source freshness uses only local scratch repositories.
 DOCTOR_ORIGIN="$T/doctor-origin.git"; DOCTOR_SRC="$T/doctor source"; DOCTOR_WRITER="$T/doctor-writer"

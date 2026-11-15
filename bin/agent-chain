@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model|claude:model [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
@@ -24,7 +24,7 @@ case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usag
 [[ $2 == "$ID" && -n $BRIEF ]] || usage
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
-case $REVIEWER in deepseek|minimax) ;; codex:*|agy:*) [[ -n ${REVIEWER#*:} ]] || usage ;; *) usage ;; esac
+case $REVIEWER in deepseek|minimax) ;; codex:*|agy:*|claude:*) [[ -n ${REVIEWER#*:} ]] || usage ;; *) usage ;; esac
 [[ $EFFORT == low || $EFFORT == high ]] || usage
 if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
@@ -283,7 +283,7 @@ PYREV
     ) || { STATE='NEEDS-PM: cannot determine review base'; finish; }
     REVIEW_SOURCE=$MULTI_SOURCE
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
-if [[ $REVIEWER == agy:* ]]; then
+if [[ $REVIEWER == agy:* || $REVIEWER == claude:* ]]; then
     if [[ $MULTI == True ]]; then
         python3 - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { STATE='NEEDS-PM: cannot write review diff'; finish; }
 import json,subprocess,sys
@@ -312,6 +312,7 @@ case $REVIEWER in
  deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN" "$PROMPT") ;;
  minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
+ claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
 esac
 printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
@@ -385,6 +386,7 @@ if [[ $VERDICT == none ]]; then
     if [[ $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
         check_tree; tree_status=$?

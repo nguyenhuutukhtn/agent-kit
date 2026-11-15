@@ -13,7 +13,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "12"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "14"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
@@ -29,7 +29,7 @@ AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role review >"$T/review"
-ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "deepseek-flash agy-sonnet codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-flash-high"
+ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "claude-sonnet claude-opus deepseek-flash agy-sonnet codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-flash-high"
 ok "role filter excludes models without the role" "$(AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding | grep -cE '^(minimax|glm-flash|agy-sonnet|codex-luna) ')" "0"
 printf '[model.luna-relay]\nuntil = "2026-11-13T11:50:00+07:00"\n' >"$T/until.toml"
 AGENT_KIT_NOW=2026-11-13T04:49:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-active"
@@ -337,4 +337,6 @@ if [[ $route_status -eq 2 && "$route_plain" == "usage: agent-route <ID> <finding
 else
     echo "FAIL route findings form unchanged: plain='$route_plain' pick='$route_pick'"; FAIL=1
 fi
+printf '[model.claude-sonnet]\nask_first = false\n' >"$T/claude-bad.toml"
+expect_bad "claude requires approval" "family claude requires ask_first" env AGENT_KIT_MODELS="$T/claude-bad.toml" python3 "$HERE/lib/models.py"
 exit "$FAIL"

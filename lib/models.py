@@ -22,10 +22,10 @@ ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
 ENUMS = {
-    "tool": {"codex", "deepseek", "glm", "qwen", "agy", "muse"},
+    "tool": {"codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
     "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},
     "cost_class": {"subscription", "pay-per-use", "free-temp", "scarce"},
-    "quota_pool": {"codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse"},
+    "quota_pool": {"codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
     "status": {"active", "paused", "removed"},
 }
 
