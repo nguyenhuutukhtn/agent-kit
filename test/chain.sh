@@ -307,9 +307,11 @@ printf 'Owns: `beta/`\n\n## Verify\n- true\n' > "$T/workspace/b.md"
 ( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-3.8-flash-high >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
 name='non-git workspace reaches coder and ready'; check test "$ws_ready" -eq 0; check contains "$T/calls" 'agent-agy'; check contains "$T/workspace/build/logs/wsA.chain.md" 'State: READY'
 rm -rf "$AGENT_RUNS_DIR/chains"
-( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-3.8-flash-high >"$T/wsA.out" 2>&1 ) & ws_pid=$!
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA >"$T/wsA.out" 2>&1 ) & ws_pid=$!
 tries=0
 while [[ ! -f $AGENT_RUNS_DIR/chains/wsA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
+wsA_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool"))' "$AGENT_RUNS_DIR/chains/wsA.json")
+name='agy coder without --model gets agy-gemini pool'; check test "$wsA_pool" = "agy-gemini"
 ( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-4-6 >"$T/wsSame.out" 2>&1 ); ws_same=$?
 name='non-git workspace refuses symlinked same worktree'; check test "$ws_same" -eq 2; check contains "$T/wsSame.out" 'needs its own worktree'
 ( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-4-6 >"$T/wsB.out" 2>&1 ); ws_b=$?

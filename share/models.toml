@@ -17,6 +17,7 @@
 #   prompt_addendum_review  appended only for --role review
 #   constraints subset of verify_one_command_per_line, no_localhost, no_shell_probe, small_patches
 #   ask_first   true when the user must approve each launch
+#   tool_default  optional bool; when true, models pool uses this row when --model is omitted (at most one per tool)
 #   status      active | paused | removed
 #   until       ISO time after which the row counts as removed ("" = no end)
 #   note        dated reason, user decisions first
@@ -198,6 +199,7 @@ family = "gemini"
 roles = ["coding", "review", "research"]
 cost_class = "subscription"
 quota_pool = "agy-gemini"
+tool_default = true
 effort = ""
 minutes_S = 20
 minutes_M = 45

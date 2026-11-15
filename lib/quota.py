@@ -7,6 +7,7 @@ import datetime as dt
 import importlib.util
 import json
 import math
+import re
 import time
 import tempfile
 import contextlib
@@ -64,7 +65,25 @@ def now_utc():
 def iso_reset(value):
     if isinstance(value, (int, float)):
         value = dt.datetime.fromtimestamp(value, dt.timezone.utc)
+    elif isinstance(value, str):
+        value = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
     return value.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def parse_limit_reset(message: str) -> tuple[dt.datetime | None, str]:
+    match = re.search(r"try again at\s+(\S+)", message, re.I)
+    if not match:
+        return None, "-"
+    raw = match.group(1).rstrip('\'".,;)')
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed, iso_reset(parsed)
+    except Exception:
+        return None, "-"
 
 
 def codex_rows():
@@ -82,20 +101,27 @@ def codex_rows():
             # Real session_meta nests the provider in payload; relay (e.g. luna-relay) sessions are skipped.
             if payload.get("model_provider", meta.get("model_provider")) != "openai":
                 continue
-            content = "\n".join(lines)
-            if "hit your usage limit" in content.lower():
-                reset = "-"
-                import re
-                found = re.search(r"try again at\s+([^\s.,]+)", content, re.I)
-                if found:
-                    reset = found.group(1)
-                return [{"pool":"codex", "account":"-", "window":w, "remaining":0, "reset":reset} for w in ("5h", "weekly")]
+            active_hit_reset = None
+            has_active_hit = False
             snapshot = None
             for line in lines:
                 try:
                     obj = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("type") == "event_msg":
+                    p = obj.get("payload")
+                    if isinstance(p, dict) and p.get("type") == "error":
+                        msg = p.get("message")
+                        if isinstance(msg, str) and "hit your usage limit" in msg.lower():
+                            reset_dt, reset_str = parse_limit_reset(msg)
+                            if reset_dt is not None and reset_dt <= now_utc():
+                                pass
+                            else:
+                                has_active_hit = True
+                                active_hit_reset = reset_str
                 def find(value):
                     if isinstance(value, dict):
                         if isinstance(value.get("rate_limits"), dict):
@@ -113,6 +139,8 @@ def codex_rows():
                 got = find(obj)
                 if got is not None and any(isinstance(got.get(k), dict) and got[k].get("window_minutes") for k in ("primary", "secondary")):
                     snapshot = got
+            if has_active_hit:
+                return [{"pool":"codex", "account":"-", "window":w, "remaining":0, "reset":active_hit_reset} for w in ("5h", "weekly")]
             if snapshot is None:
                 continue
             rows = []

@@ -24,6 +24,7 @@ addendum=$(run addendum --tool codex 2>"$T/ambiguous.err"); status=$?
 ok "addendum helper ambiguous empty model" "$addendum|$status|$(cat "$T/ambiguous.err")" "|0|"
 pool=$(run pool --tool codex --model gpt-6-luna --provider luna-relay); ok "pool codex luna-relay" "$pool" "luna-relay"
 pool=$(run pool --tool deepseek); ok "pool deepseek" "$pool" "deepseek"
+pool=$(run pool --tool agy); ok "pool agy uses tool_default" "$pool" "agy-gemini"
 pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model" "$pool|$status" "|1"
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
@@ -339,4 +340,17 @@ else
 fi
 printf '[model.claude-sonnet]\nask_first = false\n' >"$T/claude-bad.toml"
 expect_bad "claude requires approval" "family claude requires ask_first" env AGENT_KIT_MODELS="$T/claude-bad.toml" python3 "$HERE/lib/models.py"
+cat >"$T/bad-duplicate-tool-default.toml" <<'EOF'
+[model.agy-sonnet]
+tool_default = true
+EOF
+expect_bad "duplicate tool_default refused" "multiple tool_default rows for tool 'agy'" env AGENT_KIT_MODELS="$T/bad-duplicate-tool-default.toml" python3 "$HERE/lib/models.py"
+cat >"$T/bad-tool-default-type.toml" <<'EOF'
+[model.agy-flash-high]
+tool_default = "yes"
+EOF
+expect_bad "bad tool_default type refused" "tool_default must be true or false" env AGENT_KIT_MODELS="$T/bad-tool-default-type.toml" python3 "$HERE/lib/models.py"
+agy_bin_default=$(sed -n 's/^MODEL="\([^"]*\)".*/\1/p' "$HERE/bin/agent-agy")
+agy_reg_default=$(python3 -c "import sys; sys.path.insert(0, '$HERE/lib'); import models; data=models.load_registry(); rows=[v for k,v in data.items() if k.startswith('model.') and v.get('tool')=='agy' and v.get('tool_default')]; print(rows[0]['id'] if rows else '')")
+ok "tool_default agy matches agent-agy default" "$agy_reg_default" "$agy_bin_default"
 exit "$FAIL"
