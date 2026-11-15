@@ -18,6 +18,7 @@ MODEL_KEYS = {
     "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
     "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
 }
+OPTIONAL_MODEL_KEYS = {"tool_default"}
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
@@ -76,7 +77,7 @@ def parse_file(path: Path):
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
-        allowed = set(ROLES) | HIGH_ROLES if section == "routing" else MODEL_KEYS
+        allowed = set(ROLES) | HIGH_ROLES if section == "routing" else (MODEL_KEYS | OPTIONAL_MODEL_KEYS)
         if key not in allowed:
             fail(str(path), number, f"unknown key {key!r}")
         try:
@@ -115,6 +116,7 @@ def shipped_path() -> Path:
 
 
 def validate(data, lines, origins, section_origins):
+    tool_defaults = {}
     for section, values in data.items():
         if section == "routing":
             for role, names in values.items():
@@ -150,6 +152,14 @@ def validate(data, lines, origins, section_origins):
                 fail(*origins[section].get(key, (path, line)), f"{key} must be a string")
         if type(values["ask_first"]) is not bool:
             fail(*origins[section].get("ask_first", (path, line)), "ask_first must be true or false")
+        if "tool_default" in values:
+            if type(values["tool_default"]) is not bool:
+                fail(*origins[section].get("tool_default", (path, line)), "tool_default must be true or false")
+        if values.get("tool_default") is True:
+            tool = values["tool"]
+            if tool in tool_defaults:
+                fail(*origins[section].get("tool_default", (path, line)), f"multiple tool_default rows for tool {tool!r}")
+            tool_defaults[tool] = section
         # User rule 2026-11-14: every Claude-family launch (any tool or pool) needs the user's approval first.
         if values["family"] == "claude" and not values["ask_first"]:
             fail(*origins[section].get("ask_first", (path, line)), "family claude requires ask_first = true")
@@ -207,6 +217,7 @@ def load_registry():
     for key, model in base.items():
         if not key.startswith("model."):
             continue
+        model.setdefault("tool_default", False)
         until = model["until"]
         model["effective_status"] = "expired" if until and dt.datetime.fromisoformat(until.replace("Z", "+00:00")) < now else model["status"]
     return base
@@ -501,11 +512,11 @@ def pool_main(argv):
     args = parser.parse_args(argv)
     try:
         rows = [row for key, row in load_registry().items() if key.startswith("model.") and row["tool"] == args.tool]
+        rows = [row for row in rows if provider_matches(row, args.provider)]
         if args.model:
             rows = [row for row in rows if row["id"] == args.model]
-        elif len(rows) != 1:
-            rows = []
-        rows = [row for row in rows if provider_matches(row, args.provider)]
+        elif len(rows) > 1:
+            rows = [row for row in rows if row.get("tool_default")]
         if len(rows) != 1:
             return 1
         print(rows[0]["quota_pool"])

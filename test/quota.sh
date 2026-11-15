@@ -45,9 +45,29 @@ export AGENT_KIT_NOW=2030-01-01T00:00:00Z
 if grep -q '^codex - 5h 100% ' "$T/codex"; then echo 'ok codex past reset is full'; else echo "FAIL codex past reset is full: $(cat "$T/codex")"; FAIL=1; fi
 export AGENT_KIT_NOW=2026-11-12T00:00:00Z
 write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl" openai 90 1794434455 90 1795021255
-printf '%s\n' '{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}' 'hit your usage limit, try again at 2026-11-13T10:00:00Z' >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl"
+printf '%s\n' '{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}' '{"type":"event_msg","payload":{"type":"error","message":"hit your usage limit, try again at 2026-11-13T10:00:00Z"}}' >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl"
 "$CLI" --pool codex >"$T/codex"
 if grep -q '^codex - 5h 0% 2026-11-13T10:00:00Z$' "$T/codex"; then echo 'ok codex limit hit'; else echo "FAIL codex limit hit: $(cat "$T/codex")"; FAIL=1; fi
+printf '%s\n' '{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}' '{"type":"event_msg","payload":{"type":"error","message":"hit your usage limit, try again at 2026-11-13T10:00:00Z'\''"}}' >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl"
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 0% 2026-11-13T10:00:00Z$' "$T/codex"; then echo 'ok codex limit hit strips trailing quote'; else echo "FAIL codex limit hit strips trailing quote: $(cat "$T/codex")"; FAIL=1; fi
+cat >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl" <<'EOF'
+{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"hit your usage limit, try again at 2026-11-13T10:00:00Z"}}
+{"rate_limits":{"primary":{"used_percent":10,"window_minutes":300,"resets_at":1794607200},"secondary":{"used_percent":20,"window_minutes":10080,"resets_at":1795194000}}}
+EOF
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 90% ' "$T/codex" && ! grep -q ' 0% ' "$T/codex"; then echo 'ok codex response_item false hit ignored'; else echo "FAIL codex response_item false hit ignored: $(cat "$T/codex")"; FAIL=1; fi
+cat >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl" <<'EOF'
+{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}
+{"type":"event_msg","payload":{"type":"error","message":"hit your usage limit, try again at 2026-11-11T10:00:00Z"}}
+{"rate_limits":{"primary":{"used_percent":15,"window_minutes":300,"resets_at":1794607200},"secondary":{"used_percent":25,"window_minutes":10080,"resets_at":1795194000}}}
+EOF
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 85% ' "$T/codex" && ! grep -q ' 0% ' "$T/codex"; then echo 'ok codex past reset uses file snapshot'; else echo "FAIL codex past reset uses file snapshot: $(cat "$T/codex")"; FAIL=1; fi
+printf '%s\n' '{"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"openai"}}' '{"type":"event_msg","payload":{"type":"error","message":"hit your usage limit, try again at 2026-11-11T10:00:00Z"}}' >"$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-c.jsonl"
+"$CLI" --pool codex >"$T/codex"
+if grep -q '^codex - 5h 95% ' "$T/codex" && ! grep -q ' 0% ' "$T/codex"; then echo 'ok codex past reset falls through to older file'; else echo "FAIL codex past reset falls through to older file: $(cat "$T/codex")"; FAIL=1; fi
 "$CLI" --pool deepseek >"$T/na"; ok 'n/a pools' "$(cat "$T/na")" 'deepseek - - n/a -'
 "$CLI" --gate agy-claude 95 >"$T/gate"; status=$?
 if [[ $status -eq 0 ]] && grep -q '^agy-claude acc2 ' "$T/gate" && ! grep -q '^agy-claude default ' "$T/gate"; then echo 'ok gate passes on one good account'; else echo "FAIL gate passes on one good account: status=$status $(cat "$T/gate")"; FAIL=1; fi
