@@ -2,7 +2,7 @@
 forge = "github"
 base_branch = "main"
 branch_prefix = "task/"
-check = "bash test/tokencap.sh && bash test/redact.sh && bash test/lifecycle.sh && NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/prcomments.sh && bash test/ci.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh && bash test/brief-lint.sh && bash test/close.sh && bash test/agy-accounts.sh && bash test/agy-edit-only.sh && bash test/agy-status.sh && bash test/models.sh && bash test/quota.sh && bash test/addendum.sh"
+check = "bash test/tokencap.sh && bash test/redact.sh && bash test/lifecycle.sh && NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js && bash test/run.sh && bash test/prcomments.sh && bash test/ci.sh && bash test/forge.sh && bash test/cache.sh && bash test/task-ws.sh && bash test/gitlab.sh && bash test/chain.sh && bash test/brief-lint.sh && bash test/close.sh && bash test/agy-accounts.sh && bash test/agy-edit-only.sh && bash test/agy-status.sh && bash test/models.sh && bash test/quota.sh && bash test/addendum.sh && bash test/init-block.sh"
 
 [pm]
 pm_dir = "docs"

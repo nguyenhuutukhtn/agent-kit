@@ -22,6 +22,85 @@ LIB="$HERE/lib"
 [[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 SHARE="$HERE"
 [[ -d "$SHARE/hooks" ]] || SHARE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}"
+agent_kit_block() {
+    cat <<'B'
+<!-- agent-kit -->
+## Worker callback channel (agent-kit)
+
+If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
+- Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
+- Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
+- After `agent-ask`, keep working on other steps; do not end the run because a question is open.
+<!-- /agent-kit -->
+B
+}
+# Classify the marker lines and optionally replace a stale region atomically.
+agent_kit_block_state() {
+    python3 - "$1" "$2" "$(agent_kit_block)" <<'PYBLOCK'
+import errno, os, re, signal, stat, subprocess, sys, tempfile
+path, action, template = sys.argv[1:]
+template = template.encode() + b"\n"
+try:
+    with open(path, "rb") as handle:
+        data = handle.read()
+except OSError as exc:
+    if exc.errno == errno.ENOENT and not os.path.lexists(path):
+        print("missing")
+    else:
+        print("unreadable " + (exc.strerror or str(exc)))
+    raise SystemExit
+lines = data.splitlines(keepends=True)
+start = re.compile(rb"<!-- agent-kit -->[ \t\r]*(?:\n)?\Z")
+end = re.compile(rb"<!-- /agent-kit -->[ \t\r]*(?:\n)?\Z")
+markers = [(i, "start" if start.fullmatch(line) else "end")
+           for i, line in enumerate(lines) if start.fullmatch(line) or end.fullmatch(line)]
+if not markers:
+    print("missing")
+elif len(markers) != 2 or [kind for _, kind in markers] != ["start", "end"]:
+    # The first unexpected marker is the offending line; an unclosed start points to itself.
+    expected = ("start", "end")
+    bad = next((i for n, (i, kind) in enumerate(markers)
+                if n >= 2 or kind != expected[n]), markers[0][0])
+    print("malformed " + str(bad + 1))
+else:
+    i, j = markers[0][0], markers[1][0]
+    region = b"".join(lines[i:j + 1])
+    def normalized(value):
+        parts = value.split(b"\n")
+        if parts[-1] == b"":
+            parts.pop()
+        return [line.rstrip(b" \t\r\v\f") for line in parts]
+    if normalized(region) == normalized(template):
+        print("current")
+    elif action != "update":
+        print("stale")
+    elif os.path.islink(path):
+        print("symlink")
+    else:
+        replacement = template.replace(b"\n", b"\r\n") if lines[i].endswith(b"\r\n") else template
+        content = b"".join(lines[:i]) + replacement + b"".join(lines[j + 1:])
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            def interrupted(signum, frame):
+                raise SystemExit(128 + signum)
+            signal.signal(signal.SIGTERM, interrupted)
+            signal.signal(signal.SIGHUP, interrupted)
+            fd, temp = tempfile.mkstemp(prefix=".agent-kit-block.", dir=os.path.dirname(path) or ".")
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(content)
+                os.chmod(temp, mode)
+                subprocess.run(["mv", temp, path], check=True)
+            finally:
+                if os.path.exists(temp):
+                    os.unlink(temp)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print("unreadable " + (getattr(exc, "strerror", None) or str(exc)))
+        else:
+            print("stale")
+PYBLOCK
+}
+
 if [[ "${1:-}" == "models" ]]; then
     shift
     [[ -f "$LIB/models.py" ]] || { echo "agent-kit models: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
@@ -175,6 +254,15 @@ if [[ "${1:-}" == "doctor" ]]; then
     ROOT=${ROOT_INFO%$'\n'*}; mode=${ROOT_INFO##*$'\n'}
     cd "$ROOT" || exit 1; missing=0
     check() { printf '%s %s %s\n' "$1" "$2" "$3"; [[ "$1" == MISSING ]] && missing=1; return 0; }
+    block_state=$(agent_kit_block_state "$ROOT/AGENTS.md" check) || block_state=unknown
+    case $block_state in
+        current) check ok 'AGENTS.md block' current ;;
+        stale) check WARN 'AGENTS.md block' 'stale — run agent-kit init' ;;
+        missing) check WARN 'AGENTS.md block' 'missing — run agent-kit init' ;;
+        malformed\ *) check WARN 'AGENTS.md block' "malformed (line ${block_state#malformed }) — fix by hand" ;;
+        unreadable\ *) check WARN 'AGENTS.md block' "unreadable — ${block_state#unreadable }" ;;
+        *) check WARN 'AGENTS.md block' 'unknown probe result' ;;
+    esac
     probe() { perl -e 'alarm shift; exec @ARGV or exit 127' 5 "$@"; }
     if [[ $mode == workspace ]]; then
         if repos=$(python3 "$LIB/config.py" --workspace-repos 2>/dev/null); then
@@ -333,24 +421,20 @@ else
     echo ".agent-kit.toml: empty workspace added"
 fi
 cd "$ROOT" || exit 1
-if ! grep -qF '<!-- agent-kit -->' AGENTS.md 2>/dev/null; then
-    [[ -f AGENTS.md ]] && [[ -n "$(tail -c1 AGENTS.md)" ]] && echo >>AGENTS.md
-    [[ -f AGENTS.md ]] || echo "# AGENTS.md" >AGENTS.md
-    cat >>AGENTS.md <<'B'
-
-<!-- agent-kit -->
-## Worker callback channel (agent-kit)
-
-If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
-- Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
-- Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
-- After `agent-ask`, keep working on other steps; do not end the run because a question is open.
-<!-- /agent-kit -->
-B
-    echo "AGENTS.md: block added"
-else
-    echo "AGENTS.md: already has the block"
-fi
+block_state=$(agent_kit_block_state AGENTS.md update) || exit 1
+case $block_state in
+    missing)
+        [[ -f AGENTS.md ]] && [[ -n "$(tail -c1 AGENTS.md)" ]] && echo >>AGENTS.md
+        [[ -f AGENTS.md ]] || echo "# AGENTS.md" >AGENTS.md
+        echo >>AGENTS.md
+        agent_kit_block >>AGENTS.md
+        echo "AGENTS.md: block added" ;;
+    current) echo "AGENTS.md: block up to date" ;;
+    stale) echo "AGENTS.md: block updated" ;;
+    malformed\ *) echo "AGENTS.md: agent-kit block malformed (line ${block_state#malformed }); fix by hand" >&2 ;;
+    unreadable\ *) echo "AGENTS.md: cannot read (${block_state#unreadable }); left unchanged" >&2 ;;
+    symlink) echo "AGENTS.md: is a symlink; block not updated" >&2 ;;
+esac
 if [[ $MODE == repo ]] && ! grep -qxF 'build/logs/' .gitignore 2>/dev/null; then
     [[ -f .gitignore ]] && [[ -n "$(tail -c1 .gitignore)" ]] && echo >>.gitignore
     echo 'build/logs/' >>.gitignore
