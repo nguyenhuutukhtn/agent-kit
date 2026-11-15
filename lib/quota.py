@@ -162,7 +162,7 @@ def agy_rows():
     return rows
 
 
-N_A_POOLS = ("deepseek", "vercel", "glm", "luna-relay", "muse")
+N_A_POOLS = ("deepseek", "vercel", "glm", "luna-relay", "muse", "claude")
 AGY_POOLS = ("agy-gemini", "agy-claude")
 
 

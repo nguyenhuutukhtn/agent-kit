@@ -27,7 +27,7 @@ SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
-if [[ $name == agent-deepseek || $name == agent-codex || ( $name == agent-agy && $1 == task-review ) ]]; then
+if [[ $name == agent-deepseek || $name == agent-codex || $name == agent-claude || ( $name == agent-agy && $1 == task-review ) ]]; then
   count=0; [[ -f "$T/review-count" ]] && count=$(cat "$T/review-count")
   count=$((count + 1)); echo "$count" > "$T/review-count"
   printf '%s\0' "$name" "$@" > "$T/review-$count.argv"
@@ -36,7 +36,7 @@ printf '%s' "$name" >> "$T/calls"
 for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 case $name in
- agent-agy|agent-deepseek|agent-codex)
+ agent-agy|agent-deepseek|agent-codex|agent-claude)
   if [[ $name == agent-agy && $1 != task-review ]]; then
     if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
@@ -86,7 +86,7 @@ case $name in
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
-for x in agent-agy agent-qwen agent-deepseek agent-codex agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
+for x in agent-agy agent-qwen agent-deepseek agent-codex agent-claude agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
 export PATH="$T/bin:$SOURCE/bin:$PATH"
 cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
@@ -169,6 +169,8 @@ reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex ta
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
 
+reset_case; REVIEWER=claude:opus; run_chain; name='chain claude reviewer argv'; check test "$code" -eq 0; check argv_ok 1 agent-claude task-review --model opus --role review --minutes 15
+reset_case; REVIEWER=claude:opus REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain claude reviewer resume'; check test "$code" -eq 0; check count_is agent-claude 2; check resume_ok agent-claude
 reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer argv'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
 reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer claude flag negative'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
 reset_case; REVIEWER=agy:claude-sonnet-4-5; run_chain; name='chain agy reviewer claude flag'; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-5 --role review --minutes 15 --allow-claude
@@ -204,6 +206,7 @@ ln -s "$T" outside-link
 for invalid in ../bad subdir/../.. /tmp missing outside-link; do printf '## Verify\nVerify cwd: %s\n- true\n' "$invalid" > brief.md; run_err; check test "$code" -eq 2; check contains "$T/stderr" "Verify cwd must be a relative existing directory: $invalid"; done
 reset_case; workspace_state 1; makebrief 'pwd -P > "$T/workspace-cwd"'; run_chain; name='chain workspace verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/workspace-cwd")" = "$(cd "$T/worktree" && pwd -P)"
 reset_case; workspace_state 1; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain workspace diff base'; check test "$code" -eq 0; check contains build/logs/task-review.diff 'workspace change'; check contains "$T/review-1.argv" "in $T/worktree,"; check not_contains build/logs/task-review.diff 'workspace base'
+reset_case; workspace_state 1; REVIEWER=claude:opus; run_chain; name='chain claude workspace diff'; check test "$code" -eq 0; check contains build/logs/task-review.diff 'workspace change'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; check not_contains build/logs/task-review.diff 'workspace base'
 reset_case; workspace_state 1; REVIEWER=deepseek CHANGE_TREE=1 CHANGE_PATH="$T/worktree/tracked"; export CHANGE_TREE CHANGE_PATH; run_chain; name='chain workspace tree guard'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'reviewer changed the tree'; unset CHANGE_PATH
 setup_multi() {
  mkdir -p "$T/wt-a/sub" "$T/wt-b" build/tasks

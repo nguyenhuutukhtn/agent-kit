@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ID="${1:?usage: agent-claude <ID> [options] <prompt>}"; shift
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
+MODEL=sonnet; EFFORT=''; MIN=20; ROLE=review; RESUME=''; MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
+while [[ ${1:-} == --* ]]; do
+    [[ $# -ge 2 && -n ${2:-} ]] || { echo "missing value for $1" >&2; exit 2; }
+    case "$1" in
+        --model) MODEL=$2; MODEL_SET=1 ;;
+        --effort) EFFORT=$2; EFFORT_SET=1 ;;
+        --minutes) MIN=$2; MIN_SET=1 ;;
+        --role) ROLE=$2; [[ $ROLE == review ]] || { echo "invalid role: $ROLE" >&2; exit 2; } ;;
+        --resume) RESUME=$2 ;;
+        *) echo "unknown flag $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+[[ $# -eq 1 ]] || { echo 'agent-claude: expected one prompt' >&2; exit 2; }
+ROOT=$(agent-kit root) || exit $?
+if ! agent-kit config agents.allowed | grep -qx claude; then echo "agent-claude: not in agents.allowed for $ROOT" >&2; exit 3; fi
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LIB="$SCRIPT_ROOT/lib"; [[ -f $LIB/safefile.py ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+if [[ -n $RESUME ]]; then
+    carried=$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
+import json, os, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as f: r = json.load(f)
+    if not isinstance(r, dict): r = {}
+    cwd = r.get('cwd')
+    if isinstance(cwd, str) and cwd and os.path.realpath(cwd) != os.path.realpath(sys.argv[2]): r = {}
+except (OSError, ValueError): r = {}
+for k in ('session_id', 'model', 'effort', 'capMinutes'):
+    v = r.get(k, '')
+    print(str(v) if (isinstance(v, str) and '\n' not in v) or type(v) is int else '')
+PY
+)
+    { IFS= read -r session; IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_minutes; } <<<"$carried"
+    if [[ $RESUME == last ]]; then RESUME=$session; [[ -n $RESUME ]] || { echo "agent-claude: no session recorded for $ID" >&2; exit 2; }; fi
+    if (( ! MODEL_SET )) && [[ -n $carried_model ]]; then MODEL=$carried_model; fi
+    if (( ! EFFORT_SET )) && [[ -n $carried_effort ]]; then EFFORT=$carried_effort; fi
+    if (( ! MIN_SET )) && [[ $carried_minutes =~ ^[1-9][0-9]*$ ]]; then MIN=$carried_minutes; fi
+fi
+CLAUDE=''
+for candidate in "${CLAUDE_BIN:-}" "$(command -v claude 2>/dev/null || :)" "$HOME/.claude/local/claude"; do
+    if [[ -n $candidate && -f $candidate && -x $candidate ]] && perl -e 'alarm shift; exec @ARGV or exit 127' 5 "$candidate" --version </dev/null >/dev/null 2>&1; then CLAUDE=$candidate; break; fi
+done
+[[ -n $CLAUDE ]] || { echo 'agent-claude: claude binary not found' >&2; exit 127; }
+ADDENDUM=''
+if [[ ${AGENT_KIT_NO_ADDENDUM:-} != 1 ]]; then
+    ADDENDUM=$(python3 "$LIB/models.py" addendum --tool claude --model "$MODEL" --role "$ROLE") || { echo 'agent-claude: registry addendum skipped' >&2; ADDENDUM=''; }
+fi
+RULES="You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.
+Before each major step run: agent-ask $ID --inbox. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output."
+[[ -z $ADDENDUM ]] || RULES="$RULES
+
+$ADDENDUM"
+# No setting sources: a repo's .claude/settings*.json could widen the Bash allow-list or add hooks.
+ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Grep,Glob,Bash' --allowedTools 'Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(agent-ask:*)' --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
+[[ -z $EFFORT ]] || ARGS+=(--effort "$EFFORT")
+[[ -z $RESUME ]] || ARGS+=(--resume "$RESUME")
+ARGS+=("$1")
+RUN_ARGS=("$ID"); [[ -z $RESUME ]] || RUN_ARGS+=(--append)
+RUN_ARGS+=(--role "$ROLE" --minutes "$MIN" --model "$MODEL" --sandbox read-only --launcher agent-claude)
+[[ -z $EFFORT ]] || RUN_ARGS+=(--effort "$EFFORT")
+cd "$ROOT" || exit 2
+agent-run "${RUN_ARGS[@]}" -- "$CLAUDE" "${ARGS[@]}" </dev/null
+STATUS=$?
+[[ $STATUS != 75 ]] || exit 75
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-claude.XXXXXX") || exit 2
+trap 'rm -rf "$TMP"' EXIT
+python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" >"$TMP/log" || :
+python3 - "$TMP/log" "$TMP/out" "$TMP/meta" "$RUNS/$ID.run.json" "$LIB" "$MODEL" "$STATUS" <<'PY'
+import json, os, sys, tempfile
+log, out, meta, registry, lib, model, status = sys.argv[1:]
+sys.path.insert(0, lib)
+from usage import int_of, line_of, registry_usage, merge_registry
+result = None
+session = ''
+with open(log, encoding='utf-8', errors='replace') as f:
+    for line in f:
+        if line.lstrip().startswith('--- agent-run resume '): result = None; session = ''
+        try: event = json.loads(line)
+        except ValueError: continue
+        if isinstance(event, dict):
+            if event.get('type') == 'system' and event.get('subtype') == 'init':
+                candidate = event.get('session_id')
+                if isinstance(candidate, str) and candidate: session = candidate
+            if event.get('type') == 'result':
+                result = event
+                candidate = event.get('session_id')
+                if isinstance(candidate, str) and candidate: session = candidate
+usage_line = 'usage: unavailable (no result)'
+error = ''
+if result is None:
+    text = 'FAILED: claude produced no result (exit %s)' % status
+else:
+    text = result.get('result', '')
+    if not isinstance(text, str): text = str(text)
+    u = result.get('usage') if isinstance(result.get('usage'), dict) else {}
+    details = u.get('output_tokens_details') if isinstance(u.get('output_tokens_details'), dict) else {}
+    models = result.get('modelUsage')
+    actual = next(iter(models), model) if isinstance(models, dict) else model
+    prompt = sum(int_of(u.get(k)) for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
+    values = (actual, 'anthropic', int_of(result.get('num_turns')), prompt, int_of(u.get('cache_read_input_tokens')), int_of(u.get('output_tokens')), int_of(details.get('thinking_tokens')))
+    usage_line = line_of(*values)
+    merge_registry(registry, registry_usage(*values))
+    denials = result.get('permission_denials')
+    if isinstance(denials, list) and denials: print('permission denials: %d' % len(denials), file=sys.stderr)
+    if result.get('is_error') or result.get('subtype') != 'success':
+        error = str(result.get('terminal_reason') or result.get('stop_reason') or result.get('subtype') or 'error')
+try:
+    with open(registry, encoding='utf-8') as f: record = json.load(f)
+    if session:
+        record['session_id'] = session
+        fd, temp = tempfile.mkstemp(prefix='.claude-', dir=os.path.dirname(os.path.abspath(registry)))
+        with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(record, f); f.write('\n')
+        os.replace(temp, registry)
+except (OSError, ValueError, TypeError): pass
+with open(out, 'w', encoding='utf-8') as f: f.write(text.rstrip('\n') + '\n')
+with open(meta, 'w', encoding='utf-8') as f: f.write(usage_line + '\n' + error + '\n')
+PY
+python3 "$LIB/safefile.py" --root "$ROOT" publish "$TMP/out" "$ID.out" || exit 3
+if [[ $STATUS == 124 ]]; then
+    killed_message=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.killed") || killed_message=''
+    killed_message=${killed_message%%$'\n'*}
+    if [[ -n $killed_message ]]; then printf 'KILLED: %s\n' "$killed_message" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out" || exit 3; fi
+fi
+{ IFS= read -r usage_line; IFS= read -r error; } < "$TMP/meta"
+printf '%s\n' "$usage_line" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out" || true
+printf '%s\n' "$usage_line"
+[[ ! -f $LIB/ledger.py ]] || python3 "$LIB/ledger.py" append "$ROOT/build/logs" "$ID" "$usage_line" "$RUNS/$ID.run.json" || true
+if [[ -n $error ]]; then echo "agent-claude: $error" >&2; [[ $STATUS != 0 ]] || STATUS=1; fi
+exit "$STATUS"

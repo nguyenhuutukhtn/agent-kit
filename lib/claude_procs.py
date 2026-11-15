@@ -14,7 +14,7 @@ import sys
 import time
 
 WORKER_NAMES = {
-    "agent-run", "agent-codex", "agent-deepseek", "agent-qwen", "agent-glm", "agent-agy",
+    "agent-run", "agent-codex", "agent-deepseek", "agent-qwen", "agent-glm", "agent-agy", "agent-claude",
     "codex", "deepcode", "qwen", "agy",
 }
 

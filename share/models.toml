@@ -4,12 +4,12 @@
 # Evidence per task stays in skill/pm-core/models.md; this file holds what routing needs.
 #
 # Fields per [model.<name>]:
-#   tool        launcher word: codex | deepseek | glm | qwen | agy | muse (muse has no launcher yet: launch = "")
+#   tool        launcher word: codex | deepseek | glm | qwen | agy | claude | muse (muse has no launcher yet: launch = "")
 #   id          model id passed to the launcher
 #   family      model family for cross-family review: gpt | deepseek | minimax | glm | gemini | claude | qwen | muse
 #   roles       subset of coding, review, research, qc
 #   cost_class  subscription | pay-per-use | free-temp | scarce
-#   quota_pool  pool name agent-quota reports: codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse
+#   quota_pool  pool name agent-quota reports: codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse | claude
 #   effort      default effort ("" = launcher default)
 #   minutes_S / minutes_M / minutes_L   wall-clock caps per task size
 #   launch      command template; {ID} {effort} {minutes} are filled in
@@ -25,11 +25,11 @@
 # Ordered preference per role; agent-route pick filters by status, until, quota, size and family, then keeps this order.
 # <role>_high lists are used by pick --risk high (same validation as the role lists); a role without one uses its role list.
 coding = ["luna-relay", "codex-terra", "deepseek-flash", "agy-flash-high", "codex-sol"]
-review = ["deepseek-flash", "agy-sonnet", "codex-luna", "minimax", "codex-terra"]
+review = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-luna", "minimax", "codex-terra"]
 research = ["luna-relay", "codex-luna", "deepseek-flash", "agy-flash-high"]
 qc = ["luna-relay", "codex-terra", "deepseek-flash"]
 coding_high = ["codex-sol", "codex-terra", "deepseek-flash", "luna-relay"]
-review_high = ["deepseek-flash", "agy-sonnet", "codex-terra", "codex-sol"]
+review_high = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-terra", "codex-sol"]
 
 [model.luna-relay]
 tool = "codex"
@@ -270,3 +270,43 @@ ask_first = false
 status = "paused"
 until = ""
 note = "2026-11-06: credit used up; no launcher yet (P1 driver)."
+
+[model.claude-sonnet]
+tool = "claude"
+id = "sonnet"
+family = "claude"
+roles = ["review"]
+cost_class = "subscription"
+quota_pool = "claude"
+effort = ""
+minutes_S = 15
+minutes_M = 15
+minutes_L = 30
+launch = "agent-claude {ID} --model sonnet --role review --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = true
+status = "active"
+until = ""
+note = "Shares the PM's subscription quota; for security, state, and money reviews only."
+
+[model.claude-opus]
+tool = "claude"
+id = "opus"
+family = "claude"
+roles = ["review"]
+cost_class = "subscription"
+quota_pool = "claude"
+effort = ""
+minutes_S = 15
+minutes_M = 15
+minutes_L = 30
+launch = "agent-claude {ID} --model opus --role review --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = true
+status = "active"
+until = ""
+note = "Shares the PM's subscription quota; for security, state, and money reviews only."
