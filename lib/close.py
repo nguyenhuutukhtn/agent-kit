@@ -6,7 +6,6 @@ Sums every usage-ledger record of a task (coder, review, fix rounds), inserts th
 stops showing a handled `killed` run as failed, and prints one STATUS line for the PM.
 """
 import argparse
-import runstatus
 import datetime
 import importlib.util
 import json
@@ -15,6 +14,9 @@ import re
 import stat
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import runstatus  # noqa: E402  (lib/ may not be on sys.path when loaded by file location)
 
 SUFFIX = ".usage.jsonl"
 SIZES = ("S", "M", "L")

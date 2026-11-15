@@ -2,7 +2,6 @@
 """Dependency-free Claude process discovery and safe session-shell reaping."""
 
 import argparse
-import runstatus
 import errno
 import json
 import os
@@ -13,6 +12,9 @@ import signal
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import runstatus  # noqa: E402  (lib/ may not be on sys.path when loaded by file location)
 
 WORKER_NAMES = {
     "agent-run", "agent-codex", "agent-deepseek", "agent-qwen", "agent-glm", "agent-agy", "agent-claude",
