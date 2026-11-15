@@ -25,7 +25,7 @@ SAMPLE = [("PostToolUse", "Agent|Task", "dump-sample.sh"), ("SubagentStop", None
 REAL = [("PreToolUse", "Read", "claude-read-guard.sh"), ("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
 
 if mode == "real":
-    for required in ("claude-subagent.sh", "claude-pm.sh", "claude-read-guard.sh"):
+    for required in ("claude-subagent.sh", "claude-pm.sh", "claude-read-guard.sh", "claude-statusline.sh"):
         if not os.path.exists(os.path.join(HERE, required)):
             sys.exit("hooks/%s does not exist yet (run --sample first)" % required)
 
@@ -58,6 +58,13 @@ else:
         groups.append(g)
 if not hooks:
     data.pop("hooks", None)
+
+if mode == "real":
+    statusline = {"type": "command", "command": "bash " + shlex.quote(os.path.join(HERE, "claude-statusline.sh"))}
+    if "statusLine" not in data:
+        data["statusLine"] = statusline
+    elif not isinstance(data["statusLine"], dict) or data["statusLine"].get("command") != statusline["command"]:
+        print("statusLine kept (not agent-kit): add hooks/claude-statusline.sh yourself to feed agent-quota", file=sys.stderr)
 
 after = json.dumps(data, indent=2, sort_keys=True).splitlines()
 if before == after:

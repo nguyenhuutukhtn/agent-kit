@@ -6,6 +6,15 @@ import argparse
 import datetime as dt
 import importlib.util
 import json
+import math
+import time
+import tempfile
+import contextlib
+import io
+import urllib.request
+import urllib.error
+import urllib.parse
+import socket
 import os
 from pathlib import Path
 import subprocess
@@ -162,7 +171,94 @@ def agy_rows():
     return rows
 
 
-N_A_POOLS = ("deepseek", "vercel", "glm", "luna-relay", "muse", "claude")
+N_A_POOLS = ("deepseek", "glm", "luna-relay", "muse")
+VERCEL_MIN_USD = 0.20
+
+
+def cache_dir():
+    return Path(os.environ.get("AGENT_KIT_CACHE") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-kit")
+
+
+def na_row(pool):
+    return {"pool": pool, "account": "-", "window": "-", "remaining": "n/a", "reset": "-"}
+
+
+def claude_rows():
+    rows = []
+    try:
+        data = json.loads((cache_dir() / "claude-rate.json").read_text())
+        updated = data["updated"]
+        if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not math.isfinite(updated) or now_utc().timestamp() - updated > 1800:
+            return [na_row("claude")]
+        for key, label in (("five_hour", "5h"), ("seven_day", "weekly")):
+            try:
+                window = data[key]
+                used, reset = window["used_percentage"], window["resets_at"]
+                if isinstance(used, bool) or isinstance(reset, bool) or not isinstance(used, (int, float)) or not isinstance(reset, (int, float)) or not math.isfinite(used) or not math.isfinite(reset) or reset <= now_utc().timestamp():
+                    continue
+                rows.append({"pool": "claude", "account": "-", "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset)})
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                continue
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return rows or [na_row("claude")]
+
+
+def vercel_rows():
+    spec = importlib.util.spec_from_file_location("agentkit_provider", Path(__file__).resolve().parent / "provider.py")
+    provider = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provider)
+    provider.BASE_KEY["quota"] = "api_key"
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            profile = provider.read_profile("vercel", "agent-quota", "quota")
+    except (SystemExit, Exception):
+        return [na_row("vercel")]
+    path = cache_dir() / "vercel-credits.json"
+    balance = None
+    try:
+        cached = json.loads(path.read_text())
+        age = time.time() - float(cached["read"])
+        value = float(cached["balance"])
+        if 0 <= age < 600 and math.isfinite(value): balance = value
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    if balance is None:
+        try:
+            url = os.environ.get("AGENT_KIT_VERCEL_CREDITS_URL", "https://ai-gateway.vercel.sh/v1/credits")
+            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + profile["api_key"]})
+            if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost"):
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                response = opener.open(request, timeout=5)
+            else:
+                response = urllib.request.urlopen(request, timeout=5)
+            with response:
+                try:
+                    balance = float(json.load(response)["balance"])
+                    if not math.isfinite(balance): raise ValueError("invalid balance")
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    raise RuntimeError("invalid balance") from None
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError("http %d" % exc.code) from None
+        except (socket.timeout, TimeoutError):
+            raise RuntimeError("timed out") from None
+        except urllib.error.URLError as exc:
+            reason = "timed out" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "unreachable"
+            raise RuntimeError(reason) from None
+        except (OSError, ValueError):
+            raise RuntimeError("unreachable") from None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(prefix=".vercel-credits-", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "w") as f: json.dump({"read": time.time(), "balance": balance}, f)
+                os.replace(temp, path)
+            finally:
+                if os.path.exists(temp): os.unlink(temp)
+        except OSError:
+            pass
+    return [{"pool": "vercel", "account": "-", "window": "balance", "remaining": "balance", "balance_usd": balance, "reset": "-"}]
+
 AGY_POOLS = ("agy-gemini", "agy-claude")
 
 
@@ -175,6 +271,14 @@ def collect_rows(pools):
     for pool in pools:
         if pool in N_A_POOLS:
             rows.append({"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"})
+        elif pool == "claude":
+            rows.extend(claude_rows())
+        elif pool == "vercel":
+            try:
+                rows.extend(vercel_rows())
+            except RuntimeError as exc:
+                errors.append(pool)
+                rows.append({"pool":pool,"account":"-","window":"-","remaining":"error","reset":str(exc)})
         elif pool in AGY_POOLS:
             if agy_snapshot is None and agy_error is None:
                 try:
@@ -212,11 +316,15 @@ def gate(rows, pool, pct):
     selected = [r for r in rows if r["pool"] == pool]
     if selected and selected[0]["remaining"] == "n/a":
         return 0, None
+    if selected and selected[0]["remaining"] == "balance":
+        return (0, "-") if selected[0]["balance_usd"] >= VERCEL_MIN_USD else (4, None)
     passing = next((account for account, value in account_minima(rows, pool) if value >= pct), None)
     return (0, passing) if passing is not None else (4, None)
 
 
 def display(row):
+    if row["remaining"] == "balance":
+        return f"{row['pool']} {row['account']} balance ${row['balance_usd']:.2f} {row['reset']}"
     if row["remaining"] == "not-logged-in":
         return f"{row['pool']} {row['account']} - not-logged-in -"
     if row["remaining"] == "n/a":

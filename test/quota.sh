@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); SERVER_PID=; trap 'if [[ -n $SERVER_PID ]]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi; rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_KIT_MODELS="$T/no-models.toml" AGENT_QUOTA_CODEX_DIR="$T/sessions" AGENT_KIT_NOW=2026-11-12T00:00:00Z
-mkdir -p "$HOME" "$AGENT_QUOTA_CODEX_DIR" "$T/bin"
+export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_PROVIDERS="$T/providers"
+export no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
+mkdir -p "$HOME" "$AGENT_QUOTA_CODEX_DIR" "$T/bin" "$AGENT_KIT_CACHE" "$AGENT_KIT_PROVIDERS"
+chmod 700 "$AGENT_KIT_PROVIDERS"
 CLI="$HERE/bin/agent-quota"
 FAIL=0
 ok() { if [[ "$2" == "$3" ]]; then echo "ok $1"; else echo "FAIL $1: got '$2' want '$3'"; FAIL=1; fi; }
@@ -77,4 +80,65 @@ rows=json.load(open(sys.argv[1]))
 assert isinstance(rows,list) and len(rows)==len(open(sys.argv[2]).read().splitlines())
 PY
 if [[ $? -eq 0 ]]; then echo 'ok json output'; else echo 'FAIL json output'; FAIL=1; fi
+# Local credits service; a deadline prevents a stranded server.
+cat > "$T/server.py" <<'PYTEST'
+import http.server, pathlib, sys, threading
+root = pathlib.Path(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with (root / "hits").open("a") as f: f.write("hit\n")
+        code, body = (root / "response").read_text().split("\n", 1)
+        self.send_response(int(code)); self.end_headers(); self.wfile.write(body.encode())
+    def log_message(self, *args): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+(root / "port").write_text(str(server.server_port))
+timer = threading.Timer(50, server.shutdown); timer.daemon = True; timer.start()
+server.serve_forever()
+PYTEST
+printf '200\n{"balance":"0.41325833","token_pass":null,"total_used":"4.58674167"}' > "$T/response"
+: > "$T/hits"
+python3 "$T/server.py" "$T" & SERVER_PID=$!
+for i in $(seq 1 100); do [[ -s "$T/port" ]] && break; sleep 0.05; done
+export AGENT_KIT_VERCEL_CREDITS_URL="http://127.0.0.1:$(cat "$T/port")/v1/credits"
+cat > "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
+{"updated":1794441600,"five_hour":{"used_percentage":23.5,"resets_at":1794710400},"seven_day":{"used_percentage":41,"resets_at":1795000000}}
+PYTEST
+"$CLI" --pool claude --json > "$T/rows"
+if python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert [(x["window"],x["remaining"],x["reset"]) for x in r]==[("5h",76,"2026-11-15T02:40:00Z"),("weekly",59,"2026-11-18T11:06:40Z")]' "$T/rows"; then echo 'ok claude rows from statusline cache'; else echo 'FAIL claude rows from statusline cache'; FAIL=1; fi
+python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["five_hour"]["resets_at"]=1; json.dump(d,open(p,"w"))
+PYTEST
+"$CLI" --pool claude > "$T/rows"
+if [[ $(wc -l < "$T/rows") -eq 1 ]] && grep -q '^claude - weekly 59% ' "$T/rows"; then echo 'ok claude expired window dropped'; else echo 'FAIL claude expired window dropped'; FAIL=1; fi
+mkdir -p "$T/installed/bin"
+cp "$CLI" "$T/installed/bin/agent-quota"
+AGENT_KIT_LIB="$HERE/lib" "$T/installed/bin/agent-quota" --pool claude > "$T/rows"
+if grep -q '^claude - weekly 59% ' "$T/rows"; then echo 'ok installed layout claude rows'; else echo 'FAIL installed layout claude rows'; FAIL=1; fi
+python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["updated"]-=31*60; json.dump(d,open(p,"w"))
+PYTEST
+ok 'claude stale cache is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+rm "$AGENT_KIT_CACHE/claude-rate.json"
+ok 'claude no cache is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+"$CLI" --pool vercel > "$T/rows"
+if grep -q '^vercel - - n/a -$' "$T/rows" && [[ ! -s "$T/hits" ]]; then echo 'ok vercel no profile no request'; else echo 'FAIL vercel no profile no request'; FAIL=1; fi
+printf '%s\n' '{"api_key":"test-secret-key","base_url":"https://example.com"}' > "$AGENT_KIT_PROVIDERS/vercel.json"
+chmod 600 "$AGENT_KIT_PROVIDERS/vercel.json"
+"$CLI" --pool vercel > "$T/rows"
+"$CLI" --pool vercel --json > "$T/json"
+if grep -q '^vercel - balance \$0.41 -$' "$T/rows" && python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[0]["balance_usd"]==0.41325833' "$T/json"; then echo 'ok vercel balance row'; else echo 'FAIL vercel balance row'; FAIL=1; fi
+ok 'vercel cache reused' "$(wc -l < "$T/hits" | tr -d ' ')" 1
+rm "$AGENT_KIT_CACHE/vercel-credits.json"
+printf '500\nerror' > "$T/response"
+"$CLI" --pool vercel > "$T/rows"; status=$?
+"$CLI" --gate vercel 10 > "$T/gate-error"; gate_status=$?
+if [[ $status -eq 0 && $gate_status -eq 3 ]] && grep -q '^vercel - - error http 500$' "$T/rows" && grep -q '^vercel - - error http 500$' "$T/gate-error" && ! grep -q 'test-secret-key' "$T/rows" "$T/gate-error"; then echo 'ok vercel http error row'; else echo 'FAIL vercel http error row'; FAIL=1; fi
+printf '200\n{"balance":"0.12"}' > "$T/response"
+"$CLI" --gate vercel 10 > /dev/null; low=$?
+rm -f "$AGENT_KIT_CACHE/vercel-credits.json"
+printf '200\n{"balance":"0.41"}' > "$T/response"
+"$CLI" --gate vercel 10 > /dev/null; high=$?
+if [[ $low -eq 4 && $high -eq 0 ]]; then echo 'ok vercel gate below floor'; else echo "FAIL vercel gate below floor: $low $high"; FAIL=1; fi
 exit "$FAIL"
