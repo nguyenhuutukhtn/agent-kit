@@ -143,6 +143,8 @@ FLAGS=""
 PROVIDER=""
 LAUNCHER=""
 WRAPPER_VERDICT="${AGENT_RUN_WRAPPER_VERDICT:-}"; unset AGENT_RUN_WRAPPER_VERDICT  # caller-only; never leaks to the worker
+HOLDER="${AGENT_RUN_HOLDER:-}"; unset AGENT_RUN_HOLDER
+case "$HOLDER" in ""|*[!0-9]*) HOLDER="" ;; esac
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
     case "$1" in
@@ -638,8 +640,13 @@ json_esc() { # bash fast path; python3 only when the value holds control charact
     python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$1"
 }
 write_run() { # status [ended]  (atomic: tmp + mv)
-    local tmp="$RUNFILE.tmp.$$" ended=""
-    [[ -n "${2:-}" ]] && ended=",\"ended\":\"$2\""
+    local tmp="$RUNFILE.tmp.$$" ended="" sub_status="" status="$1"
+    if [[ -n "$HOLDER" && "$status" != running ]]; then
+        sub_status=",\"sub_status\":\"$(json_esc "$status")\""
+        status=running
+    elif [[ -n "${2:-}" ]]; then
+        ended=",\"ended\":\"$2\""
+    fi
     local brief=""; [[ -n "$BRIEF_COPY" ]] && brief=",\"brief\":\"$(json_esc "$BRIEF_COPY")\""
     local role=""; [[ -n "$ROLE" ]] && role=",\"role\":\"$(json_esc "$ROLE")\""
     # Model/effort are omitted when not passed; capMinutes records the wall-clock cap the watchdog enforces.
@@ -649,10 +656,11 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
     local provider=""; [[ -n "$PROVIDER" ]] && provider=",\"provider\":\"$(json_esc "$PROVIDER")\""
     local launcher=""; [[ -n "$LAUNCHER" ]] && launcher=",\"launcher\":\"$(json_esc "$LAUNCHER")\""
+    local holder=""; [[ -n "$HOLDER" ]] && holder=",\"holder\":$((10#$HOLDER))"
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$1")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" "$holder" "$sub_status" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

@@ -2,6 +2,7 @@
 """Dependency-free Claude process discovery and safe session-shell reaping."""
 
 import argparse
+import runstatus
 import errno
 import json
 import os
@@ -192,7 +193,7 @@ def _running_pids(directory):
         try:
             with open(os.path.join(directory, name)) as stream:
                 item = json.load(stream)
-            if item.get("status") != "running":
+            if runstatus.derive(item) != "running":
                 continue
             for key in ("pid", "runner"):
                 try:

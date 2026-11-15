@@ -6,6 +6,7 @@ Sums every usage-ledger record of a task (coder, review, fix rounds), inserts th
 stops showing a handled `killed` run as failed, and prints one STATUS line for the PM.
 """
 import argparse
+import runstatus
 import datetime
 import importlib.util
 import json
@@ -421,7 +422,7 @@ def mark_closed(run_id, stamp):
             record = json.load(handle)
         if not isinstance(record, dict):
             return "missing"
-        status = record.get("status")
+        status = runstatus.derive(record)
         if status == "running":
             return "running"
         record["closed"] = stamp
