@@ -69,7 +69,13 @@ The file holds:
   "base_url": "https://gateway.example.test/v1",
   "codex_base_url": "https://gateway.example.test/codex/v1",
   "api_key": "sk-FAKE-KEY-000000",
-  "model": "minimax/minimax-m3.1-flash"
+  "model": "minimax/minimax-m3.1-flash",
+  "models": {
+    "minimax/minimax-m3.1-flash": {
+      "max_output_tokens": 65536,
+      "context_window": 1000000
+    }
+  }
 }
 ~~~
 
@@ -77,6 +83,14 @@ Only `api_key` is always required, plus `base_url` for deepseek and `codex_base_
 is the default model when `--model` is not given. DeepSeek reads `DEEPCODE_BASE_URL` and
 `DEEPCODE_API_KEY` from the environment; Codex gets the endpoint through `model_provider`/`model_providers`
 arguments and reads the key from `AGENT_KIT_PROVIDER_KEY`.
+
+These limits apply only to `agent-codex`; a model absent from `models` gets no limits and uses the gateway default cap (4096 on Vercel).
+`max_output_tokens` and
+`context_window` are independently optional integers from 1 to 10000000. The context window is passed
+to Codex. An output limit starts a loopback-only proxy which inserts `max_output_tokens` into JSON
+Responses requests only when the field is absent. The key passes through as an Authorization header
+and is never stored by the proxy. This avoids Vercel AI Gateway’s default 4096-token output limit
+when Codex omits the field. Resumes apply the effective model’s limits again.
 
 The key never reaches the worker through an argv: it is exported into the worker's environment only, so it
 never appears in a log, in the registry, in `<ID>.out` or in the usage line. A deepcode worker reads the key

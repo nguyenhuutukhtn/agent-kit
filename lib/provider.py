@@ -121,6 +121,17 @@ def read_profile(name, label, kind):
     check_value(profile, "base_url", name, label, QUOTED)
     check_value(profile, "codex_base_url", name, label, QUOTED)
     check_value(profile, "model", name, label, QUOTED)
+    if "models" in profile:
+        models = profile["models"]
+        if not isinstance(models, dict):
+            refuse(label, name, "invalid models entry")
+        for model, limits in models.items():
+            if (not model or any(c not in QUOTED for c in model)
+                    or not isinstance(limits, dict)
+                    or any(k not in ("max_output_tokens", "context_window") for k in limits)
+                    or any(type(v) is not int or not 1 <= v <= 10000000
+                           for v in limits.values())):
+                refuse(label, name, "invalid models entry")
     required(profile, "api_key", name, label)
     required(profile, BASE_KEY[kind], name, label)
     return profile
@@ -135,12 +146,17 @@ def required(profile, key, name, label):
 
 def main():
     parser = argparse.ArgumentParser(prog="provider.py")
-    parser.add_argument("command", choices=("env",))
+    parser.add_argument("command", choices=("env", "limits"))
     parser.add_argument("--name", required=True)
     parser.add_argument("--kind", choices=("deepseek", "codex"), default="deepseek")
     parser.add_argument("--label", default="agent-kit")
+    parser.add_argument("--model", default="")
     args = parser.parse_args()
     profile = read_profile(args.name, args.label, args.kind)
+    if args.command == "limits":
+        limits = profile.get("models", {}).get(args.model, {})
+        print("%s\n%s" % (limits.get("max_output_tokens", ""), limits.get("context_window", "")))
+        return 0
     if args.command == "env":
         base = profile[BASE_KEY[args.kind]]
         key = profile["api_key"]

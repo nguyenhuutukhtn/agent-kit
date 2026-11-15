@@ -964,7 +964,7 @@ for bad_name in Bad ../x openai; do
     (cd "$REPO" && env PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" "PV-BAD$bad_index" --provider "$bad_name" "prompt" >"$PIO/pv-bad.out" 2>"$PIO/pv-bad.err")
     bad_status=$?
     [[ "$bad_status" == 2 ]] || bad_name_status=1
-    grep -q 'invalid name\|reserved name' "$PIO/pv-bad.err" || bad_name_msg=1
+    grep -Eq 'invalid name|reserved name' "$PIO/pv-bad.err" || bad_name_msg=1
 done
 ok "provider bad names refused" "$bad_name_status|$bad_name_msg|$(( $(wc -l <"$CODEX_ARGV_LOG") - bad_names_before ))" "0|0|0"
 # An unsafe profile never reaches the worker either.
