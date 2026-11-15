@@ -317,6 +317,14 @@ def apply_quota(quota, candidates, min_quota):
             continue
         status, passing_account = quota.gate(rows, pool, min_quota)
         minima = quota.account_minima(rows, pool)
+        balance = next((row["balance_usd"] for row in rows if row["pool"] == pool and row["remaining"] == "balance"), None)
+        if balance is not None:
+            if status == 0:
+                candidate["quota"] = f"${balance:.2f}"
+                kept.append(candidate)
+            else:
+                skipped.append({"name": candidate["name"], "reason": f"quota {pool} ${balance:.2f} < ${quota.VERCEL_MIN_USD:.2f}"})
+            continue
         if status == 0 and passing_account is None:
             candidate["quota"] = "n/a"
             kept.append(candidate)

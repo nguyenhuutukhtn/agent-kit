@@ -468,3 +468,7 @@ question. An unsafe `.ask` (symlink, hardlink or special file) is refused and le
 
 `AGENT_RUN_TEST_CAP_SECONDS` is a test-only environment hook: when set to digits, it replaces `MINUTES*60` as the wall
 clock cap in seconds, so lifecycle tests can exercise the soft cap note and the cap kill without waiting minutes.
+
+## Quota sources
+
+`agent-quota` reads Claude's five-hour and weekly usage from Claude Code's statusline. Run `agent-kit install-hooks` to install the statusline; Claude writes `claude-rate.json` after it receives rate limits; snapshots older than 30 minutes show `n/a`. Vercel credits come from the AI Gateway using the `vercel` provider profile and are cached for 600 seconds in `vercel-credits.json`. Both files live under `AGENT_KIT_CACHE`, defaulting to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit`. `AGENT_KIT_VERCEL_CREDITS_URL` overrides the credits URL. The Vercel gate and `agent-route pick` require a balance of at least $0.20. DeepSeek, GLM, luna-relay, and muse remain `n/a`.
