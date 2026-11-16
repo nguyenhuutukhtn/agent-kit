@@ -1,0 +1,10 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const nullable = z.string().nullable();
+const run = z.object({ id: z.string(), agent: nullable, model: nullable, account: nullable, status: nullable, started: nullable, ended: nullable, cwd: nullable, waiting: z.boolean(), question: nullable });
+const chain = z.object({ id: z.string(), state: nullable, phase: nullable, phase_detail: nullable, started: nullable, phase_started: nullable, root: nullable });
+const quotaRow = z.object({ pool: z.string(), account: z.string(), window: z.string(), remaining: z.union([z.number(), z.string(), z.null()]), reset: z.union([z.string(), z.number(), z.null()]), balance_usd: z.number().optional() });
+export const snapshotRpc = defineRpc({ name: "agentkit.snapshot", input: z.object({}), output: z.object({ generated: z.string(), runs: z.array(run), chains: z.array(chain), skipped: z.number().optional() }) });
+export const detailRpc = defineRpc({ name: "agentkit.detail", input: z.object({ id: z.string() }), output: z.object({ id: z.string(), run: run.nullable(), chain: chain.nullable(), summary: nullable, log_tail: nullable, log_note: nullable.optional() }) });
+export const quotaRpc = defineRpc({ name: "agentkit.quota", input: z.object({}), output: z.object({ generated: z.string(), quota: z.array(quotaRow), error: z.string().optional() }) });
+export const answerRpc = defineRpc({ name: "agentkit.answer", input: z.object({ id: z.string(), text: z.string() }), output: z.object({ id: z.string(), delivered: z.boolean() }) });

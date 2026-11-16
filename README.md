@@ -121,3 +121,7 @@ The Claude `SessionEnd` hook stops that session's background Bash shells and rec
 `agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one. It also fetches the install source checkout (5 s cap; skipped offline) and warns when it is behind its upstream or `origin/HEAD`, printing the installed commit; set `AGENT_KIT_DOCTOR_FETCH=0` to compare without fetching.
 
 `agent-chain ID --brief path --reviewer deepseek -- agent-codex ID "prompt"` runs the coder, brief verification, one read-only cross review and at most one routed fix. Reviewers include `deepseek`, `minimax`, `codex:<model>`, `agy:<model>`, and `claude:<model>` (`agent-claude`, read-only `claude -p`; ask the user first). The agy and claude reviewers read a saved diff and untracked file list. Workspace mode runs verification and review diffs in the task worktree; a multi-repo task runs each Verify group in its own worktree, guards and diffs every worktree, and asks findings to use `wt/<repo>@<branch>/path:line`. It writes a summary and wakes the PM, who still gives the final verdict.
+
+## Paseo plugin
+
+The Paseo plugin shows recent agent-kit runs and chains, provider quota, and worker questions; you can answer a waiting worker from the app. Turn on **Settings → Plugins → Enable plugins**, then install it with `paseo plugin install <repo>/paseo-plugin`. Make the daemon reachable only over Tailscale and protect it with a password. Launch tasks through agent-kit rather than Paseo's New agent.
