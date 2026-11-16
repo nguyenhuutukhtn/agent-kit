@@ -21,6 +21,7 @@ MODEL_KEYS = {
 OPTIONAL_MODEL_KEYS = {"tool_default"}
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
+SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
 CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
 ENUMS = {
     "tool": {"codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
@@ -78,7 +79,7 @@ def parse_file(path: Path):
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
-        allowed = (set(ROLES) | HIGH_ROLES if section == "routing" else
+        allowed = (set(ROLES) | HIGH_ROLES | SIZE_ROLES if section == "routing" else
                    ENUMS["quota_pool"] | {"default"} if section == "quota_floor" else
                    MODEL_KEYS | OPTIONAL_MODEL_KEYS)
         if key not in allowed:
@@ -128,7 +129,7 @@ def validate(data, lines, origins, section_origins):
             continue
         if section == "routing":
             for role, names in values.items():
-                base_role = role[:-5] if role.endswith("_high") else role
+                base_role = role[:-5] if role.endswith("_high") else role[:-2] if role in SIZE_ROLES else role
                 path, line = origins[section].get(role, section_origins[section])
                 if not isinstance(names, list):
                     fail(path, line, f"routing {role} must be an array of model names")
@@ -239,10 +240,13 @@ PICK_USAGE = (
 )
 
 
-def routing_key(data, role, risk):
-    """The [routing] key pick reads: <role>_high on --risk high when it exists, else <role>."""
+def routing_key(data, role, size, risk):
+    """Select high-risk, size-specific, then base routing order."""
     high = role + "_high"
-    return high if risk == "high" and high in data["routing"] else role
+    sized = role + "_" + size
+    if risk == "high" and high in data["routing"]:
+        return high
+    return sized if sized in data["routing"] else role
 
 
 def skip_reason(model, excluded, include_ask):
@@ -260,14 +264,13 @@ def skip_reason(model, excluded, include_ask):
 
 def rank(data, role, size, risk, not_families, include_ask):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
-    key = routing_key(data, role, risk)
+    key = routing_key(data, role, size, risk)
     names = data["routing"].get(key, [])
     excluded = set(not_families or ())
     candidates = []
     skipped = []
     seen = set()
-    # Only models in the order list are candidates. A role member outside it gets no candidate slot nor a
-    # file-order tail, but a filter that removes it still reports why (agy-argon status=removed).
+    # Only models in the order list are candidates; report filters and omissions for other role members.
     order = list(names) + [k[6:] for k, v in data.items() if k.startswith("model.") and role in v["roles"]
                            and k[6:] not in names]
     for name in order:
@@ -280,6 +283,8 @@ def rank(data, role, size, risk, not_families, include_ask):
             continue
         reason = skip_reason(model, excluded, include_ask)
         if reason is None and name not in names:
+            if key != role:
+                skipped.append({"name": name, "reason": "not-in-order"})
             continue
         if reason is not None:
             skipped.append({"name": name, "reason": reason})
@@ -441,7 +446,8 @@ def pick_main(argv):
         else:
             candidates, quota_skips = apply_quota(quota_module, candidates, min_quota, data["quota_floor"])
             skipped.extend(quota_skips)
-    order_names = data["routing"].get(routing_key(data, role, risk), [])
+    order_key = routing_key(data, role, size, risk)
+    order_names = data["routing"].get(order_key, [])
 
     def order_of(row):
         try:
@@ -459,6 +465,7 @@ def pick_main(argv):
             "role": role,
             "size": size,
             "risk": risk,
+            "order": order_key,
             "min_quota": min_quota,
             "quota_floor": data["quota_floor"],
             "candidates": [{key: c[key] for key in ("rank", "name", "tool", "id", "family", "cost_class",
@@ -469,7 +476,7 @@ def pick_main(argv):
     else:
         quota_header = ("off" if not use_quota else f"{min_quota}%" if min_quota is not None else
                         "floor(" + ",".join(f"{key}={value}%" for key, value in data["quota_floor"].items()) + ")")
-        print(f"pick role={role} size={size} risk={risk} min-quota={quota_header}")
+        print(f"pick role={role} size={size} risk={risk} order={order_key} min-quota={quota_header}")
         for candidate in candidates:
             print(f"{candidate['rank']} {candidate['name']} {candidate['family']} {candidate['cost_class']} "
                   f"quota={candidate['quota']} effort={candidate['effort'] or '-'} "

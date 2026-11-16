@@ -471,6 +471,8 @@ clock cap in seconds, so lifecycle tests can exercise the soft cap note and the 
 
 ## Quota sources
 
+`[routing]` supports `<role>_S|_M|_L` keys; `<role>_high` takes precedence, overrides replace individual keys, and `agent-kit models --role` lists only the base order.
+`agent-route pick` reports the selected `order`.
 `agent-route pick` uses percentage floors from `[quota_floor]` in the model registry: the shipped default is 10% and Codex is 0%.
 Override individual pools in your registry; `--min-quota N` overrides all floors for one pick. A pool at 0% is exhausted.
 
