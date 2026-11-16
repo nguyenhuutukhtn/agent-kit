@@ -1,52 +1,290 @@
 import type { PluginScreenProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Markdown, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Icon, Markdown, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { snapshotRpc, detailRpc, quotaRpc, answerRpc } from "../shared/agentkit";
+import { snapshotRpc, detailRpc, quotaRpc } from "../shared/agentkit";
+import type { Chain, Kind, Run } from "../shared/agentkit";
+import { AnswerSheet } from "./answer";
+import { ICON, KIND_ICON as KIND_ICON_FOR } from "./icons";
+import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
+import { QuotaList } from "./quota";
+import { Banner, Btn, Card, Chip, Head, KindIcon, MONO, More, Row, Tag } from "./ui";
+import type { UI } from "./ui";
 
-function age(date: string | null) { if (!date) return ""; const n = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 60000)); return Number.isFinite(n) ? (n < 60 ? `${n}m ago` : `${Math.floor(n / 60)}h ago`) : date; }
+type Item = { id: string; kind: Kind; label: string; detail: string | null; repo: string | null; when: string | null };
+const useNow = (ms = 5000) => { const [now, set] = useState(Date.now()); useEffect(() => { const t = setInterval(() => set(Date.now()), ms); return () => clearInterval(t); }, [ms]); return now; };
+const page = (compact: boolean) => ({ padding: compact ? 16 : 24, gap: 24, width: "100%" as const, maxWidth: 720, alignSelf: "center" as const });
+const small = (ui: UI) => ({ fontSize: TYPE.sm, color: ui.theme.colors.foregroundMuted });
+const owns = (chain: Chain, run: Run) => run.id === chain.id || run.id.startsWith(`${chain.id}-`);
+const model = (r: Run | undefined) => (r ? [r.agent, r.model].filter(Boolean).join(" ") : "");
+
+function Skeleton({ ui }: { ui: UI }) {
+  const bar = (w: string | number, h: number) => ({ width: w as number, height: h, borderRadius: h / 2, backgroundColor: ui.theme.colors.surface2 });
+  return <View accessibilityLabel="Loading" style={{ gap: 10 }}>{[0, 1, 2].map(i => <Card key={i} ui={ui}><View style={bar("45%", 14)} /><View style={bar("80%", 12)} /><View style={bar("100%", 4)} /></Card>)}</View>;
+}
+
+function Track({ ui, step, kind }: { ui: UI; step: number; kind: Kind }) {
+  const s = STATUS[kind];
+  return <View style={{ flexDirection: "row", gap: 4 }}>{STEPS.map((name, i) => {
+    const done = i + 1 < step, current = i + 1 === step;
+    return <View key={name} style={{ flex: 1, gap: 6 }}>
+      <View style={{ height: 4, borderRadius: 2, backgroundColor: done ? s.fg : current ? s.border : ui.theme.colors.border }} />
+      <Text style={{ fontSize: TYPE.xs, fontWeight: current ? "600" : "400", color: done || current ? s.fg : ui.theme.colors.foregroundMuted }}>{current ? `● ${name}` : name}</Text>
+    </View>;
+  })}</View>;
+}
+
 export function Main({ theme, layout, openScreen }: PluginScreenProps & { openScreen: (input: PluginOpenScreenInput) => void }) {
-  const snapshot = useRpc(snapshotRpc), quota = useRpc(quotaRpc), answer = useRpc(answerRpc);
+  const ui: UI = { theme, compact: layout.compact }, c = theme.colors;
+  const snapshot = useRpc(snapshotRpc), quota = useRpc(quotaRpc);
   const data = useQuery({ queryKey: ["agentkit", "snapshot"], queryFn: () => snapshot({}), refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
   const q = useQuery({ queryKey: ["agentkit", "quota"], queryFn: () => quota({}), refetchInterval: 300000, refetchIntervalInBackground: false, retry: 1 });
-  const toast = useToast();
-  const [texts, setTexts] = useState<Record<string, string>>({});
-  const send = useMutation({ mutationFn: answer, onSuccess: () => { toast.show("Answer sent", { variant: "success" }); void data.refetch(); }, onError: (error) => toast.error(error.message) });
-  const text = { color: theme.colors.foreground }, muted = { color: theme.colors.foregroundMuted };
-  const pad = layout.compact ? 12 : 20;
-  const row = { paddingVertical: layout.compact ? 8 : 12 };
-  const button = { padding: layout.compact ? 8 : 12, backgroundColor: theme.colors.accent };
+  const now = useNow();
+  const [repo, setRepo] = useState<string | null>(null);
+  const [answering, setAnswering] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [older, setOlder] = useState(false), [showSub, setShowSub] = useState(false), [subOpen, setSubOpen] = useState<Record<string, boolean>>({});
   const open = (id: string) => openScreen({ screenId: "detail", params: { id } });
-  return <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: pad }}>
-    <Text style={text}>Waiting for you</Text>
-    {data.data?.runs.filter(r => r.waiting).map(r => <View key={r.id} style={row}>
-      <Text style={text}>{r.id} · {r.agent} / {r.model}</Text><Text style={text}>{r.question}</Text>
-      <TextInput accessibilityLabel={`Answer ${r.id}`} value={texts[r.id] || ""} onChangeText={value => setTexts({ ...texts, [r.id]: value })} style={{ ...text, backgroundColor: theme.colors.surface1, padding: pad }} />
-      <Pressable style={button} onPress={() => send.mutate({ id: r.id, text: texts[r.id] || "" })}><Text style={{ color: theme.colors.accentForeground }}>Send</Text></Pressable>
-    </View>)}
-    <Text style={text}>Chains</Text>
-    {data.data?.chains.map(c => <Pressable key={c.id} style={row} onPress={() => open(c.id)}><Text style={text}>{c.id} · {c.state}</Text><Text style={muted}>{c.phase} {c.phase_detail} · {age(c.started)}</Text></Pressable>)}
-    <Text style={text}>Runs</Text>
-    {data.data?.runs.length === 0 && <Text style={muted}>No live or recent runs</Text>}
-    {data.data?.runs.map(r => <Pressable key={r.id} style={row} onPress={() => open(r.id)}><Text style={text}>{r.id} · {r.agent} / {r.model} / {r.account}</Text><Text style={muted}>{r.status} · {age(r.started)}</Text></Pressable>)}
-    {data.error && <Text style={text}>{data.error.message}</Text>}
-    <Text style={text}>Quota</Text>
-    <Pressable style={button} onPress={() => void q.refetch()}><Text style={{ color: theme.colors.accentForeground }}>Refresh</Text></Pressable>
-    {q.data?.quota.map((r, i) => <Text key={i} style={text}>{r.pool} / {r.account} / {r.window}: {typeof r.remaining === "number" ? `${r.remaining}%` : r.remaining}{r.balance_usd !== undefined ? ` $${r.balance_usd.toFixed(2)}` : ""} · {r.reset}</Text>)}
-    {(q.error || q.data?.error) && <Text style={text}>{q.error?.message || q.data?.error}</Text>}
+
+  const runs = data.data?.runs ?? [], chains = data.data?.chains ?? [];
+  const counts = new Map<string, number>();
+  for (const r of [...runs, ...chains]) counts.set(r.repo || "unknown", (counts.get(r.repo || "unknown") || 0) + 1);
+  const repos = [...counts.keys()].sort();
+  const active = repo && counts.has(repo) ? repo : null;
+  const inRepo = (r: { repo: string | null }) => !active || (r.repo || "unknown") === active;
+  const waiting = runs.filter(r => r.waiting && inRepo(r));
+  const runningChains = chains.filter(ch => ch.kind === "running" && inRepo(ch));
+  const liveRuns = runs.filter(r => r.kind === "running" && !r.waiting && inRepo(r) && !chains.some(ch => ch.kind === "running" && owns(ch, r)));
+  const runningRuns = liveRuns.filter(r => !r.subagent);
+  const subGroups = [...new Set(liveRuns.filter(r => r.subagent).map(r => r.repo || "unknown"))].sort().map(name => ({ name, list: liveRuns.filter(r => r.subagent && (r.repo || "unknown") === name) }));
+  const hiddenSub = runs.filter(r => r.subagent && !r.waiting && r.kind !== "running" && inRepo(r)).length;
+  const finished: Item[] = [
+    ...chains.filter(ch => ch.kind !== "running" && inRepo(ch)).map(ch => ({ id: ch.id, kind: ch.kind, label: ch.label, detail: ch.detail, repo: ch.repo, when: ch.phase_started || ch.started })),
+    ...runs.filter(r => !r.waiting && r.kind !== "running" && inRepo(r) && (showSub || !r.subagent) && !chains.some(ch => owns(ch, r))).map(r => ({ id: r.id, kind: r.kind, label: r.label, detail: r.detail, repo: r.repo, when: r.ended || r.started })),
+  ].sort((a, b) => Date.parse(b.when || "") - Date.parse(a.when || ""));
+  const runningCount = runningChains.length + runningRuns.length + subGroups.reduce((n, g) => n + g.list.length, 0);
+  const total = waiting.length + runningCount + finished.length + hiddenSub;
+
+  const dataAge = data.dataUpdatedAt ? now - data.dataUpdatedAt : 0;
+  const stale = !!data.data && dataAge > 60000;
+  const problem = describeError(data.error);
+  const entries = buildQuota(q.data?.quota ?? []);
+  const quotaError = q.data?.error ? describeError({ message: q.data.error }).line : q.error ? describeError(q.error).line : "";
+  const answerRun = answering ? runs.find(r => r.id === answering && r.waiting) : undefined;
+
+  return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={page(layout.compact)}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: -12 }}>
+      <Text style={{ ...small(ui), flexGrow: 1 }}>{data.dataUpdatedAt ? `Updated ${ago(data.dataUpdatedAt, now)} ago` : ""}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Refresh" onPress={() => { void data.refetch(); void q.refetch(); }} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><Icon icon={ICON.refresh} size={20} color={c.foreground} /></Pressable>
+    </View>
+    {(data.isError || stale) && <Banner ui={ui} kind="danger" icon={<Icon icon={ICON.offline} size={18} color={DANGER_TEXT} />} text={problem.schema ? problem.line : `Can't reach the daemon.${dataAge > 60000 ? ` Showing data from ${ago(data.dataUpdatedAt, now)} ago.` : data.data ? "" : problem.line ? ` ${problem.line}` : ""}`} action="Retry" onAction={() => void data.refetch()} />}
+    {data.isLoading ? <Skeleton ui={ui} /> : <>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginHorizontal: layout.compact ? -16 : -24 }} contentContainerStyle={{ paddingHorizontal: layout.compact ? 16 : 24, gap: 8 }} accessibilityLabel="Repository filter">
+        {[{ name: null as string | null, text: `All · ${runs.length + chains.length}` }, ...repos.map(name => ({ name, text: `${name} · ${counts.get(name)}` }))].map(chip => {
+          const on = chip.name === active;
+          return <Pressable key={chip.text} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => setRepo(chip.name)} style={{ height: 44, paddingHorizontal: 16, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.foreground : c.surface1, borderWidth: on ? 0 : 1, borderColor: c.border }}>
+            <Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: on ? c.surface0 : c.foreground }}>{chip.text}</Text>
+          </Pressable>;
+        })}
+      </ScrollView>
+      {active && total === 0 && <Card ui={ui}><Text style={small(ui)}>No chains in <Text style={{ fontWeight: "700", color: c.foreground }}>{active}</Text> in the last 24 h.</Text></Card>}
+
+      <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Needs your answer" count={waiting.length || undefined} kind="needs-answer" />
+        {waiting.length === 0 && <Card ui={ui}><View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <KindIcon kind="ready" size={36} />
+          <View style={{ flex: 1, gap: 2 }}><Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>Nothing needs your answer</Text>
+            <Text style={small(ui)}>{`Checked ${ago(data.dataUpdatedAt, now)} ago · ${chains.filter(ch => ch.kind === "running").length} chains running`}</Text></View>
+        </View></Card>}
+        {waiting.map(r => <Card key={r.id} ui={ui} border={STATUS["needs-answer"].border}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <Icon icon={ICON.chat} size={18} color={STATUS["needs-answer"].fg} />
+            <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
+            {r.repo && <Tag ui={ui} text={r.repo} />}
+            <View style={{ flexGrow: 1 }} />
+            <View style={{ height: 24, paddingHorizontal: 8, borderRadius: 12, backgroundColor: STATUS["needs-answer"].bg, justifyContent: "center" }}><Text style={{ fontSize: TYPE.xs, fontWeight: "600", color: STATUS["needs-answer"].fg }}>{`Waiting ${ago(r.asked || r.started, now)}`}</Text></View>
+          </View>
+          <Text style={small(ui)}>{`${model(r)} · asked by the coder`}</Text>
+          <Text numberOfLines={2} style={{ fontSize: TYPE.md, lineHeight: 22, color: c.foreground }}>{r.question}</Text>
+          <Btn ui={ui} label="Read and answer" variant="primary" onPress={() => setAnswering(r.id)} />
+        </Card>)}
+      </View>
+
+      {runningCount > 0 && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Running" count={runningCount} kind="running" />
+        {runningChains.map(ch => {
+          const worker = runs.find(r => owns(ch, r) && r.kind === "running");
+          return <Card key={ch.id} ui={ui} gap={12} onPress={() => open(ch.id)} label={`Open ${ch.id}`}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
+              <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{ch.id}</Text>
+              {ch.repo && <Tag ui={ui} text={ch.repo} />}
+              <Text style={{ ...small(ui), marginLeft: "auto" }}>{`${ch.detail || ch.label} · ${ch.step}/4 · ${ago(ch.started, now)}`}</Text>
+            </View>
+            <Track ui={ui} step={ch.step} kind="running" />
+            {worker && <Text style={small(ui)}>{model(worker)}</Text>}
+          </Card>;
+        })}
+        {runningRuns.map(r => <Card key={r.id} ui={ui} onPress={() => open(r.id)} label={`Open ${r.id}`}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
+            <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
+            {r.repo && <Tag ui={ui} text={r.repo} />}
+            <Text style={{ ...small(ui), marginLeft: "auto" }}>{`Running · ${ago(r.started, now)}`}</Text>
+          </View>
+          <Text style={small(ui)}>{model(r)}</Text>
+        </Card>)}
+        {subGroups.map(g => {
+          const expanded = !!subOpen[g.name];
+          const longest = Math.max(...g.list.map(x => Date.now() - Date.parse(x.started || "")).filter(Number.isFinite), 0);
+          return <View key={g.name} style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setSubOpen({ ...subOpen, [g.name]: !expanded })} style={{ minHeight: 48, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
+              <Text style={{ flex: 1, fontSize: TYPE.sm, color: c.foreground }}>{`${g.name === "unknown" ? "PM" : `${g.name} PM`} \u00B7 ${g.list.length} Claude subagent${g.list.length === 1 ? "" : "s"} running \u00B7 ${ago(now - longest, now) || "0s"}`}</Text>
+              <Icon icon={ICON.chevron} size={16} color={RING} />
+            </Pressable>
+            {expanded && g.list.map(x => <Row key={x.id} ui={ui}><Pressable accessibilityRole="button" accessibilityLabel={`Open ${x.id}`} onPress={() => open(x.id)} style={{ minHeight: 44, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: c.surface2 }}>
+              <Text style={{ flex: 1, fontSize: TYPE.sm, color: c.foreground }}>{x.id}</Text><Text style={small(ui)}>{ago(x.started, now)}</Text>
+            </Pressable></Row>)}
+          </View>;
+        })}
+      </View>}
+
+      <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Quota" right={q.dataUpdatedAt ? <Text style={{ fontSize: TYPE.xs, color: c.foregroundMuted }}>{`checked ${ago(q.dataUpdatedAt, now)} ago`}</Text> : undefined} />
+        {(q.data?.error || q.error) && <Banner ui={ui} text={/time/i.test(quotaError || "") ? "Quota check timed out after 40 s." : `Quota check failed. ${quotaError}`.trim()} action="Try again" onAction={() => void q.refetch()} />}
+        {q.isLoading && <Skeleton ui={ui} />}
+        {entries.length > 0 && <QuotaList ui={ui} entries={entries} onRetry={() => void q.refetch()} />}
+      </View>
+
+      {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Recent · today" right={!older && (finished.length > 5 || hiddenSub > 0) ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />
+        {older && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: showSub }} onPress={() => setShowSub(!showSub)} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: showSub ? c.accent : RING, backgroundColor: showSub ? c.accent : "transparent", alignItems: "center", justifyContent: "center" }}>{showSub && <Icon icon={ICON.check} size={14} color={c.accentForeground} />}</View>
+          <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>Show Claude subagents</Text>
+        </Pressable>}
+        <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
+          {(older ? finished : finished.slice(0, 5)).map((it, i, all) => <Row key={it.id} ui={ui} last={i === all.length - 1 && (older || finished.length <= 5)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Open ${it.id}`} onPress={() => open(it.id)} style={{ minHeight: 64, paddingVertical: 10, paddingLeft: 14, paddingRight: 12, flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <KindIcon kind={it.kind} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{it.id}</Text>
+                <Text style={small(ui)}>{[it.label, it.detail, it.repo, ago(it.when, now)].filter(Boolean).join(" · ")}</Text>
+              </View>
+              <Icon icon={ICON.chevron} size={18} color={RING} />
+            </Pressable>
+          </Row>)}
+          {!older && finished.length > 5 && <More ui={ui} label={`Show ${finished.length - 5} older`} onPress={() => setOlder(true)} />}
+        </View>
+      </View>}
+    </>}
+    {answerRun && <AnswerSheet ui={ui} run={answerRun} draft={drafts[answerRun.id] || ""} setDraft={text => setDrafts(prev => ({ ...prev, [answerRun.id]: text }))} onClose={() => setAnswering(null)} onSent={() => void data.refetch()} />}
   </ScrollView>;
 }
+
+const SENTENCE: Record<string, (n: { fix: number; design: number }, detail: string | null) => string> = {
+  design: ({ fix, design }) => `Reviewer asked for a fix with ${fix} precise findings and ${design} design questions. Your PM session decides them, then routes the fix. Nothing to answer from the phone.`,
+  "verify failed": () => "A Verify check failed. Your PM session reads the log, then decides whether to fix or retry. Nothing to answer from the phone.",
+  "unclear findings": () => "The reviewer asked for a fix without precise findings. Your PM session decides the next step. Nothing to answer from the phone.",
+};
+function sentence(kind: Kind, detail: string | null, n: { fix: number; design: number }): string {
+  if (kind === "running") return `Working on the ${detail || "current"} step. Nothing to do from the phone.`;
+  if (kind === "needs-answer") return "A worker is waiting for your answer. Open the overview to read and answer.";
+  if (kind === "ready") return "Checks passed and the review is clean. Ready for your PM to close.";
+  if (kind === "needs-pm") return (SENTENCE[detail || ""] || (() => "Your PM session decides the next step. Nothing to answer from the phone."))(n, detail);
+  return `The chain stopped${detail ? `: ${detail}` : ""}. Your PM session decides the next step.`;
+}
+
 export function Detail({ theme, layout, params }: PluginScreenProps) {
+  const ui: UI = { theme, compact: layout.compact }, c = theme.colors;
   const detail = useRpc(detailRpc);
   const id = typeof params.id === "string" ? params.id : "";
-  const data = useQuery({ queryKey: ["agentkit", "detail", id], queryFn: () => detail({ id }), enabled: !!id });
-  return <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 20, gap: layout.compact ? 12 : 20 }}>
-    <Text style={{ color: theme.colors.foreground }}>{id}</Text>
-    {data.data?.summary && <Markdown>{data.data.summary}</Markdown>}
-    {data.data?.log_note && <Text style={{ color: theme.colors.foreground }}>{data.data.log_note}</Text>}
-    {data.data?.log_tail && <ScrollView horizontal><Text selectable style={{ color: theme.colors.foreground, fontFamily: "monospace" }}>{data.data.log_tail}</Text></ScrollView>}
-    {data.error && <Text style={{ color: theme.colors.foreground }}>{data.error.message}</Text>}
+  const data = useQuery({ queryKey: ["agentkit", "detail", id], queryFn: () => detail({ id }), enabled: !!id, refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
+  const [all, setAll] = useState(false), [full, setFull] = useState(false);
+  const d = data.data;
+  const row = d?.chain || d?.run || null;
+  const kind: Kind = row?.kind || "running";
+  const findings = d?.findings ?? [];
+  const counts = { fix: findings.filter(f => !f.design).length, design: findings.filter(f => f.design).length };
+  const lines = (d?.log_tail || "").replace(/\n$/, "").split("\n").filter((_, i, a) => a.length > 1 || a[0] !== "");
+  const lastLines = lines.slice(-8);
+  const step = d?.chain ? d.chain.step : 0;
+  const s = STATUS[kind];
+  const stepNote = (i: number): string => {
+    if (i === 0) return model(d?.run || undefined) || "coder";
+    if (i === 1) return d?.chain?.phase === "verify" && d.chain.phase_detail ? d.chain.phase_detail : "build and test checks";
+    if (i === 2) return d?.verdict ? `verdict ${d.verdict}${findings.length ? ` · ${findings.length} findings${counts.design ? `, ${counts.design} design` : ""}` : ""}` : "cross-family reviewer";
+    return kind === "needs-pm" && step <= 3 ? "waits for the PM's decisions" : kind === "ready" && !row?.detail ? "not needed" : "fix round";
+  };
+  return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={page(layout.compact)}>
+    {data.error && <Banner ui={ui} kind="danger" text={describeError(data.error).schema ? describeError(data.error).line : describeError(data.error).line || "Could not load this item."} action="Retry" onAction={() => void data.refetch()} />}
+    {data.isLoading && <Skeleton ui={ui} />}
+    {d && row && <>
+      <Card ui={ui} border={s.border} gap={10}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Chip ui={ui} kind={kind} text={row.label} />
+          {row.detail && <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>{row.detail}</Text>}
+        </View>
+        <Text style={{ fontSize: TYPE.md, lineHeight: 22, color: c.foreground }}>{sentence(kind, row.detail, counts)}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 14, rowGap: 6 }}>
+          {[row.repo, d.chain ? (clock(d.chain.started) ? `started ${clock(d.chain.started)}` : "") : (clock(d.run?.started ?? null) ? `started ${clock(d.run?.started ?? null)}` : ""), d.chain && kind !== "running" ? (took(d.chain.started, d.chain.phase_started) ? `took ${took(d.chain.started, d.chain.phase_started)}` : "") : ""].filter(Boolean).map(t => <Text key={t} style={small(ui)}>{t}</Text>)}
+          <Text style={{ fontFamily: MONO, fontSize: TYPE.xs, color: c.foregroundMuted }}>{d.chain?.state || d.run?.status}</Text>
+        </View>
+      </Card>
+
+      {d.chain && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Pipeline" />
+        <View style={{ padding: 16, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14 }}>
+          {STEPS.map((name, i) => {
+            const n = i + 1, pending = n > step, current = n === step, ready = kind === "ready";
+            const done = n < step || (current && ready);
+            const color = done ? STATUS.ready.fg : current ? s.fg : RING;
+            const last = i === STEPS.length - 1;
+            return <View key={name} style={{ flexDirection: "row", gap: 12 }}>
+              <View style={{ alignItems: "center" }}>
+                {pending
+                  ? <View style={{ width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: RING, backgroundColor: c.surface1 }} />
+                  : <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: color, alignItems: "center", justifyContent: "center" }}><Icon icon={done ? ICON.check : KIND_ICON_FOR[kind]} size={14} color={ON_STATUS} /></View>}
+                {!last && <View style={{ width: 2, flexGrow: 1, minHeight: 18, backgroundColor: n < step ? STATUS.ready.border : c.border }} />}
+              </View>
+              <View style={{ gap: 2, paddingBottom: last ? 0 : 14, flex: 1 }}>
+                <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: pending ? c.foregroundMuted : c.foreground }}>{name}</Text>
+                <Text style={small(ui)}>{stepNote(i)}</Text>
+              </View>
+            </View>;
+          })}
+        </View>
+      </View>}
+
+      {findings.length > 0 && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Findings" right={<Text style={small(ui)}>{`${counts.fix} fix · ${counts.design} design`}</Text>} />
+        <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
+          {(all ? findings : findings.slice(0, 3)).map((f, i, list) => <Row key={i} ui={ui} last={i === list.length - 1 && (all || findings.length <= 3)}><View style={{ paddingVertical: 12, paddingHorizontal: 14, gap: f.design ? 6 : 4 }}>
+            {f.design && <View style={{ alignSelf: "flex-start", height: 20, paddingHorizontal: 6, borderRadius: 5, backgroundColor: STATUS["needs-pm"].bg, justifyContent: "center" }}><Text style={{ fontSize: TYPE.xs, fontWeight: "600", letterSpacing: 0.4, color: STATUS["needs-pm"].fg }}>DESIGN QUESTION</Text></View>}
+            {f.where && <Text selectable style={{ fontFamily: MONO, fontSize: TYPE.xs, color: c.foregroundMuted }}>{f.where}</Text>}
+            <Text selectable style={{ fontSize: TYPE.sm, lineHeight: 20, color: c.foreground }}>{f.text}</Text>
+          </View></Row>)}
+          {!all && findings.length > 3 && <More ui={ui} label={`Show all ${findings.length}`} onPress={() => setAll(true)} />}
+        </View>
+      </View>}
+
+      {(lines.length > 0 || d.log_note) && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Log tail" right={lines.length > 0 ? <Text style={small(ui)}>{`last ${lastLines.length} of ${lines.length} lines`}</Text> : undefined} />
+        {d.log_note && <Text style={small(ui)}>{d.log_note}</Text>}
+        {lines.length > 0 && <ScrollView horizontal style={{ backgroundColor: LOG.bg, borderRadius: 14 }} contentContainerStyle={{ padding: 14 }}>
+          <Text selectable style={{ fontFamily: MONO, fontSize: TYPE.xs, lineHeight: 19, color: LOG.fg }}>{lastLines.join("\n")}</Text>
+        </ScrollView>}
+        {(d.summary || lines.length > 0) && <Btn ui={ui} label="Show full log and summary" onPress={() => setFull(true)} />}
+      </View>}
+    </>}
+    {d && !row && <Banner ui={ui} text={`No run or chain named ${id}.`} />}
+    {full && d && <Modal title={id} open onOpenChange={setFull}>
+      <Modal.Content contentContainerStyle={{ padding: 16, gap: 16 }}>
+        {d.summary ? <Markdown>{d.summary}</Markdown> : null}
+        {d.log_tail ? <ScrollView horizontal style={{ backgroundColor: LOG.bg, borderRadius: 14 }} contentContainerStyle={{ padding: 14 }}><Text selectable style={{ fontFamily: MONO, fontSize: TYPE.xs, lineHeight: 19, color: LOG.fg }}>{d.log_tail}</Text></ScrollView> : null}
+      </Modal.Content>
+    </Modal>}
   </ScrollView>;
 }
