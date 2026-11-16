@@ -1,0 +1,1 @@
+{"id":"agent-kit","name":"agent-kit","description":"Monitor agent-kit runs, chains, quota and worker questions.","requirements":{"paseo":">=0.15.4"}}
