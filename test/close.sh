@@ -11,6 +11,8 @@ export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real 
 T="$(cd "$T" && pwd -P)"
 export AGENT_RUNS_DIR="$T/runs"
 export AGENT_CLAUDE_PROJECTS="$T/no-transcripts"
+export AGENT_CODEX_SESSIONS="$T/no-codex-sessions"
+mkdir -p "$AGENT_CODEX_SESSIONS"
 trap 'rm -rf "$T"' EXIT
 FAIL=0
 
@@ -615,6 +617,33 @@ with patch.dict(os.environ, {"AGENT_CLAUDE_PROJECTS": root}), patch("builtins.op
     empty = os.path.join(base, "missing-scorecard")
     assert module.pm_usage(empty, [{"started": None}], cwd, None, now.isoformat()) is None
 PYPM
+
+result "close combines Codex PM sessions and filters events" python3 - "$HERE/lib/close.py" "$T" "$REPO" <<'PYCODEX'
+import datetime, importlib.util, json, os, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("close_codex", sys.argv[1]); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+base, repo = sys.argv[2:]; root = os.path.join(base, "codex-pm"); os.makedirs(root)
+now = datetime.datetime.now(datetime.timezone.utc); since = now - datetime.timedelta(seconds=20)
+def stamp(seconds): return (now + datetime.timedelta(seconds=seconds)).isoformat()
+def session(name, cwd, source):
+    rows = [{"type":"session_meta", "payload":{"cwd":cwd,"source":source}},
+            {"type":"turn_context", "payload":{"model":"codex-model"}},
+            {"type":"event_msg", "timestamp":stamp(-1), "payload":{"type":"token_count", "info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":70,"cache_write_input_tokens":3,"output_tokens":12,"reasoning_output_tokens":5}}}},
+            {"type":"event_msg", "timestamp":stamp(-1), "payload":{"type":"token_count", "info":None}},
+            {"type":"event_msg", "timestamp":stamp(-30), "payload":{"type":"token_count", "info":{"last_token_usage":{"input_tokens":999}}}},
+            {"type":"event_msg", "timestamp":stamp(30), "payload":{"type":"token_count", "info":{"last_token_usage":{"input_tokens":999}}}}]
+    with open(os.path.join(root,name), "w") as f:
+        for row in rows: f.write(json.dumps(row) + "\n")
+        f.write("bad json\n")
+session("pm.jsonl", repo, "cli"); session("worker.jsonl", repo, "exec"); session("other.jsonl", base, "cli")
+with patch.dict(os.environ, {"AGENT_CODEX_SESSIONS":root, "AGENT_CLAUDE_PROJECTS":os.path.join(base,"missing-transcripts")}):
+    p = module.pm_usage(os.path.join(base,"none"), [], repo, since.isoformat(), now.isoformat())
+    assert (p["source"],p["requests"],p["input"],p["cache_read"],p["cache_write"],p["output"]) == ("codex-session",1,100,70,3,12), p
+    os.environ["AGENT_CLAUDE_PROJECTS"] = os.path.join(base,"claude-projects")
+    p = module.pm_usage(os.path.join(base,"none"), [], repo, since.isoformat(), now.isoformat())
+    assert (p["source"],p["requests"],p["input"],p["cache_read"],p["output"]) == ("claude-transcript+codex-session",3,220,130,20), p
+    assert p["by_model"]["codex-model"]["input"] == 100
+PYCODEX
 
 printf '%s\n' '{"type":"turn.failed","error":{"message":"max_output_tokens"}}' >"$T/codex-failed.log"
 result "codex run without a completed turn reports usage unavailable" \
