@@ -718,8 +718,51 @@ fi
 mkdir -p "$RUNS/tmp" || exit 1
 PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-agy.$ID.XXXXXX")" || exit 1
 chmod 700 "$PRIVATE_OUT"
-cleanup_out() { rm -rf "$PRIVATE_OUT"; }
+cleanup_out() {
+    local exit_status=$?
+    set_registry_verdict "$exit_status"
+    if [[ "${AGY_WRITE_LEDGER:-}" == 1 && -f "$LEDGER" ]]; then
+        python3 "$LEDGER" append "$ROOT/build/logs" "$ID" "${USAGE_LINE:-usage: unavailable (no usage line)}" "$RUNS/$ID.run.json" || true
+    fi
+    rm -rf "$PRIVATE_OUT"
+}
+set_registry_verdict() {
+    python3 - "$RUNS/$ID.run.json" "$$" "$1" "$PRIVATE_OUT/blocked" "${resumes_used:-0}" "${MIN:-0}" <<'PYVERDICT'
+import datetime, json, os, stat, sys, tempfile
+path, holder, code, blocked, resumes, minutes = sys.argv[1:]
+tmp = None
+try:
+    with open(path, encoding="utf-8") as f:
+        record = json.load(f)
+    if record.get("holder") != int(holder):
+        raise ValueError("different holder")
+    status = "exit " + code
+    if code == "124" and str(record.get("sub_status", "")).startswith("killed:"):
+        status = record["sub_status"]
+    elif code == "5" and os.path.isfile(blocked):
+        with open(blocked, encoding="utf-8") as f:
+            status = f.read()
+    record["status"] = status
+    record["ended"] = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+    record.pop("holder", None)
+    if int(resumes):
+        record["capMinutes"] = int(minutes)
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    fd, tmp = tempfile.mkstemp(prefix=".agy-verdict-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(record, f)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+except (OSError, ValueError, TypeError):
+    pass
+finally:
+    if tmp and os.path.exists(tmp):
+        os.unlink(tmp)
+PYVERDICT
+}
 trap cleanup_out EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ -n "$RESUME" ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null || true
@@ -843,7 +886,7 @@ $PROMPT$FOOTER" --model "$MODEL")
         RUN_ARGS+=(-- env ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} ${ASK_ENV[@]+"${ASK_ENV[@]}"} agy)
     fi
 
-    AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+    AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
     STATUS=$?
     python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" <<'PY'
 import json, os, sys, tempfile
@@ -1207,48 +1250,16 @@ Previous attempt stopped on quota. Continue from the current working tree; do no
     break
 done
 
-if [[ "$RUN_STATUS" != 124 && ( -f "$PRIVATE_OUT/blocked" || resumes_used -gt 0 ) ]]; then
-    python3 - "$RUNS/$ID.run.json" "$PRIVATE_OUT/blocked" "$resumes_used" "$MIN" <<'PYBLOCK'
-import json, os, stat, sys, tempfile
-path, detail, resumes, minutes = sys.argv[1:]
-tmp = None
-try:
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    with open(path, encoding="utf-8") as f:
-        record = json.load(f)
-    if os.path.exists(detail):
-        with open(detail, encoding="utf-8") as f:
-            record["status"] = f.read()
-    if int(resumes):
-        record["capMinutes"] = int(minutes)
-    fd, tmp = tempfile.mkstemp(prefix=".agy-status-", dir=os.path.dirname(path))
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(record, f)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
-except (OSError, ValueError, TypeError, KeyError):
-    print("agent-agy: could not record blocked status", file=sys.stderr)
-finally:
-    if tmp is not None:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-PYBLOCK
-fi
 if [[ "$RUN_STATUS" == 124 ]]; then
-    STATUS=124       # killed at the cap: keep agent-run's killed: status and code
+    STATUS=124       # cleanup preserves agent-run's killed: sub-status
 elif [[ -f "$PRIVATE_OUT/blocked" ]]; then
     STATUS=5
 fi
 if (( ! has_result )) && [[ "$STATUS" == 0 ]]; then
     STATUS=1
 fi
-# One ledger record per run, once the registry status is final: the per-run usage history
-# that `agent-task close` sums (the registry itself keeps only the last run's usage).
-if [[ -f "$LEDGER" ]]; then
-    python3 "$LEDGER" append "$ROOT/build/logs" "$ID" "${USAGE_LINE:-usage: unavailable (no usage line)}" "$RUNS/$ID.run.json" || true
-fi
+# Record usage after the EXIT cleanup has finalized the registry.
+AGY_WRITE_LEDGER=1
 if [[ "$RUN_STATUS" != 124 ]]; then
     if [[ "$STATUS" == 5 && -f "$PRIVATE_OUT/blocked" ]]; then
         verdict_text="$(cat "$PRIVATE_OUT/blocked")"

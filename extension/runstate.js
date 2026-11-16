@@ -290,12 +290,13 @@ function ghostEnded(run) {
 
 function state(run, options) {
   options = options || {};
-  const deadRunner = run.status === 'running' && Number(run.runner) > 0 && !isPidAlive(run.runner);
-  const ghostEnd = deadRunner ? null : ghostEnded(run);
+  const liveHolder = run.status === 'running' && typeof run.holder !== 'boolean' && Number(run.holder) > 0 && isPidAlive(run.holder);
+  const deadRunner = !liveHolder && run.status === 'running' && Number(run.runner) > 0 && !isPidAlive(run.runner);
+  const ghostEnd = deadRunner || liveHolder ? null : ghostEnded(run);
   const status = ghostEnd ? 'done' : deadRunner ? 'stale' : run.status;
   const root = String(run.cwd || '');
   const start = new Date(run.started).getTime();
-  const end = run.ended ? new Date(run.ended).getTime() : ghostEnd ? new Date(ghostEnd).getTime() : Date.now();
+  const end = liveHolder ? Date.now() : run.ended ? new Date(run.ended).getTime() : ghostEnd ? new Date(ghostEnd).getTime() : Date.now();
   const recent = status === 'running' || (run.ended && Date.now() - end < 60000);
   const eligible = recent && (!options.workspaceRoots || inWorkspace(root, options.workspaceRoots));
   let text = eligible && run.log ? readTailSafeRepoLog(run.log, root, 64 * 1024) : null;
@@ -305,7 +306,7 @@ function state(run, options) {
   const ask = eligible ? pendingAsk(root, run.id) : null;
   const tail = analyseTail(text, run.agent);
   return { id: run.id, agent: run.agent, launcher: typeof run.launcher === 'string' ? run.launcher : null, provider: typeof run.provider === 'string' ? run.provider : null, label: workerLabel(run), sessionId: typeof run.sessionId === 'string' ? run.sessionId : null, log: typeof run.log === 'string' ? run.log : null, role: roleOf(run), cwd: run.cwd, pid: run.pid, runner: run.runner, status, started: run.started,
-    ended: run.ended || ghostEnd || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
+    ended: liveHolder ? null : run.ended || ghostEnd || null, elapsedMs: Math.max(0, end - start), lastStep: tail.lastStep,
     model: typeof run.model === 'string' && run.model ? run.model : null,
     effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
     capMinutes: capMinutesOf(run),

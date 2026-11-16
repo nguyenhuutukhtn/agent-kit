@@ -3,7 +3,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export HERE
 python3 - <<'PY'
-import json, os, pathlib, subprocess, tempfile
+import json, os, pathlib, subprocess, tempfile, time, signal, traceback
 here = pathlib.Path(os.environ['HERE'])
 fixtures = here/'test/fixtures/agy'
 fail = 0
@@ -15,6 +15,7 @@ def case(name, fn):
         print('ok - ' + name, flush=True)
     except Exception as exc:
         fail += 1
+        traceback.print_exc()
         print('not ok - ' + name + ': ' + repr(exc), flush=True)
 
 with tempfile.TemporaryDirectory() as temp:
@@ -82,5 +83,138 @@ with tempfile.TemporaryDirectory() as temp:
         target=base/'target'; target.write_text(ew); log.symlink_to(target); check([]); log.unlink()
         log.write_text('garbage\n{bad json\n'); check([])
     case('non-agy, missing, symlink and garbage logs', unsafe)
+    def holder_derive():
+        import sys
+        sys.path.insert(0, str(here/'lib'))
+        from runstatus import derive
+        assert derive({'status':'exit 0', 'holder':os.getpid()}) == 'exit 0'
+        assert derive({'status':'running', 'holder':os.getpid(), 'runner':99999999}) == 'running'
+        assert derive({'status':'running', 'holder':1e20, 'runner':99999999}) == 'stale'
+        assert derive({'status':'exit 0', 'holder':99999999}) == 'exit 0'
+        assert derive({'status':'exit 0'}) == 'exit 0'
+    case('holder status derivation', holder_derive)
+    def consumers():
+        import sys
+        sys.path.insert(0, str(here/'lib'))
+        import close, claude_procs
+        path=runs/'CONSUMER.run.json'
+        path.write_text(json.dumps({'id':'CONSUMER','status':'running','holder':os.getpid(),'runner':99999999,'pid':123456}))
+        old=os.environ.get('AGENT_RUNS_DIR'); os.environ['AGENT_RUNS_DIR']=str(runs)
+        try:
+            assert close.mark_closed('CONSUMER', 'now') == 'running'
+            assert 'closed' not in json.loads(path.read_text())
+            assert {123456,99999999}.issubset(claude_procs._running_pids(str(runs)))
+            path.write_text(json.dumps({'id':'CONSUMER','status':'running','holder':99999999,'runner':99999999,'pid':123456}))
+            assert 123456 not in claude_procs._running_pids(str(runs))
+        finally:
+            if old is None: os.environ.pop('AGENT_RUNS_DIR', None)
+            else: os.environ['AGENT_RUNS_DIR']=old
+    case('close and process protection use derived status', consumers)
+
+
+    def wrapper_cases():
+        home=base/'home'; home.mkdir(); fake=base/'bin'; fake.mkdir()
+        subprocess.run(['git','init','-q',str(repo)], check=True)
+        (repo/'.agent-kit.toml').write_text('[agents]\nallowed = ["agy"]\n')
+        agy=fake/'agy'
+        agy.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+root=pathlib.Path(os.environ['TEST_ROOT'])
+with open(root/'env', 'a') as f: f.write(json.dumps({k:os.getenv(k) for k in ('AGENT_RUN_HOLDER','AGENT_RUN_WRAPPER_VERDICT')})+'\\n')
+n=len((root/'env').read_text().splitlines())
+(root/('started'+str(n))).touch()
+while not (root/('release'+str(n))).exists(): time.sleep(.05)
+if n == 1 and (os.environ.get('TEST_RESUME') or os.environ.get('TEST_BLOCKED')):
+ print(pathlib.Path(os.environ['FIXTURE']).read_text())
+else:
+ print(json.dumps({'event':'result','result':{'conversation_id':'11111111-2222-3333-4444-555555555555','status':'SUCCESS','response':'done'}}))
+""")
+        agy.chmod(0o755)
+        e=env.copy(); e.update(HOME=str(home), PATH=str(fake)+':'+str(here/'bin')+':'+e['PATH'], TEST_ROOT=str(base), FIXTURE=str(fixtures/'ew1-denied-background.jsonl'), AGENT_NOTIFY='0', AGENT_KIT_NO_ADDENDUM='1', AGENT_AGY_NO_MODEL_CHECK='1', AGENT_RUN_WATCHDOG_INTERVAL='.05', AGENT_RUN_NETWATCH_INTERVAL='.02', AGENT_NOTIFY_CHILD_TIMEOUT='.2')
+        e.pop('AGENT_AGY_ACCOUNTS_DIR', None); e.pop('AGENT_KIT_LIB', None)
+        def until(fn):
+            end=time.monotonic()+15
+            while time.monotonic()<end:
+                if fn(): return
+                time.sleep(.05)
+            raise AssertionError('timed out waiting for condition')
+        def launch(id, extra, args=()):
+            return subprocess.Popen([str(here/'bin/agent-agy'), id, '--account','default','--minutes','5', *args, 'prompt'], cwd=repo, env=dict(e, **extra), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p=launch('WAIT', {'TEST_RESUME':'1'})
+        try:
+            until(lambda:(base/'started1').exists() and (runs/'WAIT.run.json').exists())
+            waiter=subprocess.Popen([str(here/'bin/agent-status'),'WAIT','--wait'], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            (base/'release1').touch()
+            until(lambda:(base/'started2').exists() or p.poll() is not None)
+            assert (base/'started2').exists(), 'resume did not start'
+            assert waiter.poll() is None, 'wait returned before wrapper exited'
+            current=json.loads((runs/'WAIT.run.json').read_text())
+            assert current['status']=='running' and 'ended' not in current and current['holder']==p.pid, current
+            (base/'release2').touch()
+            assert p.wait(15)==0
+            out, err=waiter.communicate(timeout=15)
+            assert waiter.returncode==0 and out.splitlines()[0]=='WAIT exit 0', (out,err)
+            current=json.loads((runs/'WAIT.run.json').read_text())
+            assert 'holder' not in current and current['ended'], current
+            assert all(all(v is None for v in row.values()) for row in map(json.loads,(base/'env').read_text().splitlines()))
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        for f in ('env','started1','started2','release1','release2'):
+            (base/f).unlink(missing_ok=True)
+        p=launch('TERM', {})
+        try:
+            until(lambda:(base/'started1').exists() and (runs/'TERM.run.json').exists())
+            p.send_signal(signal.SIGTERM)
+            (base/'release1').touch()
+            assert p.wait(15)==143
+            status=subprocess.run([str(here/'bin/agent-status'),'TERM'],env=e,capture_output=True,text=True)
+            assert status.stdout.splitlines()[0]=='TERM exit 143', status.stdout
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        def reset():
+            for name in ('env','started1','started2','release1','release2'):
+                (base/name).unlink(missing_ok=True)
+        def record(id): return json.loads((runs/(id+'.run.json')).read_text())
+        reset()
+        p=launch('BLOCK', {'TEST_BLOCKED':'1'}, ('--auto-resume','0'))
+        try:
+            until(lambda:(base/'started1').exists())
+            (base/'release1').touch()
+            assert p.wait(15)==5
+            r=record('BLOCK'); assert r['status'].startswith('blocked:') and r.get('ended') and 'holder' not in r, r
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        reset()
+        p=launch('CAP', {'AGENT_RUN_TEST_CAP_SECONDS':'1'})
+        try:
+            until(lambda:(base/'started1').exists())
+            assert p.wait(15)==124
+            r=record('CAP'); assert r['status'].startswith('killed:') and r.get('ended') and 'holder' not in r, r
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        reset()
+        p=launch('KILL', {})
+        try:
+            until(lambda:(base/'started1').exists() and (runs/'KILL.run.json').exists())
+            p.kill(); p.wait()
+            (base/'release1').touch()
+            def stale():
+                q=subprocess.run([str(here/'bin/agent-status'),'KILL'],env=e,capture_output=True,text=True)
+                return q.stdout.startswith('KILL stale')
+            until(stale)
+            r=record('KILL'); assert r['status']=='running' and r.get('sub_status')=='exit 0' and 'ended' not in r, r
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        reset()
+        p=launch('REFUSE', {})
+        try:
+            until(lambda:(base/'started1').exists())
+            (logs/'REFUSE.out').mkdir()
+            (base/'release1').touch()
+            code=p.wait(15); assert code==3, (code,record('REFUSE'))
+            r=record('REFUSE'); assert r['status']=='exit 3' and r.get('ended') and 'holder' not in r, r
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+    case('wrapper wait spans resumes and TERM finalizes', wrapper_cases)
 raise SystemExit(bool(fail))
 PY

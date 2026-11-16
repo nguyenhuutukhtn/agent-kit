@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import runstatus  # noqa: E402  (lib/ may not be on sys.path when loaded by file location)
+
 WORKER_NAMES = {
     "agent-run", "agent-codex", "agent-deepseek", "agent-qwen", "agent-glm", "agent-agy", "agent-claude",
     "codex", "deepcode", "qwen", "agy",
@@ -192,7 +195,7 @@ def _running_pids(directory):
         try:
             with open(os.path.join(directory, name)) as stream:
                 item = json.load(stream)
-            if item.get("status") != "running":
+            if runstatus.derive(item) != "running":
                 continue
             for key in ("pid", "runner"):
                 try:

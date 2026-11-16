@@ -13,6 +13,17 @@ ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 def derive(record):
     status = record.get("status")
+    if status == "running":
+        holder = record.get("holder")
+        try:
+            holder = float(holder) if not isinstance(holder, bool) and holder is not None else 0
+            if holder > 0 and holder.is_integer():
+                os.kill(int(holder), 0)
+                return "running"
+        except PermissionError:
+            return "running"
+        except (OSError, OverflowError, ValueError, TypeError):
+            pass
     runner = record.get("runner")
     # Same coercion as extension/runstate.js (`Number(run.runner) > 0`): a numeric string counts.
     try:

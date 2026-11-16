@@ -15,6 +15,9 @@ import stat
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import runstatus  # noqa: E402  (lib/ may not be on sys.path when loaded by file location)
+
 SUFFIX = ".usage.jsonl"
 SIZES = ("S", "M", "L")
 RESULTS = ("pass", "fix", "fail")
@@ -421,7 +424,7 @@ def mark_closed(run_id, stamp):
             record = json.load(handle)
         if not isinstance(record, dict):
             return "missing"
-        status = record.get("status")
+        status = runstatus.derive(record)
         if status == "running":
             return "running"
         record["closed"] = stamp

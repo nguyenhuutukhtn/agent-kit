@@ -93,6 +93,17 @@ test('dead runner is stale while live runner with dead pid and no runner stay ru
   assert.strictEqual(rs.state(Object.assign({}, base, { pid: 99999999 })).status, 'running');
 });
 
+test('holder protects running records and ignores old end times', () => {
+  const rs = require('../extension/runstate.js');
+  const base = { id: 'H', status: 'running', cwd: process.cwd(), started: new Date(Date.now() - 10000).toISOString(), ended: new Date(Date.now() - 9000).toISOString(), runner: 99999999 };
+  const live = rs.state({ ...base, holder: process.pid });
+  assert.strictEqual(live.status, 'running');
+  assert.strictEqual(live.ended, null);
+  assert.ok(live.elapsedMs >= 9000);
+  assert.strictEqual(rs.state({ ...base, holder: 99999999 }).status, 'stale');
+  assert.strictEqual(rs.state({ ...base, status: 'exit 0', holder: process.pid }).status, 'exit 0');
+});
+
 test('shell and node derive the same status', () => {
   const root = tmp(); process.env.AGENT_RUNS_DIR = root;
   const cases = [
@@ -101,12 +112,19 @@ test('shell and node derive the same status', () => {
     ['PAR-NONE', 'running', undefined],
     ['PAR-EXIT', 'exit 0', 99999999],
     ['PAR-STR-DEAD', 'running', '99999999'],
-    ['PAR-STR-JUNK', 'running', 'abc']
+    ['PAR-STR-JUNK', 'running', 'abc'],
+    ['H-LIVE', 'running', 99999999, process.pid],
+    ['H-DEAD', 'running', 99999999, 99999999],
+    ['H-STRING', 'running', 99999999, String(process.pid)],
+    ['H-FLOAT', 'running', 99999999, process.pid + 0.5],
+    ['H-HUGE', 'running', 99999999, 1e20],
+    ['H-HUGE-STRING', 'running', 99999999, '1e20'],
+    ['H-FINAL', 'exit 0', 99999999, process.pid]
   ];
   const rs = require('../extension/runstate.js');
   const script = path.join(__dirname, '..', 'lib', 'runstatus.py');
-  for (const [id, status, runner] of cases) {
-    const made = make(root, id, status, runner === undefined ? {} : { runner });
+  for (const [id, status, runner, holder] of cases) {
+    const made = make(root, id, status, { ...(runner === undefined ? {} : { runner }), ...(holder === undefined ? {} : { holder }) });
     const result = childProcess.spawnSync('python3', [script, id], { env: Object.assign({}, process.env, { AGENT_RUNS_DIR: root }), encoding: 'utf8' });
     assert.strictEqual(result.status, 0, result.error && result.error.message);
     const shell = result.stdout.trim();
