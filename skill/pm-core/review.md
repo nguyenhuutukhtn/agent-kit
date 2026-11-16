@@ -27,7 +27,7 @@ never at a stale main checkout.
 ## Lessons that cost reruns
 
 - Watch every detached run by registry status, never by pid; a detached launch sends no exit notification. Pair it with
-  `agent-status <ID> --wait` via `run_in_background`: it wakes the PM when the worker ends or asks.
+  `agent-status <ID> --wait` run in the background (host.md): it wakes the PM when the worker ends or asks.
 - After any PM inline edit, rerun the full Verify. Confirm the one or two load-bearing claims of a research or review
   finding in the code before it drives a decision.
 - A read-only reviewer cannot write files: ask for the review in its final message and save it under the reports dir.

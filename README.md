@@ -10,7 +10,7 @@ and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
 
 ## Install
 ```
-bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills
+bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills
 ```
 Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
 Run `agent-kit install-user` once to include the installed `USER.md` preferences in `~/.claude/CLAUDE.md`;

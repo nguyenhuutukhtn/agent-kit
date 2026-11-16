@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent installer: bin -> ~/.local/bin, extension -> VSCode/Cursor, skill -> ~/.claude/skills.
+# Idempotent installer: bin -> ~/.local/bin, extension -> VSCode/Cursor, skill -> ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VER="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/extension/package.json" | head -1)"
@@ -47,6 +47,12 @@ ln -sfn "$HERE/skill/agent-orchestration" "$HOME/.claude/skills/agent-orchestrat
 echo "skill linked: ~/.claude/skills/agent-orchestration"
 ln -sfn "$HERE/skill/pm-core" "$HOME/.claude/skills/pm-core"
 echo "skill linked: ~/.claude/skills/pm-core"
+
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -sfn "$HERE/skill/agent-orchestration" "${CODEX_HOME:-$HOME/.codex}/skills/agent-orchestration"
+echo "skill linked: ${CODEX_HOME:-$HOME/.codex}/skills/agent-orchestration"
+ln -sfn "$HERE/skill/pm-core" "${CODEX_HOME:-$HOME/.codex}/skills/pm-core"
+echo "skill linked: ${CODEX_HOME:-$HOME/.codex}/skills/pm-core"
 echo "run (yourself, once): agent-kit install-user   # includes USER.md in ~/.claude/CLAUDE.md"
 echo "run (yourself, once): agent-kit install-hooks   # mirrors Claude subagents into the monitor"
 echo "reload the window (Developer: Reload Window)"
