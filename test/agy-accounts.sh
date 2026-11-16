@@ -623,4 +623,39 @@ case_reset
 (cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-MODEL-OPT --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); opt_status=$?
 ok "model check opt-out" "$opt_status|$(call_field -1 models-n)|$(call_field -1 kind)" "0|0|run"
 
+# ---- quota and models outside repo / disallowed repo ----
+case_reset
+NOREPO="$(mktemp -d)"
+write_usage "$T/fixture-default.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$NOREPO" && env AGY_USAGE_FIXTURE="$T/fixture-default.txt" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota >"$T/q-norepo.out" 2>"$T/q-norepo.err"); q_norepo=$?
+ok "quota works outside repo" "$q_norepo|$(grep -c 'Gemini Models' "$T/q-norepo.out")|$(grep -c 'not inside a git repository' "$T/q-norepo.err")" "0|2|0"
+
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
+write_usage "$ACC/a/usage.txt" 91 2026-11-13T00:00:00Z 92 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 93 2026-11-20T00:00:00Z 94 2026-11-11T12:00:00Z - - - -
+write_usage "$T/fixture-default.txt" 99 2026-11-21T00:00:00Z 98 2026-11-11T12:00:00Z - - - -
+(cd "$NOREPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY_USAGE_FIXTURE="$T/fixture-default.txt" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota --account all >"$T/qall-norepo.out" 2>"$T/qall-norepo.err"); qall_norepo=$?
+qall_sections="$(grep -c '^== ' "$T/qall-norepo.out")"
+ok "quota all works outside repo" "$qall_norepo|$qall_sections|$(grep -c 'not inside a git repository' "$T/qall-norepo.err")" "0|3|0"
+
+case_reset
+(cd "$NOREPO" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --models >"$T/models-norepo.out" 2>"$T/models-norepo.err"); models_norepo=$?
+ok "models works outside repo" "$models_norepo|$(cat "$T/models-norepo.out")|$(grep -c 'not inside a git repository' "$T/models-norepo.err")" "0|$models_expected|0"
+
+(cd "$NOREPO" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-NOREPO --model gemini-3-pro --auto-resume 0 p >"$T/run-norepo.out" 2>"$T/run-norepo.err"); run_norepo=$?
+ok "run outside repo fails" "$run_norepo|$(grep -c 'not inside a git repository' "$T/run-norepo.err")" "2|1"
+rm -rf "$NOREPO"
+
+case_reset
+REPO_NOAGY="$T/repo-noagy"
+mkdir -p "$REPO_NOAGY"
+(cd "$REPO_NOAGY" && git init -q)
+printf '[agents]\nallowed = ["codex"]\n' >"$REPO_NOAGY/.agent-kit.toml"
+(cd "$REPO_NOAGY" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --quota >"$T/q-noagy.out" 2>"$T/q-noagy.err"); q_noagy=$?
+(cd "$REPO_NOAGY" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --models >"$T/m-noagy.out" 2>"$T/m-noagy.err"); m_noagy=$?
+ok "disallowed repo quota exits 3" "$q_noagy|$(grep -c 'not in agents.allowed' "$T/q-noagy.err")" "3|1"
+ok "disallowed repo models exits 3" "$m_noagy|$(grep -c 'not in agents.allowed' "$T/m-noagy.err")" "3|1"
+
 exit "$FAIL"
