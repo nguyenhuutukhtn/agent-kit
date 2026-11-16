@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Lint an agent-kit brief against its base ref and run its Verify commands.
 
-Every file check reads the base ref through git, never the working tree, so a
-brief is judged against the state the worker will actually start from.
+Verify checks read the matching task branch HEAD or the base through git.
+Owns and Read only retain their base-oriented checks.
 """
 
 from __future__ import annotations
@@ -550,19 +550,35 @@ class Linter:
         except brief_lib.BriefError as exc:
             self.error("Verify", str(exc))
             return
+        task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
+        task_branch = self.args.branch_prefix + task_id
+        verify_refs = []
+        for base_ref in self.refs:
+            branch = git(base_ref.repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+            if base_ref.valid and branch.returncode == 0 and branch.stdout.strip() == task_branch:
+                head = Ref(base_ref.repo, "", name="HEAD")
+                head.resolve()
+                verify_refs.append(head if head.valid else base_ref)
+            else:
+                verify_refs.append(base_ref)
         for command, cwd in pairs:
+            self.verify_ref = verify_refs[0]
             if self.workspace and len(self.repo_rel) > 1:
                 repo = next((name for name in sorted(self.repo_rel, key=len, reverse=True)
                              if cwd == name or cwd.startswith(name + "/")), None)
                 relative = cwd[len(repo):].lstrip("/") or "." if repo else cwd
-                if repo is None or not self.path_exists(relative, kind="tree"):
+                if repo is not None:
+                    self.verify_ref = verify_refs[self.repo_rel.index(repo)]
+                if repo is None or not self.verify_path_exists(relative, kind="tree"):
                     self.error("Verify", "Verify cwd must be a relative existing directory: " + cwd)
                     continue
             else:
                 relative = os.path.relpath(cwd, self.args.root)
                 if relative in ("", "."):
                     relative = "."
-                if not self.path_exists(relative, kind="tree"):
+                elif self.workspace and (relative == self.repo_rel[0] or relative.startswith(self.repo_rel[0] + "/")):
+                    relative = relative[len(self.repo_rel[0]):].lstrip("/") or "."
+                if not self.verify_path_exists(relative, kind="tree"):
                     self.error("Verify", "Verify cwd must be a relative existing directory: " + relative)
                     continue
             if SELF_REFERENCE.search(command):
@@ -571,6 +587,12 @@ class Linter:
             current = relative
             for segment in split_segments(command):
                 current = self.check_segment(segment, current)
+
+    def verify_path_exists(self, path: str, kind: str | None = None) -> bool:
+        if path in ("", "."):
+            return self.verify_ref.valid and kind in (None, "tree")
+        found = self.verify_ref.kind(path)
+        return bool(found and (kind is None or found == kind))
 
     def tokens(self, segment: str) -> list[str]:
         try:
@@ -601,7 +623,7 @@ class Linter:
                 if not os.path.isdir(target):
                     self.error("Verify", f"cd {target} does not exist")
                 return cwd
-            if not self.path_exists(resolved, kind="tree"):
+            if not self.verify_path_exists(resolved, kind="tree"):
                 self.error("Verify", f"cd {target} does not exist")
             return resolved
         if head in ("pnpm", "npm", "yarn"):
@@ -623,27 +645,25 @@ class Linter:
         if any(part == "node_modules" for part in relative.split("/")):
             return
         if head.startswith("/") or head.startswith("./") or head.startswith("../"):
-            if os.access(relative, os.X_OK):
+            if head.startswith("/") and os.access(relative, os.X_OK):
                 return
-            if not self.path_exists(relative) and not self.owns_covers(relative):
+            if not self.verify_path_exists(relative) and not self.owns_covers(relative):
                 self.error("Verify", f"{head} does not exist")
             return
-        if not self.path_exists(relative) and not self.owns_covers(relative):
+        if not self.verify_path_exists(relative) and not self.owns_covers(relative):
             self.error("Verify", f"{head} does not exist")
 
     def package_scripts(self, cwd: str) -> dict | None:
         path = posixpath.join(cwd, "package.json") if cwd not in ("", ".") else "package.json"
-        for ref in self.refs:
-            text = ref.show(path)
-            if text is None:
-                continue
-            try:
-                value = json.loads(text)
-            except ValueError:
-                return None
-            scripts = value.get("scripts") if isinstance(value, dict) else None
-            return scripts if isinstance(scripts, dict) else {}
-        return None
+        text = self.verify_ref.show(path)
+        if text is None:
+            return None
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return None
+        scripts = value.get("scripts") if isinstance(value, dict) else None
+        return scripts if isinstance(scripts, dict) else {}
 
     def skip_package_flags(self, words: list[str], index: int) -> int:
         """Advance past package-manager flags, including the value of path/scope flags."""
@@ -707,7 +727,7 @@ class Linter:
             if any(char in word for char in META_CHARS):
                 return
             path = normalise_path(cwd, word)
-            if not self.path_exists(path) and not self.owns_covers(path):
+            if not self.verify_path_exists(path) and not self.owns_covers(path):
                 self.error("Verify", f"{word} does not exist and is not in Owns")
             return
 

@@ -541,6 +541,40 @@ ok "lint reads base not working tree" "$(has "$out" 'error: Read only: pkg/file.
 mkdir -p "$R/pkg"; printf 'pkg\n' >"$R/pkg/file.ts"
 rm -rf "$R/newdir"; rm -f "$R/src/added.ts"
 
+# Verify snapshots use the checked-out matching task branch, never dirty files.
+V="$T/verify-snapshot"; git_init "$V"
+mkdir -p "$V/src" "$V/test" "$V/docs/tasks"
+printf 'base\n' >"$V/src/base.txt"
+git -C "$V" add src/base.txt; git -C "$V" commit -qm base
+git -C "$V" branch -M main
+git -C "$V" remote add origin "$V"
+git -C "$V" update-ref refs/remotes/origin/main HEAD
+git -C "$V" checkout -qb task/SNAPSHOT
+mkdir -p "$V/newpkg"
+printf '#!/bin/sh\ntrue\n' >"$V/test/scaffold.sh"
+chmod +x "$V/test/scaffold.sh"
+printf '{"scripts":{"check":"true"}}\n' >"$V/newpkg/package.json"
+git -C "$V" add test/scaffold.sh newpkg/package.json
+git -C "$V" commit -qm scaffold
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffold.sh\n./test/scaffold.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify committed scaffold" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\nVerify cwd: newpkg\n\n```sh\nnpm run check\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify committed package cwd" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+printf '#!/bin/sh\n' >"$V/test/dirty.sh"; chmod +x "$V/test/dirty.sh"
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\n./test/dirty.sh\nbash test/dirty.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify dirty scaffold rejected" "$(has "$out" 'test/dirty.sh does not exist')|$(status_of "$out")" "yes|1"
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/missing.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify missing scaffold rejected" "$(has "$out" 'test/missing.sh does not exist')|$(status_of "$out")" "yes|1"
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffold.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+git -C "$V" checkout -qb unrelated
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify unrelated branch uses base" "$(has "$out" 'test/scaffold.sh does not exist')|$(status_of "$out")" "yes|1"
+git -C "$V" checkout -q task/SNAPSHOT
+
 # ---- workspace fixture: two repositories plus workspace-root PM docs ----
 W="$T/workspace"; mkdir -p "$W/app/a" "$W/lib/b" "$W/docs/tasks" "$W/docs/web-app"
 printf '[workspace]\nrepos = ["app/*", "lib/*"]\nworktrees_dir = "wt"\n[pm]\nbriefs_dir = "docs/tasks"\n' >"$W/.agent-kit.toml"
@@ -566,6 +600,20 @@ printf '# W1 — workspace\nRepo: app/a, lib/b · Base: dev · Hotfix: no\nOwns:
 ws_out=$(ws_lint W1)
 ok "lint workspace root doc" "$(body_of "$ws_out")|$(status_of "$ws_out")" "lint: 0 errors, 0 warnings|0"
 ok "lint workspace two repos" "$(has "$ws_out" 'lint:')|$(status_of "$ws_out")" "yes|0"
+
+# Each group resolves paths and package scripts in its own selected repository.
+for pair in "app/a" "lib/b"; do git -C "$W/$pair" checkout -qb task/WSNAP; done
+mkdir -p "$W/app/a/checks" "$W/app/a/newpkg"
+printf 'true\n' >"$W/app/a/checks/scaffold.sh"
+printf '{"scripts":{"only-a":"true"}}\n' >"$W/app/a/newpkg/package.json"
+git -C "$W/app/a" add checks/scaffold.sh newpkg/package.json
+git -C "$W/app/a" commit -qm scaffold
+printf '%s\n' '# WSNAP' 'Repo: app/a, lib/b · Base: dev' 'Owns: `app/a/src/only-a.txt`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'bash checks/scaffold.sh' 'cd newpkg && npm run only-a' '```' >"$W/docs/tasks/WSNAP.md"
+ws_out=$(ws_lint WSNAP)
+ok "verify workspace committed scaffold" "$(summary_of "$ws_out")|$(status_of "$ws_out")" "lint: 0 errors, 0 warnings|0"
+printf '%s\n' '# WSNAP' 'Repo: app/a, lib/b · Base: dev' 'Owns: `app/a/src/only-a.txt`' '' '## Verify' '' 'Verify cwd: lib/b' '' '```sh' 'bash checks/scaffold.sh' 'npm --prefix newpkg run only-a' '```' >"$W/docs/tasks/WSNAP.md"
+ws_out=$(ws_lint WSNAP)
+ok "verify workspace repo isolation" "$(has "$ws_out" 'checks/scaffold.sh does not exist')|$(has "$ws_out" 'no package.json at newpkg')|$(status_of "$ws_out")" "yes|yes|1"
 
 printf '%s\n' '# W2 — workspace missing' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/ghost/deep/never.ts`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'npm run absent' '```' >"$W/docs/tasks/W2.md"
 ws_bad_out=$(ws_lint W2)
@@ -784,5 +832,9 @@ cp "$HERE"/lib/*.py "$T/installed-lib/"
 installed_status=0
 installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1) || installed_status=$?
 ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"
+
+installed_status=0
+installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1) || installed_status=$?
+ok "verify installed committed scaffold" "$installed_out|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 exit "$FAIL"
