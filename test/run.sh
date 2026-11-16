@@ -1235,6 +1235,11 @@ cat >"$ROUTE_TOOLS/agent-deepseek" <<'EOF'
 printf 'deepseek\n' >>"$ROUTE_LOG"
 for arg in "$@"; do printf 'arg=%s\n' "$arg" >>"$ROUTE_LOG"; done
 EOF
+cat >"$ROUTE_TOOLS/agent-agy" <<'EOF'
+#!/usr/bin/env bash
+printf 'agy\n' >>"$ROUTE_LOG"
+for arg in "$@"; do printf 'arg=%s\n' "$arg" >>"$ROUTE_LOG"; done
+EOF
 cat >"$ROUTE_TOOLS/agent-tell" <<'EOF'
 #!/usr/bin/env bash
 printf 'tell\n' >>"$ROUTE_LOG"
@@ -1264,6 +1269,13 @@ ok "route names the bad list item" "$route_invalid|$(grep -c 'line 3: - bad find
 route_record ROUTE-DEEP deepcode 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-DEEP "$T/route-findings.md" >/dev/null)
 ok "route resumes deepcode via agent-deepseek" "$(grep -c '^deepseek$' "$ROUTE_LOG")" "1"
+route_record ROUTE-AGY agy 'exit 1'
+AGY_ROUTE_LOG="$T/route-agy.log"
+(cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_ROUTE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY "$T/route-findings.md" --minutes 7 >/dev/null); route_agy=$?
+ok "route resumes agy with findings and minutes" "$route_agy|$(head -1 "$AGY_ROUTE_LOG")|$(grep -c '^arg=--resume$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=last$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--minutes$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=7$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--pnpm$' "$AGY_ROUTE_LOG")|$(grep -c 'src/app.js:7 — use the named fix' "$AGY_ROUTE_LOG")" "0|agy|1|1|1|1|0|1"
+route_record ROUTE-AGY-LIVE agy running $$
+(cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_ROUTE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-LIVE "$T/route-findings.md" >/dev/null)
+ok "route running agy goes to inbox" "$(grep -c '^id=ROUTE-AGY-LIVE$' "$AGY_ROUTE_LOG")" "1"
 route_record ROUTE-LIVE codex running $$
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-LIVE "$T/route-findings.md" >"$T/route-live.out")
 route_live_message=$(awk '/^id=ROUTE-LIVE$/ { found=1; next } found && /^tell$/ { exit } found { print }' "$ROUTE_LOG")

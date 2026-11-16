@@ -410,6 +410,7 @@ ID="${1:?$USAGE}"; shift
 MODEL="gemini-3.8-flash-high"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
 ALLOW_CLAUDE=0; MIN_QUOTA=20; PRESET=""; PNPM=0; AUTO_RESUME=2
+PRESET_SET=0; PNPM_SET=0
 EDIT_ONLY=0
 EXTRA_ALLOW=()
 USER_ALLOW=()
@@ -423,7 +424,7 @@ while [[ "${1:-}" == --* ]]; do
     if [[ "$1" == "--account" ]]; then AGY_ACCOUNT_MODE="${2:-}"; [[ -n "$AGY_ACCOUNT_MODE" ]] || exit 2; shift 2; continue; fi
     if [[ "$1" == "--account-min" ]]; then AGY_ACCOUNT_MIN="${2:-}"; [[ -n "$AGY_ACCOUNT_MIN" ]] || exit 2; shift 2; continue; fi
     if [[ "$1" == "--edit-only" ]]; then EDIT_ONLY=1; shift; continue; fi
-    if [[ "$1" == "--pnpm" ]]; then PNPM=1; shift; continue; fi
+    if [[ "$1" == "--pnpm" ]]; then PNPM=1; PNPM_SET=1; shift; continue; fi
     [[ $# -ge 2 && -n "${2:-}" ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
         --model) MODEL="$2"; MODEL_SET=1 ;;
@@ -445,7 +446,7 @@ while [[ "${1:-}" == --* ]]; do
             done
             EXTRA_ALLOW+=("$2")
             USER_ALLOW+=("$2"); USER_ALLOW_SET=1 ;;
-        --preset) PRESET="$2" ;;
+        --preset) PRESET="$2"; PRESET_SET=1 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -500,14 +501,6 @@ if [[ -n "$RESUME" && "$RESUME" != last ]]; then
     [[ "$RESUME" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "agent-agy: invalid conversation id: $RESUME" >&2; exit 2; }
 fi
 
-[[ -z "$PRESET" || "$PRESET" == worktree ]] || { echo "agent-agy: invalid preset: $PRESET" >&2; exit 2; }
-if [[ "$PRESET" == worktree ]]; then
-    EXTRA_ALLOW+=("git branch --show-current" "git rev-parse" "find" "grep -rn" "pwd")
-fi
-if (( PNPM )); then
-    EXTRA_ALLOW+=("pnpm run verify" "pnpm run test" "pnpm run typecheck" "pnpm run lint" "pnpm run format" "pnpm exec vitest" "pnpm exec prettier" "bash scripts/check.sh")
-fi
-
 ROOT="$(agent-kit root)" || exit $?
 ALLOWED_AGENTS="$(agent-kit config agents.allowed)" || exit 2
 if ! printf '%s\n' "$ALLOWED_AGENTS" | grep -qx agy; then echo "agent-agy: not in agents.allowed for $ROOT" >&2; exit 3; fi
@@ -519,6 +512,34 @@ REDACTFILE="$SCRIPT_ROOT/lib/redact.py"
 LEDGER="$SCRIPT_ROOT/lib/ledger.py"
 [[ -f "$LEDGER" ]] || LEDGER="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/ledger.py"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+
+if [[ -n "$RESUME" ]]; then
+    resume_allow="$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
+import json, os, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f: record = json.load(f)
+    cwd = record.get("cwd")
+    valid = not cwd or (isinstance(cwd, str) and os.path.realpath(cwd) == os.path.realpath(sys.argv[2]))
+    if valid:
+        print("1" if record.get("pnpm") is True else "0")
+        preset = record.get("preset")
+        print(preset if isinstance(preset, str) and preset == "worktree" else "")
+except (OSError, ValueError, AttributeError):
+    pass
+PY
+)"
+    if [[ -n "$resume_allow" ]]; then
+        (( PNPM_SET )) || PNPM=$(printf '%s\n' "$resume_allow" | sed -n '1p')
+        (( PRESET_SET )) || PRESET=$(printf '%s\n' "$resume_allow" | sed -n '2p')
+    fi
+fi
+[[ -z "$PRESET" || "$PRESET" == worktree ]] || { echo "agent-agy: invalid preset: $PRESET" >&2; exit 2; }
+if [[ "$PRESET" == worktree ]]; then
+    EXTRA_ALLOW+=("git branch --show-current" "git rev-parse" "find" "grep -rn" "pwd")
+fi
+if (( PNPM )); then
+    EXTRA_ALLOW+=("pnpm run verify" "pnpm run test" "pnpm run typecheck" "pnpm run lint" "pnpm run format" "pnpm exec vitest" "pnpm exec prettier" "bash scripts/check.sh")
+fi
 
 # A launched task has a brief, so its Verify always runs through agent-brief: one allow rule
 # instead of one per command form. Review IDs (`<ID>-review`) have no brief and stay unchanged.
@@ -888,9 +909,9 @@ $PROMPT$FOOTER" --model "$MODEL")
 
     AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
     STATUS=$?
-    python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" <<'PY'
+    python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" "$PNPM" "$PRESET" <<'PY'
 import json, os, sys, tempfile
-path, account, edit_only = sys.argv[1:]
+path, account, edit_only, pnpm, preset = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as handle:
         record = json.load(handle)
@@ -898,6 +919,8 @@ try:
         raise ValueError("registry record is not an object")
     record["account"] = account
     record["edit_only"] = edit_only == "1"
+    record["pnpm"] = pnpm == "1"
+    record["preset"] = preset
     mode = os.stat(path).st_mode
     descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".agy-account-")
     try:

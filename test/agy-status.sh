@@ -120,6 +120,7 @@ with tempfile.TemporaryDirectory() as temp:
         agy.write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root=pathlib.Path(os.environ['TEST_ROOT'])
+with open(root/'args', 'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')
 with open(root/'env', 'a') as f: f.write(json.dumps({k:os.getenv(k) for k in ('AGENT_RUN_HOLDER','AGENT_RUN_WRAPPER_VERDICT')})+'\\n')
 n=len((root/'env').read_text().splitlines())
 (root/('started'+str(n))).touch()
@@ -156,10 +157,11 @@ else:
             assert waiter.returncode==0 and out.splitlines()[0]=='WAIT exit 0', (out,err)
             current=json.loads((runs/'WAIT.run.json').read_text())
             assert 'holder' not in current and current['ended'], current
+            assert current['pnpm'] is False and current['preset'] == '', current
             assert all(all(v is None for v in row.values()) for row in map(json.loads,(base/'env').read_text().splitlines()))
         finally:
             if p.poll() is None: p.kill(); p.wait()
-        for f in ('env','started1','started2','release1','release2'):
+        for f in ('env','args','started1','started2','release1','release2'):
             (base/f).unlink(missing_ok=True)
         p=launch('TERM', {})
         try:
@@ -172,9 +174,34 @@ else:
         finally:
             if p.poll() is None: p.kill(); p.wait()
         def reset():
-            for name in ('env','started1','started2','release1','release2'):
+            for name in ('env','args','started1','started2','release1','release2'):
                 (base/name).unlink(missing_ok=True)
         def record(id): return json.loads((runs/(id+'.run.json')).read_text())
+        reset()
+        p=launch('PNPM', {}, ('--pnpm',))
+        try:
+            until(lambda:(base/'started1').exists())
+            (base/'release1').touch()
+            assert p.wait(15)==0
+            assert record('PNPM')['pnpm'] is True
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        reset()
+        r=record('PNPM'); r['preset']='worktree'
+        (runs/'PNPM.run.json').write_text(json.dumps(r))
+        p=launch('PNPM', {}, ('--resume','last'))
+        try:
+            until(lambda:(base/'started1').exists() or p.poll() is not None)
+            assert (base/'started1').exists(), 'resume did not start'
+            args=json.loads((base/'args').read_text().splitlines()[0])
+            settings=json.loads(args[args.index('--settings')+1])
+            rules=json.dumps(settings)
+            assert 'pnpm run verify' in rules and 'git branch --show-current' in rules, rules
+            (base/'release1').touch()
+            assert p.wait(15)==0
+            r=record('PNPM'); assert r['pnpm'] is True and r['preset']=='worktree', r
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
         reset()
         p=launch('BLOCK', {'TEST_BLOCKED':'1'}, ('--auto-resume','0'))
         try:

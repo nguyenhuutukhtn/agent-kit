@@ -66,6 +66,7 @@ ROOT=$(printf '%s\n' "$META" | sed -n '3p')
 case "$AGENT" in
     codex) WRAPPER=agent-codex ;;
     deepcode) WRAPPER=agent-deepseek ;;
+    agy) WRAPPER=agent-agy ;;
     *) echo "cannot route to $AGENT" >&2; exit 4 ;;
 esac
 TEXT=$(<"$FINDINGS")
