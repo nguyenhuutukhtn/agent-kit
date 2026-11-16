@@ -2,6 +2,8 @@
 
 A PM host must provide: shell, file edit, long wait that wakes the PM, ask the user, no self-spawned subagents, guarded reads, PM token logging.
 
+Base branch policy: PM may checkout <base> and ff-pull it (start runs the ff-pull); never commit, push or merge <base> (PR merges are the user's).
+
 | PM Need | Claude Code | Codex CLI |
 | --- | --- | --- |
 | Shell | Bash tool | shell tool |
