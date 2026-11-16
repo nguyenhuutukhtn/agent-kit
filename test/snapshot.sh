@@ -108,4 +108,61 @@ put('chains/live.json',dict(id='live',state='running',pid=os.getpid(),pid_start=
 s=json.loads(run().stdout)
 check('snapshot cap and live order',len(s['runs'])==50 and [x['id'] for x in s['runs'][:2]]==['live2','live'])
 check('snapshot chain cap and live order',len(s['chains'])==50 and s['chains'][0]['id']=='live')
+# Presentation fields: repo, kind, label, detail, step; detail verdict and findings.
+tmp=os.environ['TEST_TMP']
+os.makedirs(tmp+'/mainrepo/.git'); os.makedirs(tmp+'/mainrepo/sub/deep')
+os.makedirs(tmp+'/wtmain/.git/worktrees/n'); os.makedirs(tmp+'/wt/src')
+with open(tmp+'/wt/.git','w') as f: f.write('gitdir: '+tmp+'/wtmain/.git/worktrees/n\n')
+os.makedirs(tmp+'/plain/dir')
+def rows(): 
+ s=json.loads(run().stdout); return {x['id']:x for x in s['runs']}, {x['id']:x for x in s['chains']}
+for n in [x for x in os.listdir(r) if x.endswith('.json')]: os.unlink(r+'/'+n)
+for n in os.listdir(r+'/chains'): os.unlink(r+'/chains/'+n)
+pb=dict(agent='codex',model='m',account='a',started=date(1),ended=date(1))
+put('g1.run.json',dict(pb,id='g1',status='exit 0',cwd=tmp+'/mainrepo/sub/deep'))
+put('g2.run.json',dict(pb,id='g2',status='exit 0',cwd=tmp+'/wt/src'))
+put('g3.run.json',dict(pb,id='g3',status='exit 0',cwd=tmp+'/plain/dir'))
+rr,_=rows()
+check('repo from git dir', rr['g1']['repo']=='mainrepo')
+check('repo from worktree file', rr['g2']['repo']=='wtmain')
+# A stray .git above the temp dir must not matter: hide every marker for this check.
+with patch.object(snapshot.os.path,'isdir',return_value=False), patch.object(snapshot.os.path,'isfile',return_value=False):
+ check('repo fallback basename', snapshot.repo_name(tmp+'/plain/dir')=='dir' and snapshot.repo_name(tmp+'/nowhere/x')=='x')
+for n in ('g1','g2','g3'): os.unlink(r+'/'+n+'.run.json')
+chain=lambda i,state,phase=None,**k: put('chains/%s.json'%i,dict(id=i,state=state,phase=phase,started=date(1),root=root,logs_root=root,**k))
+start=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())],text=True,env=dict(os.environ,LC_ALL='C')).strip()
+for i,ph in (('c1','coding'),('c2','verify'),('c3','review'),('c4','fix'),('c5','verify-fix')):
+ chain(i,'running',ph,pid=os.getpid(),pid_start=start)
+for i,st in (('d1','READY'),('d2','READY (1 fix round)'),('d3','NEEDS-PM: design finding'),('d4','NEEDS-PM: verify failed after fix'),('d5','NEEDS-PM: FIX without precise findings'),('d6','NEEDS-PM: route failed (exit 2: no route)'),('d7','NEEDS-PM: coder exit 1')):
+ chain(i,st,'done' if i=='d1' else 'review')
+put('w.run.json',dict(base,id='w',status='running',holder=os.getpid(),started=date(1)))
+put('x0.run.json',dict(pb,id='x0',status='exit 0',cwd=root)); put('x1.run.json',dict(pb,id='x1',status='exit 3',cwd=root))
+put('x2.run.json',dict(pb,id='x2',status='killed (cap)',cwd=root)); put('x3.run.json',dict(pb,id='x3',status='stale',cwd=root))
+put('l.run.json',dict(base,id='l',status='running',holder=os.getpid(),started=date(1)))
+for f in ('w.ask',): open(logs+'/'+f,'w').write('Pick one?')
+rr,cc=rows(); kd=lambda x:(x['kind'],x['label'],x['detail'])
+check('kind running phase', kd(cc['c1'])==('running','Running','Code') and kd(cc['c2'])[2]=='Verify' and kd(cc['c3'])[2]=='Review' and kd(cc['c4'])[2]=='Fix' and kd(cc['c5'])[2]=='Verify' and kd(rr['l'])[:2]==('running','Running'))
+check('kind needs answer', kd(rr['w'])==('needs-answer','Needs your answer',None) and rr['w']['status']=='running')
+check('kind ready fix round', kd(cc['d1'])==('ready','Ready',None) and kd(cc['d2'])==('ready','Ready','1 fix round') and cc['d2']['state']=='READY (1 fix round)')
+check('kind needs pm design', kd(cc['d3'])==('needs-pm','Needs PM decision','design'))
+check('kind needs pm verify', kd(cc['d4'])==('needs-pm','Needs PM decision','verify failed') and kd(cc['d5'])==('needs-pm','Needs PM decision','unclear findings'))
+check('kind failed other', kd(cc['d6'])==('failed','Failed','route failed') and kd(cc['d7'])==('failed','Failed','coder exit 1'))
+check('kind run exit codes', kd(rr['x0'])==('ready','Done',None) and kd(rr['x1'])==('failed','Failed','exit 3') and kd(rr['x2'])==('failed','Failed','killed (cap)') and kd(rr['x3'])==('failed','Failed','stale'))
+os.makedirs(root+'/.git',exist_ok=True); cc=rows()[1]
+check('chain step', [cc[i]['step'] for i in ('c1','c2','c3','c4','c5','d1')]==[1,2,3,4,4,4] and cc['c1']['repo']==os.path.basename(root))
+chain('v','NEEDS-PM: design finding','review')
+body='# Chain v\n\nState: x\nVerdict: FIX\n\nlog line\n\nFindings:\nlib/a.py:42 — first --token secret problem\nDESIGN: poll in background?\n\nReviewer output:\nVERDICT: FIX\nlib/zzz.py:1 — not a finding\n'
+open(logs+'/v.chain.md','w').write(body)
+d=json.loads(run('--detail','v').stdout)
+check('detail verdict and findings', d['verdict']=='FIX' and d['findings'][0]=={'where':'lib/a.py:42','text':d['findings'][0]['text'],'design':False} and 'secret' not in d['findings'][0]['text'] and d['findings'][1]=={'where':None,'text':'poll in background?','design':True} and len(d['findings'])==2)
+open(logs+'/v.chain.md','w').write('Verdict: FIX\n\nFindings:\n'+''.join('f.py:%d — t%d\n'%(n,n) for n in range(60))+'\nReviewer output:\n')
+check('detail findings cap 50', len(json.loads(run('--detail','v').stdout)['findings'])==50)
+body='# Chain v\n\nState: x\nVerdict: FIX\n\nlog\n\nFindings:\nlib/a.py:42 — real finding\n\nReviewer output:\nVERDICT: FIX\nDESIGN: poll in background?\nDESIGN: poll in background?\nDESIGN: second question\n\nFix round diff stat:\n'
+open(logs+'/v.chain.md','w').write(body)
+f=json.loads(run('--detail','v').stdout)['findings']
+check('detail design from reviewer output', [(x['design'],x['text']) for x in f]==[(False,'real finding'),(True,'poll in background?'),(True,'second question')])
+for i,st in (('s1','NEEDS-PM: design finding'),('s2','NEEDS-PM: no reviewer verdict'),('s3','NEEDS-PM: FIX without precise findings'),('s4','NEEDS-PM: verify failed after fix'),('s5','NEEDS-PM: coder exit 1'),('s6','READY')):
+ put('chains/%s.json'%i,dict(id=i,state=st,started=date(1),root=root))
+cc=rows()[1]
+check('chain step from state', [cc[i]['step'] for i in ('s1','s2','s3','s4','s5','s6')]==[3,3,3,2,1,4])
 PY

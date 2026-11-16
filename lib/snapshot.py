@@ -50,16 +50,77 @@ def safe_file(root, name):
             os.close(directory)
 
 
-def safe_read(root, name, lines=False):
+def safe_read(root, name, lines=False, full=False):
     try:
         with os.fdopen(safe_file(root, name), 'rb') as f:
             data = f.read().decode('utf-8', 'replace')
         data = redact.redact(data, limit=None)
+        if full:
+            return data
         if lines:
             data = ''.join(data.splitlines(keepends=True)[-200:])
         return data.encode('utf-8')[-65536:].decode('utf-8', 'ignore')
     except (OSError, ValueError, TypeError, SystemExit):
         return None
+
+
+def repo_name(path):
+    """Basename of the main repository holding path; never runs git."""
+    if not isinstance(path, str) or not path:
+        return None
+    here = os.path.abspath(path)
+    cur = here
+    while True:
+        marker = os.path.join(cur, '.git')
+        if os.path.isdir(marker):
+            return os.path.basename(cur) or os.path.basename(here)
+        if os.path.isfile(marker):
+            try:
+                with open(marker, encoding='utf-8', errors='replace') as f:
+                    first = f.readline().strip()
+            except OSError:
+                first = ''
+            if first.startswith('gitdir:'):
+                gitdir = os.path.normpath(first[7:].strip())
+                parts = gitdir.split(os.sep)
+                if '.git' in parts:
+                    index = len(parts) - 1 - parts[::-1].index('.git')
+                    main = os.sep.join(parts[:index])
+                    if main:
+                        return os.path.basename(main)
+            return os.path.basename(cur) or os.path.basename(here)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return os.path.basename(here) or here
+        cur = parent
+
+
+PHASES = {'coding': 'Code', 'verify': 'Verify', 'verify-fix': 'Verify', 'review': 'Review', 'fix': 'Fix'}
+STEPS = {'coding': 1, 'verify': 2, 'review': 3, 'fix': 4, 'verify-fix': 4, 'done': 4}
+PM_DETAIL = (('design finding', 'design'), ('verify failed', 'verify failed'), ('FIX without precise findings', 'unclear findings'))
+
+
+def classify(text, phase=None, is_waiting=False):
+    """Return (kind, label, detail) for a run status or chain state."""
+    text = text if isinstance(text, str) else ''
+    if is_waiting:
+        return 'needs-answer', 'Needs your answer', None
+    if text == 'running':
+        return 'running', 'Running', PHASES.get(phase)
+    if text == 'READY':
+        return 'ready', 'Ready', None
+    if text.startswith('READY (') and text.endswith(')'):
+        return 'ready', 'Ready', text[7:-1]
+    if text.startswith('NEEDS-PM:'):
+        reason = text[len('NEEDS-PM:'):].strip()
+        for prefix, detail in PM_DETAIL:
+            if reason.startswith(prefix):
+                return 'needs-pm', 'Needs PM decision', detail
+        short = re.split(r'[(:]', reason, 1)[0].strip()
+        return 'failed', 'Failed', short or reason
+    if text in ('exit 0', 'done'):
+        return 'ready', 'Done', None
+    return 'failed', 'Failed', text or None
 
 
 def mtime(root, name):
@@ -98,12 +159,80 @@ def run_row(record):
     status = runstatus.derive(record)
     pending, question = waiting(record, status)
     row = {k: record.get(k) for k in ('id', 'agent', 'model', 'account', 'started', 'ended', 'cwd')}
-    row.update(status=status, waiting=pending, question=question)
+    kind, label, detail = classify(status, None, pending)
+    asked = mtime(record['cwd'], record['id'] + '.ask') if pending and isinstance(record.get('cwd'), str) else None
+    asked = datetime.datetime.fromtimestamp(asked / 1e9, datetime.timezone.utc).isoformat() if asked else None
+    row.update(asked=asked, status=status, waiting=pending, question=question, repo=repo_name(record.get('cwd')), kind=kind, label=label, detail=detail)
     return row
 
 
 def chain_row(record):
-    return {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root')}
+    row = {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root')}
+    state = record.get('state')
+    kind, label, detail = classify(state, record.get('phase'))
+    phase = record.get('phase')
+    step = 4 if isinstance(state, str) and state.startswith('READY') else STEPS.get(phase) or state_step(state)
+    row.update(repo=repo_name(record.get('root')), kind=kind, label=label, detail=detail, step=step)
+    return row
+
+
+FINDING = re.compile(r'^(?P<where>\S+:\d+(?:-\d+)?)\s+[\u2014\u2013-]+\s+(?P<text>.+)$')
+
+
+def parse_summary(full):
+    """Return (verdict, findings) from a chain.md body.
+
+    Findings: lines come from the Findings block; DESIGN: lines also come from Reviewer output.
+    """
+    verdict, findings, seen, section = None, [], set(), None
+    for raw in (full or '').splitlines():
+        if raw.strip() == 'Findings:':
+            section = 'findings'
+            continue
+        if raw.strip() == 'Reviewer output:':
+            section = 'reviewer'
+            continue
+        if raw.strip() == 'Fix round diff stat:':
+            section = None
+            continue
+        if section is None:
+            if verdict is None and raw.startswith('Verdict:'):
+                verdict = raw[8:].strip() or None
+            continue
+        line = raw.strip()
+        if line.startswith(('- ', '* ')):
+            line = line[2:].strip()
+        if not line or len(findings) >= 50:
+            continue
+        match = FINDING.match(line)
+        if line.startswith('DESIGN:'):
+            item = dict(where=None, text=line[7:].strip(), design=True)
+        elif section == 'reviewer':
+            continue
+        elif match:
+            item = dict(where=match.group('where'), text=match.group('text'), design=False)
+        else:
+            item = dict(where=None, text=line, design=False)
+        item['text'] = redact.redact(item['text'], limit=None)
+        key = (item['design'], item['text'])
+        if key in seen:
+            continue
+        seen.add(key)
+        findings.append(item)
+    return verdict, findings
+
+
+def state_step(state):
+    """Pipeline step implied by a stopped chain's state when no phase was recorded."""
+    text = state if isinstance(state, str) else ''
+    if text.startswith('READY'):
+        return 4
+    reason = text[len('NEEDS-PM:'):].strip() if text.startswith('NEEDS-PM:') else ''
+    if reason.startswith(('design finding', 'no reviewer verdict', 'FIX without precise findings')):
+        return 3
+    if reason.startswith('verify failed'):
+        return 2
+    return 1
 
 
 def records(subdir, suffix, chain=False):
@@ -188,7 +317,9 @@ def main(args):
     chains, _ = records('chains', '.json', True)
     run = next((r for r in runs if r['id'] == ident), None)
     chain = next((c for c in chains if c['id'] == ident), None)
-    summary = safe_read(chain.get('logs_root') or chain.get('root'), ident + '.chain.md') if chain else None
+    full = safe_read(chain.get('logs_root') or chain.get('root'), ident + '.chain.md', full=True) if chain else None
+    summary = full.encode('utf-8')[-65536:].decode('utf-8', 'ignore') if full is not None else None
+    verdict, findings = parse_summary(full)
     tail = None
     log_note = None
     if run and isinstance(run.get('log'), str) and isinstance(run.get('cwd'), str):
@@ -197,7 +328,7 @@ def main(args):
             tail = safe_read(run['cwd'], os.path.basename(run['log']), True)
         elif os.path.commonpath((os.path.abspath(run['cwd']), os.path.abspath(run['log']))) != os.path.abspath(run['cwd']):
             log_note = 'log outside repo: ' + run['log']
-    print(json.dumps(dict(id=ident, run=run_row(run) if run else None, chain=chain_row(chain) if chain else None, summary=summary, log_tail=tail, log_note=log_note)))
+    print(json.dumps(dict(id=ident, run=run_row(run) if run else None, chain=chain_row(chain) if chain else None, summary=summary, log_tail=tail, log_note=log_note, verdict=verdict, findings=findings)))
     return 0 if run or chain else 1
 
 
