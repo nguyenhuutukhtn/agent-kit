@@ -308,3 +308,56 @@ test('install-hooks adds exactly one Read guard on repeated installs', () => {
     assert.strictEqual(groups[0].hooks.length, 1); assert.match(groups[0].hooks[0].command, /claude-read-guard\.sh/);
   }
 });
+
+test('Codex shell read guard limits simple reads and exempts workers', async () => {
+  const root = tmp(); const outside = tmp();
+  fs.writeFileSync(path.join(root, '.agent-kit.toml'), '');
+  fs.writeFileSync(path.join(root, 'big.txt'), Buffer.alloc(20000));
+  fs.writeFileSync(path.join(root, 'small.txt'), 'small');
+  fs.mkdirSync(path.join(root, 'build', 'logs'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'build', 'logs', 'X.log'), 'log');
+  const transcript = path.join(root, 'session.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ payload: { source: 'exec' } }) + '\n');
+  const script = path.join(__dirname, '..', 'hooks', 'codex-read-guard.sh');
+  const payload = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: root, tool_input: { command: 'cat big.txt' } };
+  const check = async (p, deny = false, env = {}) => {
+    const r = await guardedSpawn(script, root, typeof p === 'string' ? p : JSON.stringify(p), env);
+    assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr, '');
+    if (deny) assert.strictEqual(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    else assert.strictEqual(r.stdout, '');
+  };
+  const cmd = (command) => ({ ...payload, tool_input: { command } });
+  for (const c of ['cat big.txt', 'less big.txt', 'bat big.txt', 'more big.txt', 'nl big.txt', 'tac big.txt', '/bin/cat big.txt', '/usr/bin/less big.txt', 'cat build/logs/X.log', 'cat build/logs/*.log']) await check(cmd(c), true);
+  await check(cmd('cat ~/big.txt'), true, { HOME: root });
+  await check(cmd('cat $GUARD_TEST_FILE'), false, { GUARD_TEST_FILE: 'big.txt' });
+  for (const c of ['cat small.txt', 'cat big.txt | head', "sed -n '1,40p' big.txt", 'grep -n x big.txt']) await check(cmd(c));
+  await check({ ...payload, cwd: outside }); await check(payload, false, { AGENT_KIT_READ_GUARD: '0' });
+  await check({ ...payload, transcript_path: transcript }); await check({ ...payload, tool_name: 'Read' }); await check('{bad');
+});
+
+test('Codex hook installer merges, backs up and is idempotent', () => {
+  const dir = tmp(); const file = path.join(dir, 'hooks.json');
+  const install = (...args) => spawnSync('bash', [path.join(__dirname, '..', 'bin', 'agent-kit'), 'install-hooks', '--codex', '--hooks-file', file, ...args], { encoding: 'utf8' });
+  assert.strictEqual(install().status, 0);
+  assert.match(install().stdout, /no change/);
+  const original = { other: true, hooks: { PreToolUse: [{ matcher: 'Other', hooks: [{ type: 'command', command: 'echo x' }] }] } };
+  fs.writeFileSync(file, JSON.stringify(original));
+  assert.match(install().stdout, /Trust.*Codex/);
+  const once = fs.readFileSync(file, 'utf8'); const data = JSON.parse(once);
+  assert.deepStrictEqual(data.hooks.PreToolUse[0], original.hooks.PreToolUse[0]);
+  assert.strictEqual(data.hooks.PreToolUse[1].matcher, 'Bash');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file + '.bak-agent-kit')), original);
+  assert.match(install().stdout, /no change/); assert.strictEqual(fs.readFileSync(file, 'utf8'), once);
+  for (const args of [['--settings', 'x'], ['--sample'], ['--remove-sample']]) {
+    const result = install(...args); assert.strictEqual(result.status, 2); assert.match(result.stderr, /usage:/);
+  }
+  const noPath = spawnSync('python3', [path.join(__dirname, '..', 'hooks', 'install_hooks.py'), '--codex', '--hooks-file'], { encoding: 'utf8' });
+  assert.strictEqual(noPath.status, 2); assert.match(noPath.stderr, /usage:/);
+  const missing = tmp(); const hooks = path.join(missing, 'hooks');
+  fs.cpSync(path.join(__dirname, '..', 'hooks'), hooks, { recursive: true });
+  fs.unlinkSync(path.join(hooks, 'codex-read-guard.sh'));
+  const target = path.join(missing, 'hooks.json');
+  const result = spawnSync('python3', [path.join(hooks, 'install_hooks.py'), '--codex', '--hooks-file', target], { encoding: 'utf8' });
+  assert.notStrictEqual(result.status, 0); assert.match(result.stderr, /codex-read-guard\.sh does not exist/);
+  assert.strictEqual(fs.existsSync(target), false);
+});

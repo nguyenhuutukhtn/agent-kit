@@ -293,8 +293,7 @@ def parse_iso(value):
 
 def pm_usage(scorecard_path, records, cwd, since_override, until):
     root = os.environ.get("AGENT_CLAUDE_PROJECTS", os.path.expanduser("~/.claude/projects"))
-    if not os.path.exists(root):
-        return None
+    codex_root = os.environ.get("AGENT_CODEX_SESSIONS", os.path.expanduser("~/.codex/sessions"))
     try:
         if since_override:
             since = parse_iso(since_override)
@@ -371,6 +370,60 @@ def pm_usage(scorecard_path, records, cwd, since_override, until):
                             result["cache_write"] += write
                 except OSError:
                     continue
+        claude_requests = result["requests"]
+        for directory, _, files in os.walk(codex_root):
+            for name in files:
+                if not name.endswith(".jsonl"):
+                    continue
+                path = os.path.join(directory, name)
+                try:
+                    if os.stat(path).st_mtime < since.timestamp():
+                        continue
+                    with open(path, encoding="utf-8") as handle:
+                        try:
+                            meta = json.loads(next(handle))
+                            payload = meta.get("payload", {})
+                            location = os.path.realpath(payload["cwd"])
+                            if (meta.get("type") != "session_meta" or payload.get("source") == "exec"
+                                    or os.path.commonpath([target, location]) != target):
+                                continue
+                        except (ValueError, TypeError, AttributeError, KeyError, StopIteration):
+                            continue
+                        model = "-"
+                        for line in handle:
+                            try:
+                                entry = json.loads(line)
+                                if not isinstance(entry, dict):
+                                    continue
+                                payload = entry.get("payload")
+                                if not isinstance(payload, dict):
+                                    continue
+                                if entry.get("type") == "turn_context":
+                                    model = str(payload.get("model") or "-")
+                                    continue
+                                if entry.get("type") != "event_msg" or payload.get("type") != "token_count":
+                                    continue
+                                info = payload.get("info")
+                                usage = info.get("last_token_usage") if isinstance(info, dict) else None
+                                if not isinstance(usage, dict) or not since < parse_iso(entry.get("timestamp")) <= end:
+                                    continue
+                            except (ValueError, TypeError, AttributeError):
+                                continue
+                            read = ledger_number(usage, "cached_input_tokens")
+                            write = ledger_number(usage, "cache_write_input_tokens")
+                            incoming = ledger_number(usage, "input_tokens")
+                            output = ledger_number(usage, "output_tokens")
+                            model_totals = result["by_model"].setdefault(model, {"requests": 0, "input": 0, "output": 0})
+                            for values in (result, model_totals):
+                                values["requests"] += 1
+                                values["input"] += incoming
+                                values["output"] += output
+                            result["cache_read"] += read
+                            result["cache_write"] += write
+                except (OSError, UnicodeError):
+                    continue
+        if result["requests"] > claude_requests:
+            result["source"] = "claude-transcript+codex-session" if claude_requests else "codex-session"
         return result if result["requests"] else None
     except (OSError, ValueError, StopIteration, UnicodeError) as error:
         print("close: PM usage unavailable: %s" % error, file=sys.stderr)
