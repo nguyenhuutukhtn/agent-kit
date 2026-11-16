@@ -1,0 +1,14 @@
+# PM Host Contract
+
+A PM host must provide: shell, file edit, long wait that wakes the PM, ask the user, no self-spawned subagents, guarded reads, PM token logging.
+
+| PM Need | Claude Code | Codex CLI |
+| --- | --- | --- |
+| Shell | Bash tool | shell tool |
+| File edit | File editing tools | File editing tools |
+| Wait / wake-up | background shell (`run_in_background`) running `agent-chain --wait` | `agent-chain --wait <ID> --minutes N` / `agent-status <ID> --wait` in the foreground shell with N below the host shell-call timeout; rerun the wait when it returns without a state change; Paseo heartbeat only for wake-up after the session ends (`PASEO_AGENT_ID=<id> paseo heartbeat create --max-runs N`) |
+| Ask user | Plain reply | Plain reply plus `agent-notify` |
+| Reset | `/clear` or new session | End the session and start a new `codex` session (no `/clear`) |
+| Subagents | Never self-spawn; CLI orchestration (`agent-chain`) | Never use Codex subagent/spawn tools; CLI orchestration only |
+| Guarded reads | `agent-kit install-hooks` | `agent-kit install-hooks --codex` (user trusts the hook once) |
+| PM token logging | Claude transcripts | `agent-task close` reads `~/.codex/sessions` (non-`exec` sessions in the repo) |

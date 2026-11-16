@@ -8,7 +8,7 @@ context is still useful and uncompacted, and the same worker tier fits. State th
 Start fresh when the area changes, most prior context is dead weight, the session was compacted, or another tier
 fits better. A fresh brief contains all required context; a continuation prompt names only new facts and files.
 
-## Session reset and /clear
+## Session reset (host.md)
 
 At the end of every reply, check whether to reset: context large or compacted, a task closed, the next topic unrelated.
 
@@ -21,11 +21,11 @@ Hard rule (user decision 2026-11-13): a warm context is not a reason to keep goi
   decisions launched at once.
 - Session compacted, or two tasks closed in it: reset at the next quiet point regardless.
 Never reset with an unanswered question or unsaved decision; first write decisions and the next action to PM state.
-Before `/clear` or a new session, stop every background shell and wait loop this session started (in the Cursor
-extension `/clear` leaves the old process alive and a finishing task can wake an invisible PM). Wait loops wait on a
-PID (`while kill -0 <pid>`) or use a self-excluding pattern (`pgrep -f '[c]heck.sh …'`). One PM session owns a task:
-never Reload Window mid-turn. If a reset helps, give a short reason and a one-line opening prompt pointing to PM
-state and the active brief.
+Before a session reset (host.md) or a new session, stop every background shell and wait loop this session started
+(Claude Code in the Cursor extension: a reset leaves the old process alive and a finishing task can wake an
+invisible PM). Wait loops wait on a PID (`while kill -0 <pid>`) or use a self-excluding pattern
+(`pgrep -f '[c]heck.sh …'`). One PM session owns a task: never Reload Window mid-turn (Claude Code). If a reset
+helps, give a short reason and a one-line opening prompt pointing to PM state and the active brief.
 
 ## PM state hygiene
 

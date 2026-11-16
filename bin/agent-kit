@@ -319,7 +319,7 @@ if [[ "${1:-}" == "doctor" ]]; then
     [[ -L "$HOME/.claude/skills/agent-orchestration" ]] && check ok agent-orchestration linked || check MISSING agent-orchestration 'run install.sh'
     [[ -L "$HOME/.claude/skills/pm-core" ]] && check ok pm-core linked || check WARN pm-core 'run install.sh'
     [[ -f "$HOME/.claude/settings.json" ]] && grep -q claude-subagent.sh "$HOME/.claude/settings.json" && grep -q claude-read-guard.sh "$HOME/.claude/settings.json" && check ok hooks installed || check WARN hooks 'run agent-kit install-hooks'
-    if [[ -d "$HOME/.codex" ]]; then
+    if [[ -d "${CODEX_HOME:-$HOME/.codex}" ]]; then
         codex_hooks="${CODEX_HOME:-$HOME/.codex}/hooks.json"
         [[ -f "$codex_hooks" ]] && grep -q codex-read-guard.sh "$codex_hooks" && check ok 'codex hooks' installed || check WARN 'codex hooks' 'run agent-kit install-hooks --codex'
     fi

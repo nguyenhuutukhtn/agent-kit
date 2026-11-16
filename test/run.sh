@@ -473,12 +473,13 @@ ok "port-stop refuses own ancestor" "$ancestor_status|$ancestor_said|$ancestor_a
 # ---- install.sh: share layout and Remote-SSH extension destination ----
 INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0"
 EXT_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/extension/package.json")"
-env HOME="$INST" bash "$HERE/install.sh" >/dev/null 2>&1
+env HOME="$INST" CODEX_HOME="$INST/.codex" bash "$HERE/install.sh" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
 ok "install leaves no ~/.local/test" "$([[ -e "$INST/.local/test" ]] && echo yes || echo no)" "no"
 ok "install puts fake_agent in share/test" "$([[ -f "$INST/.local/share/agent-kit/test/fake_agent.sh" ]] && echo yes || echo no)" "yes"
 ok "install puts USER.md in share" "$([[ -f "$INST/.local/share/agent-kit/USER.md" ]] && echo yes || echo no)" "yes"
 ok "install links pm-core skill" "$([[ -L "$INST/.claude/skills/pm-core" ]] && echo yes || echo no)" "yes"
+ok "install links codex skills" "$([[ -L "$INST/.codex/skills/pm-core" && -L "$INST/.codex/skills/agent-orchestration" ]] && echo yes || echo no)" "yes"
 ok "install puts extension in vscode-server" "$([[ -f "$INST/.vscode-server/extensions/local.agent-monitor-$EXT_VER/package.json" ]] && echo yes || echo no)" "yes"
 ok "install removes old vscode-server extension" "$([[ -e "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0" ]] && echo yes || echo no)" "no"
 
