@@ -3,7 +3,7 @@ import { z } from "zod";
 const nullable = z.string().nullable();
 export const kinds = z.enum(["running", "needs-answer", "needs-pm", "ready", "failed"]);
 const shown = { repo: nullable, kind: kinds, label: z.string(), detail: nullable };
-export const runShape = z.object({ id: z.string(), agent: nullable, model: nullable, account: nullable, status: nullable, started: nullable, ended: nullable, cwd: nullable, waiting: z.boolean(), question: nullable, asked: nullable, ...shown });
+export const runShape = z.object({ id: z.string(), agent: nullable, model: nullable, account: nullable, status: nullable, started: nullable, ended: nullable, cwd: nullable, waiting: z.boolean(), question: nullable, asked: nullable, subagent: z.boolean(), ...shown });
 export const chainShape = z.object({ id: z.string(), state: nullable, phase: nullable, phase_detail: nullable, started: nullable, phase_started: nullable, root: nullable, ...shown, step: z.number() });
 const finding = z.object({ where: nullable, text: z.string(), design: z.boolean() });
 const quotaRow = z.object({ pool: z.string(), account: z.string(), window: z.string(), remaining: z.union([z.number(), z.string(), z.null()]), reset: z.union([z.string(), z.number(), z.null()]), balance_usd: z.number().optional() });

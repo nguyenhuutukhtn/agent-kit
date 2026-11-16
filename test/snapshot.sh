@@ -14,6 +14,7 @@ SH
 cat > "$TMP/bin/agent-quota" <<'SH'
 #!/usr/bin/env bash
 if [[ ${QUOTA_FAIL:-} == 1 ]]; then echo 'quota failed' >&2; exit 1; fi
+if [[ ${QUOTA_ERROR_ROW:-} == 1 ]]; then printf '[{"pool":"p","account":"-","window":"-","remaining":"error","reset":"HTTP 500 --token secret\\nmore"},{"pool":"test","account":"a","window":"day","remaining":50,"reset":"soon"}]\n'; exit 0; fi
 printf '[{"pool":"test","account":"a","window":"day","remaining":50,"reset":"soon"}]\n'
 SH
 chmod +x "$TMP/bin/agent-answer" "$TMP/bin/agent-quota"
@@ -165,4 +166,21 @@ for i,st in (('s1','NEEDS-PM: design finding'),('s2','NEEDS-PM: no reviewer verd
  put('chains/%s.json'%i,dict(id=i,state=st,started=date(1),root=root))
 cc=rows()[1]
 check('chain step from state', [cc[i]['step'] for i in ('s1','s2','s3','s4','s5','s6')]==[3,3,3,2,1,4])
+# Quota binary lookup without AGENT_KIT_SNAPSHOT_BIN_DIR: PATH lookup, and a clean error when missing.
+fakebin=os.environ['TEST_TMP']+'/pathbin'; os.makedirs(fakebin)
+import shutil as _sh
+_sh.copy(os.environ['TEST_TMP']+'/bin/agent-quota',fakebin+'/agent-quota')
+base_env={k:v for k,v in os.environ.items() if k!='AGENT_KIT_SNAPSHOT_BIN_DIR'}
+check('quota via PATH', json.loads(run('--quota',env=dict(base_env,PATH=fakebin+':'+os.environ['PATH'])).stdout)['quota'][0]['pool']=='test')
+captured=io.StringIO()
+with patch.dict(os.environ, AGENT_KIT_SNAPSHOT_BIN_DIR='', PATH='/nonexistent'), contextlib.redirect_stdout(captured):
+ result=snapshot.main(['--quota'])
+check('quota binary missing', result==0 and 'agent-quota not found' in json.loads(captured.getvalue())['error'])
+put('claude-aaa.run.json',dict(pb,id='claude-aaa',agent='claude',status='done',cwd=root,agentId='aaa',log='/h/.claude/projects/p/s/subagents/agent-aaa.jsonl'))
+put('plain.run.json',dict(pb,id='plain',status='done',cwd=root))
+rr=rows()[0]
+check('run subagent flag', rr['claude-aaa']['subagent'] is True and rr['plain']['subagent'] is False)
+p=run('--quota',env=dict(os.environ,QUOTA_ERROR_ROW='1'))
+qr=json.loads(p.stdout)['quota']
+check('quota error row redacted one line', len(qr)==2 and 'secret' not in qr[0]['reset'] and '\n' not in qr[0]['reset'] and qr[1]['pool']=='test')
 PY

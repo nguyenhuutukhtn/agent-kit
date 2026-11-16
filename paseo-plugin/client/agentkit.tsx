@@ -8,7 +8,8 @@ import { snapshotRpc, detailRpc, quotaRpc } from "../shared/agentkit";
 import type { Chain, Kind, Run } from "../shared/agentkit";
 import { AnswerSheet } from "./answer";
 import { ICON, KIND_ICON as KIND_ICON_FOR } from "./icons";
-import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, describeError, quotaLevel, resetText, took, worstFirst } from "./status";
+import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
+import { QuotaList } from "./quota";
 import { Banner, Btn, Card, Chip, Head, KindIcon, MONO, More, Row, Tag } from "./ui";
 import type { UI } from "./ui";
 
@@ -44,7 +45,7 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
   const [repo, setRepo] = useState<string | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [allQuota, setAllQuota] = useState(false), [older, setOlder] = useState(false);
+  const [older, setOlder] = useState(false), [showSub, setShowSub] = useState(false), [subOpen, setSubOpen] = useState<Record<string, boolean>>({});
   const open = (id: string) => openScreen({ screenId: "detail", params: { id } });
 
   const runs = data.data?.runs ?? [], chains = data.data?.chains ?? [];
@@ -55,18 +56,21 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
   const inRepo = (r: { repo: string | null }) => !active || (r.repo || "unknown") === active;
   const waiting = runs.filter(r => r.waiting && inRepo(r));
   const runningChains = chains.filter(ch => ch.kind === "running" && inRepo(ch));
-  const runningRuns = runs.filter(r => r.kind === "running" && !r.waiting && inRepo(r) && !chains.some(ch => ch.kind === "running" && owns(ch, r)));
+  const liveRuns = runs.filter(r => r.kind === "running" && !r.waiting && inRepo(r) && !chains.some(ch => ch.kind === "running" && owns(ch, r)));
+  const runningRuns = liveRuns.filter(r => !r.subagent);
+  const subGroups = [...new Set(liveRuns.filter(r => r.subagent).map(r => r.repo || "unknown"))].sort().map(name => ({ name, list: liveRuns.filter(r => r.subagent && (r.repo || "unknown") === name) }));
+  const hiddenSub = runs.filter(r => r.subagent && !r.waiting && r.kind !== "running" && inRepo(r)).length;
   const finished: Item[] = [
     ...chains.filter(ch => ch.kind !== "running" && inRepo(ch)).map(ch => ({ id: ch.id, kind: ch.kind, label: ch.label, detail: ch.detail, repo: ch.repo, when: ch.phase_started || ch.started })),
-    ...runs.filter(r => !r.waiting && r.kind !== "running" && inRepo(r) && !chains.some(ch => owns(ch, r))).map(r => ({ id: r.id, kind: r.kind, label: r.label, detail: r.detail, repo: r.repo, when: r.ended || r.started })),
+    ...runs.filter(r => !r.waiting && r.kind !== "running" && inRepo(r) && (showSub || !r.subagent) && !chains.some(ch => owns(ch, r))).map(r => ({ id: r.id, kind: r.kind, label: r.label, detail: r.detail, repo: r.repo, when: r.ended || r.started })),
   ].sort((a, b) => Date.parse(b.when || "") - Date.parse(a.when || ""));
-  const total = waiting.length + runningChains.length + runningRuns.length + finished.length;
+  const runningCount = runningChains.length + runningRuns.length + subGroups.reduce((n, g) => n + g.list.length, 0);
+  const total = waiting.length + runningCount + finished.length + hiddenSub;
 
   const dataAge = data.dataUpdatedAt ? now - data.dataUpdatedAt : 0;
   const stale = !!data.data && dataAge > 60000;
   const problem = describeError(data.error);
-  const rows = worstFirst(q.data?.quota ?? []);
-  const shownRows = allQuota ? rows : rows.slice(0, 3);
+  const entries = buildQuota(q.data?.quota ?? []);
   const quotaError = q.data?.error ? describeError({ message: q.data.error }).line : q.error ? describeError(q.error).line : "";
   const answerRun = answering ? runs.find(r => r.id === answering && r.waiting) : undefined;
 
@@ -108,8 +112,8 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
         </Card>)}
       </View>
 
-      {(runningChains.length > 0 || runningRuns.length > 0) && <View style={{ gap: 10 }}>
-        <Head ui={ui} title="Running" count={runningChains.length + runningRuns.length} kind="running" />
+      {runningCount > 0 && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Running" count={runningCount} kind="running" />
         {runningChains.map(ch => {
           const worker = runs.find(r => owns(ch, r) && r.kind === "running");
           return <Card key={ch.id} ui={ui} gap={12} onPress={() => open(ch.id)} label={`Open ${ch.id}`}>
@@ -132,36 +136,35 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
           </View>
           <Text style={small(ui)}>{model(r)}</Text>
         </Card>)}
+        {subGroups.map(g => {
+          const expanded = !!subOpen[g.name];
+          const longest = Math.max(...g.list.map(x => Date.now() - Date.parse(x.started || "")).filter(Number.isFinite), 0);
+          return <View key={g.name} style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setSubOpen({ ...subOpen, [g.name]: !expanded })} style={{ minHeight: 48, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
+              <Text style={{ flex: 1, fontSize: TYPE.sm, color: c.foreground }}>{`${g.name === "unknown" ? "PM" : `${g.name} PM`} \u00B7 ${g.list.length} Claude subagent${g.list.length === 1 ? "" : "s"} running \u00B7 ${ago(now - longest, now) || "0s"}`}</Text>
+              <Icon icon={ICON.chevron} size={16} color={RING} />
+            </Pressable>
+            {expanded && g.list.map(x => <Row key={x.id} ui={ui}><Pressable accessibilityRole="button" accessibilityLabel={`Open ${x.id}`} onPress={() => open(x.id)} style={{ minHeight: 44, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: c.surface2 }}>
+              <Text style={{ flex: 1, fontSize: TYPE.sm, color: c.foreground }}>{x.id}</Text><Text style={small(ui)}>{ago(x.started, now)}</Text>
+            </Pressable></Row>)}
+          </View>;
+        })}
       </View>}
 
       <View style={{ gap: 10 }}>
         <Head ui={ui} title="Quota" right={q.dataUpdatedAt ? <Text style={{ fontSize: TYPE.xs, color: c.foregroundMuted }}>{`checked ${ago(q.dataUpdatedAt, now)} ago`}</Text> : undefined} />
         {(q.data?.error || q.error) && <Banner ui={ui} text={/time/i.test(quotaError || "") ? "Quota check timed out after 40 s." : `Quota check failed. ${quotaError}`.trim()} action="Try again" onAction={() => void q.refetch()} />}
         {q.isLoading && <Skeleton ui={ui} />}
-        {rows.length > 0 && <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 4 }}>
-          {shownRows.map((r, i) => {
-            const level = quotaLevel(r.remaining, r.balance_usd);
-            const tone = level === "low" ? STATUS.failed.fg : level === "warn" ? STATUS["needs-pm"].fg : c.foreground;
-            const pct = typeof r.remaining === "number" ? Math.max(0, Math.min(100, r.remaining)) : null;
-            const value = r.balance_usd !== undefined ? `$${r.balance_usd.toFixed(2)}` : pct !== null ? `${r.remaining}% left` : String(r.remaining ?? "n/a");
-            const reset = resetText(r.reset);
-            return <Row key={`${r.pool}${r.account}${r.window}${i}`} ui={ui} last={i === shownRows.length - 1}><View style={{ paddingVertical: 10, gap: 6 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                {level !== "ok" && <Icon icon={ICON.warn} size={16} color={tone} />}
-                <Text style={{ fontSize: TYPE.sm, fontWeight: "600", color: c.foreground }}>{cap(r.pool)}</Text>
-                <Text style={small(ui)}>{r.balance_usd !== undefined ? "balance" : [r.window, r.account].filter(v => v && v !== "-").join(" · ")}</Text>
-                <Text style={{ marginLeft: "auto", fontSize: TYPE.sm, fontWeight: "600", color: tone }}>{value}</Text>
-              </View>
-              {pct !== null && <View style={{ height: 6, borderRadius: 3, backgroundColor: c.surface2 }}><View style={{ width: `${pct}%`, height: 6, borderRadius: 3, backgroundColor: level === "ok" ? c.foregroundMuted : tone }} /></View>}
-              {(reset || level === "low") && <Text style={small(ui)}>{[level === "low" ? "Low" : "", reset].filter(Boolean).join(" · ")}</Text>}
-            </View></Row>;
-          })}
-        </View>}
-        {rows.length > 3 && <Btn ui={ui} label={allQuota ? "Show fewer" : `All ${rows.length} quota windows`} onPress={() => setAllQuota(!allQuota)} />}
+        {entries.length > 0 && <QuotaList ui={ui} entries={entries} onRetry={() => void q.refetch()} />}
       </View>
 
-      {finished.length > 0 && <View style={{ gap: 10 }}>
-        <Head ui={ui} title="Recent · today" right={!older && finished.length > 5 ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />
+      {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Recent · today" right={!older && (finished.length > 5 || hiddenSub > 0) ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />
+        {older && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: showSub }} onPress={() => setShowSub(!showSub)} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: showSub ? c.accent : RING, backgroundColor: showSub ? c.accent : "transparent", alignItems: "center", justifyContent: "center" }}>{showSub && <Icon icon={ICON.check} size={14} color={c.accentForeground} />}</View>
+          <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>Show Claude subagents</Text>
+        </Pressable>}
         <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
           {(older ? finished : finished.slice(0, 5)).map((it, i, all) => <Row key={it.id} ui={ui} last={i === all.length - 1 && (older || finished.length <= 5)}>
             <Pressable accessibilityRole="button" accessibilityLabel={`Open ${it.id}`} onPress={() => open(it.id)} style={{ minHeight: 64, paddingVertical: 10, paddingLeft: 14, paddingRight: 12, flexDirection: "row", alignItems: "center", gap: 12 }}>

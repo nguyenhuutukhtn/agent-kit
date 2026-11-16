@@ -46,16 +46,43 @@ export function resetText(reset: string | number | null): string {
   return `Resets ${sameDay ? "today" : next ? "tomorrow" : DAYS[d.getDay()]} ${hm}`;
 }
 
-export type QuotaLevel = "low" | "warn" | "ok";
+export type QuotaLevel = "error" | "low" | "warn" | "ok" | "na";
+export type QRow = { pool: string; account: string; window: string; remaining: number | string | null; reset: string | number | null; balance_usd?: number };
 export function quotaLevel(remaining: number | string | null, balance: number | undefined): QuotaLevel {
   if (balance !== undefined) return balance < 1 ? "warn" : "ok";
+  if (remaining === "error") return "error";
+  if (remaining === "n/a") return "na";
   if (typeof remaining !== "number") return "ok";
   return remaining < 15 ? "low" : remaining < 40 ? "warn" : "ok";
 }
-const RANK: Record<QuotaLevel, number> = { low: 0, warn: 1, ok: 2 };
-export function worstFirst<T extends { remaining: number | string | null; balance_usd?: number }>(rows: T[]): T[] {
-  const value = (r: T) => (r.balance_usd !== undefined ? r.balance_usd : typeof r.remaining === "number" ? r.remaining : 101);
-  return rows.slice().sort((a, b) => RANK[quotaLevel(a.remaining, a.balance_usd)] - RANK[quotaLevel(b.remaining, b.balance_usd)] || value(a) - value(b));
+const RANK: Record<QuotaLevel, number> = { low: 0, error: 1, warn: 2, ok: 3, na: 4 };
+const value = (r: QRow) => (r.balance_usd !== undefined ? r.balance_usd : typeof r.remaining === "number" ? r.remaining : 101);
+const resetMs = (r: QRow) => { const t = typeof r.reset === "number" ? (r.reset > 1e12 ? r.reset : r.reset * 1000) : Date.parse(String(r.reset)); return Number.isFinite(t) ? t : Infinity; };
+const levelOf = (r: QRow) => quotaLevel(r.remaining, r.balance_usd);
+/** One entry per row; all accounts of an agy pool collapse into one entry led by its best account. */
+export type QEntry = { row: QRow; members?: QRow[]; accounts?: number };
+export function buildQuota(rows: QRow[]): QEntry[] {
+  const entries: QEntry[] = [], groups = new Map<string, QRow[]>();
+  for (const r of rows) {
+    if (r.pool.startsWith("agy") && r.account && r.account !== "-" && typeof r.remaining === "number") {
+      const list = groups.get(r.pool) || [];
+      if (!list.length) entries.push({ row: r, members: list });
+      list.push(r);
+      groups.set(r.pool, list);
+    } else entries.push({ row: r });
+  }
+  for (const e of entries) {
+    if (!e.members) continue;
+    const byAccount = new Map<string, QRow>();
+    for (const r of e.members) { // an account is as full as its tightest window
+      const cur = byAccount.get(r.account);
+      if (!cur || value(r) < value(cur) || (value(r) === value(cur) && resetMs(r) < resetMs(cur))) byAccount.set(r.account, r);
+    }
+    const best = [...byAccount.values()].sort((a, b) => value(b) - value(a) || resetMs(a) - resetMs(b))[0];
+    e.row = best;
+    e.accounts = byAccount.size;
+  }
+  return entries.sort((a, b) => RANK[levelOf(a.row)] - RANK[levelOf(b.row)] || value(a.row) - value(b.row));
 }
 export type Problem = { schema: boolean; line: string };
 // One line, at most 160 chars, never raw JSON. A parse failure means the host CLI is older than the plugin.

@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -155,6 +156,12 @@ def waiting(record, status):
     return True, redact.redact(' '.join(question.splitlines()), limit=None)[:500]
 
 
+def is_subagent(record):
+    """A Claude subagent run (launched from a Claude PM session), not an agent-kit worker."""
+    log = record.get('log')
+    return record.get('agent') == 'claude' and ('agentId' in record or (isinstance(log, str) and '/subagents/' in log))
+
+
 def run_row(record):
     status = runstatus.derive(record)
     pending, question = waiting(record, status)
@@ -162,7 +169,7 @@ def run_row(record):
     kind, label, detail = classify(status, None, pending)
     asked = mtime(record['cwd'], record['id'] + '.ask') if pending and isinstance(record.get('cwd'), str) else None
     asked = datetime.datetime.fromtimestamp(asked / 1e9, datetime.timezone.utc).isoformat() if asked else None
-    row.update(asked=asked, status=status, waiting=pending, question=question, repo=repo_name(record.get('cwd')), kind=kind, label=label, detail=detail)
+    row.update(subagent=is_subagent(record), asked=asked, status=status, waiting=pending, question=question, repo=repo_name(record.get('cwd')), kind=kind, label=label, detail=detail)
     return row
 
 
@@ -281,8 +288,15 @@ def main(args):
     if args == ['--quota']:
         result = dict(generated=NOW.isoformat(), quota=[])
         try:
-            proc = subprocess.run([os.path.join(os.environ['AGENT_KIT_SNAPSHOT_BIN_DIR'], 'agent-quota'), '--json'], capture_output=True, text=True, check=True, timeout=40)
+            bin_dir = os.environ.get('AGENT_KIT_SNAPSHOT_BIN_DIR')
+            binary = os.path.join(bin_dir, 'agent-quota') if bin_dir else shutil.which('agent-quota')
+            if not binary:
+                raise OSError('agent-quota not found: set AGENT_KIT_BIN_DIR or add it to PATH')
+            proc = subprocess.run([binary, '--json'], capture_output=True, text=True, check=True, timeout=40)
             result['quota'] = json.loads(proc.stdout)
+            for row in result['quota']:
+                if isinstance(row, dict) and row.get('remaining') == 'error':
+                    row['reset'] = redact.redact(' '.join(str(row.get('reset', '')).split()), limit=120)
         except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             error = getattr(exc, 'stderr', None) or str(exc)
             if isinstance(error, bytes):
@@ -304,7 +318,7 @@ def main(args):
             print('not waiting', file=sys.stderr)
             return 3
         try:
-            proc = subprocess.run([os.path.join(os.environ['AGENT_KIT_SNAPSHOT_BIN_DIR'], 'agent-answer'), ident, answer], capture_output=True, text=True)
+            proc = subprocess.run([os.path.join(os.environ['AGENT_KIT_SNAPSHOT_BIN_DIR'], 'agent-answer') if os.environ.get('AGENT_KIT_SNAPSHOT_BIN_DIR') else (shutil.which('agent-answer') or 'agent-answer'), ident, answer], capture_output=True, text=True)
         except OSError as exc:
             print(' '.join(str(exc).splitlines()), file=sys.stderr)
             return 4
