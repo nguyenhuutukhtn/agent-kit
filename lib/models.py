@@ -40,8 +40,8 @@ def fail(path: str, line: int, message: str) -> None:
 
 
 def parse_file(path: Path):
-    data = {"routing": {}}
-    lines = {"routing": {}}
+    data = {"routing": {}, "quota_floor": {}}
+    lines = {"routing": {}, "quota_floor": {}}
     section = None
     declared_sections = set()
     try:
@@ -57,8 +57,8 @@ def parse_file(path: Path):
             continue
         if line.startswith("[") and line.endswith("]"):
             raw = line[1:-1]
-            if raw == "routing":
-                section = "routing"
+            if raw in ("routing", "quota_floor"):
+                section = raw
             elif raw.startswith("model.") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw[6:]):
                 section = "model." + raw[6:]
                 data.setdefault(section, {})
@@ -73,11 +73,14 @@ def parse_file(path: Path):
             continue
         if section is None:
             fail(str(path), number, "key outside a section")
-        match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*", line)
+        pattern = r"([a-z0-9][a-z0-9-]*)\s*=\s*(.*?)\s*" if section == "quota_floor" else r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*"
+        match = re.fullmatch(pattern, line)
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
-        allowed = set(ROLES) | HIGH_ROLES if section == "routing" else (MODEL_KEYS | OPTIONAL_MODEL_KEYS)
+        allowed = (set(ROLES) | HIGH_ROLES if section == "routing" else
+                   ENUMS["quota_pool"] | {"default"} if section == "quota_floor" else
+                   MODEL_KEYS | OPTIONAL_MODEL_KEYS)
         if key not in allowed:
             fail(str(path), number, f"unknown key {key!r}")
         try:
@@ -118,6 +121,11 @@ def shipped_path() -> Path:
 def validate(data, lines, origins, section_origins):
     tool_defaults = {}
     for section, values in data.items():
+        if section == "quota_floor":
+            for key, value in values.items():
+                if type(value) is not int or not 0 <= value <= 100:
+                    fail(*origins[section][key], f"quota floor {key} must be an integer from 0 to 100")
+            continue
         if section == "routing":
             for role, names in values.items():
                 base_role = role[:-5] if role.endswith("_high") else role
@@ -191,7 +199,7 @@ def load_registry():
     if override_path.is_file():
         over, over_lines = parse_file(override_path)
         for section, values in over.items():
-            if section == "routing":
+            if section in ("routing", "quota_floor"):
                 base[section].update(values)
                 base_lines[section].update(over_lines[section])
                 origins.setdefault(section, {}).update({key: (str(override_path), line)
@@ -207,6 +215,7 @@ def load_registry():
                     base_lines[section]["__section__"] = over_lines[section].get("__section__", 1)
                     section_origins[section] = (str(override_path), over_lines[section].get("__section__", 1))
     validate(base, base_lines, origins, section_origins)
+    base["quota_floor"].setdefault("default", 10)
     now_text = os.environ.get("AGENT_KIT_NOW")
     try:
         now = dt.datetime.fromisoformat(now_text.replace("Z", "+00:00")) if now_text else dt.datetime.now(dt.timezone.utc)
@@ -311,7 +320,7 @@ def load_quota_module():
     return module
 
 
-def apply_quota(quota, candidates, min_quota):
+def apply_quota(quota, candidates, min_quota, floors):
     """Drop candidates below the gate, label the rest, return quota skips (candidate order)."""
     pools = []
     for candidate in candidates:
@@ -326,7 +335,8 @@ def apply_quota(quota, candidates, min_quota):
             candidate["quota"] = "error"
             kept.append(candidate)
             continue
-        status, passing_account = quota.gate(rows, pool, min_quota)
+        floor = min_quota if min_quota is not None else floors.get(pool, floors["default"])
+        status, passing_account = quota.gate(rows, pool, floor)
         minima = quota.account_minima(rows, pool)
         balance = next((row["balance_usd"] for row in rows if row["pool"] == pool and row["remaining"] == "balance"), None)
         if balance is not None:
@@ -340,15 +350,18 @@ def apply_quota(quota, candidates, min_quota):
             candidate["quota"] = "n/a"
             kept.append(candidate)
             continue
+        best = max((m for _, m in minima), default=0)
+        if minima and best == 0:
+            skipped.append({"name": candidate["name"], "reason": f"quota {pool} 0% exhausted"})
+            continue
         if status == 0:
-            best_account, best = max(((a, m) for a, m in minima if m >= min_quota), key=lambda item: item[1])
+            best_account, best = max(((a, m) for a, m in minima if m >= floor), key=lambda item: item[1])
             candidate["quota"] = f"{best}%"
             if candidate["tool"] == "agy" and best_account != "-":
                 candidate["launch"] += f" --account {best_account}"
             kept.append(candidate)
             continue
-        best = max((m for _, m in minima), default=0)
-        skipped.append({"name": candidate["name"], "reason": f"quota {pool} {best}% < {min_quota}%"})
+        skipped.append({"name": candidate["name"], "reason": f"quota {pool} {best}% < {floor}%"})
     # Source errors rank after every candidate whose quota passed; the sort is stable.
     kept.sort(key=lambda c: 1 if c["quota"] == "error" else 0)
     return kept, skipped
@@ -359,7 +372,7 @@ def pick_main(argv):
     size = None
     risk = "low"
     not_families = []
-    min_quota = 10
+    min_quota = None
     ident = "<ID>"
     include_ask = False
     use_quota = True
@@ -426,7 +439,7 @@ def pick_main(argv):
             for candidate in candidates:
                 candidate["quota"] = "error"
         else:
-            candidates, quota_skips = apply_quota(quota_module, candidates, min_quota)
+            candidates, quota_skips = apply_quota(quota_module, candidates, min_quota, data["quota_floor"])
             skipped.extend(quota_skips)
     order_names = data["routing"].get(routing_key(data, role, risk), [])
 
@@ -447,13 +460,16 @@ def pick_main(argv):
             "size": size,
             "risk": risk,
             "min_quota": min_quota,
+            "quota_floor": data["quota_floor"],
             "candidates": [{key: c[key] for key in ("rank", "name", "tool", "id", "family", "cost_class",
                                                     "quota_pool", "quota", "effort", "minutes", "ask", "launch", "note")}
                            for c in candidates],
             "skipped": skipped,
         }, ensure_ascii=False))
     else:
-        print(f"pick role={role} size={size} risk={risk} min-quota={min_quota}%")
+        quota_header = ("off" if not use_quota else f"{min_quota}%" if min_quota is not None else
+                        "floor(" + ",".join(f"{key}={value}%" for key, value in data["quota_floor"].items()) + ")")
+        print(f"pick role={role} size={size} risk={risk} min-quota={quota_header}")
         for candidate in candidates:
             print(f"{candidate['rank']} {candidate['name']} {candidate['family']} {candidate['cost_class']} "
                   f"quota={candidate['quota']} effort={candidate['effort'] or '-'} "
