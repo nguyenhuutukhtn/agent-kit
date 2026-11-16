@@ -211,6 +211,7 @@ EOF
 
 pick --role coding --size M --no-quota >"$T/pick-coding"
 ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol"
+if grep -q '^pick role=coding size=M risk=low min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
 pick --role coding --size M --risk high --no-quota >"$T/pick-high"
 pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
 if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
@@ -259,15 +260,63 @@ if ! grep -qE '^[0-9]+ luna-relay ' "$T/pick-expired" &&
 else
     echo "FAIL pick expired and removed: $(cat "$T/pick-expired")"; FAIL=1
 fi
-write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 95 1794607200 95 1795194000
-pick --role coding --size M >"$T/pick-gate"
-if grep -q '^skip codex-terra quota codex 5% < 10%$' "$T/pick-gate" &&
-   grep -q '^skip codex-sol quota codex 5% < 10%$' "$T/pick-gate" &&
-   grep -q '^1 luna-relay .* quota=n/a ' "$T/pick-gate"; then
-    echo 'ok pick quota gate'
+cat >"$T/bin/agy-low" <<'EOF'
+#!/usr/bin/env bash
+printf '== default\nGemini Models\tWeekly Limit Remaining\t8%%\t2026-11-18T14:28:42Z\n'
+EOF
+chmod +x "$T/bin/agy-low"
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 92 1794607200 92 1795194000
+AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M >"$T/pick-gate"
+if grep -qE '^[0-9]+ codex-terra .* quota=8% ' "$T/pick-gate" &&
+   grep -q '^skip agy-flash-high quota agy-gemini 8% < 10%$' "$T/pick-gate" &&
+   grep -q '^pick role=coding size=M risk=low min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
+    echo 'ok pick pool floors'
 else
-    echo "FAIL pick quota gate: $(cat "$T/pick-gate")"; FAIL=1
+    echo "FAIL pick pool floors: $(cat "$T/pick-gate")"; FAIL=1
 fi
+AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M --min-quota 0 >"$T/pick-zero"
+if grep -qE '^[0-9]+ agy-flash-high .* quota=8% ' "$T/pick-zero"; then
+    echo 'ok pick explicit zero floor'
+else
+    echo "FAIL pick explicit zero floor: $(cat "$T/pick-zero")"; FAIL=1
+fi
+cp "$HERE/lib/quota.py" "$T/fallback-run/lib/quota.py"
+awk '/^\[quota_floor\]$/ { skip=1; next } /^\[/ { skip=0 } !skip { print }' "$HERE/share/models.toml" >"$T/share-root/share/models.toml"
+AGENT_KIT_SHARE="$T/share-root" AGENT_QUOTA_AGY="$T/bin/agy-low" python3 "$T/fallback-run/lib/models.py" pick --role coding --size M >"$T/pick-default-floor"
+if grep -q '^skip agy-flash-high quota agy-gemini 8% < 10%$' "$T/pick-default-floor"; then
+    echo 'ok pick missing default floor'
+else
+    echo "FAIL pick missing default floor: $(cat "$T/pick-default-floor")"; FAIL=1
+fi
+pick --role coding --size M --min-quota 20 >"$T/pick-explicit"
+if grep -q '^skip codex-terra quota codex 8% < 20%$' "$T/pick-explicit" &&
+   grep -q '^pick role=coding size=M risk=low min-quota=20%$' "$T/pick-explicit"; then
+    echo 'ok pick explicit floor'
+else
+    echo "FAIL pick explicit floor: $(cat "$T/pick-explicit")"; FAIL=1
+fi
+printf '[quota_floor]\ncodex = 30\n' >"$T/floor-override.toml"
+AGENT_KIT_MODELS="$T/floor-override.toml" pick --role coding --size M >"$T/pick-floor-override"
+if grep -q '^skip codex-terra quota codex 8% < 30%$' "$T/pick-floor-override"; then
+    echo 'ok pick override floor'
+else
+    echo "FAIL pick override floor: $(cat "$T/pick-floor-override")"; FAIL=1
+fi
+write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 100 1794607200 100 1795194000
+pick --role coding --size M >"$T/pick-exhausted"
+if grep -q '^skip codex-terra quota codex 0% exhausted$' "$T/pick-exhausted"; then
+    echo 'ok pick exhausted pool'
+else
+    echo "FAIL pick exhausted pool: $(cat "$T/pick-exhausted")"; FAIL=1
+fi
+printf '[quota_floor]\nunknown-pool = 5\n' >"$T/floor-bad-key.toml"
+printf '[quota_floor]\ncodex = 101\n' >"$T/floor-bad-value.toml"
+printf '[quota_floor]\ncodex = true\n' >"$T/floor-bad-type.toml"
+for file in floor-bad-key floor-bad-value floor-bad-type; do
+    expect_bad "$file refused" "$T/$file.toml:2:" env AGENT_KIT_MODELS="$T/$file.toml" python3 "$HERE/lib/models.py"
+done
+"$HERE/bin/agent-kit" models --all >"$T/agent-kit-models-all"
+ok 'agent-kit models --all' "$?" '0'
 write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-pass.jsonl" 5 1794607200 1 1795194000
 AGENT_QUOTA_AGY="$T/bin/agy-fail" pick --role coding --size M >"$T/pick-qerr"
 if [[ "$(pick_names "$T/pick-qerr" | awk '{print $NF}')" == "agy-flash-high" ]] &&
@@ -295,10 +344,10 @@ python3 - "$T/pick.json" "$T/pick-account" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 text = open(sys.argv[2]).read().splitlines()
-assert set(data) == {"role", "size", "risk", "min_quota", "candidates", "skipped"}, sorted(data)
+assert set(data) == {"role", "size", "risk", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
 keys = {"rank", "name", "tool", "id", "family", "cost_class", "quota_pool", "quota", "effort", "minutes",
         "ask", "launch", "note"}
-assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["min_quota"] == 10
+assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
 assert all(set(c) == keys for c in data["candidates"]), data["candidates"][0]
 numbered = [l.split()[1] for l in text if l[:1].isdigit()]
 skips = [l.split()[1] for l in text if l.startswith("skip ")]

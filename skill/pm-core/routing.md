@@ -2,6 +2,8 @@
 
 ## Registry first
 
+Pool quota floors come from the registry; use `--min-quota` only as a one-off override.
+
 Before routing run `agent-route pick --role <role> --size <S|M|L> --risk <low|high>` (add `--not-family gpt` when
 reviewing Codex/luna-written code, `--not-family deepseek` for DeepSeek-written code, and so on: reviewer family
 differs from the coder's); `agent-quota` for pool state; `agent-kit models --all` for every row with status;
