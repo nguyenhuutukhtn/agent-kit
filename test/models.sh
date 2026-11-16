@@ -209,9 +209,42 @@ write_session() { file=$1; used1=$2; reset1=$3; used2=$4; reset2=$5; mkdir -p "$
 EOF
 }
 
+pick --role coding --size S --no-quota >"$T/pick-size-s"
+pick --role coding --size S --risk high --no-quota >"$T/pick-size-high"
+pick --role coding --size L --no-quota >"$T/pick-size-l"
+pick --role coding --size S --no-quota --json >"$T/pick-size.json"
+pick --role review --size S --no-quota >"$T/pick-size-review"
+if grep -q '^pick role=coding size=S risk=low order=coding_S ' "$T/pick-size-s" &&
+   grep -q '^1 agy-flash-high ' "$T/pick-size-s" &&
+   grep -q '^skip luna-relay not-in-order$' "$T/pick-size-s" &&
+   grep -q '^skip agy-flash-high not-in-order$' "$T/pick-size-high" &&
+   grep -q '^pick role=coding size=L risk=low order=coding ' "$T/pick-size-l" &&
+   [[ "$(pick_names "$T/pick-size-l")" == "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol" ]] &&
+   ! grep -q ' not-in-order$' "$T/pick-size-l" &&
+   grep -q '^pick role=coding size=S risk=high order=coding_high ' "$T/pick-size-high" &&
+   grep -q '^pick role=review size=S risk=low order=review ' "$T/pick-size-review"; then
+    echo 'ok pick size orders'
+else
+    echo 'FAIL pick size orders'; FAIL=1
+fi
+python3 - "$T/pick-size.json" <<'PYJSON'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert {"name": "luna-relay", "reason": "not-in-order"} in data["skipped"]
+PYJSON
+printf '[routing]\ncoding_S = ["codex-terra", "agy-flash-high"]\n' >"$T/size-override.toml"
+AGENT_KIT_MODELS="$T/size-override.toml" pick --role coding --size S --no-quota >"$T/pick-size-override"
+if grep -q '^pick role=coding size=S risk=low order=coding_S ' "$T/pick-size-override" &&
+   [[ "$(pick_names "$T/pick-size-override")" == "codex-terra agy-flash-high" ]]; then
+    echo 'ok pick size override replaces order'
+else
+    echo 'FAIL pick size override replaces order'; FAIL=1
+fi
+printf '[routing]\ncoding_S = ["claude-sonnet"]\n' >"$T/size-bad-role.toml"
+expect_bad 'size routing role validated' "$T/size-bad-role.toml:2:" env AGENT_KIT_MODELS="$T/size-bad-role.toml" python3 "$HERE/lib/models.py"
 pick --role coding --size M --no-quota >"$T/pick-coding"
 ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol"
-if grep -q '^pick role=coding size=M risk=low min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
+if grep -q '^pick role=coding size=M risk=low order=coding min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
 pick --role coding --size M --risk high --no-quota >"$T/pick-high"
 pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
 if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
@@ -269,7 +302,7 @@ write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 92 179460720
 AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M >"$T/pick-gate"
 if grep -qE '^[0-9]+ codex-terra .* quota=8% ' "$T/pick-gate" &&
    grep -q '^skip agy-flash-high quota agy-gemini 8% < 10%$' "$T/pick-gate" &&
-   grep -q '^pick role=coding size=M risk=low min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
+   grep -q '^pick role=coding size=M risk=low order=coding min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
     echo 'ok pick pool floors'
 else
     echo "FAIL pick pool floors: $(cat "$T/pick-gate")"; FAIL=1
@@ -290,7 +323,7 @@ else
 fi
 pick --role coding --size M --min-quota 20 >"$T/pick-explicit"
 if grep -q '^skip codex-terra quota codex 8% < 20%$' "$T/pick-explicit" &&
-   grep -q '^pick role=coding size=M risk=low min-quota=20%$' "$T/pick-explicit"; then
+   grep -q '^pick role=coding size=M risk=low order=coding min-quota=20%$' "$T/pick-explicit"; then
     echo 'ok pick explicit floor'
 else
     echo "FAIL pick explicit floor: $(cat "$T/pick-explicit")"; FAIL=1
@@ -333,8 +366,8 @@ else
     echo "FAIL pick agy account: $(cat "$T/pick-account")"; FAIL=1
 fi
 pick --role coding --size S --id AK-x --no-quota >"$T/pick-id"
-if grep -q '^1 luna-relay ' "$T/pick-id" &&
-   grep -q '^  agent-codex AK-x --provider luna-relay --model gpt-6-luna --effort medium --minutes 30$' "$T/pick-id"; then
+if grep -q '^1 agy-flash-high ' "$T/pick-id" &&
+   grep -q '^  agent-agy AK-x --model gemini-3.8-flash-high --minutes 20' "$T/pick-id"; then
     echo 'ok pick fills id and minutes'
 else
     echo "FAIL pick fills id and minutes: $(cat "$T/pick-id")"; FAIL=1
@@ -344,10 +377,10 @@ python3 - "$T/pick.json" "$T/pick-account" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 text = open(sys.argv[2]).read().splitlines()
-assert set(data) == {"role", "size", "risk", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
+assert set(data) == {"role", "size", "risk", "order", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
 keys = {"rank", "name", "tool", "id", "family", "cost_class", "quota_pool", "quota", "effort", "minutes",
         "ask", "launch", "note"}
-assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
+assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["order"] == "coding" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
 assert all(set(c) == keys for c in data["candidates"]), data["candidates"][0]
 numbered = [l.split()[1] for l in text if l[:1].isdigit()]
 skips = [l.split()[1] for l in text if l.startswith("skip ")]
