@@ -26,6 +26,42 @@ pool=$(run pool --tool codex --model gpt-6-luna --provider luna-relay); ok "pool
 pool=$(run pool --tool deepseek); ok "pool deepseek" "$pool" "deepseek"
 pool=$(run pool --tool agy); ok "pool agy uses tool_default" "$pool" "agy-gemini"
 pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model" "$pool|$status" "|1"
+resolve_a=$(run resolve --tool codex --name gpt-6.1-terra); ok "resolve rule a id match" "$resolve_a" "gpt-6.1-terra"
+resolve_b=$(run resolve --tool codex --name codex-terra); ok "resolve rule b key match" "$resolve_b" "gpt-6.1-terra"
+resolve_c=$(run resolve --tool codex --name terra); ok "resolve rule c T-N match" "$resolve_c" "gpt-6.1-terra"
+resolve_c_agy=$(run resolve --tool agy --name sonnet); ok "resolve rule c agy sonnet" "$resolve_c_agy" "claude-sonnet-4-6"
+resolve_d=$(run resolve --tool codex --name gpt-x); ok "resolve rule d unregistered" "$resolve_d" "gpt-x"
+expect_bad "resolve wrong-tool exit 2" "models: deepseek-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-flash
+expect_bad "resolve other-tool model id exit 2" "models: deepseek-v4.1-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-v4.1-flash
+expect_bad "resolve non-active status exit 2" "models: argon is removed" run resolve --tool agy --name argon
+expect_bad "resolve codex:minimax provider failure" "models: minimax needs its provider; use --reviewer minimax or a plain model id" run resolve --tool codex --name minimax
+cat >"$T/resolve-malformed.toml" <<'EOF'
+[model.codex-terra]
+bad_key = 1
+EOF
+expect_bad "resolve malformed override exits 2" "unknown key 'bad_key'" env AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" resolve --tool codex --name terra
+cat >"$T/resolve-override.toml" <<'EOF'
+[model.codex-custom]
+tool="codex"
+id="gpt-custom-id"
+family="gpt"
+roles=["coding"]
+cost_class="subscription"
+quota_pool="codex"
+effort=""
+minutes_S=1
+minutes_M=2
+minutes_L=3
+launch="agent-codex {ID}"
+prompt_addendum=""
+prompt_addendum_review=""
+constraints=[]
+ask_first=false
+status="active"
+until=""
+note="test"
+EOF
+resolve_over=$(AGENT_KIT_MODELS="$T/resolve-override.toml" run resolve --tool codex --name custom); ok "resolve override adds key" "$resolve_over" "gpt-custom-id"
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi

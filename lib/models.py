@@ -549,6 +549,54 @@ def pool_main(argv):
         return 1
 
 
+def resolve_main(argv):
+    parser = argparse.ArgumentParser(prog="models resolve")
+    parser.add_argument("--tool", required=True)
+    parser.add_argument("--name", required=True)
+    args = parser.parse_args(argv)
+    try:
+        data = load_registry()
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    for key, model in data.items():
+        if key.startswith("model.") and isinstance(model, dict):
+            if model.get("tool") == args.tool and model.get("id") == args.name:
+                print(args.name)
+                return 0
+
+    def check_key_model(model):
+        if model.get("tool") != args.tool:
+            print(f"models: {args.name} is a {model.get('tool')} model, not {args.tool}", file=sys.stderr)
+            return 2
+        if model.get("effective_status") != "active":
+            print(f"models: {args.name} is {model.get('effective_status')}", file=sys.stderr)
+            return 2
+        if "--provider" in model.get("launch", ""):
+            print(f"models: {args.name} needs its provider; use --reviewer minimax or a plain model id", file=sys.stderr)
+            return 2
+        print(model["id"])
+        return 0
+
+    key_b = f"model.{args.name}"
+    if key_b in data and isinstance(data[key_b], dict):
+        return check_key_model(data[key_b])
+
+    key_c = f"model.{args.tool}-{args.name}"
+    if key_c in data and isinstance(data[key_c], dict):
+        return check_key_model(data[key_c])
+
+    for key, model in data.items():
+        if key.startswith("model.") and isinstance(model, dict):
+            if model.get("id") == args.name:
+                print(f"models: {args.name} is a {model.get('tool')} model, not {args.tool}", file=sys.stderr)
+                return 2
+
+    print(args.name)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["pool"]:
@@ -557,6 +605,8 @@ def main(argv=None):
         return pick_main(argv[1:])
     if argv[:1] == ["addendum"]:
         return addendum_main(argv[1:])
+    if argv[:1] == ["resolve"]:
+        return resolve_main(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--role", choices=sorted(ROLES))

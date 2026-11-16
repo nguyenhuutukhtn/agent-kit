@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:model|agy:model|claude:model [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
@@ -25,6 +25,20 @@ case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usag
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
 case $REVIEWER in deepseek|minimax) ;; codex:*|agy:*|claude:*) [[ -n ${REVIEWER#*:} ]] || usage ;; *) usage ;; esac
+case $REVIEWER in
+    codex:*|agy:*|claude:*)
+        [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
+        RESOLVE_ERR=$(mktemp "${TMPDIR:-/tmp}/agent-chain.resolve.XXXXXX") || exit 2
+        if ! RESOLVED=$(python3 "$LIB/models.py" resolve --tool "${REVIEWER%%:*}" --name "${REVIEWER#*:}" 2>"$RESOLVE_ERR"); then
+            RESOLVE_MSG=$(head -n 1 "$RESOLVE_ERR")
+            rm -f "$RESOLVE_ERR"
+            echo "agent-chain: --reviewer $REVIEWER: $RESOLVE_MSG" >&2
+            exit 2
+        fi
+        rm -f "$RESOLVE_ERR"
+        REVIEWER="${REVIEWER%%:*}:$RESOLVED"
+        ;;
+esac
 [[ $EFFORT == low || $EFFORT == high ]] || usage
 if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
