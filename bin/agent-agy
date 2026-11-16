@@ -319,12 +319,21 @@ for arg in "$@"; do
         exit 0
     fi
 done
+check_repo_allowed() {
+    local root
+    if root="$(agent-kit root 2>/dev/null)"; then
+        if ! agent-kit config agents.allowed | grep -qx agy; then
+            echo "agent-agy: not in agents.allowed for $root" >&2
+            exit 3
+        fi
+    fi
+    return 0
+}
 if [[ "${1:-}" == "--models" ]]; then
     MACCOUNT="default"
     if [[ $# -eq 3 && "$2" == "--account" && -n "$3" ]]; then MACCOUNT="$3"
     elif [[ $# -ne 1 ]]; then echo "$USAGE" >&2; exit 2; fi
-    ROOT="$(agent-kit root)" || exit $?
-    if ! agent-kit config agents.allowed | grep -qx agy; then echo "agent-agy: not in agents.allowed for $ROOT" >&2; exit 3; fi
+    check_repo_allowed
     if [[ "$MACCOUNT" != default ]]; then
         [[ "$MACCOUNT" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && -d "$AGY_ACCOUNTS_DIR/$MACCOUNT" ]] || { echo "agent-agy: no such account: $MACCOUNT" >&2; exit 2; }
         if ! account_ready "$MACCOUNT"; then echo "agent-agy: account $MACCOUNT not logged in (run agent-agy --account-add $MACCOUNT)" >&2; exit 2; fi
@@ -344,11 +353,7 @@ if [[ "${1:-}" == "--quota" ]]; then
         echo "$USAGE" >&2
         exit 2
     fi
-    ROOT="$(agent-kit root)" || exit $?
-    if ! agent-kit config agents.allowed | grep -qx agy; then
-        echo "agent-agy: not in agents.allowed for $ROOT" >&2
-        exit 3
-    fi
+    check_repo_allowed
     if [[ "$QACCOUNT" == all ]]; then
         status=0
         while IFS= read -r name; do
