@@ -2,14 +2,14 @@
 set -uo pipefail
 ID="${1:?usage: agent-claude <ID> [options] <prompt>}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-MODEL=sonnet; EFFORT=''; MIN=20; ROLE=review; RESUME=''; MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
+MODEL=sonnet; EFFORT=''; MIN=20; ROLE=review; RESUME=''; MODEL_SET=0; EFFORT_SET=0; MIN_SET=0; ROLE_SET=0
 while [[ ${1:-} == --* ]]; do
     [[ $# -ge 2 && -n ${2:-} ]] || { echo "missing value for $1" >&2; exit 2; }
     case "$1" in
         --model) MODEL=$2; MODEL_SET=1 ;;
         --effort) EFFORT=$2; EFFORT_SET=1 ;;
         --minutes) MIN=$2; MIN_SET=1 ;;
-        --role) ROLE=$2; [[ $ROLE == review ]] || { echo "invalid role: $ROLE" >&2; exit 2; } ;;
+        --role) ROLE=$2; ROLE_SET=1; [[ $ROLE == review || $ROLE == coding ]] || { echo "invalid role: $ROLE (review|coding)" >&2; exit 2; } ;;
         --resume) RESUME=$2 ;;
         *) echo "unknown flag $1" >&2; exit 2 ;;
     esac
@@ -30,16 +30,17 @@ try:
     cwd = r.get('cwd')
     if isinstance(cwd, str) and cwd and os.path.realpath(cwd) != os.path.realpath(sys.argv[2]): r = {}
 except (OSError, ValueError): r = {}
-for k in ('session_id', 'model', 'effort', 'capMinutes'):
+for k in ('session_id', 'model', 'effort', 'capMinutes', 'role'):
     v = r.get(k, '')
     print(str(v) if (isinstance(v, str) and '\n' not in v) or type(v) is int else '')
 PY
 )
-    { IFS= read -r session; IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_minutes; } <<<"$carried"
+    { IFS= read -r session; IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_minutes; IFS= read -r carried_role; } <<<"$carried"
     if [[ $RESUME == last ]]; then RESUME=$session; [[ -n $RESUME ]] || { echo "agent-claude: no session recorded for $ID" >&2; exit 2; }; fi
     if (( ! MODEL_SET )) && [[ -n $carried_model ]]; then MODEL=$carried_model; fi
     if (( ! EFFORT_SET )) && [[ -n $carried_effort ]]; then EFFORT=$carried_effort; fi
     if (( ! MIN_SET )) && [[ $carried_minutes =~ ^[1-9][0-9]*$ ]]; then MIN=$carried_minutes; fi
+    if (( ! ROLE_SET )) && [[ $carried_role == review || $carried_role == coding ]]; then ROLE=$carried_role; fi
 fi
 CLAUDE=''
 for candidate in "${CLAUDE_BIN:-}" "$(command -v claude 2>/dev/null || :)" "$HOME/.claude/local/claude"; do
@@ -52,16 +53,33 @@ if [[ ${AGENT_KIT_NO_ADDENDUM:-} != 1 ]]; then
 fi
 RULES="You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.
 Before each major step run: agent-ask $ID --inbox. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output."
+if [[ $ROLE == coding ]]; then
+    RULES="You are a coder. Stay inside the brief's Owns, run the brief's Verify, and leave changes uncommitted. Never edit STATUS.md or token_log.md. Write the report where the prompt or brief says.
+Before each major step run: agent-ask $ID --inbox (new notes = instructions).
+Missing information? Run: agent-ask $ID \"<question>\" and use its answer instead of guessing.
+Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
+fi
 [[ -z $ADDENDUM ]] || RULES="$RULES
 
 $ADDENDUM"
 # No setting sources: a repo's .claude/settings*.json could widen the Bash allow-list or add hooks.
-ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Grep,Glob,Bash' --allowedTools 'Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(agent-ask:*)' --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
+if [[ $ROLE == coding ]]; then
+    SETTINGS=$(python3 - "$ROOT" "$RUNS" <<'PY'
+import json, os, sys
+print(json.dumps({'sandbox': {'enabled': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False, 'failIfUnavailable': True, 'filesystem': {'allowWrite': [os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])]}}}))
+PY
+) || exit 2
+    ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Edit,Write,Grep,Glob,Bash' --allowedTools 'Read,Edit,Write,Grep,Glob,Bash' --permission-mode acceptEdits --settings "$SETTINGS" --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
+    SANDBOX=workspace-write
+else
+    ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Grep,Glob,Bash' --allowedTools 'Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(agent-ask:*)' --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
+    SANDBOX=read-only
+fi
 [[ -z $EFFORT ]] || ARGS+=(--effort "$EFFORT")
 [[ -z $RESUME ]] || ARGS+=(--resume "$RESUME")
 ARGS+=("$1")
 RUN_ARGS=("$ID"); [[ -z $RESUME ]] || RUN_ARGS+=(--append)
-RUN_ARGS+=(--role "$ROLE" --minutes "$MIN" --model "$MODEL" --sandbox read-only --launcher agent-claude)
+RUN_ARGS+=(--role "$ROLE" --minutes "$MIN" --model "$MODEL" --sandbox "$SANDBOX" --launcher agent-claude)
 [[ -z $EFFORT ]] || RUN_ARGS+=(--effort "$EFFORT")
 cd "$ROOT" || exit 2
 agent-run "${RUN_ARGS[@]}" -- "$CLAUDE" "${ARGS[@]}" </dev/null

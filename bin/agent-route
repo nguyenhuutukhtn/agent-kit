@@ -67,6 +67,7 @@ case "$AGENT" in
     codex) WRAPPER=agent-codex ;;
     deepcode) WRAPPER=agent-deepseek ;;
     agy) WRAPPER=agent-agy ;;
+    claude) WRAPPER=agent-claude ;;
     *) echo "cannot route to $AGENT" >&2; exit 4 ;;
 esac
 TEXT=$(<"$FINDINGS")
