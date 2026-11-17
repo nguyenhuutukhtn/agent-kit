@@ -496,12 +496,20 @@ agy_resume_missing_case() {
     printf '{"event":"init"}\n' >"$repo/build/logs/$id.log"
     python3 - "$runs/$id.run.json" "$repo" <<'PY'
 import json,sys
-json.dump({"id":"AGY-NO-ID","cwd":sys.argv[2],"status":"killed: wall-clock cap 1m","launcher":"agent-agy"},open(sys.argv[1],"w"))
+json.dump({"id":"AGY-NO-ID","cwd":sys.argv[2],"status":"running","sub_status":"killed: wall-clock cap 1m","launcher":"agent-agy"},open(sys.argv[1],"w"))
 PY
     (cd "$repo" && AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy "$id" --resume last continue >"$T/noid.out" 2>&1); local st=$?
-    test "$st" = 2 && grep -q 'no conversation recorded for' "$T/noid.out"
+    test "$st" = 2 && grep -q 'no conversation recorded for.*run status: killed: wall-clock cap 1m' "$T/noid.out"
 }
 result "agy resume last without id fails" agy_resume_missing_case
+
+agy_resume_missing_record_case() {
+    local repo="$T/noid-repo" runs="$T/noid-runs" fake="$T/noid-bin"
+    rm -f "$runs/AGY-NO-ID.run.json"
+    (cd "$repo" && AGENT_RUNS_DIR="$runs" PATH="$fake:$PATH" agent-agy AGY-NO-ID --resume last continue >"$T/norecord.out" 2>&1); local st=$?
+    test "$st" = 2 && grep -q 'no conversation recorded for AGY-NO-ID (no run record)' "$T/norecord.out"
+}
+result "agy resume last without record explains why" agy_resume_missing_record_case
 
 agy_preamble_case() {
     local fake="$T/pre-bin" repo="$T/pre-repo" runs="$T/pre-runs"
