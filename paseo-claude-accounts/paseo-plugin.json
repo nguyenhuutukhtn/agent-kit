@@ -1,0 +1,1 @@
+{"id":"claude-accounts","name":"Claude accounts","description":"Switch the Claude login an agent runs on with /account, without logging out.","requirements":{"paseo":">=0.15.4"}}
