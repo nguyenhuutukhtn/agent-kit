@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
+import contextlib
+import fcntl
+import glob
+import hashlib
 import io
 import json
 import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +22,17 @@ import runstatus
 import safefile
 
 DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
+
+
+@contextlib.contextmanager
+def record_lock(ident):
+    os.makedirs(DIRECTORY, exist_ok=True)
+    with open(os.path.join(DIRECTORY, '.' + ident + '.lock'), 'a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def process_start(pid):
@@ -101,8 +117,177 @@ def admit(args):
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
-    write(dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting'))
+    old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] == 'replace' else None
+    record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    if old:
+        record['review_attempts'] = old.get('review_attempts', [])
+    write(record)
     return 0
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def elapsed(start):
+    try:
+        return max(0, int((now() - datetime.datetime.fromisoformat(start)).total_seconds()))
+    except (ValueError, TypeError):
+        return 0
+
+
+def activity(record):
+    root, ident = record.get('logs_root', record['root']), record['id'] + '-review'
+    paths = [os.path.join(root, 'build', 'logs', ident + suffix) for suffix in ('.log', '.out')]
+    # Match the Monitor's choice of a Deepcode session for this run.
+    run = runstatus.read_record(ident) or {}
+    cwd = run.get('cwd') or root
+    project = os.path.join(os.path.expanduser('~'), '.deepcode', 'projects')
+    names = [cwd.replace('/', '-'), os.path.basename(cwd) + '-' + hashlib.sha256(cwd.encode()).hexdigest()[:16]]
+    try:
+        threshold = datetime.datetime.fromisoformat(run.get('started') or record.get('review_started')).timestamp()
+    except (ValueError, TypeError):
+        threshold = time.time()
+    best = None
+    if run.get('agent') in ('deepcode', 'glm'):
+        for name in names:
+            for path in glob.glob(os.path.join(project, name, '*.jsonl')):
+                try:
+                    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+                    with os.fdopen(fd, 'rb') as f:
+                        metadata = os.fstat(f.fileno())
+                        if not stat.S_ISREG(metadata.st_mode):
+                            continue
+                        first = f.readline(65536)
+                    try:
+                        row = json.loads(first)
+                        first_time = datetime.datetime.fromisoformat((row.get('createTime') or row.get('updateTime') or '').replace('Z', '+00:00')).timestamp()
+                    except (ValueError, TypeError, AttributeError, UnicodeError, OverflowError):
+                        first_time = 0
+                    score = 2 if first_time >= threshold else 1 if metadata.st_mtime >= threshold else 0
+                    if score and (best is None or (score, metadata.st_mtime) > best[:2]):
+                        best = (score, metadata.st_mtime, path)
+                except OSError:
+                    pass
+        if best:
+            paths.append(best[2])
+    stamps = []
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+            try:
+                metadata = os.fstat(fd)
+                if stat.S_ISREG(metadata.st_mode):
+                    stamps.append(metadata.st_mtime)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    if not stamps:
+        return 'unknown'
+    seconds = max(0, int(time.time() - max(stamps)))
+    return '%ds ago' % seconds if seconds < 60 else '%dm ago' % (seconds // 60)
+
+
+def review_start(args):
+    ident, reviewer, target, cap = args
+    record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
+    if not record or record.get('state') != 'running':
+        return 2
+    started = now().isoformat()
+    attempts = record.setdefault('review_attempts', [])
+    attempts.append(dict(reviewer=reviewer, start=started, end=None, elapsed=None, end_reason=None, verdict=None, archive=None))
+    record.update(phase='review', phase_started=started, review_started=started, reviewer=reviewer,
+                  review_target=int(target), review_cap=int(cap), review_over_target=False,
+                  phase_detail='reviewer %s · target %sm · cap %sm' % (reviewer, target, cap))
+    write(record)
+    print(started)
+    return 0
+
+
+def review_end(args):
+    ident, reason, verdict = args
+    record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
+    if record and record.get('review_attempts'):
+        attempt = record['review_attempts'][-1]
+        if not attempt.get('end'):
+            attempt.update(end=now().isoformat(), elapsed=elapsed(attempt['start']), end_reason=reason,
+                           verdict=None if verdict == 'none' else verdict)
+            write(record)
+    return 0
+
+
+def review_timer(args):
+    ident, pid, started, delay = args
+    deadline = time.monotonic() + float(delay)
+    while time.monotonic() < deadline:
+        if os.getppid() != int(pid):
+            return 0
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    if os.getppid() != int(pid):
+        return 0
+    with record_lock(ident):
+        review_timer_fire(ident, pid, started)
+    return 0
+
+
+def review_timer_fire(ident, pid, started):
+    record = read(os.path.join(DIRECTORY, ident + '.json'))
+    if not record or record.get('state') != 'running' or record.get('phase') != 'review' or str(record.get('pid')) != pid or record.get('review_started') != started or record.get('review_over_target') or not record.get('review_attempts') or record['review_attempts'][-1].get('end'):
+        return None
+    age = activity(record)
+    minutes = elapsed(started) // 60
+    record['review_over_target'] = True
+    record['review_activity'] = age
+    record['phase_detail'] = 'over target %sm · %sm · cap %sm · last activity %s' % (record['review_target'], minutes, record['review_cap'], age)
+    command = 'agent-chain --replace-reviewer %s --reviewer %s' % (ident, record['reviewer'])
+    message = 'review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: %s' % (ident, record['reviewer'], minutes, record['review_cap'], age, command)
+    try:
+        subprocess.run(['agent-notify', message, 'agent-chain', '--level', 'warn'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        pass
+    write(record)
+
+
+def archive(args):
+    ident, reason = args
+    path = os.path.join(DIRECTORY, ident + '.json')
+    record = read(path, check_live=False)
+    if not record:
+        return 2
+    if not record.get('review_attempts'):
+        return 0
+    attempt = record['review_attempts'][-1]
+    if attempt.get('archive'):
+        return 0
+    n = len(record['review_attempts'])
+    directory = safefile.logs_fd(os.path.abspath(record.get('logs_root', record['root'])))
+    archived_verdict = None
+    try:
+        for suffix in ('out', 'log'):
+            try:
+                with os.fdopen(safefile.open_file(directory, ident + '-review.' + suffix, os.O_RDONLY), 'rb') as f:
+                    data = f.read()
+            except FileNotFoundError:
+                data = b''
+            if suffix == 'out':
+                verdicts = re.findall(r'^VERDICT: (PASS|FIX)$', data.decode('utf-8', 'replace'), re.M)
+                archived_verdict = verdicts[-1] if verdicts else None
+            if suffix == 'log':
+                data = b''.join(data.splitlines(keepends=True)[-200:])
+            safefile.atomic_write(directory, '%s-review.attempt-%d.%s' % (ident, n, suffix), io.BytesIO(data).read)
+    finally:
+        os.close(directory)
+    attempt.update(end=attempt.get('end') or now().isoformat(), elapsed=attempt.get('elapsed') if attempt.get('elapsed') is not None else elapsed(attempt['start']), end_reason=reason, verdict=attempt.get('verdict') or archived_verdict, archive='%s-review.attempt-%d.out' % (ident, n))
+    write(record)
+    return 0
+
+
+def attempt_summary(ident):
+    record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
+    print('\nReview attempts:')
+    for attempt in (record or {}).get('review_attempts', []):
+        print('- %s · %ss · %s · verdict %s · archive %s' % (attempt.get('reviewer'), attempt.get('elapsed') if attempt.get('elapsed') is not None else elapsed(attempt['start']), attempt.get('end_reason') or 'running', attempt.get('verdict') or 'none', attempt.get('archive') or 'none'))
 
 
 def phase(args):
@@ -136,7 +321,15 @@ def wait(args):
             register_seconds = 60
     except ValueError:
         register_seconds = 60
+    try:
+        poll_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS', '2'))
+        if not math.isfinite(poll_seconds) or poll_seconds <= 0:
+            poll_seconds = 2
+    except ValueError:
+        poll_seconds = 2
     register_deadline = time.monotonic() + max(0, register_seconds)
+    initial = [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
+    seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
         records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
         missing = [ident for ident, record in zip(args, records) if record is None]
@@ -145,16 +338,30 @@ def wait(args):
                 for ident in missing:
                     print('no chain ' + ident, file=sys.stderr)
                 return 2
-            time.sleep(min(2, max(0, register_deadline - time.monotonic())))
+            time.sleep(min(poll_seconds, max(0, register_deadline - time.monotonic())))
             continue
+        crossed = [r for r in records if r.get('state') == 'running' and r.get('phase') == 'review' and r.get('review_over_target') and (r['id'] not in seen_over or seen_over[r['id']] != r.get('review_started'))]
         asking = [x for x in args if (r := runstatus.read_record(x)) and runstatus.line(r).endswith(' asking')]
         states = [r['state'] for r in records]
-        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
+        # A replacement owns this marker from before stopping until readmission. Avoid
+        # reporting the intentional stopped state in the handoff window.
+        for index, record in enumerate(records):
+            if not states[index].startswith('NEEDS-PM'):
+                continue
+            try:
+                with open(os.path.join(DIRECTORY, record['id'] + '.replacing', 'owner'), encoding='utf-8') as f:
+                    pid, started = json.load(f)
+                if started and process_start(int(pid)) == started:
+                    states[index] = 'running'
+            except (OSError, ValueError, TypeError):
+                pass
+        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
         if code is not None:
-            for r in records:
-                print(r['id'], r['state'])
-                if r['state'] != 'running':
-                    print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
+            if code != 5:
+                for r in records:
+                    print(r['id'], r['state'])
+                    if r['state'] != 'running':
+                        print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
                 run = runstatus.read_record(asking[0])
                 try:
@@ -169,8 +376,12 @@ def wait(args):
                 except (OSError, SystemExit, KeyError):
                     question = '(unavailable: unsafe or unreadable ask file)'
                 print('question: ' + (question or '(empty ask file)'))
+            if code == 5:
+                r = crossed[0]
+                reviewer, cap, started = r.get('reviewer') or 'unknown', r.get('review_cap') or 'unknown', r.get('review_started')
+                print('review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: agent-chain --replace-reviewer %s --reviewer %s' % (r['id'], reviewer, elapsed(started) // 60, cap, activity(r), r['id'], reviewer))
             return code
-        time.sleep(2)
+        time.sleep(poll_seconds)
 
 
 def live_records():
@@ -196,9 +407,36 @@ def owner(args):
     return 0
 
 
+def stop_review(args):
+    if len(args) != 1:
+        return 2
+    record = read(os.path.join(DIRECTORY, args[0] + '.json'))
+    if not record:
+        print('agent-chain: unknown ID ' + args[0], file=sys.stderr)
+        return 2
+    state = record.get('state', '')
+    if state == 'running':
+        if record.get('phase') != 'review':
+            print('agent-chain: cannot replace reviewer during phase ' + str(record.get('phase')), file=sys.stderr)
+            return 2
+        return stop(args)
+    if not (state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died'):
+        print('agent-chain: cannot replace reviewer in state ' + state, file=sys.stderr)
+        return 2
+    return 0
+
+
 def stop(args):
     if len(args) > 1:
         return 2
+    if not args:
+        failures = 0
+        for item in live_records():
+            if not re.fullmatch(r'[A-Za-z0-9._-]+', str(item.get('id', ''))):
+                continue
+            with record_lock(item['id']):
+                failures |= stop([item['id']])
+        return failures
     failures = 0
     for record in live_records():
         frozen = False
@@ -254,6 +492,9 @@ def stop(args):
                     except ProcessLookupError:
                         pass
             state = 'NEEDS-PM: stopped by agent-stop'
+            attempts = record.get('review_attempts') or []
+            if record.get('phase') == 'review' and attempts and not attempts[-1].get('end'):
+                attempts[-1].update(end=now().isoformat(), elapsed=elapsed(attempts[-1].get('start')), end_reason='stopped')
             record.update(state=state, phase='done')
             write(record)
             directory = safefile.logs_fd(os.path.abspath(record.get('logs_root', record['root'])))
@@ -286,10 +527,19 @@ def stop(args):
 def main(args):
     if not args:
         return 2
+    if args[0] in ('admit', 'finish', 'phase', 'review-start', 'review-end', 'archive', 'stop', 'stop-review') and len(args) > 1 and re.fullmatch(r'[A-Za-z0-9._-]+', args[1]):
+        with record_lock(args[1]):
+            return dispatch(args)
+    return dispatch(args)
+
+
+def dispatch(args):
     if args[0] == 'owner':
         return owner(args[1:])
     if args[0] == 'stop':
         return stop(args[1:])
+    if args[0] == 'stop-review':
+        return stop_review(args[1:])
     if args[0] == 'admit':
         return admit(args[1:])
     if args[0] == 'finish':
@@ -299,6 +549,16 @@ def main(args):
         return 0
     if args[0] == 'phase':
         return phase(args[1:])
+    if args[0] == 'review-start':
+        return review_start(args[1:])
+    if args[0] == 'review-end':
+        return review_end(args[1:])
+    if args[0] == 'review-timer':
+        return review_timer(args[1:])
+    if args[0] == 'archive':
+        return archive(args[1:])
+    if args[0] == 'attempt-summary':
+        attempt_summary(args[1]); return 0
     if args[0] == 'wait':
         return wait(args[1:])
     return 2

@@ -33,6 +33,8 @@ DEFAULTS = {
     "sandbox.mise_dir": ".",
     "review.post": "inline",
     "review.label": "AI review",
+    "review.target_minutes": 10,
+    "review.cap_minutes": 0,
     "caps.token_hard": False,
     "notify.os": True,
     "notify.sound": True,
@@ -271,7 +273,7 @@ def load(root: str, mode: str) -> dict:
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
             try:
                 raw_value = match.group(2)
-                if key == "pm.max_workers" and re.fullmatch(r"-?[0-9]+", raw_value):
+                if key in ("pm.max_workers", "review.target_minutes", "review.cap_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
                     except ValueError as exc:
@@ -288,6 +290,9 @@ def load(root: str, mode: str) -> dict:
             elif key == "pm.max_workers":
                 if not isinstance(value, int) or isinstance(value, bool) or value not in (1, 2):
                     raise ConfigError(f"{path}:{number}: pm.max_workers: expected integer 1 or 2")
+            elif key in ("review.target_minutes", "review.cap_minutes"):
+                if not isinstance(value, int) or isinstance(value, bool) or value < (1 if key.endswith('target_minutes') else 0):
+                    raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer")
             elif (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
                 expected = "an array of strings" if key in ARRAY_KEYS else "a string"
                 raise ConfigError(f"{path}:{number}: {key}: expected {expected}")
@@ -314,6 +319,8 @@ def load(root: str, mode: str) -> dict:
                     names.add(name)
             values[key] = value
             seen.add(key)
+    if values['review.cap_minutes'] and values['review.target_minutes'] >= values['review.cap_minutes']:
+        raise ConfigError(f"{path}: review.target_minutes must be below review.cap_minutes")
     return effective_paths(values, root)
 
 
@@ -703,7 +710,9 @@ def main() -> int:
             net_snapshot(root, mode)
             return 0
         values = load(root, mode)
-        if requested == "--dump":
+        if requested == "--review-settings":
+            print(values['review.target_minutes'], values['review.cap_minutes'])
+        elif requested == "--dump":
             for key in DEFAULTS:
                 value = values[key]
                 if isinstance(value, list):
