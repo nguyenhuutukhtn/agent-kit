@@ -90,9 +90,11 @@ def write(record):
             os.unlink(temp)
 
 
-def replaceable(state, fix_ran=False):
+def replaceable(state, fix_ran=False, verify_passed=True):
     """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
     state = state or ''
+    if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
+        return True
     if state == 'READY (no review)':
         return True
     if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
@@ -103,12 +105,13 @@ def replaceable(state, fix_ran=False):
                               or state.startswith('NEEDS-PM: verify failed after fix:'))
 
 
-def entry_fix_ran(ident):
+def entry_flags(ident):
     try:
         with open(os.path.join(DIRECTORY, ident + '.entry'), encoding='utf-8') as f:
-            return json.load(f).get('fix_ran') is True
+            entry = json.load(f)
+            return entry.get('fix_ran') is True, entry.get('verify_passed', True) is not False
     except (OSError, ValueError, AttributeError):
-        return False
+        return False, True
 
 
 def admit(args):
@@ -492,7 +495,7 @@ def stop_review(args):
             print('agent-chain: cannot replace reviewer during phase ' + str(record.get('phase')), file=sys.stderr)
             return 2
         return stop(args)
-    if not replaceable(state, entry_fix_ran(args[0])):
+    if not replaceable(state, *entry_flags(args[0])):
         print('agent-chain: cannot replace reviewer in state ' + state, file=sys.stderr)
         return 2
     return 0

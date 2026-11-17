@@ -11,7 +11,7 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 
 ## Launch
 
-For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer deepseek|minimax|codex:model|agy:model|claude:model [--review-effort E] -- <coder command>` in the foreground, then run `agent-chain --wait <ID> --new` in a background shell (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, wait exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). For a `Lane: quick` brief, use `--no-review` instead of `--reviewer` and review options: coder and Verify finish with `READY (no review)`, and a later `--replace-reviewer` can escalate it. Run the single launchers below in the background for docs-only S tasks, reviews, and continuing after NEEDS-PM.
+For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [--review-effort E] -- <coder command>` in the foreground, then run `agent-chain --wait <ID> --new` in a background shell (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, wait exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). For a `Lane: quick` brief, use `--no-review` instead of `--reviewer` and review options: coder and Verify finish with `READY (no review)`, and a later `--replace-reviewer` can escalate it. Run the single launchers below in the background for docs-only S tasks, reviews, and continuing after NEEDS-PM.
 
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low
