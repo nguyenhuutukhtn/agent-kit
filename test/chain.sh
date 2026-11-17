@@ -109,6 +109,14 @@ not_contains() { ! contains "$@"; }
 count_is() { [[ $(grep -c "^$1" "$T/calls" || true) -eq $2 ]]; }
 not_running() { ! kill -0 "$1" 2>/dev/null; }
 no_sleep() { ! pgrep -f '^[s]leep 600$' >/dev/null; }
+no_detached_chain() { python3 - "$SOURCE/bin/agent-chain" <<'PYPROCS'
+import subprocess, sys
+for line in subprocess.check_output(['ps', '-ax', '-o', 'stat=', '-o', 'args='], text=True).splitlines():
+    fields = line.strip().split()
+    if fields and not fields[0].startswith('Z') and sys.argv[1] in fields[1:] and 'task' in fields[1:]:
+        sys.exit(1)
+PYPROCS
+}
 order_ok() { [[ $(sed -n '1s/	.*//p' "$T/calls") == agent-agy && $(sed -n '2s/	.*//p' "$T/calls") == agent-deepseek ]]; }
 argv_ok() { python3 - "$T/review-$1.argv" "${@:2}" <<'PYTEST'
 import sys
@@ -139,6 +147,38 @@ for option in --review-effort --review-minutes --review-target; do
     name="no review excludes $option"; check test "$code" -eq 2; check count_is agent-agy 0
 done
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer none -- agent-agy task >/dev/null 2>&1; code=$?; name='none is not a reviewer'; check test "$code" -eq 2; check count_is agent-agy 0
+reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
+CODER_SLEEP=3; export CODER_SLEEP
+python3 - "$SOURCE/bin/agent-chain" "$T" <<'PYDETACHTEST' || failed=$((failed+1))
+import os, signal, subprocess, sys, time
+chain, tmp = sys.argv[1:]
+out = os.path.join(tmp, 'detach.out')
+wrapper = subprocess.Popen(['bash', '-c', '"$1" task --detach --brief brief.md --reviewer deepseek -- agent-agy task > "$2" 2>&1; echo $? > "$3"; sleep 30', 'wrapper', chain, out, os.path.join(tmp, 'detach.code')], start_new_session=True)
+try:
+    deadline = time.monotonic() + 5
+    while not os.path.exists(os.path.join(tmp, 'detach.code')) and time.monotonic() < deadline: time.sleep(.05)
+    assert open(os.path.join(tmp, 'detach.code')).read().strip() == '0'
+    lines = open(out).read().splitlines()
+    assert len(lines) == 1 and lines[0].startswith('agent-chain: task detached pid ') and lines[0].endswith('/build/logs/task.detach.log'), lines
+    os.killpg(wrapper.pid, signal.SIGTERM)
+    wrapper.wait()
+    result = subprocess.run([chain, '--wait', 'task', '--new'], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0 and 'READY' in result.stdout, (result.returncode, result.stdout, result.stderr)
+    print('ok   detached chain survives caller process group')
+finally:
+    if wrapper.poll() is None:
+        os.killpg(wrapper.pid, signal.SIGTERM); wrapper.wait()
+PYDETACHTEST
+unset CODER_SLEEP
+reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
+"$SOURCE/bin/agent-chain" task --detach --brief brief.md --reviewer unknown -- agent-agy task >"$T/detach-invalid" 2>&1; code=$?
+name='unknown detached reviewer refuses before spawning'; check test "$code" -eq 2; check test ! -e "$AGENT_RUNS_DIR/chains/task.json"; check count_is agent-agy 0; check no_detached_chain
+"$SOURCE/bin/agent-chain" task --detach --reviewer deepseek -- agent-agy task >"$T/detach-invalid" 2>&1; code=$?
+name='detached launch without brief refuses before spawning'; check test "$code" -eq 2; check test ! -e "$AGENT_RUNS_DIR/chains/task.json"; check count_is agent-agy 0; check no_detached_chain
+"$SOURCE/bin/agent-chain" --wait task --detach >"$T/detach-invalid" 2>&1; code=$?
+name='wait rejects detach'; check test "$code" -eq 2
+"$SOURCE/bin/agent-chain" --replace-reviewer task --detach --reviewer deepseek >"$T/detach-invalid" 2>&1; code=$?
+name='replacement rejects detach'; check test "$code" -eq 2
 reset_case; run_chain; name='chain ready on pass'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'; check order_ok
 reset_case; CODER_FAIL=3; export CODER_FAIL; run_chain; name='chain stops on coder failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder exit 3'; check count_is agent-deepseek 0; check count_is agent-notify 1
 reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0

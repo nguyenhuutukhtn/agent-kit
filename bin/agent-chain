@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path (--reviewer R | --no-review) [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer R | --no-review) [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
+ORIGINAL_DIR=$PWD
+CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+ORIGINAL_ARGS=("$@")
+DETACH=0
+if [[ $1 == --wait ]]; then
+    for arg in "$@"; do [[ $arg != --detach ]] || usage; done
+fi
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
@@ -15,6 +22,10 @@ ID=$1; shift
 NO_REVIEW=0 REVIEW_OPTIONS=0
 BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
 while [[ $# -gt 0 && $1 != -- ]]; do
+    if [[ $1 == --detach ]]; then
+        [[ $REPLACE == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
+        DETACH=1; shift; continue
+    fi
     if [[ $1 == --no-review ]]; then NO_REVIEW=1; shift; continue; fi
     [[ $# -ge 2 ]] || usage
     case $1 in
@@ -454,14 +465,84 @@ PYWAITSTOP
     python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
     ADMIT_MODE=replace
 fi
-if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" 2>"$PRIVATE/admission.err"; then
+if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" 2>"$PRIVATE/admission.err"; then
     admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
     if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
     else cat "$PRIVATE/admission.err" >&2; fi
     exit 2
 fi
+if [[ $DETACH == 1 ]]; then
+    python3 - "$LIB" "$ID" "$ROOT/build/logs/$ID.detach.log" "$ORIGINAL_DIR" "$CHAIN_SCRIPT" "${ORIGINAL_ARGS[@]}" <<'PYDETACH'
+import os, signal, subprocess, sys, time
+lib, ident, log, cwd, script, *args = sys.argv[1:]
+sys.path.insert(0, lib)
+import chain_registry as registry
+# Remove only the launch option; coder arguments after -- are untouched.
+index = 1
+while args[index] != '--':
+    if args[index] == '--detach':
+        del args[index]
+        break
+    index += 1 if args[index] == '--no-review' else 2
+path = os.path.join(registry.DIRECTORY, ident + '.json')
+try:
+    with open(log, 'a', encoding='utf-8') as output:
+        child = subprocess.Popen([os.path.abspath(script)] + args, cwd=cwd,
+            env=dict(os.environ, AGENT_CHAIN_DETACHED='1'), stdin=subprocess.DEVNULL,
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+    with registry.record_lock(ident):
+        record = registry.read(path, check_live=False)
+        record['pid'] = child.pid
+        record['pid_start'] = registry.process_start(child.pid)
+        if not record['pid_start']:
+            raise RuntimeError('cannot determine detached process start time')
+        registry.write(record)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        current = registry.read(path, check_live=False)
+        if current and current.get('pid') == child.pid:
+            print('agent-chain: %s detached pid %s log %s' % (ident, child.pid, log))
+            sys.exit(0)
+        if child.poll() is not None: break
+        time.sleep(.05)
+    raise RuntimeError('detached chain did not register within 10 seconds')
+except (OSError, RuntimeError, TypeError) as exc:
+    if 'child' in locals():
+        current = registry.read(path, check_live=False)
+        if current and current.get('pid') == child.pid:
+            print('agent-chain: %s detached pid %s log %s' % (ident, child.pid, log))
+            sys.exit(0)
+        try: os.killpg(child.pid, signal.SIGTERM)
+        except OSError: pass
+    record = registry.read(path, check_live=False)
+    if record and record.get('state') == 'running':
+        record['state'] = 'NEEDS-PM: chain died'
+        registry.write(record)
+    print('agent-chain: detach failed: %s' % exc, file=sys.stderr)
+    sys.exit(2)
+PYDETACH
+    exit $?
+fi
+if [[ ${AGENT_CHAIN_DETACHED:-0} == 1 ]]; then
+    python3 - "$LIB" "$ID" "$$" <<'PYDETACHED' || exit 2
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import chain_registry as registry
+ident, pid = sys.argv[2], int(sys.argv[3])
+path = os.path.join(registry.DIRECTORY, ident + '.json')
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    record = registry.read(path, check_live=False)
+    if record and record.get('state') == 'running' and record.get('pid') == pid:
+        sys.exit(0)
+    time.sleep(.05)
+print('agent-chain: detached admission handoff timed out', file=sys.stderr)
+sys.exit(2)
+PYDETACHED
+    unset AGENT_CHAIN_DETACHED
+fi
 if [[ -n ${REPLACE_LOCK:-} ]]; then rm -rf "$REPLACE_LOCK"; REPLACE_LOCK=; fi
-cat "$PRIVATE/admission.err" >&2
+[[ ! -f $PRIVATE/admission.err ]] || cat "$PRIVATE/admission.err" >&2
 export AGENT_CHAIN_OWNER="$ID"
 MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
 : > "$LOG"; : > "$FINDINGS"
