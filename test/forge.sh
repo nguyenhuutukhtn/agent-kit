@@ -271,6 +271,113 @@ git -C "$R3B" switch -q 'feature/@x'
 at_ok() { [[ $at_status == 0 && $(git -C "$R3B" branch --show-current) == task/X-at ]]; }
 result "start and pr accept or clearly reject Base feature/@x" at_ok
 
+# Start dry-run and refusal recovery hints.
+RDR=$(new_repo dryrun)
+mkdir -p "$RDR/docs/tasks"; printf '# DR1 — Dry Run\n\n## Goal\nG\n' >"$RDR/docs/tasks/DR1.md"
+head_before=$(git -C "$RDR" rev-parse HEAD)
+status_before=$(git -C "$RDR" status --porcelain)
+(cd "$RDR" && agent-task start DR1 --dry-run >"$T/dry-plan.out" 2>"$T/dry-plan.err"); dr_plan_status=$?
+expected_plan=$(printf 'preflight: on main (base main): ok\npreflight: git pull --ff-only on main\npreflight: create branch task/DR1 from main\npreflight: commit brief docs/tasks/DR1.md on task/DR1')
+dry_plan_ok() {
+    [[ $dr_plan_status == 0 && $(cat "$T/dry-plan.out") == "$expected_plan" && $(git -C "$RDR" rev-parse HEAD) == "$head_before" && $(git -C "$RDR" status --porcelain) == "$status_before" ]] &&
+    ! git -C "$RDR" show-ref --verify --quiet refs/heads/task/DR1
+}
+result "start dry-run plan" dry_plan_ok
+
+RDC=$(new_repo dryrun-committed)
+mkdir -p "$RDC/docs/tasks"; printf '# DC1 — Committed\n\n## Goal\nG\n' >"$RDC/docs/tasks/DC1.md"
+git -C "$RDC" add docs/tasks/DC1.md; git -C "$RDC" commit -qm brief; git -C "$RDC" push -q
+expected_dc_plan=$(printf 'preflight: on main (base main): ok\npreflight: git pull --ff-only on main\npreflight: create branch task/DC1 from main\npreflight: brief already committed on local main (before pull): no commit')
+(cd "$RDC" && agent-task start DC1 --dry-run >"$T/dry-committed.out" 2>"$T/dry-committed.err"); dr_committed_status=$?
+dry_committed_ok() {
+    [[ $dr_committed_status == 0 && $(cat "$T/dry-committed.out") == "$expected_dc_plan" ]] &&
+    ! git -C "$RDC" show-ref --verify --quiet refs/heads/task/DC1
+}
+result "start dry-run committed brief" dry_committed_ok
+
+RDW=$(new_repo dryrun-wrong)
+mkdir -p "$RDW/docs/tasks"; printf '# DW1 — Wrong\n\n## Goal\nG\n' >"$RDW/docs/tasks/DW1.md"
+git -C "$RDW" switch -qc other
+head_dw_before=$(git -C "$RDW" rev-parse HEAD)
+status_dw_before=$(git -C "$RDW" status --porcelain)
+(cd "$RDW" && agent-task start DW1 >"$T/real-wrong.out" 2>"$T/real-wrong.err"); real_wrong_status=$?
+(cd "$RDW" && agent-task start DW1 --dry-run >"$T/dry-wrong.out" 2>"$T/dry-wrong.err"); dr_wrong_status=$?
+dry_wrong_ok() {
+    [[ $dr_wrong_status == 1 && $dr_wrong_status == "$real_wrong_status" && $(cat "$T/dry-wrong.err") == $(cat "$T/real-wrong.err") && $(git -C "$RDW" rev-parse HEAD) == "$head_dw_before" && $(git -C "$RDW" status --porcelain) == "$status_dw_before" && $(git -C "$RDW" branch --show-current) == other ]] &&
+    ! git -C "$RDW" show-ref --verify --quiet refs/heads/task/DW1
+}
+result "start dry-run refuses wrong branch" dry_wrong_ok
+
+# start dry-run usage errors: non-start action exits 2, workspace mode exits 2.
+WS_ERR="$T/ws-dryrun-err"
+mkdir -p "$WS_ERR/docs/tasks"
+printf '[workspace]\nrepos = ["apps/*"]\n' >"$WS_ERR/.agent-kit.toml"
+printf '# WE1\n\nRepo: apps/a\nBase: main\n\n## Goal\nG\n' >"$WS_ERR/docs/tasks/WE1.md"
+(cd "$RDR" && agent-task check DR1 --dry-run >"$T/dry-nonstart.out" 2>"$T/dry-nonstart.err"); nonstart_status=$?
+(cd "$WS_ERR" && agent-task start WE1 --dry-run >"$T/dry-ws.out" 2>"$T/dry-ws.err"); ws_dry_status=$?
+dry_usage_ok() {
+    [[ $nonstart_status == 2 && $ws_dry_status == 2 ]] &&
+    grep -q -- "--dry-run is only valid with start" "$T/dry-nonstart.err" &&
+    grep -q "usage: agent-task" "$T/dry-ws.err"
+}
+result "start dry-run usage errors" dry_usage_ok
+
+RDWT=$(new_repo dryrun-wt)
+mkdir -p "$RDWT/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RDWT/.agent-kit.toml"
+printf '# DWT1 — WT\n\n## Goal\nG\n' >"$RDWT/docs/tasks/DWT1.md"
+git -C "$RDWT" add .agent-kit.toml docs/tasks/DWT1.md; git -C "$RDWT" commit -qm setup; git -C "$RDWT" push -q
+DWT_PATH="$(dirname "$RDWT")/$(basename "$RDWT")-DWT1"
+(cd "$RDWT" && agent-task start DWT1 --worktree --dry-run >"$T/dry-wt.out" 2>"$T/dry-wt.err"); dr_wt_status=$?
+expected_wt_plan=$(printf 'preflight: create worktree %s on task/DWT1 from origin/main (last fetch; start fetches first)\npreflight: brief already committed on main: no commit' "$DWT_PATH")
+dry_wt_ok() {
+    [[ $dr_wt_status == 0 && $(cat "$T/dry-wt.out") == "$expected_wt_plan" && ! -e $DWT_PATH ]] &&
+    ! git -C "$RDWT" show-ref --verify --quiet refs/heads/task/DWT1
+}
+result "start dry-run worktree" dry_wt_ok
+
+REB=$(new_repo empty-branch)
+mkdir -p "$REB/docs/tasks"; printf '# EB1 — Empty\n\n## Goal\nG\n' >"$REB/docs/tasks/EB1.md"
+git -C "$REB" branch task/EB1
+(cd "$REB" && agent-task start EB1 >"$T/start-eb.out" 2>"$T/start-eb.err"); eb_status=$?
+expected_eb_err=$(printf 'refusing: branch exists: task/EB1\nhint: empty branch; run: git switch main && git branch -d task/EB1 && agent-task start EB1 (untracked brief docs/tasks/EB1.md is kept across the switch)')
+(cd "$REB" && git switch main && git branch -d task/EB1 && agent-task start EB1 >"$T/start-eb-rec.out" 2>"$T/start-eb-rec.err"); eb_rec_status=$?
+eb_ok() {
+    [[ $eb_status == 1 && $(cat "$T/start-eb.err") == "$expected_eb_err" && -f "$REB/docs/tasks/EB1.md" && $eb_rec_status == 0 && $(git -C "$REB" branch --show-current) == task/EB1 ]] &&
+    git -C "$REB" log -1 --format=%s | grep -Fq "EB1: brief"
+}
+result "start refuses empty pre-created branch" eb_ok
+
+ROP=$(new_repo on-precreated)
+mkdir -p "$ROP/docs/tasks"; printf '# OP1 — On precreated\n\n## Goal\nG\n' >"$ROP/docs/tasks/OP1.md"
+git -C "$ROP" switch -qc task/OP1
+(cd "$ROP" && agent-task start OP1 >"$T/start-op.out" 2>"$T/start-op.err"); op_status=$?
+expected_op_err=$(printf 'refusing: agent-task start must run on main\nhint: empty branch; run: git switch main && git branch -d task/OP1 && agent-task start OP1 (untracked brief docs/tasks/OP1.md is kept across the switch)')
+op_ok() {
+    [[ $op_status == 1 && $(cat "$T/start-op.err") == "$expected_op_err" && $(git -C "$ROP" branch --show-current) == task/OP1 ]]
+}
+result "start on pre-created branch hint" op_ok
+
+REC=$(new_repo existing-commits)
+mkdir -p "$REC/docs/tasks"; printf '# EC1 — Existing commits\n\n## Goal\nG\n' >"$REC/docs/tasks/EC1.md"
+git -C "$REC" switch -qc task/EC1
+printf 'commit ahead\n' >>"$REC/file.txt"
+git -C "$REC" add file.txt; git -C "$REC" commit -qm ahead
+head_ec_before=$(git -C "$REC" rev-parse task/EC1)
+(cd "$REC" && agent-task start EC1 >"$T/start-ec-onbranch.out" 2>"$T/start-ec-onbranch.err"); ec_onbranch_status=$?
+expected_ec_onbranch_err=$(printf 'refusing: agent-task start must run on main\nhint: task/EC1 has 1 commit(s) ahead of main; start already ran, stay on it')
+git -C "$REC" switch -q main
+(cd "$REC" && agent-task start EC1 >"$T/start-ec.out" 2>"$T/start-ec.err"); ec_status=$?
+expected_ec_err=$(printf 'refusing: branch exists: task/EC1\nhint: task/EC1 has 1 commit(s) ahead of main; keep it: git switch task/EC1 (start already ran)')
+ec_ok() {
+    [[ $ec_status == 1 && $(cat "$T/start-ec.err") == "$expected_ec_err" && $(git -C "$REC" rev-parse task/EC1) == "$head_ec_before" ]]
+}
+result "start existing branch with commits hint" ec_ok
+
+ec_onbranch_ok() {
+    [[ $ec_onbranch_status == 1 && $(cat "$T/start-ec-onbranch.err") == "$expected_ec_onbranch_err" ]]
+}
+result "start on branch with commits hint" ec_onbranch_ok
+
 # 4/5. External brief, check output and attribution none.
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"

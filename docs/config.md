@@ -187,9 +187,9 @@ branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to th
 `no` (default `no`), and `Version` is free text. In repository mode, `Base` overrides `repo.base_branch`, while
 `Repo` is rejected.
 
-In single-repo mode, `agent-task check <ID>` runs `repo.check` and records a reusable result when tracked files stay clean; `agent-task pr <ID>` reuses a successful result for the same HEAD and command. Never reused with `repo.regen_paths`, because `pr` must rerun the check to commit regenerated files.
+In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), while `agent-task check <ID>` runs `repo.check` and records a reusable result when tracked files stay clean; `agent-task pr <ID>` reuses a successful result for the same HEAD and command. Never reused with `repo.regen_paths`, because `pr` must rerun the check to commit regenerated files.
 
-`agent-task start <ID>` preflights every named repository, then fetches the shared base and creates the same task
+`agent-task start <ID>` preflights every named repository (in repo mode `--dry-run` previews; pre-created branches refuse with a recovery hint), then fetches the shared base and creates the same task
 branch in one isolated worktree per repository without switching
 or cleaning the shared checkout. With the default directory and branch prefix, repository `apps/example` and task
 `T1` use `wt/apps.example@task-T1`; the full relative repository path is part of the name, so repositories with

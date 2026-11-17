@@ -800,7 +800,7 @@ printf '# S3\nOwns: `ghost/x.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S3/docs/
 git -C "$S3" branch task/S3
 status_start=0
 (cd "$S3" && agent-task start S3 >"$T/s3.out" 2>"$T/s3.err") || status_start=$?
-ok "start lint keeps exit status" "$(grep -c '^lint: error: Owns:' "$T/s3.err")|$status_start" "1|128"
+ok "start existing branch refuses before lint" "$(grep -c '^lint: error: Owns:' "$T/s3.err")|$(grep -c '^refusing: branch exists: task/S3$' "$T/s3.err")|$status_start" "0|1|1"
 
 # Twelve findings: start must print ten finding lines plus the summary, and nothing more.
 S4="$T/start-many"; start_repo "$S4"
