@@ -3,6 +3,8 @@
 # and register it in ~/.config/claude-accounts/accounts.json. Usage: setup-account.sh <name> [dir]
 set -euo pipefail
 name=${1:?usage: setup-account.sh <name> [config-dir]}
+# /account lowercases what the user types, so only lowercase names can ever be selected
+[[ $name =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "setup-account.sh: name must match [a-z0-9][a-z0-9_-]*" >&2; exit 2; }
 target=${2:-$HOME/.claude-$name}
 source_dir=${CLAUDE_SOURCE_DIR:-$HOME/.claude}
 accounts_dir=${CLAUDE_ACCOUNTS_DIR:-$HOME/.config/claude-accounts}
@@ -36,3 +38,4 @@ PY
 echo "account $name -> $target"
 echo "log in once: CLAUDE_CONFIG_DIR=$target claude auth login   (use a private browser window)"
 echo "check:       CLAUDE_CONFIG_DIR=$target claude auth status"
+echo "rerun this script after adding files to $source_dir (new entries are not linked automatically)"
