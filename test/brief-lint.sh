@@ -561,7 +561,31 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo REFONLY)
-ok "lint reads base not working tree" "$(has "$out" 'error: Read only: pkg/file.ts does not exist')|$(has "$out" 'error: Owns: newdir/added.ts')|$(has "$out" 'Owns: pkg/file.ts')|$(has "$out" 'Read only: pkg')|$(summary_of "$out")" "no|yes|no|no|lint: 1 errors, 0 warnings"
+ok "lint reads base not working tree" "$(has "$out" 'error: Read only: pkg/file.ts does not exist')|$(has "$out" 'error: Owns: newdir/added.ts')|$(has "$out" 'Owns: pkg/file.ts')|$(has "$out" 'Read only: pkg')|$(summary_of "$out")" "no|no|no|no|lint: 0 errors, 0 warnings"
+base_brief NEWOWNS 'Owns: `pkg/__init__.py` (new), `pkg/sub/mod.py` (new)' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo NEWOWNS)
+ok "new Owns paths use nearest base ancestor" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+base_brief OWNSTYPO 'Owns: `pkgg/existing.py`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNSTYPO)
+ok "unmarked Owns missing parent rejected" "$(has "$out" 'Owns: pkgg/existing.py does not exist (and neither does its parent)')|$(status_of "$out")" "yes|1"
+base_brief OWNMARK 'Owns: `deep/x/y.ts`, `src/app.ts` (new)' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNMARK)
+ok "Owns new marker does not leak" "$(has "$out" 'Owns: deep/x/y.ts does not exist (and neither does its parent)')|$(status_of "$out")" "yes|1"
 mkdir -p "$R/pkg"; printf 'pkg\n' >"$R/pkg/file.ts"
 rm -rf "$R/newdir"; rm -f "$R/src/added.ts"
 
@@ -569,7 +593,8 @@ rm -rf "$R/newdir"; rm -f "$R/src/added.ts"
 V="$T/verify-snapshot"; git_init "$V"
 mkdir -p "$V/src" "$V/test" "$V/docs/tasks"
 printf 'base\n' >"$V/src/base.txt"
-git -C "$V" add src/base.txt; git -C "$V" commit -qm base
+printf '.venv/\n' >"$V/.gitignore"
+git -C "$V" add src/base.txt .gitignore; git -C "$V" commit -qm base
 git -C "$V" branch -M main
 git -C "$V" remote add origin "$V"
 git -C "$V" update-ref refs/remotes/origin/main HEAD
@@ -598,6 +623,15 @@ git -C "$V" checkout -qb unrelated
 out=$(lint_at "$V" SNAPSHOT)
 ok "verify unrelated branch uses base" "$(has "$out" 'test/scaffold.sh does not exist')|$(status_of "$out")" "yes|1"
 git -C "$V" checkout -q task/SNAPSHOT
+
+# Gitignored local interpreters are valid Verify paths; absent paths and dirty unignored files are not.
+mkdir -p "$V/.venv/bin"; printf '#!/bin/sh\n' >"$V/.venv/bin/python"; chmod +x "$V/.venv/bin/python"
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\n.venv/bin/python -m pytest -q\n./.venv/bin/python -m pytest -q\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify gitignored interpreter accepted" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+rm -rf "$V/.venv"
+out=$(lint_at "$V" SNAPSHOT)
+ok "verify missing ignored interpreter rejected" "$(has "$out" '.venv/bin/python does not exist')|$(status_of "$out")" "yes|1"
 
 # ---- workspace fixture: two repositories plus workspace-root PM docs ----
 W="$T/workspace"; mkdir -p "$W/app/a" "$W/lib/b" "$W/docs/tasks" "$W/docs/web-app"
@@ -858,6 +892,7 @@ installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/ag
 ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 installed_status=0
+printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffold.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
 installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1) || installed_status=$?
 ok "verify installed committed scaffold" "$installed_out|$installed_status" "lint: 0 errors, 0 warnings|0"
 
