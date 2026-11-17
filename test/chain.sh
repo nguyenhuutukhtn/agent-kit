@@ -404,9 +404,11 @@ clear(); processes=[]
 for ident in ('A','B'):
  processes.append(subprocess.Popen([sys.executable, lock, 'run', 'chains', '--', sys.executable, registry, 'admit', ident, '/repo', '/'+ident, str(os.getpid()), ident, c, '1'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
 check('registry admission serialization', sorted(p.wait() for p in processes) == [0,2])
-def state(ident, value):
+def state(ident, value, started=None):
  path=os.path.join(runs,'chains',ident+'.json'); os.makedirs(os.path.dirname(path),exist_ok=True)
- json.dump(dict(id=ident, root=tmp, state=value, pid=os.getpid(), pid_start=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip()),open(path,'w'))
+ record=dict(id=ident, root=tmp, state=value, pid=os.getpid(), pid_start=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip())
+ if started is not None: record['started']=started
+ json.dump(record,open(path,'w'))
 def wait(*ids):
  return subprocess.run([sys.executable, registry, 'wait', *ids, '--minutes', '1'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
 clear(); state('A','NEEDS-PM: failed'); state('B','running'); check('wait returns on first needs-pm', wait('A','B').returncode == 6)
@@ -422,6 +424,55 @@ writer=threading.Thread(target=lambda: (time.sleep(1),state('delayed','READY')))
 writer.start()
 r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','delayed'],env=dict(env,AGENT_CHAIN_WAIT_REGISTER_SECONDS='3'),capture_output=True,timeout=5)
 writer.join(); check('wait picks up delayed registration',r.returncode == 0 and b'delayed READY' in r.stdout)
+import datetime
+def ago(seconds):
+ return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).isoformat()
+def wait_new(*args):
+ return subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait',*args],env=dict(env,AGENT_CHAIN_WAIT_REGISTER_SECONDS='1',AGENT_CHAIN_WAIT_POLL_SECONDS='0.1'),capture_output=True,text=True,timeout=10)
+state('old','READY',ago(600))
+r=wait_new('old'); check('wait plain returns old terminal record at once',r.returncode == 0 and 'old READY' in r.stdout)
+r=wait_new('old','--new'); check('wait new ignores old terminal record',r.returncode == 2 and 'no new chain old' in r.stderr)
+r=wait_new('--new','old','--minutes','1'); check('wait new takes the flag before the ids',r.returncode == 2 and 'no new chain old' in r.stderr)
+state('recent','NEEDS-PM: failed',ago(5))
+r=wait_new('recent','--new'); check('wait new reports a recent terminal record',r.returncode == 6 and 'recent NEEDS-PM: failed' in r.stdout)
+state('old','running',ago(600))
+try:
+ subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','old','--new'],env=dict(env,AGENT_CHAIN_WAIT_REGISTER_SECONDS='1',AGENT_CHAIN_WAIT_POLL_SECONDS='0.1'),capture_output=True,timeout=3)
+ running_reported=True
+except subprocess.TimeoutExpired:
+ running_reported=False
+check('wait new keeps polling a running record', not running_reported)
+writer=threading.Thread(target=lambda: (time.sleep(.6),state('relaunched','READY (1 fix round)',ago(0))))
+writer.start()
+r=wait_new('relaunched','--new'); writer.join()
+check('wait new picks up the relaunched record',r.returncode == 0 and 'relaunched READY (1 fix round)' in r.stdout)
+# The record keeps its old started time until the relaunch rewrites it; only then is it reported.
+state('rewritten','READY',ago(600))
+writer=threading.Thread(target=lambda: (time.sleep(.6),state('rewritten','NEEDS-PM: failed',ago(0))))
+writer.start()
+r=wait_new('rewritten','--new'); writer.join()
+check('wait new reports a record rewritten during the wait',r.returncode == 6 and 'rewritten NEEDS-PM: failed' in r.stdout)
+# A chain that was running when the wait began and goes terminal during it is still this wait's chain.
+state('long','running',ago(600))
+writer=threading.Thread(target=lambda: (time.sleep(.8),state('long','NEEDS-PM: no reviewer verdict',ago(600))))
+writer.start()
+r=wait_new('long','--new'); writer.join()
+check('wait new reports a chain that went terminal after it began',r.returncode == 6 and 'no new chain' not in r.stderr and 'long NEEDS-PM: no reviewer verdict' in r.stdout)
+# A stale ID must not hide the other IDs' states when the register window expires.
+state('stale','READY',ago(600)); state('other','READY (1 fix round)',ago(5))
+r=wait_new('stale','other','--new')
+check('wait new reports other ids before exiting on a stale one',r.returncode == 2 and 'no new chain stale' in r.stderr and 'other READY (1 fix round)' in r.stdout)
+# A live replacement owns the ID, so its old started does not make it stale.
+state('swapping','NEEDS-PM: stopped by agent-stop',ago(600))
+os.makedirs(os.path.join(runs,'chains','swapping.replacing'),exist_ok=True)
+owner=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip()
+json.dump([os.getpid(),owner],open(os.path.join(runs,'chains','swapping.replacing','owner'),'w'))
+try:
+ subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','swapping','--new','--minutes','1'],env=dict(env,AGENT_CHAIN_WAIT_REGISTER_SECONDS='1',AGENT_CHAIN_WAIT_POLL_SECONDS='0.1'),capture_output=True,text=True,timeout=3); swapping_rc='reported'
+except subprocess.TimeoutExpired:
+ swapping_rc='waiting'
+check('wait new keeps waiting while a replacement is live', swapping_rc == 'waiting')
+import shutil; shutil.rmtree(os.path.join(runs,'chains','swapping.replacing'), ignore_errors=True)
 state('dead','running'); dead_path=os.path.join(runs,'chains','dead.json'); data=json.load(open(dead_path)); data['pid']=99999999; json.dump(data,open(dead_path,'w'))
 r=wait('dead'); check('wait persists dead chain',r.returncode == 6 and b'dead NEEDS-PM: chain died' in r.stdout and json.load(open(dead_path))['state'] == 'NEEDS-PM: chain died')
 sys.path.insert(0, lib)
@@ -634,6 +685,55 @@ PYFIXSTATE
 REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+# A chain that ran its fix round and then stopped keeps its pre-fix checkpoint with fix_ran true.
+# Replacing its reviewer reruns Verify on the post-fix tree, refreshes the checkpoint and reviews it.
+entry_tree() { # $1 = entry file, $2 = repo-relative file that must match the saved post-fix snapshot
+ python3 - "$1" "$2" <<'PYENTRY'
+import hashlib, json, os, sys
+entry = json.load(open(sys.argv[1])); path = sys.argv[2]
+st = os.stat(path); digest = hashlib.sha256(b'file:' + str(st.st_mode & 0o111).encode() + b':')
+digest.update(open(path, 'rb').read())
+assert entry['fix_ran'] is True, entry.get('fix_ran')
+assert entry['tree']['files'][path] == digest.hexdigest(), (entry['tree']['files'].get(path), digest.hexdigest())
+PYENTRY
+}
+post_fix_chain() { # ends after the fix round with a changed tree and the pre-fix checkpoint saved
+ reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH
+ run_chain; unset REVIEW_VERDICT CHECK_FAIL FIX_PATH
+ : > "$T/calls"; rm -f "$T/review-count" "$T/check-count" "$T/review-1.argv" "$T/review-2.argv"
+}
+post_fix_chain
+python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYFAILED'
+import json, sys
+path = sys.argv[1]; record = json.load(open(path)); record.update(state='NEEDS-PM: fix failed', phase='done'); json.dump(record, open(path, 'w'))
+PYFAILED
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='replacement after fix verifies and reviews post-fix tree'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check test "$(cat "$T/check-count")" -eq 1; check count_is agent-agy 0; check count_is agent-route 0; check entry_tree "$AGENT_RUNS_DIR/chains/task.entry" tracked; check contains build/logs/task.chain.log 'Replacement: tree differs from checkpoint after fix round; rerunning Verify'
+post_fix_chain
+CHECK_FAIL=always; export CHECK_FAIL
+makebrief "\"$T/check\"
+echo post-fix-only > \"$T/postfix-only\""
+rm -f "$T/postfix-only"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset CHECK_FAIL
+name='replacement after fix red verify needs pm'; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed after fix'; check test "$(cat "$T/check-count")" -eq 2; check test ! -e "$T/postfix-only"; check not_contains "$T/calls" 'agent-codex'
+# A route failure after the fix round is replaceable too; its tree still matches, so no second Verify.
+reset_case; REVIEW_VERDICT=FIX ROUTE_FAIL=always; export REVIEW_VERDICT ROUTE_FAIL; run_chain; unset REVIEW_VERDICT ROUTE_FAIL
+: > "$T/calls"; rm -f "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='replacement after route failure with fix_ran'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check count_is agent-route 0; check count_is agent-agy 0
+# Without fix_ran a changed tree is still refused, also from a terminal replaceable state.
+reset_case; run_chain; : > "$T/calls"
+python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYSTOPPED'
+import json, sys
+path = sys.argv[1]; record = json.load(open(path)); record.update(state='NEEDS-PM: stopped by agent-stop', phase='done'); json.dump(record, open(path, 'w'))
+PYSTOPPED
+printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses changed tree without fix_ran'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check not_contains "$T/calls" 'agent-deepseek'
+git checkout -- tracked
+# A completed fix round saves the post-fix tree as the checkpoint.
+reset_case; REVIEW_VERDICT=FIX FIX_PATH=tracked; export REVIEW_VERDICT FIX_PATH; run_chain; unset REVIEW_VERDICT FIX_PATH
+name='fix round refreshes the checkpoint'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check entry_tree "$AGENT_RUNS_DIR/chains/task.entry" tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer no-such-chain --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 name='replacement refuses unknown ID'; check test "$swap_code" -eq 2; check contains "$T/swap" 'unknown ID'
 for target in 0 nope 15; do

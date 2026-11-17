@@ -45,6 +45,16 @@ def process_start(pid):
         return None
 
 
+def live_replacement(ident):
+    """True while a reviewer replacement for this ID still owns its `.replacing/owner` marker."""
+    try:
+        with open(os.path.join(DIRECTORY, ident + '.replacing', 'owner'), encoding='utf-8') as f:
+            pid, started = json.load(f)
+        return bool(started) and process_start(int(pid)) == started
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def read(path, check_live=True, persist_dead=False):
     try:
         with open(path, encoding='utf-8') as f:
@@ -78,6 +88,25 @@ def write(record):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+
+
+def replaceable(state, fix_ran=False):
+    """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
+    state = state or ''
+    if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
+        return True
+    # Only a chain that already ran its fix round may be replaced after a failed fix, route or
+    # post-fix Verify: the replacement reruns Verify on the post-fix tree and reviews it.
+    return bool(fix_ran) and (state == 'NEEDS-PM: fix failed' or state.startswith('NEEDS-PM: route failed')
+                              or state.startswith('NEEDS-PM: verify failed after fix:'))
+
+
+def entry_fix_ran(ident):
+    try:
+        with open(os.path.join(DIRECTORY, ident + '.entry'), encoding='utf-8') as f:
+            return json.load(f).get('fix_ran') is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def admit(args):
@@ -304,8 +333,10 @@ def phase(args):
 
 def wait(args):
     def usage():
-        print('usage: agent-chain --wait ID [ID...] [--minutes N]', file=sys.stderr)
+        print('usage: agent-chain --wait ID [ID...] [--minutes N] [--new]', file=sys.stderr)
         return 2
+    new = '--new' in args
+    args = [x for x in args if x != '--new']
     minutes = 240
     if '--minutes' in args:
         i = args.index('--minutes')
@@ -314,6 +345,41 @@ def wait(args):
         minutes = int(args[-1]); args = args[:i]
     if not args or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
         return usage()
+    began = now()
+    # `--new` after a relaunch: a terminal record that started well before this wait belongs to the
+    # previous run. Treat it as not registered until a newer record replaces it.
+    fresh_cutoff = began - datetime.timedelta(seconds=30)
+    # Staleness is decided once per ID, from the first poll that saw the record: a chain that was
+    # running or fresh when the wait began and goes terminal later is still the chain this wait is
+    # about (the PM reruns `--wait --new` after a question on a long chain). Only a record that
+    # stays terminal with the `started` seen at first sight stays stale for the whole wait.
+    first_terminal = {}
+    exempt = set()
+    def stale(ident, record):
+        if not new or ident in exempt:
+            return False
+        if record.get('state') == 'running' or live_replacement(ident):
+            exempt.add(ident)
+            return False
+        started = record.get('started')
+        if ident not in first_terminal:
+            try:
+                moment = datetime.datetime.fromisoformat(started)
+            except (ValueError, TypeError):
+                first_terminal[ident] = None
+                return True
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=datetime.timezone.utc)
+            if moment >= fresh_cutoff:
+                exempt.add(ident)
+                return False
+            first_terminal[ident] = started
+            return True
+        if first_terminal[ident] == started:
+            return True
+        # A changed `started` means the chain was relaunched: no longer the previous run.
+        exempt.add(ident)
+        return False
     deadline = time.monotonic() + minutes * 60
     try:
         register_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS', '60'))
@@ -332,11 +398,18 @@ def wait(args):
     seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
         records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
-        missing = [ident for ident, record in zip(args, records) if record is None]
+        missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
         if missing:
             if time.monotonic() >= register_deadline:
-                for ident in missing:
-                    print('no chain ' + ident, file=sys.stderr)
+                for ident, record in zip(args, records):
+                    if ident in missing:
+                        # --new: an old terminal record is not the chain this wait is about.
+                        print(('no new chain ' if record is not None else 'no chain ') + ident, file=sys.stderr)
+                    elif record is not None:
+                        # The other IDs still report their own state before we exit on the stale one.
+                        print(record['id'], record['state'])
+                        if record['state'] != 'running':
+                            print('chain: ' + os.path.join(record.get('logs_root', record['root']), 'build/logs', record['id'] + '.chain.md'))
                 return 2
             time.sleep(min(poll_seconds, max(0, register_deadline - time.monotonic())))
             continue
@@ -348,13 +421,8 @@ def wait(args):
         for index, record in enumerate(records):
             if not states[index].startswith('NEEDS-PM'):
                 continue
-            try:
-                with open(os.path.join(DIRECTORY, record['id'] + '.replacing', 'owner'), encoding='utf-8') as f:
-                    pid, started = json.load(f)
-                if started and process_start(int(pid)) == started:
-                    states[index] = 'running'
-            except (OSError, ValueError, TypeError):
-                pass
+            if live_replacement(record['id']):
+                states[index] = 'running'
         code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
         if code is not None:
             if code != 5:
@@ -420,7 +488,7 @@ def stop_review(args):
             print('agent-chain: cannot replace reviewer during phase ' + str(record.get('phase')), file=sys.stderr)
             return 2
         return stop(args)
-    if not (state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died'):
+    if not replaceable(state, entry_fix_ran(args[0])):
         print('agent-chain: cannot replace reviewer in state ' + state, file=sys.stderr)
         return 2
     return 0
