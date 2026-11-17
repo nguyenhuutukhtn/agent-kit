@@ -33,7 +33,10 @@ import json, os, sys
 path, name, target = sys.argv[1:]
 accounts = json.load(open(path)) if os.path.exists(path) else {"a": None}
 accounts[name] = target
-json.dump(accounts, open(path, "w"))
+temporary = f"{path}.{os.getpid()}.tmp"
+with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+    json.dump(accounts, handle)
+os.replace(temporary, path)
 PY
 echo "account $name -> $target"
 echo "log in once: CLAUDE_CONFIG_DIR=$target claude auth login   (use a private browser window)"

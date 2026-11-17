@@ -124,7 +124,9 @@ async function switchAccountNow(
   try {
     await paseo.agents.ref(agentId).reload();
   } catch (error) {
-    const message = `Saved Claude account ${target} (was ${current}) as this agent's and the default account, but the reload failed: ${String(error)}. Run /account ${current} to go back.`;
+    // A login that cannot start must not become the default for every new agent
+    await writeState(state);
+    const message = `Could not switch to Claude account ${target}: the reload failed (${String(error)}). Kept account ${current}.`;
     await notify(paseo, agentId, message);
     return { message };
   }
