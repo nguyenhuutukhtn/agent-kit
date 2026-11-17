@@ -178,6 +178,15 @@ run = json.load(open(sys.argv[1]))
 print('|'.join(str(run.get(k, '<absent>')) for k in ('model', 'effort')) + '|' + str(run.get('capMinutes')))
 PY
 )" "<absent>|<absent>|20"
+ok "agent-run registry unchanged without extras" "$(python3 - "$AGENT_RUNS_DIR/PLAIN.run.json" <<'PYKEYS'
+import json, sys
+with open(sys.argv[1]) as handle:
+    record = json.load(handle, object_pairs_hook=list)
+print('|'.join(key for key, value in record))
+PYKEYS
+)" "id|agent|pid|runner|cwd|started|log|status|ended|capMinutes"
+AGENT_RUN_RECORD_EXTRA= agent-run EMPTY-EXTRA -- true >/dev/null
+ok "agent-run accepts empty extras" "$?" "0"
 ok "agent-run registry JSON valid with activity keys" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1])); print("ok")' "$AGENT_RUNS_DIR/MODEL-EFFORT.run.json")" "ok"
 agent-run EFFORT-ONLY --effort low -- true >/dev/null
 ok "agent-run effort without model keeps model absent" "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("effort"), "model" in r)' "$AGENT_RUNS_DIR/EFFORT-ONLY.run.json")" "low False"

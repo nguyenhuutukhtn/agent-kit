@@ -144,6 +144,25 @@ PROVIDER=""
 LAUNCHER=""
 WRAPPER_VERDICT="${AGENT_RUN_WRAPPER_VERDICT:-}"; unset AGENT_RUN_WRAPPER_VERDICT  # caller-only; never leaks to the worker
 HOLDER="${AGENT_RUN_HOLDER:-}"; unset AGENT_RUN_HOLDER
+RECORD_EXTRA=""
+RECORD_EXTRA_INPUT="${AGENT_RUN_RECORD_EXTRA:-}"; unset AGENT_RUN_RECORD_EXTRA
+if [[ -n "$RECORD_EXTRA_INPUT" ]]; then
+    RECORD_EXTRA="$(python3 - "$RECORD_EXTRA_INPUT" <<'PYEXTRA'
+import json, sys
+try:
+    obj = json.loads(sys.argv[1])
+    allowed = {"account": str, "edit_only": bool, "pnpm": bool, "preset": str}
+    if not isinstance(obj, dict) or any(key not in allowed or type(value) is not allowed[key] for key, value in obj.items()):
+        raise ValueError()
+    encoded = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
+    print("," + encoded[1:-1] if obj else "")
+except (ValueError, TypeError):
+    print("agent-run: invalid AGENT_RUN_RECORD_EXTRA", file=sys.stderr)
+    sys.exit(2)
+PYEXTRA
+)" || exit 2
+fi
+unset RECORD_EXTRA_INPUT
 case "$HOLDER" in ""|*[!0-9]*) HOLDER="" ;; esac
 APPEND=""
 while [[ $# -gt 0 && "${1:-}" != "--" ]]; do
@@ -659,8 +678,8 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local holder=""; [[ -n "$HOLDER" ]] && holder=",\"holder\":$((10#$HOLDER))"
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" "$holder" "$sub_status" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" "$holder" "$sub_status" "$RECORD_EXTRA" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running

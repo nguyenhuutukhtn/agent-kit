@@ -91,6 +91,23 @@ if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage":
     sys.stdout.write(text)
     raise SystemExit(0)
 
+if os.environ.get("AGY_CAPTURE_LIVE"):
+    import time
+    path = os.path.join(os.environ["AGENT_RUNS_DIR"], "AGY-LIVE.run.json")
+    for _ in range(500):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                record = json.load(handle)
+            break
+        except (OSError, ValueError):
+            time.sleep(0.01)
+    else:
+        raise SystemExit("live record missing")
+    print(json.dumps({"event": "result", "result": {"conversation_id": "11111111-2222-3333-4444-555555555555"}}), flush=True)
+    with open(os.environ["AGY_CAPTURE_LIVE"], "w", encoding="utf-8") as handle:
+        json.dump({"leaked": "AGENT_RUN_RECORD_EXTRA" in os.environ}, handle)
+    time.sleep(30)
+
 fail_home = os.environ.get("AGY_FAIL_HOME", "")
 if fail_home and os.path.realpath(home) == os.path.realpath(fail_home):
     drop = os.environ.get("AGY_DROP_TEXT", "")
@@ -431,6 +448,39 @@ resume2_check="$(printf '%s|%s|%s|%s' "$(call_field -1 run-homes)" "$([[ "$(call
 ok "accounts resume keeps account" \
     "$resume1|$first_home|$resume2|$resume2_check|$resume3|$(count_lines 'differs from recorded run account' "$T/resume3.err")" \
     "0|a|0|a|recorded|0|0|2|1"
+
+# Kill the wrapper and runner while the fake worker is still running.
+case_reset
+mkdir -p "$ACC/a" "$ACC/b"
+ready_accounts a b
+(cd "$REPO" && exec env AGY_CAPTURE_LIVE="$T/live.json" AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-LIVE --account b --auto-resume 0 p >"$T/live.out" 2>"$T/live.err") &
+live_wrapper=$!
+python3 - "$T/live.json" <<'PYWAIT'
+import os, sys, time
+for _ in range(500):
+    if os.path.isfile(sys.argv[1]) and os.path.getsize(sys.argv[1]): break
+    time.sleep(0.01)
+else: raise SystemExit("live worker did not start")
+PYWAIT
+kill -KILL "$live_wrapper" 2>/dev/null || true
+wait "$live_wrapper" 2>/dev/null || true
+live_check="$(python3 - "$T/live.json" "$T/runs/AGY-LIVE.run.json" <<'PYLIVE'
+import json, os, signal, sys
+with open(sys.argv[1]) as handle: capture = json.load(handle)
+with open(sys.argv[2]) as handle: record = json.load(handle)
+for key in ('runner', 'pid'):
+    try: os.kill(record[key], signal.SIGKILL)
+    except ProcessLookupError: pass
+print("%s|%s|%s|%s|%s|%s" % (record.get("account"), record.get("status"), record.get("edit_only"), record.get("pnpm"), record.get("preset"), capture["leaked"]))
+PYLIVE
+)"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-LIVE --resume last --account a p >"$T/live-other.out" 2>"$T/live-other.err"); live_other=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-LIVE --resume last --account b p >"$T/live-resume.out" 2>"$T/live-resume.err"); live_resume=$?
+ok "killed run supports account resume without leaking extra" "$live_check|$live_other|$(count_lines 'differs from recorded run account' "$T/live-other.err")|$live_resume" "b|running|False|False||False|2|1|0"
+for extra in '{"closed":true}' '{"account":true}'; do
+    (cd "$REPO" && env AGENT_RUN_RECORD_EXTRA="$extra" /bin/bash "$HERE/bin/agent-run" AGY-INVALID -- true >"$T/invalid.out" 2>"$T/invalid.err"); invalid=$?
+    ok "invalid record extra $extra rejected" "$invalid|$(count_lines 'agent-run: invalid AGENT_RUN_RECORD_EXTRA' "$T/invalid.err")" "2|1"
+done
 
 # ---- accounts exhausted switches once ----
 # The run on a ends without a result while a's quota drops to 2%: one fresh run on b with the continue

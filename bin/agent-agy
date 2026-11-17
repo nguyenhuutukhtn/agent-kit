@@ -634,7 +634,28 @@ for line in sys.stdin:
         last = cid
 sys.stdout.write(last + "\n" if last else "")
 ' || true)" || RESUME=""
-        if [[ -z "$RESUME" ]]; then echo "agent-agy: no conversation recorded for $ID" >&2; exit 2; fi
+        if [[ -z "$RESUME" ]]; then
+            python3 - "$RUNS/$ID.run.json" "$ID" <<'PYREASON'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        record = json.load(handle)
+    if not isinstance(record, dict):
+        raise ValueError()
+    status = record.get("status", "unknown")
+    sub_status = record.get("sub_status")
+    if status == "running" and sub_status:
+        status, sub_status = sub_status, None
+    reason = "run status: " + str(status)
+    if sub_status:
+        reason += "; " + str(sub_status)
+    reason += "; agy did not report a conversation id; start a fresh run"
+except (OSError, ValueError):
+    reason = "no run record"
+print("agent-agy: no conversation recorded for %s (%s)" % (sys.argv[2], reason), file=sys.stderr)
+PYREASON
+            exit 2
+        fi
     fi
     carried="$(python3 - "$RUNS/$ID.run.json" "$ID" "$ROOT" <<'PY'
 import json, os, sys
@@ -912,7 +933,12 @@ $PROMPT$FOOTER" --model "$MODEL")
         RUN_ARGS+=(-- env ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} ${ASK_ENV[@]+"${ASK_ENV[@]}"} agy)
     fi
 
-    AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+    RECORD_EXTRA="$(python3 - "$AGY_ACCOUNT" "$EDIT_ONLY" "$PNPM" "$PRESET" <<'PYEXTRA'
+import json, sys
+print(json.dumps(dict(account=sys.argv[1], edit_only=sys.argv[2] == "1", pnpm=sys.argv[3] == "1", preset=sys.argv[4])))
+PYEXTRA
+)" || RECORD_EXTRA=""
+    AGENT_RUN_RECORD_EXTRA="$RECORD_EXTRA" AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
     STATUS=$?
     python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" "$PNPM" "$PRESET" <<'PY'
 import json, os, sys, tempfile
