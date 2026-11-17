@@ -125,3 +125,7 @@ The Claude `SessionEnd` hook stops that session's background Bash shells and rec
 ## Paseo plugin
 
 The Paseo plugin shows recent agent-kit runs and chains, provider quota, and worker questions; you can answer a waiting worker from the app. Turn on **Settings → Plugins → Enable plugins**, then install it with `paseo plugin install <repo>/paseo-plugin`. Make the daemon reachable only over Tailscale and protect it with a password. Launch tasks through agent-kit rather than Paseo's New agent.
+
+### Claude accounts plugin
+
+`paseo-claude-accounts/` switches the Claude login that Paseo Claude agents run on (`/account b` in the composer reloads the agent and resumes the same session on account `b`). One-time setup per extra account on the daemon host: `paseo-claude-accounts/scripts/setup-account.sh b`, then `CLAUDE_CONFIG_DIR=~/.claude-b claude auth login`; install with `paseo plugin install <repo>/paseo-claude-accounts`. Details: [OVERVIEW.md](paseo-claude-accounts/OVERVIEW.md).
