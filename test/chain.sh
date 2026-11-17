@@ -738,6 +738,50 @@ PYFIXSTATE
 REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+# Failed initial Verify retains a checkpoint for replacement on the unchanged tree.
+failed_verify_chain() {
+ reset_case; rm -f "$T/verify-green"; makebrief '"$T/check" && test -f "$T/verify-green"'
+ run_chain
+}
+entry_verified() { python3 -c 'import json,sys; assert json.load(open(sys.argv[1])).get("verify_passed") is (sys.argv[2] == "true")' "$AGENT_RUNS_DIR/chains/task.entry" "$1"; }
+failed_verify_chain
+name='replacement after verify failed reruns verify and reviews'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed:'; check entry_verified false
+touch "$T/verify-green"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+check test "$swap_code" -eq 0; check contains build/logs/task.chain.log 'Replacement: rerunning Verify after verify failed'; check contains build/logs/task.chain.md 'State: READY'; check count_is agent-deepseek 1; check count_is agent-agy 1; check entry_verified true
+reset_case; rm -f "$T/verify-green"
+printf 'Owns: `tracked`\n\n## Verify\n- test -f "$T/verify-green" && echo reverified >> tracked\n' > brief.md
+run_chain; touch "$T/verify-green"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement after verify failed reverify writes owned file'; check test "$code" -eq 6; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check not_contains build/logs/task.chain.md 'reviewer changed the tree'
+check python3 -c 'import hashlib,json,sys; p=sys.argv[2]; digest=hashlib.sha256(b"file:0:"); digest.update(open(p,"rb").read()); assert json.load(open(sys.argv[1]))["tree"]["files"][p] == digest.hexdigest()' "$AGENT_RUNS_DIR/chains/task.entry" tracked
+failed_verify_chain
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement after verify failed red verify needs pm'; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed:'; check count_is agent-deepseek 0; check entry_verified false
+touch "$T/verify-green"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+check test "$swap_code" -eq 0; check entry_verified true
+failed_verify_chain; touch "$T/verify-green"
+REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='replacement after verify failed keeps one fix round'; check test "$swap_code" -eq 0; check count_is agent-route 1; check contains build/logs/task.chain.md 'READY (1 fix round)'
+failed_verify_chain; touch "$T/verify-green"; cp "$AGENT_RUNS_DIR/chains/task.json" "$T/failed-record"; printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement after verify failed refuses changed tree'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check test "$(cat "$T/check-count")" -eq 2; check count_is agent-deepseek 0; check cmp -s "$T/failed-record" "$AGENT_RUNS_DIR/chains/task.json"
+git checkout -- tracked
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1
+python3 - "$AGENT_RUNS_DIR/chains/task.entry" <<'PYLEGACY'
+import json,sys
+p=sys.argv[1]; entry=json.load(open(p)); del entry['verify_passed']; json.dump(entry,open(p,'w'))
+PYLEGACY
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='entry without verify_passed counts as verified'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check test "$(cat "$T/check-count")" -eq 1
+reset_case
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex -- agent-agy task >"$T/swap" 2>&1; swap_code=$?
+name='bare codex reviewer names the form'; check test "$swap_code" -eq 2; check contains "$T/swap" 'use codex:<model|key>'
+"$SOURCE/bin/agent-chain" >"$T/swap" 2>&1; swap_code=$?
+name='usage lists reviewer forms'; check test "$swap_code" -eq 2; check contains "$T/swap" 'codex:<model|key>'
 # A chain that ran its fix round and then stopped keeps its pre-fix checkpoint with fix_ran true.
 # Replacing its reviewer reruns Verify on the post-fix tree, refreshes the checkpoint and reviews it.
 entry_tree() { # $1 = entry file, $2 = repo-relative file that must match the saved post-fix snapshot

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer R | --no-review) [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> | --no-review) [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -58,7 +58,8 @@ try:
 except (OSError, ValueError):
     entry = None
 fix_ran = bool(entry) and entry.get('fix_ran') is True
-if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran):
+verify_passed = not entry or entry.get('verify_passed', True) is not False
+if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran, verify_passed):
     fail('cannot replace reviewer in state ' + str(record.get('state')))
 try:
     command = entry['command']
@@ -91,7 +92,12 @@ if lane != 'quick':
 PYLANE
     REVIEWER=none
 fi
-case $REVIEWER in none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2; } ;; deepseek|minimax) ;; codex:?*|agy:?*|claude:?*) ;; *) echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2 ;; esac
+case $REVIEWER in
+ none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2; } ;;
+ deepseek|minimax|codex:?*|agy:?*|claude:?*) ;;
+ codex|agy|claude) echo "agent-chain: invalid reviewer: $REVIEWER (use $REVIEWER:<model|key>)" >&2; exit 2 ;;
+ *) echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2 ;;
+esac
 case $REVIEWER in
     codex:*|agy:*|claude:*)
         [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
@@ -336,14 +342,14 @@ for entry in repos:
      if not owned(path) and not generated(path): outside.append(path)
 snapshot={'files':result,'outside':sorted(set(outside))}
 with open(sys.argv[3],'w') as f: json.dump(snapshot,f,sort_keys=True)
-if sys.argv[7] == 'checkpoint':
+if sys.argv[7] in ('checkpoint', 'failed-checkpoint'):
  directory=os.path.join(sys.argv[6], 'chains')
  saved_repos=json.load(open(sys.argv[1]))
  entry=dict(id=sys.argv[4], brief=sys.argv[8], coder_exit=sys.argv[9], root=sys.argv[10],
             worktree=sys.argv[2], workspace_base=sys.argv[11], base_branch=sys.argv[12],
             decisions=open(sys.argv[13], encoding='utf-8').read(), verify_pairs=json.load(open(sys.argv[14])),
             verify_minutes=sys.argv[15], fix_minutes=sys.argv[16], command=sys.argv[17:],
-            tree=snapshot, repos=saved_repos, fix_ran=False)
+            tree=snapshot, repos=saved_repos, fix_ran=False, verify_passed=(sys.argv[7] == 'checkpoint'))
  os.makedirs(directory,exist_ok=True)
  fd,path=tempfile.mkstemp(dir=directory,prefix='.entry-')
  try:
@@ -368,8 +374,8 @@ if outside and not os.path.exists(sys.argv[3]):
 if changed: print('Changed during review: '+', '.join(changed[:10])); sys.exit(1)
 PYCOMPARE
 }
-refresh_checkpoint() { # $1 = snapshot of the post-fix tree; keeps every other entry field (fix_ran stays true)
- python3 - "$1" "$ID" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" <<'PYREFRESH'
+refresh_checkpoint() { # $1 = snapshot; optional $2 marks Verify as passed
+ python3 - "$1" "$ID" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" <<'PYREFRESH'
 import json, os, sys, tempfile
 snapshot = json.load(open(sys.argv[1]))
 ident = sys.argv[2]
@@ -377,6 +383,7 @@ directory = os.path.join(sys.argv[3], 'chains')
 path = os.path.join(directory, ident + '.entry')
 with open(path, encoding='utf-8') as f: entry = json.load(f)
 entry['tree'] = snapshot
+if sys.argv[4] == 'verified': entry['verify_passed'] = True
 fd, temp = tempfile.mkstemp(dir=directory, prefix='.entry-')
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(entry, f)
@@ -562,14 +569,26 @@ python3 "$LIB/chain_registry.py" phase "$ID" coding || true
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
 if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
 python3 "$LIB/chain_registry.py" phase "$ID" verify || true
-FAILED=$(verify verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
+FAILED=$(verify verify); VERIFY_STATUS=$?
 safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
 ENTRY_BASE=$WORKSPACE_BASE
 [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }
-tree "$PRIVATE/verified.json" checkpoint || { STATE='NEEDS-PM: cannot save review state'; finish; }
+CHECKPOINT_MODE=checkpoint
+[[ $VERIFY_STATUS == 0 ]] || CHECKPOINT_MODE=failed-checkpoint
+tree "$PRIVATE/verified.json" "$CHECKPOINT_MODE" || { if [[ $VERIFY_STATUS != 0 ]]; then STATE="NEEDS-PM: verify failed: $FAILED"; else STATE='NEEDS-PM: cannot save review state'; fi; finish; }
+if [[ $VERIFY_STATUS != 0 ]]; then STATE="NEEDS-PM: verify failed: $FAILED"; finish; fi
 if [[ $NO_REVIEW == 1 ]]; then STATE='READY (no review)'; finish; fi
 else
     CODER_EXIT=$RESTORED_EXIT
+    if python3 -c 'import json,sys; sys.exit(not (json.load(open(sys.argv[1])).get("verify_passed", True) is False))' "$PRIVATE/entry.json"; then
+        echo 'Replacement: rerunning Verify after verify failed' >> "$LOG"
+        python3 "$LIB/chain_registry.py" phase "$ID" verify || true
+        FAILED=$(verify verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
+        tree "$PRIVATE/reverified.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
+        safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
+        refresh_checkpoint "$PRIVATE/reverified.json" verified || { STATE='NEEDS-PM: cannot save review state'; finish; }
+        cp "$PRIVATE/reverified.json" "$PRIVATE/current.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    fi
     if [[ ${POST_FIX:-0} == 1 ]]; then
         # The saved checkpoint predates the fix round: verify the post-fix tree before reviewing it.
         echo 'Replacement: tree differs from checkpoint after fix round; rerunning Verify' >> "$LOG"
