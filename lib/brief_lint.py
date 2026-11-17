@@ -221,6 +221,47 @@ def owns_tokens(value: str) -> list[str]:
     return ordered
 
 
+def owns_tokens_with_new(value: str) -> list[tuple[str, bool]]:
+    """Backticked Owns tokens, paired with whether their following annotation is new."""
+    depth = 0
+    ordered: list[tuple[str, bool]] = []
+    for match in re.finditer(r"`([^`\n]+)`|([()])", value):
+        if match.group(1) is not None:
+            if depth == 0:
+                tail = value[match.end():]
+                annotation = re.match(r"\s*\(\s*new[^)]*\)", tail, re.I)
+                ordered.append((match.group(1), bool(annotation)))
+            continue
+        depth += 1 if match.group(2) == "(" else -1
+        depth = max(depth, 0)
+    return ordered
+
+
+def owns_paths_with_new(value: str) -> list[tuple[str, bool]]:
+    """Return expanded Owns paths and whether each token carried a (new…) marker."""
+    paths: list[tuple[str, bool]] = []
+    for token, is_new in owns_tokens_with_new(value):
+        token = token.strip()
+        if not token or any(char in token for char in " \t"):
+            continue
+        for suffix in ("/**", "/*", "/"):
+            if token.endswith(suffix):
+                token = token[: -len(suffix)]
+                break
+        if not token:
+            continue
+        for expanded in brace_expand(token):
+            expanded = expanded.rstrip("/")
+            if not expanded:
+                continue
+            existing = next((i for i, (path, _) in enumerate(paths) if path == expanded), None)
+            if existing is None:
+                paths.append((expanded, is_new))
+            elif is_new and not paths[existing][1]:
+                paths[existing] = (expanded, True)
+    return paths
+
+
 def owns_paths(value: str) -> list[str]:
     paths: list[str] = []
     for token in owns_tokens(value):
@@ -417,13 +458,36 @@ class Linter:
         segment = header_segment(text, "Owns")
         if segment is None:
             return
-        self.owns = owns_paths(segment)
+        owns = owns_paths_with_new(segment)
+        self.owns = [path for path, _ in owns]
         if not self.owns:
             self.warn("Owns", "Owns not checked (no backticked paths)")
             return
-        for path in self.owns:
-            if not self.path_state(path):
+        for path, is_new in owns:
+            state = self.path_state(path)
+            valid = (state == "ok" or self.nearest_existing_ancestor_is_tree(path)) if is_new else bool(state)
+            if not valid:
                 self.error("Owns", f"{path} does not exist (and neither does its parent)")
+
+    def nearest_existing_ancestor_is_tree(self, path: str) -> bool:
+        """New paths are allowed when an ancestor directory exists on the base ref."""
+        if not path or path.startswith("/") or ".." in path.split("/"):
+            return False
+        for index, candidate in self.stripped_forms(path):
+            if not candidate or candidate.startswith("/") or ".." in candidate.split("/"):
+                continue
+            ref = self.refs[index]
+            parent = posixpath.dirname(candidate)
+            while parent not in ("", "."):
+                if ref.kind(parent) == "tree":
+                    return True
+                next_parent = posixpath.dirname(parent)
+                if next_parent == parent:
+                    break
+                parent = next_parent
+            if ref.valid:
+                return True  # repository root always exists
+        return False
 
     def stripped_forms(self, path: str) -> list[tuple[int, str]]:
         """Repo-relative forms to try for a brief path, as (repo index, path).
@@ -615,7 +679,19 @@ class Linter:
         if path in ("", "."):
             return self.verify_ref.valid and kind in (None, "tree")
         found = self.verify_ref.kind(path)
-        return bool(found and (kind is None or found == kind))
+        if found and (kind is None or found == kind):
+            return True
+        if not self.verify_ref.valid or path.startswith("/") or ".." in path.split("/"):
+            return False
+        disk_path = os.path.join(self.verify_ref.repo, *path.split("/"))
+        if kind == "tree":
+            exists = os.path.isdir(disk_path)
+        else:
+            exists = os.path.exists(disk_path)
+        if not exists:
+            return False
+        ignored = git(self.verify_ref.repo, "check-ignore", "-q", "--", path)
+        return ignored.returncode == 0
 
     def tokens(self, segment: str) -> list[str]:
         try:
