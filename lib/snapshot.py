@@ -174,7 +174,10 @@ def run_row(record):
 
 
 def chain_row(record):
-    row = {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root')}
+    row = {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root',
+                                      'review_target', 'review_cap', 'review_started', 'review_over_target')}
+    attempts = record.get('review_attempts')
+    row['review_attempts'] = len(attempts) if isinstance(attempts, list) else 0
     state = record.get('state')
     kind, label, detail = classify(state, record.get('phase'))
     phase = record.get('phase')

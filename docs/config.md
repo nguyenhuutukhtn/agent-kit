@@ -28,6 +28,8 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
+| review.target_minutes | 10 | Positive soft review target in minutes; must be below the review cap. |
+| review.cap_minutes | 0 | Optional positive hard review cap in minutes; 0 keeps the reviewer-specific default (60 for DeepSeek, 15 otherwise). |
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
 | workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
 | workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |

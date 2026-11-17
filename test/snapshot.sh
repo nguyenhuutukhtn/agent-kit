@@ -45,6 +45,14 @@ with open(logs+'/live.answer','w') as f: f.write('yes')
 os.utime(logs+'/live.answer',ns=(os.stat(logs+'/live.ask').st_mtime_ns+1000000,)*2)
 check('snapshot answered ask not waiting', not json.loads(run().stdout)['runs'][0]['waiting'])
 check('snapshot dead chain', s['chains'][0]['state']=='NEEDS-PM: chain died')
+# Chain presentation carries the review target and the attempt count.
+row=snapshot_row=None
+import sys
+sys.path.insert(0,os.environ['AGENT_KIT_LIB'])
+import snapshot
+row=snapshot.chain_row(dict(id='review', state='running', phase='review', root=root, review_target=10, review_cap=15, review_started=date(1), review_over_target=True, review_attempts=[{},{}]))
+check('snapshot review fields', (row['review_target'],row['review_cap'],row['review_started'],row['review_over_target'],row['review_attempts'])==(10,15,date(1),True,2))
+
 with open(logs+'/dead.chain.md','w') as f: f.write('# summary\n')
 with open(logs+'/live.log','w') as f: f.write('password=secret\nlast line\n')
 d=json.loads(run('--detail','dead').stdout); l=json.loads(run('--detail','live').stdout)

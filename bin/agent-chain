@@ -1,30 +1,61 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain ID --brief path --reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path --reviewer R [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
+REPLACE=0
+if [[ $1 == --replace-reviewer ]]; then
+    REPLACE=1; shift; [[ $# -ge 1 ]] || usage
+fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
-BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= VERIFY_MIN=20 FIX_MIN=
+BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
 while [[ $# -gt 0 && $1 != -- ]]; do
     [[ $# -ge 2 ]] || usage
     case $1 in
         --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2 ;; --review-effort) EFFORT=$2; EFFORT_GIVEN=1 ;;
-        --review-minutes) REVIEW_MIN=$2 ;; --verify-minutes) VERIFY_MIN=$2 ;; --fix-minutes) FIX_MIN=$2 ;;
+        --review-minutes) REVIEW_MIN=$2 ;; --review-target) REVIEW_TARGET=$2 ;; --verify-minutes) [[ $REPLACE == 0 ]] || usage; VERIFY_MIN=$2 ;; --fix-minutes) [[ $REPLACE == 0 ]] || usage; FIX_MIN=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
-[[ $# -ge 3 && $1 == -- ]] || usage
-shift
+if [[ $REPLACE == 1 ]]; then
+    [[ $# == 0 && -z $BRIEF ]] || usage
+    RESTORE=$(python3 - "$LIB" "$ID" <<'PYRESTORE'
+import json, os, shlex, sys
+sys.path.insert(0, sys.argv[1])
+import chain_registry as registry
+ident = sys.argv[2]
+record = registry.read(os.path.join(registry.DIRECTORY, ident + '.json'))
+def fail(message):
+    print('agent-chain: ' + message, file=sys.stderr); sys.exit(2)
+if not record: fail('unknown ID ' + ident)
+if record.get('state') == 'running' and record.get('phase') != 'review': fail('cannot replace reviewer during phase ' + str(record.get('phase')))
+if record.get('state') != 'running' and not (record.get('state', '').startswith('NEEDS-PM: stopped by agent-stop') or record.get('state', '').startswith('NEEDS-PM: no reviewer verdict') or record.get('state') == 'NEEDS-PM: chain died'):
+    fail('cannot replace reviewer in state ' + str(record.get('state')))
+try:
+    with open(os.path.join(registry.DIRECTORY, ident + '.entry'), encoding='utf-8') as f: entry = json.load(f)
+    command = entry['command']
+    if entry['id'] != ident or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError()
+    for key, name in [('brief', 'BRIEF'), ('root', 'RESTORED_ROOT'), ('verify_minutes', 'VERIFY_MIN'), ('fix_minutes', 'FIX_MIN'), ('coder_exit', 'RESTORED_EXIT')]:
+        print(name + '=' + shlex.quote(str(entry[key])))
+    print('set -- ' + ' '.join(shlex.quote(x) for x in command))
+except (OSError, ValueError, KeyError, TypeError): fail('chain never passed Verify')
+PYRESTORE
+    ) || exit 2
+    eval "$RESTORE"
+else
+    [[ $# -ge 3 && $1 == -- ]] || usage
+    shift
+fi
 case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usage ;; esac
 [[ $2 == "$ID" && -n $BRIEF ]] || usage
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
-case $REVIEWER in deepseek|minimax) ;; codex:*|agy:*|claude:*) [[ -n ${REVIEWER#*:} ]] || usage ;; *) usage ;; esac
+case $REVIEWER in deepseek|minimax) ;; codex:?*|agy:?*|claude:?*) ;; *) echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2 ;; esac
 case $REVIEWER in
     codex:*|agy:*|claude:*)
         [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
@@ -45,14 +76,21 @@ if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     exit 2
 fi
 # DeepSeek is slow (user decision): its review and fix rounds get 60 minutes unless set explicitly.
-[[ -n $REVIEW_MIN ]] || { if [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
+review_config() { if [[ $REPLACE == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
+CONFIG_REVIEW=$(review_config --review-settings 2>/dev/null) || exit 2
+read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
+[[ $CONFIG_CAP =~ ^[0-9]+$ ]] || CONFIG_CAP=0
+[[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
+[[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
+[[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
 [[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
-for n in "$REVIEW_MIN" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
+for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
 (( REVIEW_MIN >= 4 )) || usage
+(( REVIEW_TARGET < REVIEW_MIN )) || { echo 'agent-chain: review target must be below review cap' >&2; exit 2; }
 if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
     python3 -c 'import math,sys; v=float(sys.argv[1]); sys.exit(not math.isfinite(v) or v <= 0)' "$AGENT_CHAIN_VERIFY_SECONDS" 2>/dev/null || usage
 fi
-ROOT=$(agent-kit root) || exit 2
+if [[ $REPLACE == 1 ]]; then ROOT=$RESTORED_ROOT; else ROOT=$(agent-kit root) || exit 2; fi
 cd "$ROOT" || exit 2
 [[ -f $BRIEF ]] || usage
 mkdir -p build/logs
@@ -67,15 +105,25 @@ safe_write() { python3 "$SAFEFILE" --root "$ROOT" write "$1"; }
 safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
 VERIFY_PAIRS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify-pairs.XXXXXX") || exit 2
 DECISIONS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.decisions.XXXXXX") || exit 2
-trap 'rm -f "$VERIFY_PAIRS" "$DECISIONS"; for f in "${FIX_STAT:-}" "${FIX_INDEX:-}"; do if [[ -n $f ]]; then rm -f "$f" "$f".[0-9]*; fi; done; rm -rf "$PRIVATE"' EXIT
-python3 - "$BRIEF" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" <<'PYCODE'
+trap '[[ -z ${TIMER_PID:-} ]] || kill "$TIMER_PID" 2>/dev/null || true; [[ -z ${REPLACE_LOCK:-} ]] || rm -rf "$REPLACE_LOCK"; rm -f "$VERIFY_PAIRS" "$DECISIONS"; for f in "${FIX_STAT:-}" "${FIX_INDEX:-}"; do if [[ -n $f ]]; then rm -f "$f" "$f".[0-9]*; fi; done; rm -rf "$PRIVATE"' EXIT
+python3 - "$BRIEF" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" "$REPLACE" "$ID" <<'PYCODE'
 import json, os, re, sys
-brief, decisions, state_path, private, root = sys.argv[1:]
+brief, decisions, state_path, private, root, replace, ident = sys.argv[1:]
 s = open(brief, encoding='utf-8').read()
 def fail(message):
     print('agent-chain: ' + message, file=sys.stderr)
     sys.exit(2)
 worktree, base, repos = root, '', []
+if replace == '1':
+    directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
+    with open(os.path.join(directory, ident + '.entry'), encoding='utf-8') as f: entry = json.load(f)
+    worktree, base, repos = entry['worktree'], entry['workspace_base'], entry['repos']
+    open(decisions, 'w', encoding='utf-8').write(entry['decisions'])
+    for name, value in [('worktree', worktree), ('base', base)]:
+        open(os.path.join(private, name), 'w', encoding='utf-8').write(value)
+    with open(os.path.join(private, 'repos.json'), 'w', encoding='utf-8') as f: json.dump(repos, f)
+    with open(os.path.join(private, 'entry.json'), 'w', encoding='utf-8') as f: json.dump(entry, f)
+    sys.exit(0)
 try:
     with open(state_path, encoding='utf-8') as f: state = json.load(f)
 except FileNotFoundError:
@@ -110,7 +158,9 @@ PYCODE
 WORKTREE=$(cat "$PRIVATE/worktree")
 WORKSPACE_BASE=$(cat "$PRIVATE/base")
 STATE_PATH="$ROOT/build/tasks/$ID.json"
-if [[ -n $WORKSPACE_BASE ]]; then
+if [[ $REPLACE == 1 ]]; then
+    VERIFY_JSON=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["verify_pairs"]))' "$PRIVATE/entry.json") || exit 2
+elif [[ -n $WORKSPACE_BASE ]]; then
     VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
 else
     VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
@@ -147,25 +197,12 @@ done
 POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1
-if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" 2>"$PRIVATE/admission.err"; then
-    admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
-    if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
-    else cat "$PRIVATE/admission.err" >&2; fi
-    exit 2
-fi
-cat "$PRIVATE/admission.err" >&2
-export AGENT_CHAIN_OWNER="$ID"
-MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
-: > "$LOG"; : > "$FINDINGS"
-safe_write "$ID.chain.log" < "$LOG" || exit 6
-safe_write "$ID.chain.md" < /dev/null || exit 6
-safe_write "$ID.chain-findings.txt" < "$FINDINGS" || exit 6
-STATE= VERDICT=none REVIEW_CMD=none CODER_EXIT=not-run
-printf -v CODER_CMD '%q ' "$@"
 finish() {
+    if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then python3 "$LIB/chain_registry.py" review-end "$ID" cap "${VERDICT:-none}" || true; REVIEW_ACTIVE=0; fi
+    if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -215,8 +252,8 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
 PY
 }
 tree() {
- python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" <<'PYTREE'
-import hashlib,json,os,stat,subprocess,sys
+ python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "${args[@]+"${args[@]}"}" <<'PYTREE'
+import hashlib,json,os,stat,subprocess,sys,tempfile
 sys.path.insert(0,sys.argv[5])
 import chain_registry
 record=chain_registry.read(os.path.join(sys.argv[6], 'chains', sys.argv[4]+'.json'),check_live=False)
@@ -224,7 +261,9 @@ if not record or not isinstance(record.get('owns'),list): sys.exit(2)
 repos=json.load(open(sys.argv[1])) or [{'worktree':sys.argv[2]}]
 owns=record['owns'] if len(repos)==1 else []
 def owned(path): return any(not o or path==o or path.startswith(o+'/') for o in owns)
-def generated(path): return path.startswith('build/logs/'+sys.argv[4]+'-review.')
+def generated(path):
+ prefix='build/logs/'+sys.argv[4]
+ return path.startswith(prefix+'-review.') or path.startswith(prefix+'.chain') or path == prefix+'.pm'
 result={}; outside=[]
 for entry in repos:
  wt=entry['worktree']
@@ -259,7 +298,23 @@ for entry in repos:
     if i<len(status):
      path=os.fsdecode(status[i]); i+=1
      if not owned(path) and not generated(path): outside.append(path)
-with open(sys.argv[3],'w') as f: json.dump({'files':result,'outside':sorted(set(outside))},f,sort_keys=True)
+snapshot={'files':result,'outside':sorted(set(outside))}
+with open(sys.argv[3],'w') as f: json.dump(snapshot,f,sort_keys=True)
+if sys.argv[7] == 'checkpoint':
+ directory=os.path.join(sys.argv[6], 'chains')
+ saved_repos=json.load(open(sys.argv[1]))
+ entry=dict(id=sys.argv[4], brief=sys.argv[8], coder_exit=sys.argv[9], root=sys.argv[10],
+            worktree=sys.argv[2], workspace_base=sys.argv[11], base_branch=sys.argv[12],
+            decisions=open(sys.argv[13], encoding='utf-8').read(), verify_pairs=json.load(open(sys.argv[14])),
+            verify_minutes=sys.argv[15], fix_minutes=sys.argv[16], command=sys.argv[17:],
+            tree=snapshot, repos=saved_repos, fix_ran=False)
+ os.makedirs(directory,exist_ok=True)
+ fd,path=tempfile.mkstemp(dir=directory,prefix='.entry-')
+ try:
+  with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(entry,f)
+  os.replace(path,os.path.join(directory,sys.argv[4]+'.entry'))
+ finally:
+  if os.path.exists(path): os.unlink(path)
 PYTREE
 }
 check_tree() {
@@ -278,12 +333,114 @@ if changed: print('Changed during review: '+', '.join(changed[:10])); sys.exit(1
 PYCOMPARE
 }
 
+# Admission follows the tree helpers so a replacement can check the saved checkpoint first.
+ADMIT_MODE=normal
+if [[ $REPLACE == 1 ]]; then
+    REPLACE_LOCK="${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.replacing"
+    python3 - "$$" "$REPLACE_LOCK" "$LIB" "$ID" <<'PYLOCK' || { REPLACE_LOCK=; exit 2; }
+import json, os, shutil, subprocess, sys
+sys.path.insert(0, sys.argv[3]); import chain_registry
+pid, path, ident = int(sys.argv[1]), sys.argv[2], sys.argv[4]
+def refuse():
+    print('agent-chain: replacement already in progress', file=sys.stderr); sys.exit(2)
+with chain_registry.record_lock(ident):
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        if os.path.islink(path) or not os.path.isdir(path): refuse()
+        try:
+            with open(os.path.join(path, 'owner'), encoding='utf-8') as f: old_pid, old_start = json.load(f)
+            old_pid = int(old_pid)
+        except (OSError, ValueError, TypeError): refuse()
+        alive = False
+        if old_pid > 1 and isinstance(old_start, str) and old_start:
+            try:
+                os.kill(old_pid, 0)
+            except (ProcessLookupError, OverflowError): pass
+            except PermissionError: alive = True
+            except OSError: alive = True
+            else:
+                current_start = chain_registry.process_start(old_pid)
+                alive = current_start is None or current_start == old_start
+                if alive and current_start:
+                    try:
+                        state = subprocess.check_output(['ps', '-o', 'stat=', '-p', str(old_pid)], text=True).strip()
+                        if state.startswith('Z'): alive = False
+                    except (OSError, subprocess.SubprocessError): pass
+        if alive: refuse()
+        shutil.rmtree(path)
+        os.mkdir(path)
+    started = chain_registry.process_start(pid)
+    if not started:
+        os.rmdir(path); refuse()
+    with open(os.path.join(path, 'owner'), 'w', encoding='utf-8') as f: json.dump([pid, started], f)
+PYLOCK
+    tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
+    python3 - "$PRIVATE/entry.json" "$PRIVATE/current.json" <<'PYCHECK' || { echo 'agent-chain: tree changed since Verify; rerun the chain' >&2; exit 2; }
+import json,sys
+entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
+sys.exit(entry['tree'] != current)
+PYCHECK
+    REPLACE_REASON=$(python3 - "$LIB" "$ID" <<'PYREASON'
+import os, sys
+sys.path.insert(0, sys.argv[1]); import chain_registry as r
+d=r.read(os.path.join(r.DIRECTORY, sys.argv[2]+'.json'))
+state=d.get('state','')
+print('replaced' if state == 'running' else 'stopped' if 'stopped by agent-stop' in state else 'cap')
+PYREASON
+    ) || exit 2
+    python3 "$LIB/chain_registry.py" stop-review "$ID" || exit 2
+    agent-stop "$ID-review" >>"$PRIVATE/stop.log" 2>&1 || true
+    python3 - "$LIB" "$ID-review" <<'PYWAITSTOP' || { echo 'agent-chain: review run did not stop' >&2; exit 2; }
+import sys, time
+sys.path.insert(0, sys.argv[1]); import runstatus
+deadline = time.monotonic() + 10
+while True:
+    record = runstatus.read_record(sys.argv[2])
+    if not record or runstatus.derive(record) != 'running': break
+    if time.monotonic() >= deadline: sys.exit(1)
+    time.sleep(.1)
+PYWAITSTOP
+    python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
+    ADMIT_MODE=replace
+fi
+if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" 2>"$PRIVATE/admission.err"; then
+    admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
+    if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
+    else cat "$PRIVATE/admission.err" >&2; fi
+    exit 2
+fi
+if [[ -n ${REPLACE_LOCK:-} ]]; then rm -rf "$REPLACE_LOCK"; REPLACE_LOCK=; fi
+cat "$PRIVATE/admission.err" >&2
+export AGENT_CHAIN_OWNER="$ID"
+MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
+: > "$LOG"; : > "$FINDINGS"
+if [[ $REPLACE == 1 ]]; then
+    python3 "$SAFEFILE" --root "$ROOT" read "$ID.chain.log" > "$LOG" || exit 6
+else
+    rm -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.entry"
+    safe_write "$ID.chain.log" < "$LOG" || exit 6
+    safe_write "$ID.chain.md" < /dev/null || exit 6
+fi
+safe_write "$ID.chain-findings.txt" < "$FINDINGS" || exit 6
+STATE= VERDICT=none REVIEW_CMD=none CODER_EXIT=not-run
+printf -v CODER_CMD '%q ' "$@"
+
+if [[ $REPLACE == 0 ]]; then
 python3 "$LIB/chain_registry.py" phase "$ID" coding || true
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
 if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
 python3 "$LIB/chain_registry.py" phase "$ID" verify || true
 FAILED=$(verify verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
-if [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }; fi
+safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
+ENTRY_BASE=$WORKSPACE_BASE
+[[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }
+tree "$PRIVATE/verified.json" checkpoint || { STATE='NEEDS-PM: cannot save review state'; finish; }
+else
+    CODER_EXIT=$RESTORED_EXIT
+fi
+run_review() {
+if [[ $REPLACE == 1 ]]; then BASE_BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { STATE='NEEDS-PM: cannot read base branch'; finish; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
 BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH") || { STATE='NEEDS-PM: cannot determine review base'; finish; }
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
@@ -319,7 +476,7 @@ PYDIFF
 fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
 PROMPT="Brief: $BRIEF
-$REVIEW_SOURCE; read-only, no experiments, no edits; finish within $((REVIEW_MIN - 3)) minutes.
+$REVIEW_SOURCE; read-only, no experiments, no edits; finish within $REVIEW_TARGET minutes.
 $(if [[ -s $DECISIONS ]]; then printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS"; fi)
 One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX."
 case $REVIEWER in
@@ -371,13 +528,29 @@ if [[ -e $OUT || -L $OUT ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 fi
 REVIEW_LOG_OFFSET=$(review_log_offset) || REVIEW_LOG_OFFSET=0
-tree "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
-python3 "$LIB/chain_registry.py" phase "$ID" review || true
+if [[ $REPLACE == 1 ]]; then cp "$PRIVATE/current.json" "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+else cp "$PRIVATE/verified.json" "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }; fi
+REVIEW_STARTED=$(python3 "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN") || { STATE='NEEDS-PM: cannot record review'; finish; }
+REVIEW_ACTIVE=1
+TIMER_DELAY=${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-$((REVIEW_TARGET * 60))}
+if [[ -n ${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-} ]]; then
+    python3 -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { STATE='NEEDS-PM: invalid review target timer'; finish; }
+fi
+python3 "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
+verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
+close_review_if_verdict() {
+    VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+    if [[ $VERDICT != none && ${REVIEW_ACTIVE:-0} == 1 ]]; then
+        python3 "$LIB/chain_registry.py" review-end "$ID" verdict "$VERDICT" || true
+        REVIEW_ACTIVE=0
+        if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
+    fi
+}
 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+close_review_if_verdict
 check_tree; tree_status=$?
 [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
 [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
-verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
     RESUME=last
@@ -389,6 +562,7 @@ if [[ $VERDICT == none ]]; then
             if [[ -f $OUT ]] && grep -q '^FAILED: deepcode start failed' "$OUT"; then
                 printf 'Reviewer start failed; retrying fresh\n' >>"$LOG"
                 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+                close_review_if_verdict
                 check_tree; tree_status=$?
                 [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
                 [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
@@ -403,14 +577,23 @@ if [[ $VERDICT == none ]]; then
         elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
+        close_review_if_verdict
         check_tree; tree_status=$?
         [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
         [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
         VERDICT=$(verdict); VERDICT=${VERDICT:-none}
     fi
 fi
+if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then
+    python3 "$LIB/chain_registry.py" review-end "$ID" "$(if [[ $VERDICT == none ]]; then echo cap; else echo verdict; fi)" "$VERDICT" || true
+    REVIEW_ACTIVE=0
+fi
+if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
 [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
+}
+run_review
 if [[ $VERDICT == PASS ]]; then STATE=READY; finish; fi
+if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='NEEDS-PM: FIX after one fix round'; finish; fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | sed -nE '/^(.+):([0-9]+) — (.+)$/p' > "$FINDINGS"
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { STATE='NEEDS-PM: route failed'; finish; }
 if grep -q '^DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
@@ -427,6 +610,19 @@ for i,r in enumerate(repos):
  subprocess.run(['git','add','-A'],cwd=r['worktree'],env=dict(os.environ,GIT_INDEX_FILE=index),check=True)
 PYFIX
 python3 "$LIB/chain_registry.py" phase "$ID" fix || true
+python3 - "$ID" <<'PYFIXENTRY' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
+import json, os, sys, tempfile
+directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
+path = os.path.join(directory, sys.argv[1] + '.entry')
+with open(path, encoding='utf-8') as f: entry = json.load(f)
+entry['fix_ran'] = True
+fd, temp = tempfile.mkstemp(dir=directory, prefix='.entry-')
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(entry, f)
+    os.replace(temp, path)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+PYFIXENTRY
 # The route resumes the coder. A deepcode start/resume failure there gets exactly one retry, and a
 # final failure states the exit status and the reason instead of a bare "route failed".
 failed_marker() { # $1 = .out byte offset, $2 = .log byte offset, both recorded before the attempt

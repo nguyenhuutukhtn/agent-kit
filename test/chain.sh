@@ -7,7 +7,7 @@ export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (t
 export AGENT_AGY_NO_MODEL_CHECK=1
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
-export T
+export T SOURCE
 export AGENT_RUNS_DIR="$T/runs"
 export AGENT_KIT_MODELS="$T/no-model-override.toml"
 cd "$T/repo" || exit 1
@@ -22,6 +22,7 @@ git remote add origin "$T/repo"
 git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
+if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
 case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; elif [[ $2 == agents.allowed ]]; then echo codex; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
@@ -48,7 +49,11 @@ case $name in
   if [[ ${CHANGE_TREE:-0} == 1 ]]; then echo changed >> "${CHANGE_PATH:-tracked}"; fi
   if [[ ${OUTSIDE_CHANGE:-0} == 1 ]]; then echo outside > outside-review; fi
   if [[ ${EMPTY_COMMIT:-0} == 1 ]]; then git commit --allow-empty -qm outside; fi
-  if [[ -n ${REVIEW_SLEEP:-} ]]; then sleep "$REVIEW_SLEEP"; fi
+  if [[ -n ${REVIEW_SLEEP:-} ]]; then printf "in progress\n" > "build/logs/$1.out"; printf "review in progress\n" >> "build/logs/$1.log"; sleep "$REVIEW_SLEEP"; fi
+  if [[ -n ${REVIEW_GATE:-} ]]; then
+    printf "in progress\n" > "build/logs/$1.out"; printf "review in progress\n" >> "build/logs/$1.log"
+    while [[ ! -e $REVIEW_GATE ]]; do sleep 0.2; done
+  fi
   # A start-failing reviewer writes the provider error and a FAILED marker to the log and stops:
   # no session line, no verdict. REVIEW_START_FAIL=always fails the fresh retry too.
   if [[ -n ${REVIEW_START_FAIL:-} ]]; then
@@ -489,7 +494,11 @@ for run_id in task2 taskX-review; do
 done
 AGENT_CHAIN_OWNER=task python3 "$SOURCE/lib/chain_registry.py" owner task-review; owner_code=$?
 name='chain owner permits its launches'; check test "$owner_code" -eq 0
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses coding'; check test "$swap_code" -eq 2; check contains "$T/swap" 'phase coding'
 "$SOURCE/bin/agent-stop" task >"$T/stop.out" 2>&1; stop_code=$?; wait "$chain_pid" 2>/dev/null || true; unset CODER_SLEEP
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses before Verify'; check test "$swap_code" -eq 2; check contains "$T/swap" 'never passed Verify'
 name='stop chain in coding'; check test "$stop_code" -eq 0; check contains "$T/stop.out" 'stopped chain task'; check contains build/logs/task.chain.md 'State: NEEDS-PM: stopped by agent-stop'; check count_is agent-deepseek 0
 python3 "$SOURCE/lib/chain_registry.py" owner task; owner_code=$?
 name='finished chain does not own id'; check test "$owner_code" -eq 0
@@ -503,6 +512,12 @@ review_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi
 "$SOURCE/bin/agent-stop" task >"$T/stop.out" 2>&1; stop_code=$?; wait "$chain_pid" 2>/dev/null || true; unset REVIEW_SLEEP
 wait "$review_runner" 2>/dev/null || true
 name='stop chain in review'; check test "$stop_code" -eq 0; check contains "$T/stop.out" 'stopped task-review (pid '; check not_running "$review_pid"; check contains build/logs/task.chain.md 'State: NEEDS-PM: stopped by agent-stop'; sleep 0.2; check test "$(cat "$T/review-count")" -eq 1; check count_is agent-route 0
+# Replace the just-stopped chain and preserve its actual stop time.
+STOP_END=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["review_attempts"][-1]["end_reason"] == "stopped"; print(r["review_attempts"][-1]["end"])' "$AGENT_RUNS_DIR/chains/task.json") || failed=$((failed+1))
+mkdir "$AGENT_RUNS_DIR/chains/task.replacing"
+printf '[99999999,"old process"]\n' > "$AGENT_RUNS_DIR/chains/task.replacing/owner"
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='replace stopped chain with dead marker owner'; check test "$STOP_END" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["review_attempts"][0]["end"])' "$AGENT_RUNS_DIR/chains/task.json")"; check test "$swap_code" -eq 0; check count_is agent-agy 1; check contains build/logs/task.chain.md 'State: READY'; check contains build/logs/task.chain.md 'stopped'; check test ! -e "$AGENT_RUNS_DIR/chains/task.replacing"
 # An orphaned review run is still stopped when its chain is gone.
 "$SOURCE/bin/agent-run" orphan-review --minutes 1 -- bash -c 'sleep 30' >"$T/orphan.out" 2>&1 & orphan_runner=$!
 tries=0; while [[ ! -f $AGENT_RUNS_DIR/orphan-review.run.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
@@ -523,4 +538,154 @@ with mock.patch.object(c,'live_records',return_value=[dict(record,pid=None)]):
  assert c.stop(['T']) == 0
 print('ok   stop resumes on failure and skips malformed pid')
 PYGUARD
+# Share the live replacement scenarios; the reviewer gate avoids fixed sleeps.
+export AGENT_CHAIN_WAIT_POLL_SECONDS=0.2
+start_slow_review() {
+ reset_case; rm -f "$T/review-release"; REVIEW_GATE="$T/review-release"; export REVIEW_GATE
+ if [[ ${START_TARGET_WAIT:-0} == 1 ]]; then
+  rm -f "$AGENT_RUNS_DIR/chains/task.json"
+  "$SOURCE/bin/agent-chain" --wait task >"$T/target-wait" 2>&1 & target_wait_pid=$!
+ fi
+ "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/swap-original" 2>&1 & chain_pid=$!
+ tries=0; while [[ ! -s $T/review-count && $tries -lt 200 ]]; do sleep 0.05; tries=$((tries+1)); done
+ unset REVIEW_GATE
+}
+printf '[review]\ntarget_minutes = 3\ncap_minutes = 8\n' > .agent-kit.toml
+START_TARGET_WAIT=1 AGENT_CHAIN_REVIEW_TARGET_SECONDS=0.5 AGENT_TEST_REAL_CONFIG=1
+export START_TARGET_WAIT AGENT_CHAIN_REVIEW_TARGET_SECONDS AGENT_TEST_REAL_CONFIG
+start_slow_review
+unset START_TARGET_WAIT AGENT_CHAIN_REVIEW_TARGET_SECONDS
+wait "$target_wait_pid"; target_wait_code=$?
+name='review target wakes once'; check test "$target_wait_code" -eq 5; check contains "$T/target-wait" 'review over target: task reviewer deepseek'; check contains "$T/target-wait" 'agent-chain --replace-reviewer task --reviewer deepseek'; check test "$(grep -c '^agent-notify' "$T/calls")" -eq 1
+python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYTARGET' || failed=$((failed+1))
+import json,sys
+r=json.load(open(sys.argv[1])); assert r['review_over_target'] and 'over target' in r['phase_detail'] and r['review_target']==3 and r['review_cap']==8
+print('ok   review config target and cap are honored')
+PYTARGET
+"$SOURCE/bin/agent-chain" --wait task >"$T/swap-wait" 2>&1 & wait_pid=$!
+sleep 0.2
+check kill -0 "$wait_pid"
+# Refusals must not stop the live reviewer or alter its record.
+for phase in verify fix; do
+ python3 "$SOURCE/lib/chain_registry.py" phase task "$phase"
+ "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+ name="replacement refuses $phase"; check test "$swap_code" -eq 2; check contains "$T/swap" "phase $phase"
+done
+python3 "$SOURCE/lib/chain_registry.py" phase task review
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer codex:deepseek-flash >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses invalid reviewer'; check test "$swap_code" -eq 2; check contains "$T/swap" 'agent-chain: --reviewer'
+cp "$AGENT_RUNS_DIR/chains/task.json" "$T/before-refusal.json"
+printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses changed tree without stopping'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check kill -0 "$chain_pid"; check cmp -s "$T/before-refusal.json" "$AGENT_RUNS_DIR/chains/task.json"
+git checkout -- tracked
+# A live marker is respected; a dead or recycled owner can be reclaimed.
+mkdir "$AGENT_RUNS_DIR/chains/task.replacing"
+python3 - "$SOURCE/lib" "$$" "$AGENT_RUNS_DIR/chains/task.replacing/owner" <<'PYOWNER'
+import json,sys
+sys.path.insert(0,sys.argv[1]); import chain_registry
+pid=int(sys.argv[2]); json.dump([pid,chain_registry.process_start(pid)],open(sys.argv[3],'w'))
+PYOWNER
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='live replacement marker respected'; check test "$swap_code" -eq 2; check contains "$T/swap" 'replacement already in progress'; check kill -0 "$chain_pid"
+printf '[%s,"old process"]\n' "$$" > "$AGENT_RUNS_DIR/chains/task.replacing/owner"
+python3 - <<'PYLOG'
+with open('build/logs/task-review.log','w') as f:
+ for n in range(250): f.write('line %03d\n' % n)
+PYLOG
+AGENT_CHAIN_REVIEW_TARGET_SECONDS=30 REVIEW_GATE="$T/review-release" "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer codex:gpt-x >"$T/swap" 2>&1 & swap_pid=$!
+tries=0; while [[ ! -s $T/review-2.argv && $tries -lt 200 ]]; do sleep 0.05; tries=$((tries+1)); done
+python3 - "$SOURCE/lib" "$AGENT_RUNS_DIR/chains/task.json" "$$" "$T" <<'PYREPLACEDADMISSION' || failed=$((failed+1))
+import json,os,subprocess,sys
+lib,path,pid,tmp=sys.argv[1:]; record=json.load(open(path))
+assert record['state']=='running' and record['phase']=='review' and record['reviewer'].startswith('codex:')
+result=subprocess.run([sys.executable,os.path.join(lib,'chain_registry.py'),'admit','other',record['repo'],os.path.join(tmp,'other'),pid,'other',record['brief'],'1',record['logs_root']],capture_output=True,text=True)
+assert result.returncode==2 and 'pm.max_workers=1' in result.stderr, result.stderr
+print('ok   replacement consumes one admission slot')
+PYREPLACEDADMISSION
+touch "$T/review-release"
+wait "$swap_pid"; swap_code=$?
+wait "$chain_pid" 2>/dev/null || true; wait "$wait_pid"; wait_code=$?
+name='replace live review with stale marker'; check test "$swap_code" -eq 0; check test "$wait_code" -eq 0; check count_is agent-agy 1; check count_is agent-codex 1; check count_is agent-notify 2; check contains build/logs/task.chain.md 'Verify PASS'; check contains build/logs/task.chain.md 'Review attempts:'; check contains build/logs/task.chain.md 'replaced'; check contains build/logs/task-review.attempt-1.out 'in progress'; check contains build/logs/task-review.attempt-1.log 'line 050'; check not_contains build/logs/task-review.attempt-1.log 'line 049'; check contains build/logs/task.chain.md 'State: READY'; check test ! -e "$AGENT_RUNS_DIR/chains/task.replacing"
+python3 - "$T/review-1.argv" <<'PYPROMPT' || failed=$((failed+1))
+import sys
+args=open(sys.argv[1],'rb').read().decode().split('\0')
+assert '\nreview git diff ' in args[-2] and '\n review git diff ' not in args[-2]
+print('ok   review prompt source starts at the left margin')
+PYPROMPT
+name='review config honored'; check contains "$T/calls" 'finish within 3 minutes'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 8
+unset AGENT_TEST_REAL_CONFIG
+rm -f .agent-kit.toml
+# Stopping the review run alone leaves the chain live. Its replacement may fix once.
+start_slow_review
+rm -f "$AGENT_RUNS_DIR/task-review.run.json"
+AGENT_CHAIN_OWNER=task AGENT_RUN_WATCHDOG_INTERVAL=0.1 "$SOURCE/bin/agent-run" task-review --minutes 1 -- bash -c 'sleep 30' >"$T/swap-run" 2>&1 & review_runner=$!
+tries=0; while [[ ! -f $AGENT_RUNS_DIR/task-review.run.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+"$SOURCE/bin/agent-stop" task-review >"$T/swap-stop" 2>&1 || true
+wait "$review_runner" 2>/dev/null || true
+REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+wait "$chain_pid" 2>/dev/null || true
+name='replace after reviewer-only stop with one fix'; check test "$swap_code" -eq 0; check count_is agent-agy 1; check count_is agent-route 1; check not_contains "$T/swap" 'stop it first'; check contains build/logs/task.chain.md 'READY (1 fix round)'
+python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYFIXSTATE'
+import json,sys
+p=sys.argv[1]; r=json.load(open(p)); r.update(state='NEEDS-PM: stopped by agent-stop',phase='done'); json.dump(r,open(p,'w'))
+PYFIXSTATE
+REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+"$SOURCE/bin/agent-chain" --replace-reviewer no-such-chain --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement refuses unknown ID'; check test "$swap_code" -eq 2; check contains "$T/swap" 'unknown ID'
+for target in 0 nope 15; do
+ "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --review-minutes 15 --review-target "$target" -- agent-agy task >"$T/swap" 2>&1; swap_code=$?
+ name='invalid review target'; check test "$swap_code" -eq 2
+done
+unset AGENT_CHAIN_WAIT_POLL_SECONDS
+# A completed review does not wake a waiter with 5, and incomplete old records do not crash.
+python3 - "$SOURCE/lib" <<'PYWAITREVIEW' || failed=$((failed+1))
+import contextlib, io, sys
+from unittest import mock
+sys.path.insert(0,sys.argv[1]); import chain_registry as c
+base=dict(id='x',state='running',phase='review',root='.',review_over_target=False,review_started='2020-01-01T00:00:00+00:00')
+ready=dict(base,state='READY',phase='done',review_over_target=True)
+missing=dict(id='x',state='running',phase='review',root='.',review_over_target=True)
+for record, expected in [(ready,0),(missing,5)]:
+ out=io.StringIO()
+ with mock.patch.object(c,'read',side_effect=[base,record]), mock.patch.object(c.runstatus,'read_record',return_value=None), contextlib.redirect_stdout(out):
+  result=c.wait(['x'])
+ assert result==expected, (result,out.getvalue())
+ if expected==5: assert 'reviewer unknown' in out.getvalue() and 'cap unknown' in out.getvalue()
+print('ok   finished reviews do not wake waiters and missing review metadata is safe')
+PYWAITREVIEW
+# Validate both key orderings, default target, optional cap, and the config-file diagnostic.
+python3 - "$SOURCE/lib" "$T" <<'PYREVIEWCONFIG' || failed=$((failed+1))
+import os,sys,tempfile
+sys.path.insert(0,sys.argv[1]); import config
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as root:
+ path=os.path.join(root,'.agent-kit.toml')
+ for content in ('[review]\ntarget_minutes = 10\ncap_minutes = 10\n','[review]\ncap_minutes = 9\ntarget_minutes = 10\n','[review]\ncap_minutes = 8\n'):
+  open(path,'w').write(content)
+  try: config.load(root,'repo')
+  except config.ConfigError as exc: assert path in str(exc) and 'review.target_minutes' in str(exc) and 'review.cap_minutes' in str(exc)
+  else: raise AssertionError(content)
+ for content in ('[review]\ntarget_minutes = 9\ncap_minutes = 10\n','[review]\ntarget_minutes = 10\ncap_minutes = 0\n'):
+  open(path,'w').write(content); config.load(root,'repo')
+print('ok   review config validates target against cap')
+PYREVIEWCONFIG
+# Activity uses the same Deepcode session selection as the Monitor, including a session with no inbox footer.
+python3 - "$SOURCE/lib" "$T" <<'PYACTIVITY' || failed=$((failed+1))
+import datetime, hashlib, json, os, sys, time
+from unittest import mock
+sys.path.insert(0,sys.argv[1]); import chain_registry as c
+root=sys.argv[2]; cwd=os.path.join(root,'repo'); project=os.path.join(root,'.deepcode','projects')
+name=os.path.basename(cwd)+'-'+hashlib.sha256(cwd.encode()).hexdigest()[:16]
+os.makedirs(os.path.join(project,name),exist_ok=True)
+p=os.path.join(project,name,'session.jsonl')
+with open(p,'w') as f: f.write(json.dumps({'createTime':datetime.datetime.now(datetime.timezone.utc).isoformat()})+'\n')
+run=dict(agent='deepcode',cwd=cwd,started=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=10)).isoformat())
+record=dict(id='other',root=cwd,logs_root=cwd,review_started=run['started'])
+with mock.patch.object(c.runstatus,'read_record',return_value=run), mock.patch.object(c.os.path,'expanduser',return_value=root):
+ assert c.activity(record).endswith('s ago')
+print('ok   review activity reads Monitor session')
+PYACTIVITY
 exit "$failed"
