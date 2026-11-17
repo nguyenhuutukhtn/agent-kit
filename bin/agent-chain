@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path --reviewer R [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path --reviewer R [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
@@ -34,10 +34,15 @@ def fail(message):
     print('agent-chain: ' + message, file=sys.stderr); sys.exit(2)
 if not record: fail('unknown ID ' + ident)
 if record.get('state') == 'running' and record.get('phase') != 'review': fail('cannot replace reviewer during phase ' + str(record.get('phase')))
-if record.get('state') != 'running' and not (record.get('state', '').startswith('NEEDS-PM: stopped by agent-stop') or record.get('state', '').startswith('NEEDS-PM: no reviewer verdict') or record.get('state') == 'NEEDS-PM: chain died'):
-    fail('cannot replace reviewer in state ' + str(record.get('state')))
+entry = None
 try:
     with open(os.path.join(registry.DIRECTORY, ident + '.entry'), encoding='utf-8') as f: entry = json.load(f)
+except (OSError, ValueError):
+    entry = None
+fix_ran = bool(entry) and entry.get('fix_ran') is True
+if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran):
+    fail('cannot replace reviewer in state ' + str(record.get('state')))
+try:
     command = entry['command']
     if entry['id'] != ident or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError()
     for key, name in [('brief', 'BRIEF'), ('root', 'RESTORED_ROOT'), ('verify_minutes', 'VERIFY_MIN'), ('fix_minutes', 'FIX_MIN'), ('coder_exit', 'RESTORED_EXIT')]:
@@ -332,6 +337,23 @@ if outside and not os.path.exists(sys.argv[3]):
 if changed: print('Changed during review: '+', '.join(changed[:10])); sys.exit(1)
 PYCOMPARE
 }
+refresh_checkpoint() { # $1 = snapshot of the post-fix tree; keeps every other entry field (fix_ran stays true)
+ python3 - "$1" "$ID" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" <<'PYREFRESH'
+import json, os, sys, tempfile
+snapshot = json.load(open(sys.argv[1]))
+ident = sys.argv[2]
+directory = os.path.join(sys.argv[3], 'chains')
+path = os.path.join(directory, ident + '.entry')
+with open(path, encoding='utf-8') as f: entry = json.load(f)
+entry['tree'] = snapshot
+fd, temp = tempfile.mkstemp(dir=directory, prefix='.entry-')
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(entry, f)
+    os.replace(temp, path)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+PYREFRESH
+}
 
 # Admission follows the tree helpers so a replacement can check the saved checkpoint first.
 ADMIT_MODE=normal
@@ -376,11 +398,19 @@ with chain_registry.record_lock(ident):
     with open(os.path.join(path, 'owner'), 'w', encoding='utf-8') as f: json.dump([pid, started], f)
 PYLOCK
     tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
-    python3 - "$PRIVATE/entry.json" "$PRIVATE/current.json" <<'PYCHECK' || { echo 'agent-chain: tree changed since Verify; rerun the chain' >&2; exit 2; }
+    TREE_MODE=$(python3 - "$PRIVATE/entry.json" "$PRIVATE/current.json" <<'PYCHECK'
 import json,sys
 entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
-sys.exit(entry['tree'] != current)
+print('same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
+    ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
+    case $TREE_MODE in
+        same|post-fix) ;;
+        changed) echo 'agent-chain: tree changed since Verify; rerun the chain' >&2; exit 2 ;;
+        *) echo 'agent-chain: cannot read review checkpoint' >&2; exit 2 ;;
+    esac
+    POST_FIX=0
+    [[ $TREE_MODE != post-fix ]] || POST_FIX=1
     REPLACE_REASON=$(python3 - "$LIB" "$ID" <<'PYREASON'
 import os, sys
 sys.path.insert(0, sys.argv[1]); import chain_registry as r
@@ -438,6 +468,16 @@ ENTRY_BASE=$WORKSPACE_BASE
 tree "$PRIVATE/verified.json" checkpoint || { STATE='NEEDS-PM: cannot save review state'; finish; }
 else
     CODER_EXIT=$RESTORED_EXIT
+    if [[ ${POST_FIX:-0} == 1 ]]; then
+        # The saved checkpoint predates the fix round: verify the post-fix tree before reviewing it.
+        echo 'Replacement: tree differs from checkpoint after fix round; rerunning Verify' >> "$LOG"
+        python3 "$LIB/chain_registry.py" phase "$ID" verify-fix || true
+        FAILED=$(verify verify-fix) || { STATE="NEEDS-PM: verify failed after fix: $FAILED"; finish; }
+        safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
+        tree "$PRIVATE/postfix.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
+        refresh_checkpoint "$PRIVATE/postfix.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
+        cp "$PRIVATE/postfix.json" "$PRIVATE/current.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    fi
 fi
 run_review() {
 if [[ $REPLACE == 1 ]]; then BASE_BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { STATE='NEEDS-PM: cannot read base branch'; finish; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
@@ -592,7 +632,12 @@ if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$T
 [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict'; finish; }
 }
 run_review
-if [[ $VERDICT == PASS ]]; then STATE=READY; finish; fi
+if [[ $VERDICT == PASS ]]; then
+    STATE=READY
+    # A review that replaces one after a fix round keeps the chain at one fix round.
+    if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='READY (1 fix round)'; fi
+    finish
+fi
 if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='NEEDS-PM: FIX after one fix round'; finish; fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | sed -nE '/^(.+):([0-9]+) — (.+)$/p' > "$FINDINGS"
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { STATE='NEEDS-PM: route failed'; finish; }
@@ -719,4 +764,7 @@ with open(sys.argv[3],'w') as out:
 PYSTAT
 python3 "$LIB/chain_registry.py" phase "$ID" verify-fix || true
 FAILED=$(verify verify-fix) || { STATE="NEEDS-PM: verify failed after fix: $FAILED"; finish; }
+safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
+tree "$PRIVATE/postfix.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
+refresh_checkpoint "$PRIVATE/postfix.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
 STATE='READY (1 fix round)'; finish
