@@ -1,5 +1,6 @@
 # <ID> — <title>
-Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Device check: <user (default) or agent (one scripted command)>
+Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Lane: <chain (default) or quick> · Device check: <user (default) or agent (one scripted command)>
+<!-- Optional for quick only: Split: accepted — <reason> (add as a header segment) -->
 Reuse: <UI tasks only — shared components the worker must use>
 Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.md, token_log.md) are always implied — say so> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
 <!-- workspace mode only: Repo: <path>[, <path>…] · Base: <branch> · Hotfix: no · Version: <row> — remove the comment markers to use -->

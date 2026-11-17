@@ -1,5 +1,9 @@
 # Routing and model selection
 
+## Lanes
+
+Tag the lane at intake from the brief's Owns by rework risk. Direct is mechanical work of at most about 30 lines: the PM edits inline, runs a loud repo check, and writes no brief. New test infrastructure, fixtures or wiring is never direct; it goes to quick or chain. Quick is mechanical work following an existing pattern, with no contract, state, security, or money change and a loud Verify; run one cheap worker via `agent-chain --no-review`. Batch several quick items in one brief, with one numbered Do item per item citing its issue, one branch and one PR; the report lists `Closes #N` per issue. Chain is for the rest. After a quick run, read only `git diff --stat` and the report; escalate to chain via `--replace-reviewer` when the stat touches a path outside Owns or the report names a contract, state, security, or money change.
+
 ## Registry first
 
 Pool quota floors come from the registry; use `--min-quota` only as a one-off override.

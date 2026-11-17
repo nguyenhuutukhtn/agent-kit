@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path --reviewer R [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID --brief path (--reviewer R | --no-review) [options] -- coder command' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
@@ -12,16 +12,23 @@ if [[ $1 == --replace-reviewer ]]; then
 fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
+NO_REVIEW=0 REVIEW_OPTIONS=0
 BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
 while [[ $# -gt 0 && $1 != -- ]]; do
+    if [[ $1 == --no-review ]]; then NO_REVIEW=1; shift; continue; fi
     [[ $# -ge 2 ]] || usage
     case $1 in
-        --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2 ;; --review-effort) EFFORT=$2; EFFORT_GIVEN=1 ;;
-        --review-minutes) REVIEW_MIN=$2 ;; --review-target) REVIEW_TARGET=$2 ;; --verify-minutes) [[ $REPLACE == 0 ]] || usage; VERIFY_MIN=$2 ;; --fix-minutes) [[ $REPLACE == 0 ]] || usage; FIX_MIN=$2 ;;
+        --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2; REVIEW_OPTIONS=1 ;; --review-effort) EFFORT=$2; EFFORT_GIVEN=1; REVIEW_OPTIONS=1 ;;
+        --review-minutes) REVIEW_MIN=$2; REVIEW_OPTIONS=1 ;; --review-target) REVIEW_TARGET=$2; REVIEW_OPTIONS=1 ;; --verify-minutes) [[ $REPLACE == 0 ]] || usage; VERIFY_MIN=$2 ;; --fix-minutes) [[ $REPLACE == 0 ]] || usage; FIX_MIN=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
+if [[ $NO_REVIEW == 1 ]]; then
+    [[ $REPLACE == 0 && $REVIEW_OPTIONS == 0 ]] || usage
+else
+    [[ -n $REVIEWER ]] || usage
+fi
 if [[ $REPLACE == 1 ]]; then
     [[ $# == 0 && -z $BRIEF ]] || usage
     RESTORE=$(python3 - "$LIB" "$ID" <<'PYRESTORE'
@@ -60,7 +67,20 @@ case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usag
 [[ $2 == "$ID" && -n $BRIEF ]] || usage
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
-case $REVIEWER in deepseek|minimax) ;; codex:?*|agy:?*|claude:?*) ;; *) echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2 ;; esac
+if [[ $NO_REVIEW == 1 ]]; then
+    python3 - "$LIB" "$BRIEF" <<'PYLANE' || exit 2
+import sys
+sys.path.insert(0, sys.argv[1])
+from brief_lint import header_segment
+with open(sys.argv[2], encoding='utf-8') as f:
+    lane = header_segment(f.read(), 'Lane')
+if lane != 'quick':
+    print('agent-chain: --no-review requires Lane: quick in ' + sys.argv[2], file=sys.stderr)
+    sys.exit(2)
+PYLANE
+    REVIEWER=none
+fi
+case $REVIEWER in none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2; } ;; deepseek|minimax) ;; codex:?*|agy:?*|claude:?*) ;; *) echo "agent-chain: invalid reviewer: $REVIEWER" >&2; exit 2 ;; esac
 case $REVIEWER in
     codex:*|agy:*|claude:*)
         [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
@@ -207,7 +227,7 @@ finish() {
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -434,7 +454,7 @@ PYWAITSTOP
     python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
     ADMIT_MODE=replace
 fi
-if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" 2>"$PRIVATE/admission.err"; then
+if ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" 2>"$PRIVATE/admission.err"; then
     admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
     if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
     else cat "$PRIVATE/admission.err" >&2; fi
@@ -466,6 +486,7 @@ safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evi
 ENTRY_BASE=$WORKSPACE_BASE
 [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch) || { STATE='NEEDS-PM: cannot read base branch'; finish; }
 tree "$PRIVATE/verified.json" checkpoint || { STATE='NEEDS-PM: cannot save review state'; finish; }
+if [[ $NO_REVIEW == 1 ]]; then STATE='READY (no review)'; finish; fi
 else
     CODER_EXIT=$RESTORED_EXIT
     if [[ ${POST_FIX:-0} == 1 ]]; then
