@@ -93,6 +93,8 @@ def write(record):
 def replaceable(state, fix_ran=False):
     """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
     state = state or ''
+    if state == 'READY (no review)':
+        return True
     if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
         return True
     # Only a chain that already ran its fix round may be replaced after a failed fix, route or
@@ -148,6 +150,8 @@ def admit(args):
         return refuse('cannot determine chain process start time')
     old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] == 'replace' else None
     record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    if len(args) > 10 and args[10] == 'none':
+        record['reviewer'] = 'none'
     if old:
         record['review_attempts'] = old.get('review_attempts', [])
     write(record)

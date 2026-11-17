@@ -11,7 +11,7 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 
 ## Launch (run in the background; exit notification is your "done" signal)
 
-Default for a coding task: `agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:model|agy:model|claude:model [--review-effort E] -- <coder command>` (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). The single launchers below are for docs-only S tasks, reviews, and continuing after NEEDS-PM.
+For the chain lane: `agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:model|agy:model|claude:model [--review-effort E] -- <coder command>` (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). For a `Lane: quick` brief, use `--no-review` instead of `--reviewer` and review options: coder and Verify finish with `READY (no review)`, and a later `--replace-reviewer` can escalate it. The single launchers below are for docs-only S tasks, reviews, and continuing after NEEDS-PM.
 
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low

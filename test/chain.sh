@@ -126,6 +126,19 @@ assert args == [sys.argv[2], 'task-review', '--resume', 'abc' if sys.argv[2]=='a
 PYTEST
 }
 failed=0; EXTRA=()
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1; code=$?
+name='quick chain skips review'; check test "$code" -eq 0; check count_is agent-deepseek 0; check contains build/logs/task.chain.md 'State: READY (no review)'; check contains build/logs/task.chain.md 'review: skipped (Lane: quick)'; check test "$(head -n 1 build/logs/task.chain.md)" = '# Chain task'; check grep -q '"reviewer": "none"' "$AGENT_RUNS_DIR/chains/task.json"
+"$SOURCE/bin/agent-chain" --wait task >/dev/null 2>&1; check test "$?" -eq 0
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1; code=$?; name='no review requires quick'; check test "$code" -eq 2; check count_is agent-agy 0
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='no review excludes review options'; check test "$code" -eq 2; check count_is agent-agy 0
+for option in --review-effort --review-minutes --review-target; do
+    reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+    value=5; [[ $option != --review-effort ]] || value=low
+    "$SOURCE/bin/agent-chain" task --brief brief.md --no-review "$option" "$value" -- agent-agy task >/dev/null 2>&1; code=$?
+    name="no review excludes $option"; check test "$code" -eq 2; check count_is agent-agy 0
+done
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer none -- agent-agy task >/dev/null 2>&1; code=$?; name='none is not a reviewer'; check test "$code" -eq 2; check count_is agent-agy 0
 reset_case; run_chain; name='chain ready on pass'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'; check order_ok
 reset_case; CODER_FAIL=3; export CODER_FAIL; run_chain; name='chain stops on coder failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder exit 3'; check count_is agent-deepseek 0; check count_is agent-notify 1
 reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0

@@ -314,6 +314,7 @@ class Linter:
         self.owns: list[str] = []
         self.size_reason = ""
         self.reported = False
+        self.split_acceptance = None
 
     def error(self, field: str, text: str) -> None:
         self.findings.append(("error", field, text))
@@ -325,7 +326,9 @@ class Linter:
         if not self.reported:
             self.reported = True
             if self.size_reason:
-                self.findings.append(("warn", "split before launch", self.size_reason))
+                field = "split accepted" if self.split_acceptance else "split before launch"
+                reason = self.size_reason + (f" ({self.split_acceptance})" if self.split_acceptance else "")
+                self.findings.append(("warn", field, reason))
         errors = sum(1 for level, _, _ in self.findings if level == "error")
         warnings = sum(1 for level, _, _ in self.findings if level == "warn")
         for level, field, text in self.findings:
@@ -335,6 +338,21 @@ class Linter:
 
     # -- checks -----------------------------------------------------------
     def run(self, text: str) -> int:
+        lane = header_segment(text, "Lane")
+        size = (header_segment(text, "Size") or "").strip().upper()
+        if lane is not None and lane not in ("chain", "quick"):
+            self.error("Lane", "must be chain or quick")
+        if lane == "quick" and size == "L":
+            self.error("Lane", "quick lane requires Size S or M")
+        split = header_segment(text, "Split")
+        if split and not re.match(r"^accepted(?:\s|$)", split):
+            self.error("Split", "must be accepted — <reason> or empty")
+        elif split:
+            match = re.fullmatch(r"accepted\s+(?:—|-)\s+(.+?)\s*", split)
+            if lane != "quick" or not match or not match.group(1).strip():
+                self.error("Split", "Split acceptance requires Lane: quick and a reason")
+            else:
+                self.split_acceptance = match.group(1).strip()
         self.size_reason = self.size_warning(text)
         base = self.check_base(text)
         if base is None:
@@ -351,10 +369,15 @@ class Linter:
         do_count = len(re.findall(r"^\d+[.)]\s", do_section, re.M))
         owns = header_segment(body, "Owns") or ""
         paths = owns_paths(owns)
+        excluded = [p for p in paths if set(p.split("/")) & {"test", "tests", "__tests__", "locales", "locale", "i18n", "l10n"} or re.search(r"(?:\.test\.|_test\.|\.spec\.)", posixpath.basename(p)) or re.fullmatch(r"test_.*\.py", posixpath.basename(p))]
+        count = len(paths) - len(excluded)
         reasons = []
         if size.strip().upper() == "L": reasons.append("Size L")
         if do_count > 8: reasons.append(f"{do_count} numbered Do items")
-        if len(paths) > 10: reasons.append(f"{len(paths)} Owns paths")
+        if count > 10:
+            reason = f"{count} Owns paths"
+            if excluded: reason += f" ({len(excluded)} test/locale excluded)"
+            reasons.append(reason)
         return ", ".join(reasons)
 
     def raw_base(self, text: str) -> str:

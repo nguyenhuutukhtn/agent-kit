@@ -191,6 +191,30 @@ bash test/ok.sh
 '
 out=$(lint_repo ELEVEN_OWNS); ok "lint warns for 11 Owns paths" "$(has "$out" 'warn: split before launch: 11 Owns paths')|$(status_of "$out")" 'yes|0'
 
+base_brief BAD_LANE 'Size: M · Lane: direct' "$nested_do"
+out=$(lint_repo BAD_LANE); ok "invalid lane" "$(has "$out" 'error: Lane:')|$(status_of "$out")" 'yes|1'
+base_brief QUICK_L 'Size: L · Lane: quick' "$nested_do"
+out=$(lint_repo QUICK_L); ok "quick size L" "$(has "$out" 'quick lane requires Size S or M')|$(status_of "$out")" 'yes|1'
+# The fixture paths all have existing parents on the base.
+paths9='`src/a1`, `src/a2`, `src/a3`, `src/a4`, `src/a5`, `src/a6`, `src/a7`, `src/a8`, `src/a9`'
+paths8='`src/a1`, `src/a2`, `src/a3`, `src/a4`, `src/a5`, `src/a6`, `src/a7`, `src/a8`'
+base_brief EXCLUDED "Size: M · Owns: $paths8, "'`test/a`, `test/b`, `src/i18n`' "$nested_do"
+out=$(lint_repo EXCLUDED); ok "test and locale excluded" "$(has "$out" 'split before launch')|$(status_of "$out")" 'no|0'
+base_brief WEIGHTED "Size: M · Owns: $paths9, "'`src/a10`, `src/a11`, `test/a`, `test/b`' "$nested_do"
+out=$(lint_repo WEIGHTED); ok "weighted owns warning" "$(has "$out" '11 Owns paths (2 test/locale excluded)')|$(status_of "$out")" 'yes|0'
+base_brief ACCEPT 'Size: M · Lane: quick · Split: accepted — mechanical batch' "$tall_do"
+out=$(lint_repo ACCEPT); ok "accepted split" "$(has "$out" 'split accepted: 9 numbered Do items (mechanical batch)')|$(status_of "$out")" 'yes|0'
+base_brief ACCEPT_ASCII 'Size: M · Lane: quick · Split: accepted - mechanical batch' "$tall_do"
+out=$(lint_repo ACCEPT_ASCII); ok "accepted ASCII split" "$(has "$out" 'split accepted: 9 numbered Do items (mechanical batch)')|$(status_of "$out")" 'yes|0'
+for split in 'acceptd — x' pending; do
+    base_brief INVALID_SPLIT "Size: M · Lane: quick · Split: $split" "$nested_do"
+    out=$(lint_repo INVALID_SPLIT); ok "invalid split $split" "$(has "$out" 'error: Split:')|$(status_of "$out")" 'yes|1'
+done
+base_brief NO_REASON 'Size: M · Lane: quick · Split: accepted' "$nested_do"
+out=$(lint_repo NO_REASON); ok "split requires reason" "$(has "$out" 'Split acceptance requires Lane: quick and a reason')|$(status_of "$out")" 'yes|1'
+base_brief WRONG_LANE 'Size: M · Split: accepted - reason' "$nested_do"
+out=$(lint_repo WRONG_LANE); ok "split requires quick" "$(has "$out" 'Split acceptance requires Lane: quick and a reason')|$(status_of "$out")" 'yes|1'
+
 owns10_annotated='`src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `README.md`, `src/keep.ts`, `src/local-only.ts`, `src/brand-new.ts` (only if x) `(only if x)` (`src/optional.ts` only if x)'
 base_brief OWNS_ANNOTATED "Size: M · Owns: $owns10_annotated" '## Verify
 
