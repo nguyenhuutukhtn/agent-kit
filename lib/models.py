@@ -18,7 +18,7 @@ MODEL_KEYS = {
     "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
     "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
 }
-OPTIONAL_MODEL_KEYS = {"tool_default"}
+OPTIONAL_MODEL_KEYS = {"tool_default", "providers"}
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
@@ -161,6 +161,12 @@ def validate(data, lines, origins, section_origins):
                 fail(*origins[section].get(key, (path, line)), f"{key} must be a string")
         if type(values["ask_first"]) is not bool:
             fail(*origins[section].get("ask_first", (path, line)), "ask_first must be true or false")
+        if "providers" in values:
+            providers = values["providers"]
+            if not isinstance(providers, list) or any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in providers):
+                fail(*origins[section].get("providers", (path, line)), "invalid providers list")
+            if re.search(r"(?:^|\s)--provider(?:\s|$)", values["launch"]):
+                fail(*origins[section].get("providers", (path, line)), "providers conflicts with launch --provider")
         if "tool_default" in values:
             if type(values["tool_default"]) is not bool:
                 fail(*origins[section].get("tool_default", (path, line)), "tool_default must be true or false")
@@ -295,6 +301,11 @@ def rank(data, role, size, risk, not_families, include_ask):
         if model["tool"] == "codex" and model["effort"] and risk == "high":
             effort = "high"
         launch = model["launch"]
+        providers = model.get("providers", [])
+        if len(providers) >= 2:
+            launch += " --providers " + ",".join(providers)
+        elif len(providers) == 1 and providers[0] != "default":
+            launch += " --provider " + providers[0]
         if "{effort}" in launch and not effort:
             skipped.append({"name": name, "reason": "no-effort"})
             continue
@@ -488,6 +499,9 @@ def pick_main(argv):
 
 
 def provider_matches(row, provider):
+    providers = row.get("providers", [])
+    if providers:
+        return provider in providers if provider else True
     match = re.search(r"(?:^|\s)--provider\s+(\S+)", row["launch"])
     if provider:
         return bool(match and match.group(1) == provider)

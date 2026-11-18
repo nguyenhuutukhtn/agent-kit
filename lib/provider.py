@@ -28,6 +28,13 @@ import re
 import shlex
 import stat
 import sys
+import datetime as dt
+import fcntl
+import tempfile
+import urllib.request
+import urllib.error
+import socket
+import config
 
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 RESERVED_NAMES = ("openai", "ollama", "lmstudio")
@@ -75,7 +82,7 @@ def check_value(profile, key, name, label, allowed=PRINTABLE):
     return value
 
 
-def read_profile(name, label, kind):
+def read_profile(name, label, kind, probe_only=False):
     """Return the profile dict, or refuse with a short reason."""
     if not name or not NAME_PATTERN.fullmatch(name):
         refuse(label, name, "invalid name")
@@ -132,8 +139,10 @@ def read_profile(name, label, kind):
                     or any(type(v) is not int or not 1 <= v <= 10000000
                            for v in limits.values())):
                 refuse(label, name, "invalid models entry")
-    required(profile, "api_key", name, label)
-    required(profile, BASE_KEY[kind], name, label)
+    if not probe_only or profile.get("api_key", "") is not None:
+        required(profile, "api_key", name, label)
+    if not probe_only:
+        required(profile, BASE_KEY[kind], name, label)
     return profile
 
 
@@ -144,14 +153,144 @@ def required(profile, key, name, label):
     return value
 
 
+def settings():
+    try:
+        root, mode = config.resolve_root()
+    except config.ConfigError:  # outside a repo: no repo config, so defaults (every provider allowed)
+        return {key: value[:] if isinstance(value, list) else value for key, value in config.DEFAULTS.items()}
+    return config.load(root, mode)
+
+
+def now_epoch():
+    value = os.environ.get("AGENT_KIT_NOW")
+    stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00")) if value else dt.datetime.now(dt.timezone.utc)
+    if stamp.utcoffset() is None:
+        raise ValueError("AGENT_KIT_NOW requires timezone")
+    return stamp.timestamp()
+
+
+def health_cache(update=None):
+    directory = os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(directory, "provider-health.json")
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError, UnicodeError):
+            data = {}
+        if update:
+            name, reason = update
+            now = now_epoch()
+            data[name] = {"down_until": now + settings()["providers.down_minutes"] * 60, "reason": reason, "at": now}
+        # Always rewrite, including after corruption.
+        fd, tmp = tempfile.mkstemp(prefix=".provider-health-", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return data
+
+
+def live_entry(data, name):
+    entry = data.get(name)
+    if (isinstance(entry, dict) and type(entry.get("down_until")) in (int, float)
+            and isinstance(entry.get("reason"), str) and entry["down_until"] > now_epoch()):
+        return entry
+    return None
+
+
+def probe(args):
+    if os.environ.get("AGENT_KIT_PROVIDER_PROBE") == "0" or (args.name == "default" and args.kind == "codex"):
+        return 0
+    if args.name == "default":
+        try:
+            with open(os.path.expanduser("~/.deepcode/settings.json"), encoding="utf-8") as handle:
+                profile = json.load(handle)
+            # deepcode settings normally stores environment keys in env.
+            profile = profile.get("env", profile)
+            base, key, model = ((profile.get(k) or "") for k in ("BASE_URL", "API_KEY", "MODEL"))
+        except (OSError, ValueError, AttributeError):
+            return 0
+    else:
+        profile = read_profile(args.name, args.label, args.kind, probe_only=True)
+        base, key, model = ((profile.get(k) or "") for k in ("base_url", "api_key", "model"))
+    if not base:
+        return 0
+    payload = json.dumps({"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}).encode()
+    request = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=payload, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, method="POST")
+    reason = ""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=10):
+            pass
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 429) or 500 <= exc.code <= 599:
+            reason = "http %d" % exc.code
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        cause = getattr(exc, "reason", exc)
+        reason = "timeout" if isinstance(cause, (socket.timeout, TimeoutError)) else "connect"
+    if reason:
+        health_cache((args.name, reason))
+        print("%s: provider %s: down (%s)" % (args.label, args.name, reason), file=sys.stderr)
+        return 3
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="provider.py")
-    parser.add_argument("command", choices=("env", "limits"))
-    parser.add_argument("--name", required=True)
+    parser.add_argument("command", choices=("env", "limits", "plan", "probe", "mark-down", "health", "allowed"))
+    parser.add_argument("--name", default="")
+    parser.add_argument("--providers", default="")
+    parser.add_argument("--reason", default="")
     parser.add_argument("--kind", choices=("deepseek", "codex"), default="deepseek")
     parser.add_argument("--label", default="agent-kit")
     parser.add_argument("--model", default="")
     args = parser.parse_args()
+    if args.command in ("allowed", "plan"):
+        allowed = settings()["providers.allowed"]
+        if args.command == "allowed":
+            return 0 if not allowed or args.name in allowed else 2
+        names = args.providers.split(",")
+        if not names or any(not NAME_PATTERN.fullmatch(name) for name in names):
+            print("%s: invalid providers list" % args.label, file=sys.stderr)
+            return 2
+        data = health_cache()
+        kept = []
+        for name in names:
+            entry = live_entry(data, name)
+            reason = ("not allowed" if allowed and name not in allowed else
+                      "no profile" if name != "default" and not os.path.exists(profile_path(name)) else
+                      "down until %s: %s" % (dt.datetime.fromtimestamp(entry["down_until"]).strftime("%H:%M"), entry["reason"]) if entry else "")
+            if reason:
+                print("%s: provider %s: skipped (%s)" % (args.label, name, reason), file=sys.stderr)
+            else:
+                kept.append(name)
+        print("\n".join(kept), end="\n" if kept else "")
+        return 0 if kept else 3
+    if args.command == "health":
+        for name, entry in health_cache().items():
+            entry = live_entry({name: entry}, name)
+            if entry:
+                print("%s down until %s %s" % (name, dt.datetime.fromtimestamp(entry["down_until"], dt.timezone.utc).isoformat(), entry["reason"]))
+        return 0
+    if args.command in ("probe", "mark-down"):
+        if not NAME_PATTERN.fullmatch(args.name):
+            refuse(args.label, args.name, "invalid name")
+        if args.command == "probe":
+            return probe(args)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9 ._-]{0,79}", args.reason):
+            refuse(args.label, args.name, "invalid reason")
+        health_cache((args.name, args.reason))
+        return 0
     profile = read_profile(args.name, args.label, args.kind)
     if args.command == "limits":
         limits = profile.get("models", {}).get(args.model, {})

@@ -227,12 +227,12 @@ args=("$@")
 i=0
 while (( i < ${#args[@]} )); do
     case ${args[i]} in
-        --model|--provider)
+        --model|--provider|--providers)
             option=${args[i]}; ((i+=1))
             if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
                 printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
             fi
-            if [[ $option == --model ]]; then MODEL=${args[i]}; else PROVIDER=${args[i]}; fi ;;
+            if [[ $option == --model ]]; then MODEL=${args[i]}; elif [[ $option == --provider ]]; then PROVIDER=${args[i]}; fi ;;
     esac
     ((i+=1))
 done

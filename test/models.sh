@@ -472,4 +472,16 @@ expect_bad "bad tool_default type refused" "tool_default must be true or false" 
 agy_bin_default=$(sed -n 's/^MODEL="\([^"]*\)".*/\1/p' "$HERE/bin/agent-agy")
 agy_reg_default=$(python3 -c "import sys; sys.path.insert(0, '$HERE/lib'); import models; data=models.load_registry(); rows=[v for k,v in data.items() if k.startswith('model.') and v.get('tool')=='agy' and v.get('tool_default')]; print(rows[0]['id'] if rows else '')")
 ok "tool_default agy matches agent-agy default" "$agy_reg_default" "$agy_bin_default"
+# Provider lists render onto the selected row and reject an existing provider flag.
+for spec in '"default", "deepseek"|--providers default,deepseek' '"deepseek"|--provider deepseek' '"default"|NONE'; do
+    list=${spec%%|*}; expected=${spec#*|}
+    printf '[model.codex-terra]\nproviders = [%s]\n' "$list" > "$T/providers.toml"
+    launch=$(AGENT_KIT_MODELS="$T/providers.toml" python3 "$HERE/lib/models.py" pick --role coding --size M --no-quota --json | python3 -c 'import json,sys; print(next(x["launch"] for x in json.load(sys.stdin)["candidates"] if x["name"] == "codex-terra"))')
+    if [[ $expected == NONE ]]; then [[ $launch != *--provider* ]]; result=$?; else [[ $launch == *"$expected"* ]]; result=$?; fi
+    ok "providers rendering $list" "$result" 0
+done
+printf '[model.luna-relay]\nproviders = ["default", "deepseek"]\n' > "$T/providers.toml"
+expect_bad 'providers conflict with launch' 'providers conflicts' env AGENT_KIT_MODELS="$T/providers.toml" python3 "$HERE/lib/models.py" --all
+printf '[model.codex-terra]\nproviders = ["Bad"]\n' > "$T/providers.toml"
+expect_bad 'providers invalid name' 'invalid providers list' env AGENT_KIT_MODELS="$T/providers.toml" python3 "$HERE/lib/models.py" --all
 exit "$FAIL"

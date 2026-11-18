@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] [--provider NAME] "<prompt>"
 set -uo pipefail
+ORIGINAL_ARGS=("$@")
+PROVIDERS=""
 ID="${1:?usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] [--provider NAME] \"<prompt>\"}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 RESUME=""; EFFORT=""; MODEL_ARG=""; MIN=20; ROLE=""; EFFORT_SET=""; MODEL_SET=""; MIN_SET=""; PROVIDER=""
@@ -14,6 +16,7 @@ while [[ "${1:-}" == --* ]]; do
         --model) MODEL_ARG="${2:-}"; MODEL_SET=1;;
         --minutes) MIN="${2:-}"; MIN_SET=1;;
         --provider) PROVIDER="${2:-}";;
+        --providers) PROVIDERS="${2:-}";;
         *) echo "unknown flag $1" >&2; exit 2;;
     esac
     shift 2
@@ -48,6 +51,61 @@ registry_addendum() {
 }
 cd "$ROOT" || exit 2  # deepcode keys its session dir on cwd; lookup and the monitor use the toplevel
 STARTED_EPOCH="$(date +%s)"
+if [[ -n "$PROVIDERS" && -n "$PROVIDER" ]]; then
+    echo "agent-deepseek: --provider and --providers are mutually exclusive" >&2; exit 2
+fi
+if [[ -n "$PROVIDERS" && ! "$PROVIDERS" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+    echo "agent-deepseek: invalid providers list" >&2; exit 2
+fi
+if [[ -n "$PROVIDERS" && -z "$RESUME" ]]; then
+    # Reinvoke the ordinary wrapper for each attempt, preserving all other arguments.
+    filtered=("${ORIGINAL_ARGS[0]}")
+    index=1
+    while (( index < ${#ORIGINAL_ARGS[@]} )); do
+        if [[ ${ORIGINAL_ARGS[index]} == --providers ]]; then ((index+=2)); continue; fi
+        filtered+=("${ORIGINAL_ARGS[index]}"); ((index+=1))
+    done
+    plan=$(python3 "$PROVIDER_HELPER" plan --kind deepseek --providers "$PROVIDERS" --label agent-deepseek)
+    plan_status=$?
+    [[ $plan_status == 2 ]] && exit 2
+    attempted=0; pending=""
+    while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        probe_error=$(python3 "$PROVIDER_HELPER" probe --kind deepseek --name "$name" --label agent-deepseek 2>&1); probe_status=$?
+        if [[ $probe_status != 0 ]]; then
+            [[ -n "$probe_error" ]] && printf '%s\n' "$probe_error" >&2
+            [[ $probe_status == 3 ]] && continue
+            exit "$probe_status"
+        fi
+        if [[ -n "$pending" ]]; then
+            note="provider ${pending}; retrying on ${name}"
+            printf '%s\n' "$note" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+            pending=""
+        fi
+        launch=("${filtered[0]}")
+        [[ $name != default ]] && launch+=(--provider "$name")
+        launch+=("${filtered[@]:1}")
+        AGENT_KIT_FAILOVER_APPEND=$attempted "$0" "${launch[@]}"
+        status=$?
+        attempted=1
+        usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | awk '/^usage: / {line=$0} END {print line}')
+        if [[ $status -ne 0 && ( $usage_line =~ (^|[[:space:]])output=0([[:space:]]|$) || $usage_line == "usage: unavailable"* ) ]]; then
+            probe_error=$(python3 "$PROVIDER_HELPER" probe --kind deepseek --name "$name" --label agent-deepseek 2>&1); probe_status=$?
+            if [[ $probe_status == 3 ]]; then
+                [[ -n "$probe_error" ]] && printf '%s\n' "$probe_error" >&2
+                reason=${probe_error##*down (}; reason=${reason%)}
+                pending="$name down ($reason)"
+                continue
+            fi
+        fi
+        exit "$status"
+    done <<< "$plan"
+    message="agent-deepseek: no usable provider ($PROVIDERS)"
+    printf '%s\n' "$message" >&2
+    [[ -n "$pending" ]] && printf 'provider %s\n' "$pending" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
+    printf '%s\n' "$message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || true
+    exit 75
+fi
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 BEFORE_JSON=""
 RESUME_REQUESTED="$RESUME"
@@ -108,6 +166,10 @@ PY
         fi
     fi
 fi
+if [[ "$PROVIDER" == default ]]; then PROVIDER=""; fi
+if ! python3 "$PROVIDER_HELPER" allowed --name "${PROVIDER:-default}"; then
+    echo "agent-deepseek: provider ${PROVIDER:-default}: not allowed in this repo" >&2; exit 2
+fi
 # A provider profile supplies the endpoint and the key. The key only reaches the worker through the
 # environment: it is never an argv, a log line, a registry field or an output file.
 if [[ -n "$PROVIDER" ]]; then
@@ -152,7 +214,7 @@ if [[ -n "$EFFORT" ]]; then export DEEPCODE_REASONING_EFFORT="$EFFORT"; fi
 if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(--launcher agent-deepseek); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
 [[ -n "$PROVIDER" ]] && RUN_EXTRA+=(--provider "$PROVIDER")
-[[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
+[[ -n "$RESUME_REQUESTED" || "${AGENT_KIT_FAILOVER_APPEND:-0}" == 1 ]] && RUN_EXTRA+=(--append)
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" --jail -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
@@ -232,7 +294,11 @@ PY
 # A wall-clock kill is not a start failure: it already gets its KILLED marker below.
 if [[ -z "$SESSION" && -z "$START_FAILED" && $STATUS -ne 0 && $STATUS -ne 124 ]]; then START_FAILED='deepcode start failed (no session created)'; fi
 if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.log" || exit 3; fi
-python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
+if [[ "${AGENT_KIT_FAILOVER_APPEND:-0}" == 1 ]]; then
+    current_run_log | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+else
+    python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
+fi
 append_killed_marker || exit 3
 append_failed_marker || exit 3
 # One usage line per run (deepcode keeps usage in the session index); a resume
