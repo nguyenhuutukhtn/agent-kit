@@ -148,9 +148,9 @@ run_repo_check() {
     local -a command=(bash -c "$check_cmd")
     if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
     if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
-        (cd "$check_cwd" && AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
+        (cd "$check_cwd" && AGENT_NOTIFY=0 AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
     else
-        (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
+        (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_NOTIFY=0 AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
     fi
 }
 

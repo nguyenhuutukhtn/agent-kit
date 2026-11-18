@@ -10,6 +10,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
 export T SOURCE
 export AGENT_RUNS_DIR="$T/runs"
+export AGENT_KIT_CACHE="$T/cache"  # never read the host provider-health cache
 export AGENT_KIT_MODELS="$T/no-model-override.toml"
 cd "$T/repo" || exit 1
 git init -q
@@ -212,7 +213,7 @@ python3 "$SOURCE/lib/provider.py" mark-down --name default --reason 'http 5xx re
 export REVIEW_VERDICT=none
 run_chain
 name='chain-providers down fresh retry'; check test "$code" -eq 6; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'
-unset AGENT_KIT_CACHE
+export AGENT_KIT_CACHE="$T/cache"
 export AGENT_KIT_MODELS="$T/no-model-override.toml"
 unset REVIEW_NO_SESSION
 # Issue #115: a route whose deepcode resume fails at start is retried once; a second failure names
