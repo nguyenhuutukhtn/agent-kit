@@ -554,9 +554,10 @@ def pool_main(argv):
             rows = [row for row in rows if row["id"] == args.model]
         elif len(rows) > 1:
             rows = [row for row in rows if row.get("tool_default")]
-        if len(rows) != 1:
+        pools = {row["quota_pool"] for row in rows}
+        if len(pools) != 1:
             return 1
-        print(rows[0]["quota_pool"])
+        print(pools.pop())
         return 0
     except RegistryError as exc:
         print(str(exc), file=sys.stderr)

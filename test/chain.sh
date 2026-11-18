@@ -29,7 +29,7 @@ SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
-if [[ $name == agent-deepseek || $name == agent-codex || $name == agent-claude || ( $name == agent-agy && $1 == task-review ) ]]; then
+if [[ ( $name == agent-deepseek || $name == agent-codex || $name == agent-claude || $name == agent-agy ) && $1 == task-review ]]; then
   count=0; [[ -f "$T/review-count" ]] && count=$(cat "$T/review-count")
   count=$((count + 1)); echo "$count" > "$T/review-count"
   printf '%s\0' "$name" "$@" > "$T/review-$count.argv"
@@ -39,7 +39,7 @@ for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 case $name in
  agent-agy|agent-deepseek|agent-codex|agent-claude)
-  if [[ $name == agent-agy && $1 != task-review ]]; then
+  if [[ ( $name == agent-agy || $name == agent-claude ) && $1 != task-review ]]; then
     if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
     if [[ -n ${REMOVE_CODER_DIR:-} ]]; then mv "$REMOVE_CODER_DIR" "$REMOVE_CODER_DIR.gone"; fi
@@ -218,6 +218,17 @@ reset_case; CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain reviewer c
 reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 10; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-claude task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='claude coder reaches review'; check test "$code" -eq 0; check count_is agent-claude 1; check count_is agent-deepseek 1; check contains build/logs/task.chain.md 'State: READY'
+for reviewer in claude:sonnet agy:agy-sonnet; do
+    reset_case; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00 "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$reviewer" -- agent-claude task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+    name="claude coder rejects $reviewer"; check test "$code" -eq 2; check test ! -s "$T/calls"; check contains "$T/stderr" 'non-Claude-family reviewer'
+done
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-claude task 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='claude coder requires coding role'; check test "$code" -eq 2; check test ! -s "$T/calls"; check contains "$T/stderr" 'requires --role coding'
+reset_case; REVIEW_NO_SESSION=1 "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-claude task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+: >"$T/calls"; "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer claude:sonnet >"$T/swap" 2>&1; swap_code=$?
+name='claude coder replacement rejects Claude'; check test "$code" -eq 6; check test "$swap_code" -eq 2; check test ! -s "$T/calls"; check contains "$T/swap" 'non-Claude-family reviewer'
 reset_case; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 60
 reset_case; "$SOURCE/bin/agent-chain" effort-codex --brief brief.md --reviewer codex:gpt-x --review-effort high -- agent-agy effort-codex >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain refuses codex review effort'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --review-effort applies only to --reviewer deepseek'; check test ! -s "$T/calls"; check test ! -e "$AGENT_RUNS_DIR/chains/effort-codex.json"; check test ! -e build/logs/effort-codex.chain.md
 reset_case; "$SOURCE/bin/agent-chain" effort-minimax --brief brief.md --reviewer minimax --review-effort low -- agent-agy effort-minimax >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain refuses minimax review effort'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --review-effort applies only to --reviewer deepseek'; check test ! -s "$T/calls"; check test ! -e "$AGENT_RUNS_DIR/chains/effort-minimax.json"
