@@ -35,7 +35,17 @@ for name in a b c d e; do
 done
 printf '{"base_url":"http://127.0.0.1:1","codex_base_url":"http://127.0.0.1:1","api_key":"FAILOVER_SECRET_MARKER","model":"fake"}' > "$AGENT_KIT_PROVIDERS/connect.json"; chmod 600 "$AGENT_KIT_PROVIDERS/connect.json"
 P="$HERE/lib/provider.py"; FAIL=0
-ok() { if [[ "$2" == "$3" ]]; then echo "ok failover $1"; else echo "FAIL failover $1: got '$2' want '$3'"; FAIL=1; fi; }
+ok() { case $1 in chain-providers*) label="$1" ;; *) label="failover $1" ;; esac; if [[ "$2" == "$3" ]]; then echo "ok $label"; else echo "FAIL $label: got '$2' want '$3'"; FAIL=1; fi; }
+python3 "$P" strike --name strike-test --reason 'http 5xx'; ok 'chain-providers first strike' "$?" 0
+python3 "$P" status --name strike-test; ok 'chain-providers first not down' "$?" 0
+python3 "$P" strike --name strike-test --reason 'http 5xx' 2>"$T/strike.err"; ok 'chain-providers second strike' "$?" 3
+ok 'chain-providers strike message' "$(cat "$T/strike.err")" 'agent-kit: provider strike-test: down (http 5xx repeated)'
+python3 "$P" status --name strike-test; ok 'chain-providers down' "$?" 3
+AGENT_KIT_NOW=2026-11-18T00:00:00Z python3 "$P" strike --name expired --reason 'http 5xx'
+AGENT_KIT_NOW=2026-11-18T00:16:00Z python3 "$P" strike --name expired --reason 'http 5xx'; ok 'chain-providers expired strike' "$?" 0
+printf '{"legacy":{"down_until":9999999999,"reason":"http 503","at":1}}' > "$AGENT_KIT_CACHE/provider-health.json"
+python3 "$P" status --name legacy; ok 'chain-providers old cache' "$?" 3
+rm -f "$AGENT_KIT_CACHE/provider-health.json"
 for pair in a:429 b:401 c:503 d:400; do name=${pair%:*}; code=${pair#*:}; echo "$code" > "$T/$name.status"; python3 "$P" probe --name "$name" --kind deepseek 2>"$T/probe.err"; status=$?; if [[ $name == d ]]; then want=0; else want=3; fi; ok "probe $code" "$status" "$want"; done
 python3 "$P" probe --name connect --kind deepseek 2>"$T/probe.err"; ok 'probe connect' "$?" 3
 health=$(python3 "$P" health); [[ $health == *'a down until '* && $health == *'http 429'* ]]; ok 'health display' "$?" 0
@@ -107,6 +117,57 @@ agent-deepseek FRETRY --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; statu
 provider=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("provider",""))' "$AGENT_RUNS_DIR/FRETRY.run.json")
 grep -q 'provider a down (http 503); retrying on b' build/logs/FRETRY.out; found=$?
 ok 'retry no output' "$status|$provider|$found" '0|b|0'
+# The probe remains healthy while the worker reports repeated server failures.
+cat > "$T/bin/deepcode" <<'SH'
+#!/usr/bin/env bash
+case "${DEEPCODE_BASE_URL:-}" in */a) echo 'Execution failed: HTTP 500'; exit 7;; esac
+exit 0
+SH
+chmod +x "$T/bin/deepcode"
+rm -f "$AGENT_KIT_CACHE/provider-health.json"; echo 200 > "$T/a.status"; echo 200 > "$T/b.status"
+agent-deepseek FHTTP --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
+provider=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("provider",""))' "$AGENT_RUNS_DIR/FHTTP.run.json")
+grep -q 'provider a: http 5xx; retrying once' build/logs/FHTTP.out; first=$?
+grep -q 'provider a down (http 5xx repeated); retrying on b' build/logs/FHTTP.out; second=$?
+ok 'chain-providers repeated 5xx failover' "$status|$provider|$first|$second" '0|b|0|0'
+cat > "$T/bin/deepcode" <<'SH'
+#!/usr/bin/env bash
+printf 'run\n' >> "$FAKE_ROOT/http-invocations"
+case ${FAKE_HTTP_MODE:-} in
+  old) echo 'Execution failed: HTTP 500'; exit 0 ;;
+  new) echo 'Execution failed: HTTP 500'; exit 7 ;;
+  fail) echo 'ordinary failure'; exit 7 ;;
+esac
+SH
+chmod +x "$T/bin/deepcode"
+rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/http-invocations"
+FAKE_HTTP_MODE=old agent-deepseek FOFFSET --provider a prompt >>"$T/stdout" 2>>"$T/stderr"
+FAKE_HTTP_MODE=fail agent-deepseek FOFFSET --provider a --resume fake-session prompt >>"$T/stdout" 2>>"$T/stderr"
+python3 - "$AGENT_KIT_CACHE/provider-health.json" <<'PYOFFSET'
+import json, sys
+try:
+    with open(sys.argv[1]) as f: data = json.load(f)
+except OSError: data = {}
+assert 'strike_at' not in data.get('a', {})
+PYOFFSET
+ok 'chain-providers old 5xx ignored' "$?" 0
+rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/http-invocations"
+FAKE_HTTP_MODE=new agent-deepseek FRESUME --provider a --resume fake-session prompt >>"$T/stdout" 2>>"$T/stderr"; resume_status=$?
+python3 - "$AGENT_KIT_CACHE/provider-health.json" <<'PYSTRIKE'
+import json, sys
+with open(sys.argv[1]) as f: data = json.load(f)
+assert 'strike_at' in data['a']
+PYSTRIKE
+strike_status=$?
+count=$(wc -l < "$T/http-invocations" | tr -d ' ')
+ok 'chain-providers resume strike no failover' "$resume_status|$strike_status|$count" '7|0|1'
+cat > "$T/bin/deepcode" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ROOT/argv"
+case "${DEEPCODE_BASE_URL:-}" in */a) echo 503 > "$FAKE_ROOT/a.status"; exit 7;; esac
+exit 0
+SH
+chmod +x "$T/bin/deepcode"
 rm -f "$AGENT_KIT_CACHE/provider-health.json"; echo 200 > "$T/a.status"
 agent-codex FCRETRY --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
 provider=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("provider",""))' "$AGENT_RUNS_DIR/FCRETRY.run.json")

@@ -201,6 +201,19 @@ unset REVIEW_START_FAIL
 # verdict; that is not a start failure, so it is not retried.
 reset_case; stale_review_log; REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run_chain
 name='chain reviewer no session without marker not retried'; check test "$code" -eq 6; check count_is agent-deepseek 1; check not_contains build/logs/task.chain.md 'retrying fresh'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+reset_case
+export AGENT_KIT_CACHE="$T/chain-provider-cache"
+printf '[model.deepseek-flash]\nproviders = ["default", "gateway"]\n' > "$T/chain-providers.toml"
+export AGENT_KIT_MODELS="$T/chain-providers.toml"
+run_chain
+name='chain-providers reviewer flags'; check contains build/logs/task.chain.md '--providers default\,gateway'
+reset_case
+python3 "$SOURCE/lib/provider.py" mark-down --name default --reason 'http 5xx repeated'
+export REVIEW_VERDICT=none
+run_chain
+name='chain-providers down fresh retry'; check test "$code" -eq 6; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'
+unset AGENT_KIT_CACHE
+export AGENT_KIT_MODELS="$T/no-model-override.toml"
 unset REVIEW_NO_SESSION
 # Issue #115: a route whose deepcode resume fails at start is retried once; a second failure names
 # the exit status and the reason from the FAILED marker in the chain state.
@@ -309,7 +322,7 @@ reset_case; rm -f build/tasks/task.json; REVIEWER=deepseek; makebrief 'pwd -P > 
 reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
 # Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
 # safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$T/inst-lib/"; AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 reset_case; printf '## Verify\r\n\r\n```sh\r\ntrue\r\n```\r\n' > brief.md; run_chain; name='chain CRLF verify'; check test "$code" -eq 0
 reset_case; printf '## Verify\n```sh\nVerify cwd: ../..\n- true\n' > brief.md; run_err; name='chain unclosed fence'; check test "$code" -eq 2; check contains "$T/stderr" '## Verify has no sh block or bullet commands'
 reset_case; printf '## Verify\n- echo one \\\n  two\n' > brief.md; run_err; name='chain bullet continuation rejected'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify bullet command cannot end with a continuation backslash'

@@ -489,4 +489,14 @@ printf '[model.luna-relay]\nproviders = ["default", "deepseek"]\n' > "$T/provide
 expect_bad 'providers conflict with launch' 'providers conflicts' env AGENT_KIT_MODELS="$T/providers.toml" python3 "$HERE/lib/models.py" --all
 printf '[model.codex-terra]\nproviders = ["Bad"]\n' > "$T/providers.toml"
 expect_bad 'providers invalid name' 'invalid providers list' env AGENT_KIT_MODELS="$T/providers.toml" python3 "$HERE/lib/models.py" --all
+# Reviewer flags use the review route and the unpinned Codex row.
+for spec in '"default", "deepseek"|--providers default,deepseek' '"deepseek"|--provider deepseek' '|'; do
+    list=${spec%%|*}; expected=${spec#*|}
+    printf '[model.deepseek-flash]\nproviders = [%s]\n' "$list" > "$T/providers.toml"
+    flags=$(AGENT_KIT_MODELS="$T/providers.toml" run provider-flags --tool deepseek)
+    ok "chain-providers deepseek $list" "$flags" "$expected"
+done
+printf '[model.codex-luna]\nproviders = ["gateway"]\n' > "$T/providers.toml"
+flags=$(AGENT_KIT_MODELS="$T/providers.toml" run provider-flags --tool codex --model gpt-6-luna)
+ok 'chain-providers codex unpinned row' "$flags" '--provider gateway'
 exit "$FAIL"

@@ -169,7 +169,7 @@ def now_epoch():
     return stamp.timestamp()
 
 
-def health_cache(update=None):
+def health_cache(update=None, strike=None):
     directory = os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit")
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, "provider-health.json")
@@ -186,6 +186,17 @@ def health_cache(update=None):
             name, reason = update
             now = now_epoch()
             data[name] = {"down_until": now + settings()["providers.down_minutes"] * 60, "reason": reason, "at": now}
+        if strike:
+            now = now_epoch()
+            entry = data.get(strike)
+            if not isinstance(entry, dict):
+                entry = {}
+            previous = entry.get("strike_at")
+            repeated = (type(previous) in (int, float) and 0 <= now - previous <= settings()["providers.down_minutes"] * 60)
+            entry["strike_at"] = now
+            if repeated:
+                entry.update(down_until=now + settings()["providers.down_minutes"] * 60, reason="http 5xx repeated", at=now)
+            data[strike] = entry
         # Always rewrite, including after corruption.
         fd, tmp = tempfile.mkstemp(prefix=".provider-health-", dir=directory)
         try:
@@ -195,7 +206,7 @@ def health_cache(update=None):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-        return data
+        return (data, repeated) if strike else data
 
 
 def live_entry(data, name):
@@ -247,7 +258,7 @@ def probe(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="provider.py")
-    parser.add_argument("command", choices=("env", "limits", "plan", "probe", "mark-down", "health", "allowed"))
+    parser.add_argument("command", choices=("env", "limits", "plan", "probe", "mark-down", "health", "allowed", "strike", "status"))
     parser.add_argument("--name", default="")
     parser.add_argument("--providers", default="")
     parser.add_argument("--reason", default="")
@@ -281,6 +292,18 @@ def main():
             entry = live_entry({name: entry}, name)
             if entry:
                 print("%s down until %s %s" % (name, dt.datetime.fromtimestamp(entry["down_until"], dt.timezone.utc).isoformat(), entry["reason"]))
+        return 0
+    if args.command in ("strike", "status"):
+        if not NAME_PATTERN.fullmatch(args.name):
+            refuse(args.label, args.name, "invalid name")
+        if args.command == "status":
+            return 3 if live_entry(health_cache(), args.name) else 0
+        if not re.fullmatch(r"[a-z0-9][a-z0-9 ._-]{0,79}", args.reason):
+            refuse(args.label, args.name, "invalid reason")
+        _, repeated = health_cache(strike=args.name)
+        if repeated:
+            print("%s: provider %s: down (http 5xx repeated)" % (args.label, args.name), file=sys.stderr)
+            return 3
         return 0
     if args.command in ("probe", "mark-down"):
         if not NAME_PATTERN.fullmatch(args.name):

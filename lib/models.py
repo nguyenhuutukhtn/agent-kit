@@ -268,6 +268,35 @@ def skip_reason(model, excluded, include_ask):
     return None
 
 
+def provider_flags(model):
+    providers = model.get("providers", [])
+    if len(providers) >= 2:
+        return "--providers " + ",".join(providers)
+    if len(providers) == 1 and providers[0] != "default":
+        return "--provider " + providers[0]
+    return ""
+
+
+def provider_flags_main(argv):
+    parser = argparse.ArgumentParser(prog="models provider-flags")
+    parser.add_argument("--tool", required=True, choices=("deepseek", "codex"))
+    parser.add_argument("--model", default="")
+    args = parser.parse_args(argv)
+    try:
+        data = load_registry()
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row.get("tool") == args.tool]
+    if args.tool == "deepseek":
+        ordered = data["routing"].get("review", [])
+        rows.sort(key=lambda pair: ordered.index(pair[0]) if pair[0] in ordered else len(ordered))
+    else:
+        rows = [(key, row) for key, row in rows if row.get("id") == args.model and not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"])]
+    print(provider_flags(rows[0][1]) if rows else "")
+    return 0
+
+
 def rank(data, role, size, risk, not_families, include_ask):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
     key = routing_key(data, role, size, risk)
@@ -301,11 +330,9 @@ def rank(data, role, size, risk, not_families, include_ask):
         if model["tool"] == "codex" and model["effort"] and risk == "high":
             effort = "high"
         launch = model["launch"]
-        providers = model.get("providers", [])
-        if len(providers) >= 2:
-            launch += " --providers " + ",".join(providers)
-        elif len(providers) == 1 and providers[0] != "default":
-            launch += " --provider " + providers[0]
+        flags = provider_flags(model)
+        if flags:
+            launch += " " + flags
         if "{effort}" in launch and not effort:
             skipped.append({"name": name, "reason": "no-effort"})
             continue
@@ -614,6 +641,8 @@ def resolve_main(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["provider-flags"]:
+        return provider_flags_main(argv[1:])
     if argv[:1] == ["pool"]:
         return pool_main(argv[1:])
     if argv[:1] == ["pick"]:

@@ -668,12 +668,17 @@ PROMPT="Brief: $BRIEF
 $REVIEW_SOURCE; read-only, no experiments, no edits; finish within $REVIEW_TARGET minutes.
 $(if [[ -s $DECISIONS ]]; then printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS"; fi)
 One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX."
+REVIEW_PROVIDER_FLAGS=""
 case $REVIEWER in
- deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN" "$PROMPT") ;;
+ deepseek) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
+ codex:*) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
+esac
+case $REVIEWER in
+ deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
  minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
  claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
- codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+ codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
 esac
 printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 # A review run only counts sessions it recorded itself: the log survives earlier chain runs for
@@ -744,8 +749,26 @@ VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
     RESUME=last
     if [[ $REVIEWER == deepseek ]]; then
+        REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
+import json, sys
+try:
+    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
+except (OSError, ValueError, AttributeError): print("default")
+PYPROVIDER
+)
+        if python3 "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+        if [[ $REVIEW_DOWN == 3 ]]; then
+            printf 'Reviewer provider %s down; retrying fresh\n' "$REVIEW_PROVIDER" >>"$LOG"
+            "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+            close_review_if_verdict
+            check_tree; tree_status=$?
+            [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+            [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+            VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+            [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict (provider down)'; finish; }
+        fi
         RESUME=$(review_session "$REVIEW_LOG_OFFSET")
-        if [[ -z $RESUME ]]; then
+        if [[ $VERDICT == none && -z $RESUME ]]; then
             # Only a recorded start failure is retried. No session without that marker means deepcode
             # ran and simply produced no verdict, so a second fresh run would just burn another call.
             if [[ -f $OUT ]] && grep -q '^FAILED: deepcode start failed' "$OUT"; then
