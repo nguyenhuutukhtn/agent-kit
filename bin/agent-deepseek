@@ -85,20 +85,35 @@ if [[ -n "$PROVIDERS" && -z "$RESUME" ]]; then
         launch=("${filtered[0]}")
         [[ $name != default ]] && launch+=(--provider "$name")
         launch+=("${filtered[@]:1}")
+        retried=0
+        while :; do
+        attempt_offset=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | wc -c | tr -d ' ')
+        [[ $attempted == 1 ]] || attempt_offset=0
         AGENT_KIT_FAILOVER_APPEND=$attempted "$0" "${launch[@]}"
         status=$?
         attempted=1
         usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | awk '/^usage: / {line=$0} END {print line}')
         if [[ $status -ne 0 && ( $usage_line =~ (^|[[:space:]])output=0([[:space:]]|$) || $usage_line == "usage: unavailable"* ) ]]; then
+            if python3 "$PROVIDER_HELPER" status --name "$name"; then down=0; else down=$?; fi
+            if [[ $down == 3 ]]; then
+                pending="$name down (http 5xx repeated)"
+                break
+            fi
+            if [[ $retried == 0 ]] && python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((attempt_offset + 1)) | grep '^Execution failed: HTTP 5[0-9][0-9]' >/dev/null; then
+                printf 'provider %s: http 5xx; retrying once\n' "$name" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+                retried=1
+                continue
+            fi
             probe_error=$(python3 "$PROVIDER_HELPER" probe --kind deepseek --name "$name" --label agent-deepseek 2>&1); probe_status=$?
             if [[ $probe_status == 3 ]]; then
                 [[ -n "$probe_error" ]] && printf '%s\n' "$probe_error" >&2
                 reason=${probe_error##*down (}; reason=${reason%)}
                 pending="$name down ($reason)"
-                continue
+                break
             fi
         fi
         exit "$status"
+        done
     done <<< "$plan"
     message="agent-deepseek: no usable provider ($PROVIDERS)"
     printf '%s\n' "$message" >&2
@@ -215,6 +230,14 @@ if [[ -n "$MODEL_ARG" ]]; then export DEEPCODE_MODEL="$MODEL_ARG"; fi
 RUN_EXTRA=(--launcher agent-deepseek); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--model "$MODEL_ARG"); [[ -n "$EFFORT" ]] && RUN_EXTRA+=(--effort "$EFFORT")
 [[ -n "$PROVIDER" ]] && RUN_EXTRA+=(--provider "$PROVIDER")
 [[ -n "$RESUME_REQUESTED" || "${AGENT_KIT_FAILOVER_APPEND:-0}" == 1 ]] && RUN_EXTRA+=(--append)
+OUT_OFFSET=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | wc -c | tr -d ' ')
+if [[ "${AGENT_KIT_FAILOVER_APPEND:-0}" != 1 ]]; then
+    if [[ -n "$RESUME_REQUESTED" ]]; then
+        OUT_OFFSET=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" 2>/dev/null | wc -c | tr -d ' ')
+    else
+        OUT_OFFSET=0
+    fi
+fi
 if [[ -n "$RESUME" ]]; then
     RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" --jail -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
@@ -298,6 +321,9 @@ if [[ "${AGENT_KIT_FAILOVER_APPEND:-0}" == 1 ]]; then
     current_run_log | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
 else
     python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.out" || exit 3
+fi
+if [[ $STATUS -ne 0 ]] && python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((OUT_OFFSET + 1)) | grep '^Execution failed: HTTP 5[0-9][0-9]' >/dev/null; then
+    python3 "$PROVIDER_HELPER" strike --name "${PROVIDER:-default}" --reason 'http 5xx' --label agent-deepseek || true
 fi
 append_killed_marker || exit 3
 append_failed_marker || exit 3

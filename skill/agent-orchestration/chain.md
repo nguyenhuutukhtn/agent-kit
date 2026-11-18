@@ -44,3 +44,5 @@ The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.m
 `--review-effort low|high` (default `low`) applies only to the DeepSeek reviewer; other reviewers refuse it.
 
 A Codex worker exceeding three times the historical median uncached tokens for its model and role triggers a PM warning and continues. At six times the median, `caps.token_hard = true` enables a hard stop; the default is soft-only. A hard stop appears as `NEEDS-PM: coder exit 124` with `token cap:` in `<ID>.killed`. DeepSeek is checked after the run.
+
+DeepSeek and Codex reviewers use their registry row providers; a DeepSeek reviewer whose provider is down gets one fresh retry instead of a resume.
