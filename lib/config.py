@@ -45,8 +45,10 @@ DEFAULTS = {
     "workspace.worktrees_dir": "wt",
     "workspace.setup": "",
     "agy.allow": [],
+    "providers.allowed": [],
+    "providers.down_minutes": 15,
 }
-ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow"}
+ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed"}
 BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
@@ -277,7 +279,7 @@ def load(root: str, mode: str) -> dict:
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
             try:
                 raw_value = match.group(2)
-                if key in ("pm.max_workers", "review.target_minutes", "review.cap_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
+                if key in ("pm.max_workers", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
                     except ValueError as exc:
@@ -294,6 +296,9 @@ def load(root: str, mode: str) -> dict:
             elif key == "pm.max_workers":
                 if not isinstance(value, int) or isinstance(value, bool) or value not in (1, 2):
                     raise ConfigError(f"{path}:{number}: pm.max_workers: expected integer 1 or 2")
+            elif key == "providers.down_minutes":
+                if type(value) is not int or value < 1:
+                    raise ConfigError(f"{path}:{number}: {key}: expected positive integer")
             elif key in ("review.target_minutes", "review.cap_minutes"):
                 if not isinstance(value, int) or isinstance(value, bool) or value < (1 if key.endswith('target_minutes') else 0):
                     raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer")
