@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 export AGENT_AGY_NO_MODEL_CHECK=1
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Shell tests for agent-agy account rotation (fake agy, no real login, temp dirs only).
 # Usage: bash test/agy-accounts.sh
 export AGENT_NOTIFY=0 # tests never fire real desktop notifications or sounds

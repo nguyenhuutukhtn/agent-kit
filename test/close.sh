@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Offline acceptance tests for the usage ledger, `agent-task close`, and quiet workspace setup.
 export AGENT_NOTIFY=0
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)

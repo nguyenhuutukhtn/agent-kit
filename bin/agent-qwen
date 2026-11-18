@@ -23,5 +23,5 @@ footer() { # ID -> callback-channel text appended to every worker prompt
 # writes inside the project + tmp, like codex workspace-write.
 RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN")
 [[ -n "$MODEL_NAME" ]] && RUN_ARGS+=(--model "$MODEL_NAME")
-RUN_ARGS+=(--launcher agent-qwen -- qwen)
+RUN_ARGS+=(--launcher agent-qwen --jail -- qwen)
 exec agent-run "${RUN_ARGS[@]}" "$1$(footer "$ID")" ${MODEL[@]+"${MODEL[@]}"} --yolo --sandbox sandbox-exec -o stream-json

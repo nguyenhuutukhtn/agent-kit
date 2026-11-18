@@ -34,6 +34,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-agy --account-add work` creates an isolated Antigravity account (one `HOME` under `~/.config/agent-kit/agy-accounts/`, logged in interactively); runs then use `--account auto` by default to pick the eligible account whose weekly quota resets soonest (`--account-min N`, default 30%), or `--account <name>` to pin one.
 - `agent-codex <ID> [--resume <session-id>|last] [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap; `--resume last` reuses the `thread_id` from `build/logs/<ID>.log` and exits 2 when there is none.
 - Every deepseek/glm and codex run ends with one `usage: model=… provider=… requests=… prompt=… cached=… hit=…% miss=… output=… reasoning=…` line in `build/logs/<ID>.out` (a resume reports only its delta) and the same numbers as a `usage` object in `<ID>.run.json`; errors print `usage: unavailable (<reason>)` and never change the exit status.
+- Codex writing workers use the shared jail with full access when available; if unavailable, they fall back to the native workspace-write sandbox. Read-only and cache-flag runs use the native sandbox.
 - A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and keeps the first run's model, effort, wall-clock cap, brief and role, plus the Codex sandbox and cache flags, unless this call overrides them. A refused resume (run still alive, unsafe log) exits 75 and changes no log, output or registry entry. Because the registry is keyed by `<ID>` alone, a record whose `cwd` is another repo is ignored (one `<launcher>: ignoring registry of <ID> from another repo (<cwd>)` stderr line) and nothing is carried; records without `cwd` still carry as before.
 - `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
 - `agent-deepseek|agent-codex <ID> --provider NAME "<prompt>"`: run the worker against the named provider profile (`${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json`); the profile name must match `^[a-z0-9][a-z0-9_-]*$` and may not be the reserved name `openai`, `ollama` or `lmstudio`. The profile's key reaches the worker through the environment only, never through argv, the log, the registry or `.out`. A resume keeps the provider of the first run. See [docs/config.md](docs/config.md).
@@ -103,8 +104,7 @@ the user can read. Approval warns when pinned text contains the repository's abs
 must review any absolute path and every dependency the command can load.
 
 Residual risks: approved code that daemonizes into a new session can outlive the process-group timeout.
-DeepSeek, GLM, Qwen, and Antigravity (`agy`) launchers also remain unsandboxed and can write anywhere allowed to the user;
-they are not protected by the Codex worker/network-check boundary.
+Codex writing workers, DeepSeek, GLM, and Qwen use the shared jail when available. Antigravity (`agy`) remains unsandboxed and can write anywhere allowed to the user.
 
 ## Tests
 ```
