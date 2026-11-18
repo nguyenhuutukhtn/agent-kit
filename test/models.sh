@@ -30,7 +30,7 @@ pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model
 resolve_a=$(run resolve --tool codex --name gpt-6.1-terra); ok "resolve rule a id match" "$resolve_a" "gpt-6.1-terra"
 resolve_b=$(run resolve --tool codex --name codex-terra); ok "resolve rule b key match" "$resolve_b" "gpt-6.1-terra"
 resolve_c=$(run resolve --tool codex --name terra); ok "resolve rule c T-N match" "$resolve_c" "gpt-6.1-terra"
-resolve_c_agy=$(run resolve --tool agy --name sonnet); ok "resolve rule c agy sonnet" "$resolve_c_agy" "claude-sonnet-4-6"
+resolve_c_agy=$(AGENT_KIT_NOW=2026-11-17T00:00:00+00:00 run resolve --tool agy --name sonnet); ok "resolve rule c agy sonnet" "$resolve_c_agy" "claude-sonnet-4-6"
 resolve_d=$(run resolve --tool codex --name gpt-x); ok "resolve rule d unregistered" "$resolve_d" "gpt-x"
 expect_bad "resolve wrong-tool exit 2" "models: deepseek-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-flash
 expect_bad "resolve other-tool model id exit 2" "models: deepseek-v4.1-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-v4.1-flash
