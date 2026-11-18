@@ -146,8 +146,12 @@ def admit(args):
             for b in other['owns']:
                 if not a or not b or a == b or a.startswith(b + '/') or b.startswith(a + '/'):
                     return refuse('%s Owns overlap: %s and %s' % (name, a, b))
-        if not pool or not other.get('pool') or pool == other['pool']:
-            return refuse(name + ' same or unknown quota pool')
+        if not pool:
+            return refuse('%s has unknown quota pool (coder line has no resolvable --model)' % ident)
+        if not other.get('pool'):
+            return refuse('%s has unknown quota pool' % name)
+        if pool == other['pool']:
+            return refuse('%s same quota pool (%s)' % (name, pool))
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')

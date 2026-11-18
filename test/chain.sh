@@ -442,6 +442,62 @@ assert all(r['phase_detail'] == command and r['phase_started'] for r in records)
 assert json.load(open(os.path.join(runs, 'chains', 'task.json')))['phase'] == 'done'
 PYPHASE
 unset CAPTURE_PHASE
+
+# Resumed coder inherits quota pool of recorded run.
+reset_case; rm -rf "$AGENT_RUNS_DIR/chains"
+python3 - "$AGENT_RUNS_DIR/resumedTask.run.json" "$T/repo" <<'PYRECORD'
+import json, sys
+with open(sys.argv[1], 'w', encoding='utf-8') as f:
+    json.dump({'model': 'gpt-6-luna', 'cwd': sys.argv[2]}, f)
+PYRECORD
+"$SOURCE/bin/agent-chain" resumedTask --brief brief.md --reviewer deepseek -- agent-codex resumedTask --resume last "x" >"$T/resume-codex.out" 2>&1; resume_code=$?
+task_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool"))' "$AGENT_RUNS_DIR/chains/resumedTask.json")
+name='resumed coder inherits quota pool from run record'; check test "$resume_code" -eq 0; check test "$task_pool" = "codex"
+rm -f "$AGENT_RUNS_DIR/resumedTask.run.json"
+
+# Foreign-cwd record falls back to tool-default (empty for codex).
+reset_case; rm -rf "$AGENT_RUNS_DIR/chains"
+mkdir -p "$T/other-repo"
+python3 - "$AGENT_RUNS_DIR/resumedTask.run.json" "$T/other-repo" <<'PYRECORD'
+import json, sys
+with open(sys.argv[1], 'w', encoding='utf-8') as f:
+    json.dump({'model': 'gpt-6-luna', 'cwd': sys.argv[2]}, f)
+PYRECORD
+"$SOURCE/bin/agent-chain" resumedTask --brief brief.md --reviewer deepseek -- agent-codex resumedTask --resume last "x" >"$T/resume-foreign.out" 2>"$T/resume-foreign.err"; resume_code=$?
+task_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/resumedTask.json")
+name='resumed coder ignores foreign cwd record'; check test "$resume_code" -eq 0; check test -z "$task_pool"; check contains "$T/resume-foreign.err" 'ignoring registry of resumedTask from another repo'
+rm -f "$AGENT_RUNS_DIR/resumedTask.run.json"
+
+# Missing run record falls back to tool default and chain starts.
+reset_case; rm -rf "$AGENT_RUNS_DIR/chains"
+"$SOURCE/bin/agent-chain" resumedTask --brief brief.md --reviewer deepseek -- agent-codex resumedTask --resume last "x" >"$T/resume-missing.out" 2>&1; resume_code=$?
+task_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/resumedTask.json")
+name='resumed coder missing record uses tool default and starts'; check test "$resume_code" -eq 0; check test -z "$task_pool"
+
+# Explicit --model on the coder line beats the record and keeps recorded provider.
+reset_case; rm -rf "$AGENT_RUNS_DIR/chains"
+python3 - "$AGENT_RUNS_DIR/resumedTask.run.json" "$T/repo" <<'PYRECORD'
+import json, sys
+with open(sys.argv[1], 'w', encoding='utf-8') as f:
+    json.dump({'model': 'gpt-6-luna', 'provider': 'vercel', 'cwd': sys.argv[2]}, f)
+PYRECORD
+"$SOURCE/bin/agent-chain" resumedTask --brief brief.md --reviewer deepseek -- agent-codex resumedTask --resume last --model minimax/minimax-m3.1-flash "x" >"$T/resume-explicit.out" 2>&1; resume_code=$?
+task_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool"))' "$AGENT_RUNS_DIR/chains/resumedTask.json")
+name='resumed coder explicit model beats record and keeps recorded provider'; check test "$resume_code" -eq 0; check test "$task_pool" = "vercel"
+rm -f "$AGENT_RUNS_DIR/resumedTask.run.json"
+
+# Differing --provider on coder line stops recorded model carry.
+reset_case; rm -rf "$AGENT_RUNS_DIR/chains"
+python3 - "$AGENT_RUNS_DIR/resumedTask.run.json" "$T/repo" <<'PYRECORD'
+import json, sys
+with open(sys.argv[1], 'w', encoding='utf-8') as f:
+    json.dump({'model': 'minimax/minimax-m3.1-flash', 'provider': 'vercel', 'cwd': sys.argv[2]}, f)
+PYRECORD
+"$SOURCE/bin/agent-chain" resumedTask --brief brief.md --reviewer deepseek -- agent-codex resumedTask --resume last --provider other "x" >"$T/resume-differing.out" 2>&1; resume_code=$?
+task_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/resumedTask.json")
+name='differing provider stops model carry'; check test "$resume_code" -eq 0; check test -z "$task_pool"
+rm -f "$AGENT_RUNS_DIR/resumedTask.run.json"
+
 # Exercise admission and batch waiting against isolated registry records.
 python3 - "$SOURCE" "$T" <<'PYTEST' || failed=$((failed+1))
 import json, os, subprocess, sys, time
@@ -472,7 +528,9 @@ clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c,1); check('parallel re
 clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); del data['roots']; json.dump(data,open(path,'w')); r=admit('B','/a','b',c); check('parallel refuses legacy same root', r.returncode == 2 and b'A' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',b); check('parallel refuses owns overlap', r.returncode == 2 and b'test/chain.sh' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c); check('parallel allows disjoint owns', r.returncode == 0)
-clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and b'A' in r.stderr)
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: A same quota pool (a)')
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','',c); check('parallel refuses this chain unknown pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: B has unknown quota pool (coder line has no resolvable --model)')
+clear(); admit('A', '/a', '', a); r=admit('B','/b','b',c); check('parallel refuses other chain unknown pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: A has unknown quota pool' and b'(coder line' not in r.stderr)
 clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); data['pid']=99999999; json.dump(data,open(path,'w')); r=admit('B','/b','a',a,1); check('parallel ignores dead record', r.returncode == 0)
 clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); data['pid_start']='recycled process'; json.dump(data,open(path,'w')); r=admit('B','/b','a',a,1); check('parallel ignores recycled pid', r.returncode == 0)
 annotated = os.path.join(tmp, 'annotated.md')
