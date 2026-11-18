@@ -137,7 +137,8 @@ def prefix(root, runs, launcher, extra, values, cache, temporary):
             args += ['--ro-bind', memory, memory]
     hidden = ['~/.ssh', '~/.gnupg', '~/.config/gh', '~/.config/glab-cli',
               '~/.git-credentials', '~/.netrc', '~/.aws', '~/.docker/config.json',
-              '~/.config/claude-accounts',
+              '~/.config/claude-accounts', '~/.gemini/antigravity-cli',
+              os.environ.get('AGENT_AGY_ACCOUNTS_DIR') or '~/.config/agent-kit/agy-accounts',
               '~/.config/agent-kit/providers', '~/.config/agent-kit/agy-accounts',
               '/var/run/docker.sock', '/run/docker.sock', '/run/user/' + str(os.getuid()),
               os.environ.get('XDG_RUNTIME_DIR') or '/run/user/' + str(os.getuid()),
@@ -157,6 +158,14 @@ def prefix(root, runs, launcher, extra, values, cache, temporary):
         elif os.path.exists(p):
             args += ['--ro-bind', '/dev/null', p]
             masked.append(p)
+    agy_home = os.environ.get('AGENT_KIT_JAIL_AGY_HOME') if agent == 'agy' else None
+    if agy_home is not None:
+        accounts = path(os.environ.get('AGENT_AGY_ACCOUNTS_DIR') or '~/.config/agent-kit/agy-accounts')
+        account = path(agy_home)
+        if not os.path.isdir(account) or os.path.dirname(account) != accounts:
+            raise ValueError('AGENT_KIT_JAIL_AGY_HOME must be a direct child directory of the agy accounts directory')
+        args += ['--dir', account, '--bind', account, account]
+        masked = [p for p in masked if p != accounts]
     return args, masked
 
 

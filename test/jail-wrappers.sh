@@ -11,7 +11,7 @@ cat > "$T/bin/agent-kit" <<'STUB'
 #!/usr/bin/env bash
 trap '' PIPE  # callers use grep -q: a closed pipe must not fail the stub
 if [[ "$1" == root ]]; then printf '%s\n' "$TEST_ROOT"; [[ "${2:-}" == --both ]] && echo repo; exit 0; fi
-printf 'codex\ndeepseek\nqwen\n' 2>/dev/null
+printf 'codex\ndeepseek\nqwen\nagy\n' 2>/dev/null
 exit 0
 STUB
 cat > "$T/bin/agent-run" <<'STUB'
@@ -22,9 +22,11 @@ if [[ "${1:-}" == --jail-probe ]]; then
     exit "${PROBE_STATUS:-0}"
 fi
 touch "$TEST_ROOT/build/logs/$1.log"
+if [[ " $* " == *" agent-agy "* ]]; then printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}' > "$TEST_ROOT/build/logs/$1.log"; fi
 python3 - "$TEST_CAPTURE" "$@" <<'PY'
 import json, sys
 with open(sys.argv[1], 'w') as f: json.dump(sys.argv[2:], f)
+with open(sys.argv[1]+'.env', 'w') as f: f.write(__import__('os').environ.get('AGENT_KIT_JAIL_AGY_HOME', ''))
 PY
 exit "${RUN_STATUS:-0}"
 STUB
@@ -93,6 +95,62 @@ check_args jail || fail 'deepseek resume arguments'
 reset_case
 "$HERE/bin/agent-qwen" I prompt > /dev/null 2> "$T/err" || fail 'qwen'
 check_args jail || fail 'qwen arguments'
+export AGENT_AGY_NO_MODEL_CHECK=1
+account="$HOME/.config/agent-kit/agy-accounts/acc1"
+mkdir -p "$account/.gemini/antigravity-cli"
+printf token > "$account/.gemini/antigravity-cli/antigravity-oauth-token"
+agy_check() {
+    python3 - "$TEST_CAPTURE" "$1" <<'PYAGY'
+import json, sys
+a = json.load(open(sys.argv[1])); jailed = sys.argv[2] == 'yes'
+assert ('--jail' in a) == jailed
+assert ('--dangerously-skip-permissions' in a) == jailed
+assert ('--settings' in a) != jailed
+PYAGY
+}
+reset_case
+"$HERE/bin/agent-agy" AJ --account acc1 --allow curl --auto-resume 0 prompt >/dev/null 2>"$T/err" || { cat "$T/err"; fail 'agy jail account'; }
+agy_check yes || fail 'agy jail arguments'
+[[ $(cat "$TEST_CAPTURE.env") == "$account" ]] || fail 'agy jail home'
+grep -q -- '--allow ignored' "$T/err" || fail 'agy jail allow note'
+echo 'ok agy jail file account'
+reset_case
+"$HERE/bin/agent-agy" AD --account default --auto-resume 0 prompt >/dev/null 2>"$T/err" || fail 'agy jail default'
+agy_check no || fail 'agy jail default args'
+grep -q 'account default uses the OS keyring' "$T/err" || fail 'agy jail keyring note'
+echo 'ok agy jail default'
+reset_case
+PROBE_STATUS=1 PROBE_REASON='no bwrap' "$HERE/bin/agent-agy" AF --account acc1 --auto-resume 0 prompt >/dev/null 2>"$T/err" || fail 'agy jail fallback'
+agy_check no || fail 'agy jail fallback args'
+grep -q 'jail unavailable (no bwrap)' "$T/err" || fail 'agy jail fallback note'
+echo 'ok agy jail fallback'
+reset_case
+PROBE_STATUS=2 "$HERE/bin/agent-agy" AE --account acc1 prompt >/dev/null 2>"$T/err"; status=$?
+[[ $status == 2 && ! -e "$TEST_CAPTURE" ]] || fail 'agy jail config error'
+echo 'ok agy jail config error'
+reset_case
+AGENT_KIT_JAIL=off "$HERE/bin/agent-agy" AO --account acc1 --auto-resume 0 prompt >/dev/null 2>"$T/err" || fail 'agy jail off'
+[[ ! -e "$TEST_PROBES" && ! -s "$T/err" ]] || fail 'agy jail off silent'
+agy_check no || fail 'agy jail off args'
+echo 'ok agy jail off'
+cat > "$T/bin/agy" <<'STUBAGY'
+#!/usr/bin/env bash
+printf 'Gemini Models\tWeekly Limit Remaining\t95%%\t2026-12-01T00:00:00Z\nGemini Models\tFive Hour Limit Remaining\t90%%\t2026-12-01T00:00:00Z\n'
+STUBAGY
+chmod +x "$T/bin/agy"
+reset_case
+"$HERE/bin/agent-agy" AA --account auto --auto-resume 0 prompt >/dev/null 2>"$T/err" || fail 'agy jail auto'
+agy_check yes || fail 'agy jail auto args'
+[[ $(cat "$TEST_CAPTURE.env") == "$account" ]] || fail 'agy jail auto selection'
+echo 'ok agy jail auto skips default'
+for option in review edit; do
+    reset_case
+    if [[ "$option" == review ]]; then args=(--role review); else args=(--edit-only); fi
+    "$HERE/bin/agent-agy" "A$option" --account acc1 "${args[@]}" --auto-resume 0 prompt >/dev/null 2>"$T/err" || fail "agy jail $option"
+    [[ ! -e "$TEST_PROBES" ]] || fail "agy jail $option probed"
+    agy_check no || fail "agy jail $option args"
+    echo "ok agy jail $option"
+done
 for file in "$HERE"/test/*.sh; do
     [[ "${file##*/}" == jail.sh ]] && continue
     grep -q '^export AGENT_KIT_JAIL=off' "$file" || fail "missing jail override: $file"
