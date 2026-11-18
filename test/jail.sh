@@ -93,6 +93,38 @@ assert '--unshare-net' not in args
 PYARGV
 }
 name=jail-config-validate; check config_test
+claude_mount_test() {
+    mkdir -p "$HOME/.claude/projects/example/memory" "$HOME/.claude/session-env" "$HOME/.config/claude-accounts"
+    mkdir -p "$HOME/.claude/projects/linked" "$HOME/memory-target"
+    ln -s "$HOME/memory-target" "$HOME/.claude/projects/linked/memory"
+    printf secret > "$HOME/.claude.json"
+    printf secret > "$HOME/.claude/.credentials.json"
+    python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$HOME" <<'PYCLAUDE'
+import json,os,subprocess,sys
+source,root,runs,home=sys.argv[1:]
+def argv(launcher): return json.loads(subprocess.check_output([sys.executable,source+'/lib/jail.py','argv','--root',root,'--runs',runs,'--launcher',launcher,'--extra-rw',home]))
+def idx(a,*p): return next(i for i in range(len(a)) if a[i:i+len(p)]==list(p))
+a=argv('agent-claude'); c=home+'/.claude'; projects=c+'/projects'
+import re
+slug=re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(root)); project=projects+'/'+slug; memory=project+'/memory'
+assert idx(a,'--ro-bind',c,c) < idx(a,'--bind',project,project) < idx(a,'--ro-bind',memory,memory)
+assert not any(a[i:i+3] == ['--bind',projects,projects] for i in range(len(a)))
+config_copy=runs+'/tmp/jail-probe/claude.json'
+assert idx(a,'--bind',config_copy,home+'/.claude.json')
+assert os.stat(config_copy).st_mode & 0o777 == 0o600
+assert not any(a[i:i+3] == ['--bind',home+'/.claude.json',home+'/.claude.json'] for i in range(len(a)))
+for p in (c+'/.credentials.json',c+'/session-env'): assert idx(a,'--bind',p,p)
+assert idx(a,'--tmpfs',home+'/.config/claude-accounts')
+# Symlinked memory is not rebound at either the link or its resolved target.
+os.rmdir(memory); os.symlink(home+'/memory-target', memory)
+a=argv('agent-claude')
+assert not any(a[i:i+3] in (['--ro-bind',memory,memory], ['--ro-bind',home+'/memory-target',home+'/memory-target']) for i in range(len(a)))
+b=argv('agent-codex')
+for p in (home+'/.claude.json',c+'/.credentials.json'): assert idx(b,'--ro-bind','/dev/null',p)
+assert '--tmpfs' in a and '/tmp' in a
+PYCLAUDE
+}
+name=jail-claude-mounts; check claude_mount_test
 reason=$(python3 "$SOURCE/lib/jail.py" probe 2>&1); probe_status=$?
 if [[ $probe_status != 0 ]]; then
     for name in jail-write-root jail-write-outside jail-secrets-hidden jail-git-hooks-ro jail-tmp-and-socket jail-kill jail-reexposure jail-provider-socket jail-private-caches jail-runs-readonly; do echo "skip $name: $reason"; done

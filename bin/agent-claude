@@ -64,13 +64,37 @@ fi
 $ADDENDUM"
 # No setting sources: a repo's .claude/settings*.json could widen the Bash allow-list or add hooks.
 if [[ $ROLE == coding ]]; then
-    SETTINGS=$(python3 - "$ROOT" "$RUNS" <<'PY'
-import json, os, sys
-print(json.dumps({'sandbox': {'enabled': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False, 'failIfUnavailable': True, 'filesystem': {'allowWrite': [os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])]}}}))
-PY
+    ROOT_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
+    case "$ROOT_REAL" in
+        *','*|*' '*) echo 'agent-claude: repository path cannot contain a comma or space' >&2; exit 2 ;;
+    esac
+    RUNS_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNS") || exit 2
+    RUNS=$RUNS_REAL; export AGENT_RUNS_DIR="$RUNS_REAL"
+    JAIL_ACTIVE=0
+    if [[ ${AGENT_KIT_JAIL:-} == off ]]; then
+        jail_status=1; jail_reason='disabled by configuration'
+    else
+        jail_reason=$(cd "$ROOT" && agent-run --jail-probe 2>&1); jail_status=$?
+    fi
+    jail_reason=${jail_reason//$'\n'/ }
+    if [[ $jail_status == 2 ]]; then echo "agent-claude: $jail_reason" >&2; exit 2; fi
+    SETTINGS_ARGS=()
+    if [[ $jail_status == 0 ]]; then
+        JAIL_ACTIVE=1; SANDBOX=danger-full-access
+    else
+        if [[ ${AGENT_KIT_JAIL:-} != off ]]; then
+            echo "agent-claude: jail unavailable ($jail_reason); using the Claude sandbox" >&2
+        fi
+        SANDBOX=workspace-write
+        SETTINGS=$(python3 - "$ROOT_REAL" "$RUNS_REAL" <<'PYSET'
+import json, sys
+print(json.dumps({'sandbox': {'enabled': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False, 'failIfUnavailable': True, 'filesystem': {'allowWrite': sys.argv[1:]}}}))
+PYSET
 ) || exit 2
-    ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Edit,Write,Grep,Glob,Bash' --allowedTools 'Read,Edit,Write,Grep,Glob,Bash' --permission-mode acceptEdits --settings "$SETTINGS" --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
-    SANDBOX=workspace-write
+        SETTINGS_ARGS=(--settings "$SETTINGS")
+    fi
+    ALLOWED="Read,Grep,Glob,Bash,Edit(//${ROOT_REAL#/}/**),Write(//${ROOT_REAL#/}/**)"
+    ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Edit,Write,Grep,Glob,Bash' --allowedTools "$ALLOWED" --permission-mode acceptEdits ${SETTINGS_ARGS[@]+"${SETTINGS_ARGS[@]}"} --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
 else
     ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --tools 'Read,Grep,Glob,Bash' --allowedTools 'Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(agent-ask:*)' --permission-prompts none --strict-mcp-config --setting-sources '' --append-system-prompt "$RULES" --name "agent-kit $ID")
     SANDBOX=read-only
@@ -81,9 +105,15 @@ ARGS+=("$1")
 RUN_ARGS=("$ID"); [[ -z $RESUME ]] || RUN_ARGS+=(--append)
 RUN_ARGS+=(--role "$ROLE" --minutes "$MIN" --model "$MODEL" --sandbox "$SANDBOX" --launcher agent-claude)
 [[ -z $EFFORT ]] || RUN_ARGS+=(--effort "$EFFORT")
+if [[ $ROLE == coding && $JAIL_ACTIVE == 1 ]]; then RUN_ARGS+=(--jail); fi
 cd "$ROOT" || exit 2
-agent-run "${RUN_ARGS[@]}" -- "$CLAUDE" "${ARGS[@]}" </dev/null
+if [[ $ROLE == coding && $JAIL_ACTIVE == 1 ]]; then
+    AGENT_KIT_JAIL=require agent-run "${RUN_ARGS[@]}" -- "$CLAUDE" "${ARGS[@]}" </dev/null
+else
+    agent-run "${RUN_ARGS[@]}" -- "$CLAUDE" "${ARGS[@]}" </dev/null
+fi
 STATUS=$?
+if [[ $ROLE == coding && $JAIL_ACTIVE == 1 ]]; then rm -f "$RUNS/tmp/jail-$ID/claude.json"; fi
 [[ $STATUS != 75 ]] || exit 75
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-claude.XXXXXX") || exit 2
 trap 'rm -rf "$TMP"' EXIT

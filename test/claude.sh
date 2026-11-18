@@ -21,7 +21,7 @@ FAKE
 chmod +x "$T/bin/agent-kit" "$T/bin/claude"
 cd "$T/repo" || exit 1
 git init -q
-fail() { echo "FAIL $*" >&2; exit 1; }
+fail() { rm -f "$T/bin/agent-run"; echo "FAIL $*" >&2; exit 1; }
 agent-claude task --model opus --effort high --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || { cat "$T/stderr"; cat "$T/stdout"; fail launch; }
 python3 - "$T/argv" "$AGENT_RUNS_DIR/task.run.json" <<'PY' || fail argv-registry
 import json, sys
@@ -38,17 +38,54 @@ grep -q 'usage: model=claude-haiku-5-5 provider=anthropic requests=2 prompt=35 c
 grep -q 'permission denials: 1' "$T/stderr" || fail denials
 agent-claude coder --role coding --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail coding
 python3 - "$T/argv" "$AGENT_RUNS_DIR/coder.run.json" "$T/repo" "$AGENT_RUNS_DIR" <<'PYTEST' || fail coding-argv
-import json, sys
+import json, os, sys
 a=open(sys.argv[1], 'rb').read().decode().split('\0')
 def val(flag): return a[a.index(flag)+1]
 assert val('--tools') == 'Read,Edit,Write,Grep,Glob,Bash'
-assert val('--allowedTools') == 'Read,Edit,Write,Grep,Glob,Bash'
+assert val('--allowedTools') == 'Read,Grep,Glob,Bash,Edit(//%s/**),Write(//%s/**)' % (os.path.realpath(sys.argv[3]).lstrip('/'), os.path.realpath(sys.argv[3]).lstrip('/'))
 assert val('--permission-mode') == 'acceptEdits' and val('--setting-sources') == ''
 s=json.loads(val('--settings'))['sandbox']
 assert s['enabled'] and s['autoAllowBashIfSandboxed'] and not s['allowUnsandboxedCommands'] and s['failIfUnavailable']
-assert s['filesystem']['allowWrite'] == [sys.argv[3], sys.argv[4]]
+assert s['filesystem']['allowWrite'] == [os.path.realpath(sys.argv[3]), os.path.realpath(sys.argv[4])]
 r=json.load(open(sys.argv[2])); assert r['role'] == 'coding' and r['sandbox'] == 'workspace-write'
 PYTEST
+# Relative run directories and symlinked roots resolve to canonical grants.
+ln -s "$T/repo" "$T/link"
+cd "$T/repo" || exit 1
+AGENT_RUNS_DIR=../relative-runs agent-claude relative --role coding --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || { cat "$T/stderr"; fail relative-launch; }
+python3 - "$T/argv" "$T/repo" <<'PYTEST' || fail realpath-grants
+import json,os,sys
+a=open(sys.argv[1],'rb').read().decode().split('\0'); root=os.path.realpath(sys.argv[2])
+s=json.loads(a[a.index('--settings')+1])['sandbox']
+assert s['filesystem']['allowWrite'] == [root, os.path.realpath(root+'/../relative-runs')]
+assert a[a.index('--allowedTools')+1] == 'Read,Grep,Glob,Bash,Edit(//%s/**),Write(//%s/**)' % (root.lstrip('/'),root.lstrip('/'))
+PYTEST
+cd "$T/repo" || exit 1
+# Simulate the wrapper probe and capture the launcher invocation, including its required jail mode.
+cat >"$T/bin/agent-run" <<'FAKE'
+#!/usr/bin/env bash
+if [[ ${1:-} == --jail-probe ]]; then
+    [[ ${PROBE_STATUS:-0} == 0 ]] || printf 'first reason\nsecond reason\n' >&2
+    exit "${PROBE_STATUS:-0}"
+fi
+printf '%s\0' "$AGENT_KIT_JAIL" "$@" > "$T/run-argv"
+exit 75
+FAKE
+chmod +x "$T/bin/agent-run"
+cd "$T/link" || exit 1
+AGENT_KIT_JAIL=auto agent-claude jailed --role coding prompt >"$T/stdout" 2>"$T/stderr"; [[ $? == 75 ]] || fail jailed-launch
+python3 - "$T/run-argv" "$T/repo" <<'PYTEST' || fail jailed-argv
+import os,sys
+a=open(sys.argv[1],'rb').read().decode().split('\0'); root=os.path.realpath(sys.argv[2]).lstrip('/')
+assert a[0]=='require' and '--jail' in a and a[a.index('--sandbox')+1]=='danger-full-access'
+assert '--settings' not in a and a[a.index('--allowedTools')+1]=='Read,Grep,Glob,Bash,Edit(//%s/**),Write(//%s/**)' % (root,root)
+PYTEST
+PROBE_STATUS=1 AGENT_KIT_JAIL=auto agent-claude fallback --role coding prompt >"$T/stdout" 2>"$T/stderr"; [[ $? == 75 ]] || fail fallback-status
+grep -qx 'agent-claude: jail unavailable (first reason second reason); using the Claude sandbox' "$T/stderr" || fail fallback-warning
+PROBE_STATUS=2 AGENT_KIT_JAIL=auto agent-claude badprobe --role coding prompt >"$T/stdout" 2>"$T/stderr"; [[ $? == 2 ]] || fail probe-error
+grep -qx 'agent-claude: first reason second reason' "$T/stderr" || fail probe-error-message
+rm "$T/bin/agent-run"
+cd "$T/repo" || exit 1
 agent-claude coder --resume last --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail coding-resume
 python3 - "$T/argv" "$AGENT_RUNS_DIR/coder.run.json" <<'PYTEST' || fail coding-resume-argv
 import json, sys
@@ -61,6 +98,21 @@ import json, sys
 a=open(sys.argv[1],'rb').read().decode().split('\0'); assert '--settings' not in a and a[a.index('--tools')+1] == 'Read,Grep,Glob,Bash'
 r=json.load(open(sys.argv[2])); assert r['role'] == 'review' and r['sandbox'] == 'read-only'
 PYTEST
+python3 - "$AGENT_RUNS_DIR/coder.run.json" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; r=json.load(open(p)); r.pop('role',None); json.dump(r,open(p,'w'))
+PYTEST
+agent-claude coder --resume last --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail legacy-resume
+python3 - "$T/argv" <<'PYTEST' || fail legacy-review
+import sys
+a=open(sys.argv[1],'rb').read().decode().split('\0'); assert a[a.index('--tools')+1]=='Read,Grep,Glob,Bash'
+PYTEST
+for unsafe in 'repo,comma' 'repo space'; do
+    mkdir -p "$T/$unsafe"
+    (cd "$T/$unsafe" && agent-claude unsafe --role coding prompt >"$T/stdout" 2>"$T/stderr")
+    [[ $? == 2 ]] || fail unsafe-root
+    grep -q 'repository path cannot contain a comma or space' "$T/stderr" || fail unsafe-root-message
+done
 agent-claude bad --role coder prompt >"$T/stdout" 2>"$T/stderr"; [[ $? == 2 ]] || fail invalid-role-status
 grep -qx 'invalid role: coder (review|coding)' "$T/stderr" || fail invalid-role-message
 agent-claude routed --role coding --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail route-setup

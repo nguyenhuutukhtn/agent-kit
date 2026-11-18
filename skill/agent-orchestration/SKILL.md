@@ -17,7 +17,7 @@ For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer 
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
-agent-claude   <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role review|coding] [--resume last|<session-id>] "<prompt>"   # read-only review by default; coding = sandboxed coder; ask the user first
+agent-claude   <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role review|coding] [--resume last|<session-id>] "<prompt>"   # read-only review by default; coding = jailed coder (Claude sandbox fallback); ask the user first
 agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high
 ```
 

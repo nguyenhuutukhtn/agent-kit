@@ -2,7 +2,11 @@
 """Build and probe the shared Linux worker jail."""
 import argparse
 import json
+import glob
 import os
+import re
+import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -22,7 +26,7 @@ def path(value):
     return os.path.realpath(os.path.expanduser(value))
 
 
-def prepare(runs, run_id):
+def prepare(runs, run_id, launcher, root):
     """Create only jail-owned writable stores, before entering the jail."""
     cache = path(os.path.join(os.environ.get('XDG_CACHE_HOME') or '~/.cache', 'agent-kit-jail'))
     for name in ('go-mod', 'go-build', 'npm', 'pnpm', 'gradle', 'pip'):
@@ -33,6 +37,26 @@ def prepare(runs, run_id):
     temporary = path(os.path.join(runs, 'tmp', 'jail-' + run_id))
     os.makedirs(temporary, mode=0o700, exist_ok=True)
     os.chmod(temporary, 0o700)
+    if launcher == 'agent-claude':
+        projects = os.path.expanduser('~/.claude/projects')
+        slug = re.sub(r'[^A-Za-z0-9]', '-', path(root))
+        project = os.path.join(projects, slug)
+        if os.path.islink(project):
+            raise ValueError('Claude project directory is a symlink')
+        if os.path.islink(os.path.join(project, 'memory')):
+            # A skipped symlink would leave memory replaceable from inside the jail.
+            raise ValueError('Claude memory directory is a symlink')
+        os.makedirs(os.path.join(project, 'memory'), mode=0o700, exist_ok=True)
+        source = os.path.expanduser('~/.claude.json')
+        if os.path.isfile(source):
+            fd, copy = tempfile.mkstemp(prefix='.claude-config-', dir=temporary)
+            try:
+                with os.fdopen(fd, 'wb') as out, open(source, 'rb') as src:
+                    shutil.copyfileobj(src, out)
+                os.replace(copy, os.path.join(temporary, 'claude.json'))
+            finally:
+                if os.path.exists(copy):
+                    os.unlink(copy)
     return cache, temporary
 
 
@@ -89,13 +113,37 @@ def prefix(root, runs, launcher, extra, values, cache, temporary):
     for p in sorted(set(gitdirs), key=lambda x: (x.count(os.sep), x)):
         if os.path.exists(p):
             args += ['--ro-bind', p, p]
+    if agent == 'claude':
+        claude = os.path.join(home, '.claude')
+        projects = os.path.join(claude, 'projects')
+        slug = re.sub(r'[^A-Za-z0-9]', '-', root)
+        # prepare() creates only this project's state; unknown-launcher probes create none.
+        args += ['--ro-bind', path(claude), path(claude)]
+        config_copy = os.path.join(temporary, 'claude.json')
+        config_target = path(os.path.join(home, '.claude.json'))
+        if os.path.isfile(config_copy) and os.path.exists(config_target):
+            args += ['--bind', config_copy, config_target]
+        writable_claude = [os.path.join(claude, '.credentials.json'),
+                           os.path.join(projects, slug)]
+        writable_claude += [os.path.join(claude, name) for name in
+                            ('session-env', 'shell-snapshots', 'file-history',
+                             'todos', 'statsig', 'debug', 'paste-cache')]
+        for item in writable_claude:
+            item = path(item)
+            if os.path.exists(item):
+                args += ['--bind', item, item]
+        memory = os.path.join(projects, slug, 'memory')
+        if os.path.exists(memory) and not os.path.islink(memory):
+            args += ['--ro-bind', memory, memory]
     hidden = ['~/.ssh', '~/.gnupg', '~/.config/gh', '~/.config/glab-cli',
               '~/.git-credentials', '~/.netrc', '~/.aws', '~/.docker/config.json',
-              '~/.config/claude-accounts', '~/.claude/.credentials.json', '~/.claude.json',
+              '~/.config/claude-accounts',
               '~/.config/agent-kit/providers', '~/.config/agent-kit/agy-accounts',
               '/var/run/docker.sock', '/run/docker.sock', '/run/user/' + str(os.getuid()),
               os.environ.get('XDG_RUNTIME_DIR') or '/run/user/' + str(os.getuid()),
               '/tmp/.X11-unix'] + values['sandbox.jail_hide']
+    if agent != 'claude':
+        hidden += ['~/.claude/.credentials.json', '~/.claude.json']
     for name, state in states.items():
         if name != agent:
             hidden.append(os.path.join(state, 'auth.json') if name == 'codex' else state)
@@ -134,7 +182,7 @@ def main():
             return 1
         if not opts.id or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in opts.id) or opts.id in ('.', '..'):
             raise ValueError('invalid run ID')
-        cache, temporary = prepare(path(opts.runs), opts.id)
+        cache, temporary = prepare(path(opts.runs), opts.id, opts.launcher, root)
         args, masked = prefix(root, opts.runs, opts.launcher, opts.extra_rw, values, cache, temporary)
         if opts.action == 'argv':
             print(json.dumps(args))
