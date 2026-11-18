@@ -461,6 +461,11 @@ check_fixture once "echo run >> $T/once.count; echo CHECK-ONCE"
 once_ok() { [[ $once_status == 0 && $(wc -l <"$T/once.count") == 1 ]] && grep -q CHECK-ONCE "$GH_BODY_LOG" && grep -q 'reusing check' "$T/once.err"; }
 result "check then pr runs check once" once_ok
 
+check_fixture notify "printf '%s' \\\"\${AGENT_NOTIFY-unset}\\\" > $T/check-notify"
+(cd "$CHECK_REPO" && AGENT_NOTIFY=1 agent-task check C1 >"$T/notify-check.out"); notify_check_status=$?
+notify_check_ok() { [[ $notify_check_status == 0 && $(cat "$T/check-notify") == 0 ]]; }
+result "check disables notifications" notify_check_ok
+
 check_fixture quiet 'i=0; while ((i < 500)); do echo line-$i; i=$((i + 1)); done'
 (cd "$CHECK_REPO" && agent-task check C1 >"$T/quiet.out"); quiet_status=$?
 quiet_ok() { [[ $quiet_status == 0 && $(wc -l <"$T/quiet.out" | tr -d ' ') == 1 && $(wc -l <"$CHECK_REPO/build/logs/C1.check.txt" | tr -d ' ') == 500 ]] && grep -q '^CHECK PASS C1 (500 lines, log: ' "$T/quiet.out"; }
