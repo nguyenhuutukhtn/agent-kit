@@ -25,6 +25,9 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | agy.allow | [] | Additional agy command allow rules (array of strings; repo and workspace). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
 | sandbox.mise_dir | "." | Relative directory under the repo root where mise resolves worker toolchains. |
+| sandbox.jail | "auto" | For `agent-run --jail`, use bubblewrap when available; `require` fails if unavailable, `off` disables it. `AGENT_KIT_JAIL` overrides this setting. |
+| sandbox.jail_rw | [] | Additional existing absolute or `~/` paths writable in the jail, without `..` components. Git metadata, run records, host caches, and hidden paths remain protected. |
+| sandbox.jail_hide | [] | Existing absolute or `~/` paths, without `..` components, hidden in the jail after writable mounts. |
 | caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
@@ -33,6 +36,9 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
 | workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
 | workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |
+
+
+The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
 
 ## Workspace mode
 
@@ -347,7 +353,7 @@ label = "AI review"
 
 ## Sandboxed worker network checks
 
-Codex worker sessions never get network access. `sandbox.net_checks` defines commands that the
+Codex’s native worker sandbox blocks network access; the shared bwrap jail leaves networking open. `sandbox.net_checks` defines commands that the
 unsandboxed `agent-run` parent may execute when a worker requests one:
 
 ~~~toml

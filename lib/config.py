@@ -31,6 +31,9 @@ DEFAULTS = {
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
     "sandbox.net_checks": [],
     "sandbox.mise_dir": ".",
+    "sandbox.jail": "auto",
+    "sandbox.jail_rw": [],
+    "sandbox.jail_hide": [],
     "review.post": "inline",
     "review.label": "AI review",
     "review.target_minutes": 10,
@@ -43,9 +46,10 @@ DEFAULTS = {
     "workspace.setup": "",
     "agy.allow": [],
 }
-ARRAY_KEYS = {"repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow"}
+ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow"}
 BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard"}
 ENUMS = {
+    "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},
     "review.post": {"inline", "summary", "none"},
@@ -301,6 +305,9 @@ def load(root: str, mode: str) -> dict:
                 raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
             if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in value):
                 raise ConfigError(f"{path}:{number}: agy.allow: empty or control character in rule")
+            if key in ("sandbox.jail_rw", "sandbox.jail_hide"):
+                if any(not (os.path.isabs(item) or item.startswith("~/")) or ".." in item.split("/") or any(c in item for c in "\n\r\t") or not os.path.exists(os.path.expanduser(item)) for item in value):
+                    raise ConfigError(f"{path}:{number}: {key}: expected existing absolute or ~/ paths without .. components")
             if key == "sandbox.mise_dir":
                 if os.path.isabs(value) or ".." in value.split(os.sep):
                     raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT")
