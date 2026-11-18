@@ -656,7 +656,13 @@ printf -v CODER_CMD '%q ' "$@"
 if [[ $REPLACE == 0 ]]; then
 python3 "$LIB/chain_registry.py" phase "$ID" coding || true
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
-if [[ $CODER_EXIT -ne 0 ]]; then STATE="NEEDS-PM: coder exit $CODER_EXIT"; finish; fi
+if [[ $CODER_EXIT -eq 7 ]]; then
+    STATE='NEEDS-PM: coder interrupted (resume)'
+    finish
+elif [[ $CODER_EXIT -ne 0 ]]; then
+    STATE="NEEDS-PM: coder exit $CODER_EXIT"
+    finish
+fi
 python3 "$LIB/chain_registry.py" phase "$ID" verify || true
 FAILED=$(verify verify); VERIFY_STATUS=$?
 safe_write "$ID.chain.log" < "$LOG" || { STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
