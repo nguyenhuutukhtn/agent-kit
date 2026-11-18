@@ -250,7 +250,8 @@ else
     ADMISSION_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
     ADMISSION_ROOTS=$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
 fi
-MODEL= PROVIDER= TOOL=${1#agent-}
+MODEL= PROVIDER= RESUME= ALLOW_CLAUDE=0 TOOL=${1#agent-}
+CODER_ID=${2:-}
 args=("$@")
 i=0
 while (( i < ${#args[@]} )); do
@@ -261,9 +262,69 @@ while (( i < ${#args[@]} )); do
                 printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
             fi
             if [[ $option == --model ]]; then MODEL=${args[i]}; elif [[ $option == --provider ]]; then PROVIDER=${args[i]}; fi ;;
+        --resume)
+            option=${args[i]}; ((i+=1))
+            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+            fi
+            RESUME=${args[i]} ;;
+        --allow-claude)
+            ALLOW_CLAUDE=1 ;;
     esac
     ((i+=1))
 done
+if [[ -n $RESUME ]]; then
+    RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+    CARRIED=$(python3 - "$RUNS/$CODER_ID.run.json" "$ROOT" "$CODER_ID" <<'PYCARRIED'
+import json, os, sys
+path, root, ident = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, encoding="utf-8") as handle:
+        record = json.load(handle)
+except (OSError, ValueError):
+    record = None
+if not isinstance(record, dict):
+    record = {}
+recorded_cwd = record.get("cwd")
+if isinstance(recorded_cwd, str) and recorded_cwd and os.path.realpath(recorded_cwd) != os.path.realpath(root):
+    print("agent-chain: ignoring registry of %s from another repo (%s)" % (ident, recorded_cwd), file=sys.stderr)
+    record = {}
+
+def text(key):
+    value = record.get(key)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+print(text("model"))
+print(text("provider"))
+PYCARRIED
+    ) || CARRIED=""
+    CARRIED_MODEL= CARRIED_PROVIDER=
+    if [[ -n $CARRIED ]]; then
+        { IFS= read -r CARRIED_MODEL || true; IFS= read -r CARRIED_PROVIDER || true; } <<<"$CARRIED"
+    fi
+    if [[ -z $PROVIDER && -n $CARRIED_PROVIDER ]]; then
+        if [[ $CARRIED_PROVIDER =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then PROVIDER=$CARRIED_PROVIDER; fi
+    fi
+    if [[ -z $MODEL && -n $CARRIED_MODEL ]]; then
+        if [[ $TOOL == agy ]]; then
+            if [[ $CARRIED_MODEL == claude-* ]]; then
+                if (( ALLOW_CLAUDE )) && [[ $CARRIED_MODEL =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high)|-thinking)?$ ]]; then
+                    MODEL=$CARRIED_MODEL
+                fi
+            elif [[ $CARRIED_MODEL =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then
+                MODEL=$CARRIED_MODEL
+            fi
+        else
+            if [[ $PROVIDER == "$CARRIED_PROVIDER" ]]; then
+                MODEL=$CARRIED_MODEL
+            fi
+        fi
+    fi
+fi
 POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1
