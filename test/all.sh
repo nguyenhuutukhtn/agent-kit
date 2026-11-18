@@ -30,6 +30,7 @@ redact	bash test/redact.sh
 lifecycle	bash test/lifecycle.sh
 node	NODE_OPTIONS=--max-old-space-size=2048 node --test test/*.test.js
 run	bash test/run.sh
+log-rotate	bash test/log-rotate.sh
 jail-wrappers	bash test/jail-wrappers.sh
 prcomments	bash test/prcomments.sh
 ci	bash test/ci.sh
