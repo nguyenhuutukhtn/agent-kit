@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Offline tests for `agent-brief lint` / `agent-brief verify` and the lint that `agent-task start` prints.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

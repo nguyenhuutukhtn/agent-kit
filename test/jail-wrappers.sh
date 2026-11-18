@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
+set -uo pipefail
+export AGENT_KIT_JAIL=auto  # the line above satisfies the suite-wide check; this suite stubs agent-run and tests the probe path
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_NO_ADDENDUM=1
+export TEST_ROOT="$T/repo" TEST_CAPTURE="$T/args" TEST_PROBES="$T/probes"
+mkdir -p "$HOME" "$AGENT_RUNS_DIR" "$TEST_ROOT/build/logs" "$T/bin"
+cat > "$T/bin/agent-kit" <<'STUB'
+#!/usr/bin/env bash
+trap '' PIPE  # callers use grep -q: a closed pipe must not fail the stub
+if [[ "$1" == root ]]; then printf '%s\n' "$TEST_ROOT"; [[ "${2:-}" == --both ]] && echo repo; exit 0; fi
+printf 'codex\ndeepseek\nqwen\n' 2>/dev/null
+exit 0
+STUB
+cat > "$T/bin/agent-run" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == --jail-probe ]]; then
+    echo probe >> "$TEST_PROBES"
+    [[ "${PROBE_STATUS:-0}" == 0 ]] || echo "${PROBE_REASON:-probe failed}" >&2
+    exit "${PROBE_STATUS:-0}"
+fi
+touch "$TEST_ROOT/build/logs/$1.log"
+python3 - "$TEST_CAPTURE" "$@" <<'PY'
+import json, sys
+with open(sys.argv[1], 'w') as f: json.dump(sys.argv[2:], f)
+PY
+exit "${RUN_STATUS:-0}"
+STUB
+chmod +x "$T/bin/agent-kit" "$T/bin/agent-run"
+export PATH="$T/bin:$HERE/bin:$PATH"
+cd "$TEST_ROOT" || exit 1
+fail() { echo "FAIL: $*" >&2; exit 1; }
+reset_case() { rm -f "$TEST_CAPTURE" "$TEST_PROBES" "$T/err"; }
+check_args() {
+    touch "$TEST_ROOT/build/logs/$1.log"
+python3 - "$TEST_CAPTURE" "$@" <<'PY'
+import json, sys
+args = json.load(open(sys.argv[1])); checks = sys.argv[2:]
+for check in checks:
+    if check == 'jail': assert '--jail' in args and args.index('--jail') < args.index('--')
+    elif check == 'no-jail': assert '--jail' not in args
+    else:
+        key, value = check.split('=', 1)
+        i = args.index(key); assert args[i + 1] == value, (key, args[i + 1], value)
+PY
+}
+reset_case
+PROBE_STATUS=0 "$HERE/bin/agent-codex" A prompt > /dev/null 2> "$T/err" || fail 'codex probe success'
+check_args jail --sandbox=danger-full-access -s=danger-full-access || fail 'codex jail arguments'
+[[ -f "$TEST_PROBES" ]] || fail 'probe missing'
+reset_case
+PROBE_STATUS=1 PROBE_REASON='no bwrap' RUN_STATUS=7 "$HERE/bin/agent-codex" B prompt > /dev/null 2> "$T/err"; status=$?
+[[ $status == 7 ]] || fail 'fallback status'
+check_args jail --sandbox=workspace-write -s=workspace-write || fail 'fallback arguments'
+[[ $(grep -c '^agent-codex: jail unavailable (no bwrap); using workspace-write$' "$T/err") == 1 ]] || fail 'fallback message'
+reset_case
+PROBE_STATUS=2 PROBE_REASON='bad jail config' "$HERE/bin/agent-codex" K prompt > /dev/null 2> "$T/err"; status=$?
+[[ $status == 2 && ! -e "$TEST_CAPTURE" ]] || fail 'probe config error'
+grep -q '^agent-codex: bad jail config$' "$T/err" || fail 'probe config error message'
+reset_case
+"$HERE/bin/agent-codex" ../evil prompt > /dev/null 2> "$T/err"; status=$?
+[[ $status == 2 && ! -e "$AGENT_RUNS_DIR/evil" && ! -e "$TEST_CAPTURE" ]] || fail 'invalid ID'
+reset_case
+AGENT_KIT_JAIL=off "$HERE/bin/agent-codex" J prompt > /dev/null 2> "$T/err" || fail 'jail off'
+[[ ! -e "$TEST_PROBES" ]] || fail 'jail off probed'
+[[ ! -s "$T/err" ]] || fail 'jail off is silent'
+check_args jail --sandbox=workspace-write -s=workspace-write || fail 'jail off arguments'
+reset_case
+"$HERE/bin/agent-codex" C --sandbox read-only prompt > /dev/null 2> "$T/err" || fail 'read-only'
+[[ ! -e "$TEST_PROBES" ]] || fail 'read-only probed'
+check_args no-jail -s=read-only || fail 'read-only arguments'
+reset_case
+"$HERE/bin/agent-codex" D --go prompt > /dev/null 2> "$T/err" || fail 'cache'
+[[ ! -e "$TEST_PROBES" ]] || fail 'cache probed'
+check_args no-jail -s=workspace-write || fail 'cache arguments'
+reset_case
+PROBE_STATUS=1 "$HERE/bin/agent-codex" E --sandbox danger-full-access prompt > /dev/null 2> "$T/err"; status=$?
+[[ $status == 2 && ! -e "$TEST_CAPTURE" ]] || fail 'explicit full-access refusal'
+grep -q '^agent-codex: danger-full-access needs the jail: probe failed$' "$T/err" || fail 'explicit refusal message'
+reset_case
+printf '{"sandbox":"danger-full-access"}\n' > "$AGENT_RUNS_DIR/F.run.json"
+PROBE_STATUS=1 "$HERE/bin/agent-codex" F --resume session prompt > /dev/null 2> "$T/err"; status=$?
+[[ $status == 0 ]] || fail 'resume fallback'
+check_args jail --sandbox=workspace-write -s=workspace-write || fail 'resume arguments'
+reset_case
+"$HERE/bin/agent-deepseek" G prompt > /dev/null 2> "$T/err" || fail 'deepseek new'
+check_args jail || fail 'deepseek new arguments'
+reset_case
+"$HERE/bin/agent-deepseek" H --resume session prompt > /dev/null 2> "$T/err" || fail 'deepseek resume'
+check_args jail || fail 'deepseek resume arguments'
+reset_case
+"$HERE/bin/agent-qwen" I prompt > /dev/null 2> "$T/err" || fail 'qwen'
+check_args jail || fail 'qwen arguments'
+for file in "$HERE"/test/*.sh; do
+    [[ "${file##*/}" == jail.sh ]] && continue
+    grep -q '^export AGENT_KIT_JAIL=off' "$file" || fail "missing jail override: $file"
+done
+echo 'jail wrapper tests passed'

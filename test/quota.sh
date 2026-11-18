@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d); SERVER_PID=; trap 'if [[ -n $SERVER_PID ]]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi; rm -rf "$T"' EXIT

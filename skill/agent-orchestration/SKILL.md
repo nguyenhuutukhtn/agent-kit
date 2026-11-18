@@ -21,6 +21,8 @@ agent-claude   <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role rev
 agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high
 ```
 
+Codex writing workers use the shared jail when available and fall back to native workspace-write; read-only and cache-flag runs use the native sandbox.
+
 `agent-codex` tier names and `--provider` gateway profiles: see [resume.md](resume.md). Pass `--role review` for AI code reviews, `--role qc` for writing/running tests, `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab. Wrappers append callback footers for `agent-ask <ID> --inbox` and `agent-ask <ID> "<question>"`. Default cap 20 min; watchdog kills stuck runs.
 
 Which model: `agent-route pick --role R --size S|M|L` prints ranked launch lines from the registry; launchers append the row's prompt addendum on fresh runs (`AGENT_KIT_NO_ADDENDUM=1` skips it).

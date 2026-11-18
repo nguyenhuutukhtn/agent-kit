@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 set -eu
 cd "$(dirname "$0")/.."
 check() {
