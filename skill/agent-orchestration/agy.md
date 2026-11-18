@@ -25,7 +25,7 @@ Permission rules match prefixes per word list; `find` requires an explicit rule 
 
 PM habit: run `agent-agy --quota` before launching; use `--allow-claude` for Claude sub-agent work first, real Claude when exit 4. Denials resume automatically up to twice by default (`--auto-resume 0` disables this); add project command rules with `agy.allow`.
 A capped or killed agy run continues with agent-agy <ID> --resume last "<remaining steps>" in the same worktree; do not start a new pass.
-It unsets `SSH_*` variables, enforces a shell command allow-list via `--settings` (extendable with repeatable `--allow "<words>"`),
+Writing runs on file-token accounts use the shared jail with full permissions when available. The `default` keyring account is never jailed; unjailed runs use the shell command allow-list via `--settings` (extendable with repeatable `--allow "<words>"`). It unsets `SSH_*` variables,
 supports `--resume last|<conversation-id>` (the last conversation id of any event in `build/logs/<ID>.log`, so it works after a cap kill), and writes
 `result.response` plus `usage: model=<m> provider=google requests=<n> prompt=<sum> cached=<sum> output=<sum> reasoning=<sum>`
 to `build/logs/<ID>.out`.

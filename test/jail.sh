@@ -125,9 +125,25 @@ assert '--tmpfs' in a and '/tmp' in a
 PYCLAUDE
 }
 name=jail-claude-mounts; check claude_mount_test
+agy_mount_config_test() {
+    local accounts="$HOME/.config/agent-kit/agy-accounts"
+    mkdir -p "$accounts/one" "$accounts/two" "$HOME/.gemini/antigravity-cli"
+    AGENT_KIT_JAIL_AGY_HOME="$T" python3 "$SOURCE/lib/jail.py" argv --root "$T/repo" --runs "$AGENT_RUNS_DIR" --launcher agent-agy >"$T/out" 2>&1
+    [[ $? == 2 ]] || return 1
+    AGENT_KIT_JAIL_AGY_HOME="$T" python3 "$SOURCE/lib/jail.py" argv --root "$T/repo" --runs "$AGENT_RUNS_DIR" --launcher agent-codex >"$T/out" 2>&1 || return 1
+    AGENT_KIT_JAIL_AGY_HOME="$accounts/one" python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$accounts" "$HOME" <<'PYAGYMOUNT'
+import json, subprocess, sys
+source, root, runs, accounts, home = sys.argv[1:]
+a = json.loads(subprocess.check_output([sys.executable, source+'/lib/jail.py', 'argv', '--root', root, '--runs', runs, '--launcher', 'agent-agy']))
+def idx(*p): return next(i for i in range(len(a)) if a[i:i+len(p)] == list(p))
+assert idx('--tmpfs', accounts) < idx('--bind', accounts+'/one', accounts+'/one')
+assert idx('--tmpfs', home+'/.gemini/antigravity-cli')
+PYAGYMOUNT
+}
+name=jail-agy-mount-config; check agy_mount_config_test
 reason=$(python3 "$SOURCE/lib/jail.py" probe 2>&1); probe_status=$?
 if [[ $probe_status != 0 ]]; then
-    for name in jail-write-root jail-write-outside jail-secrets-hidden jail-git-hooks-ro jail-tmp-and-socket jail-kill jail-reexposure jail-provider-socket jail-private-caches jail-runs-readonly; do echo "skip $name: $reason"; done
+    for name in jail-write-root jail-write-outside jail-secrets-hidden jail-git-hooks-ro jail-tmp-and-socket jail-kill jail-reexposure jail-provider-socket jail-private-caches jail-runs-readonly jail-agy-account; do echo "skip $name: $reason"; done
 else
     python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.bind(os.environ["XDG_RUNTIME_DIR"]+"/docker.sock")' || exit 1
     jailed() {
@@ -138,6 +154,19 @@ prefix=json.loads(subprocess.check_output([sys.executable,source+'/lib/jail.py',
 os.execvp(prefix[0],prefix+['--']+command)
 PY
     }
+    agy_mount_test() {
+        local accounts="$HOME/.config/agent-kit/agy-accounts"
+        printf secret > "$accounts/two/secret"
+        printf secret > "$HOME/.gemini/antigravity-cli/secret"
+        AGENT_KIT_JAIL_AGY_HOME="$accounts/one" python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$accounts" "$HOME" <<'PYAGYRUN'
+import json, os, subprocess, sys
+source, root, runs, accounts, home = sys.argv[1:]
+a = json.loads(subprocess.check_output([sys.executable, source+'/lib/jail.py', 'argv', '--root', root, '--runs', runs, '--launcher', 'agent-agy']))
+os.execvp(a[0], a+['--', '/bin/sh', '-c', 'echo ok > "$1/one/written" && test ! -e "$1/two/secret" && test ! -e "$2/.gemini/antigravity-cli/secret"', 'sh', accounts, home])
+PYAGYRUN
+        [[ $? == 0 && -f "$accounts/one/written" ]]
+    }
+    name=jail-agy-account; check agy_mount_test
     root_test() { jailed /bin/sh -c 'echo yes > root-write' && [[ -f root-write ]]; }
     name=jail-write-root; check root_test
     # Check the host view too, so a private mount cannot hide an outside write.

@@ -440,15 +440,6 @@ while [[ "${1:-}" == --* ]]; do
         --role) ROLE="$2" ;;
         --resume) RESUME="$2" ;;
         --allow)
-            allow_first=1
-            for allow_word in $2; do
-                if (( allow_first )); then allow_first=0; continue; fi
-                case "$allow_word" in
-                    curl|jq|python3|python|node|npm|pnpm|mkdir|bash|sh|sed|awk|grep|find|git)
-                        printf 'agent-agy: --allow "%s" is one prefix rule; use one --allow per command (e.g. --allow curl --allow jq)\n' "$2" >&2
-                        break ;;
-                esac
-            done
             EXTRA_ALLOW+=("$2")
             USER_ALLOW+=("$2"); USER_ALLOW_SET=1 ;;
         --preset) PRESET="$2"; PRESET_SET=1 ;;
@@ -702,6 +693,23 @@ PY
     fi
 fi
 
+JAIL_AVAILABLE=0
+if (( ! EDIT_ONLY )) && [[ -z "$ROLE" || "$ROLE" == coding ]]; then
+    if [[ "${AGENT_KIT_JAIL:-}" == off ]]; then
+        jail_reason="disabled by configuration"; jail_status=1
+    else
+        jail_reason="$(cd "$ROOT" && agent-run --jail-probe 2>&1)"; jail_status=$?
+    fi
+    jail_reason=${jail_reason//$'\n'/ }
+    if [[ $jail_status -eq 2 ]]; then
+        echo "agent-agy: $jail_reason" >&2; exit 2
+    elif [[ $jail_status -eq 0 ]]; then
+        JAIL_AVAILABLE=1
+    elif [[ "$jail_reason" != "disabled by configuration" ]]; then
+        echo "agent-agy: jail unavailable ($jail_reason)" >&2
+    fi
+fi
+
 if [[ -z "$AGY_ACCOUNT_MODE" ]]; then
     AGY_ACCOUNT_MODE=default
     while IFS= read -r a; do
@@ -729,7 +737,11 @@ elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
     AGY_ACCOUNT_AUTO=1
     POOL="$(model_pool "$MODEL")"
     mkdir -p "$RUNS/agy-quota" || exit 1
-    chosen="$(pick_account "")" || exit 4
+    if (( JAIL_AVAILABLE )); then
+        chosen="$(pick_account "default" 2>/dev/null)" || chosen="$(pick_account "")" || exit 4
+    else
+        chosen="$(pick_account "")" || exit 4
+    fi
     AGY_ACCOUNT="$chosen"
     echo "agent-agy: account $chosen" >&2
 fi
@@ -815,7 +827,18 @@ if [[ -n "$RESUME" ]]; then
     python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null || true
 fi
 
-if (( ! EDIT_ONLY )); then
+make_settings() {
+    for allow_value in ${USER_ALLOW[@]+"${USER_ALLOW[@]}"}; do
+            allow_first=1
+            for allow_word in $allow_value; do
+                if (( allow_first )); then allow_first=0; continue; fi
+                case "$allow_word" in
+                    curl|jq|python3|python|node|npm|pnpm|mkdir|bash|sh|sed|awk|grep|find|git)
+                        printf 'agent-agy: --allow "%s" is one prefix rule; use one --allow per command (e.g. --allow curl --allow jq)\n' "$allow_value" >&2
+                        break ;;
+                esac
+            done
+    done
 SETTINGS_JSON="$(python3 -c '
 import json, sys
 bad = set("*\r\n&;|$`><")
@@ -833,8 +856,7 @@ for extra in sys.argv[1:]:
     allow.append(extra)
 sys.stdout.write(json.dumps({"permissions": {"allow": [f"command({w})" for w in allow]}}, separators=(",", ":")))
 ' ${EXTRA_ALLOW[@]+"${EXTRA_ALLOW[@]}"})" || exit 2
-
-fi
+}
 
 if (( EDIT_ONLY )); then
     SETTINGS_JSON='{"permissions":{"allow":["mcp(agentkit/ask_pm)"]}}'
@@ -893,8 +915,21 @@ tried_accounts=""
 prev_detail=""
 # The last non-empty `usage:` line any iteration published; the ledger records this, not the last iteration.
 USAGE_LINE=""
+JAIL_ALLOW_NOTED=0; JAIL_DEFAULT_NOTED=0; SETTINGS_READY=0
 
 while true; do
+    JAIL_ACTIVE=0
+    unset AGENT_KIT_JAIL_AGY_HOME
+    if (( JAIL_AVAILABLE )); then
+        if [[ "$AGY_ACCOUNT" == default ]]; then
+            if (( ! JAIL_DEFAULT_NOTED )); then echo "agent-agy: account default uses the OS keyring" >&2; JAIL_DEFAULT_NOTED=1; fi
+        else
+            JAIL_ACTIVE=1
+            export AGENT_KIT_JAIL_AGY_HOME="$AGY_ACCOUNTS_DIR/$AGY_ACCOUNT"
+            if (( USER_ALLOW_SET && ! JAIL_ALLOW_NOTED )); then echo 'agent-agy: --allow ignored inside the jail' >&2; JAIL_ALLOW_NOTED=1; fi
+        fi
+    fi
+    if (( ! EDIT_ONLY && ! JAIL_ACTIVE && ! SETTINGS_READY )); then make_settings; SETTINGS_READY=1; fi
     PROMPT="$CURRENT_PROMPT"
     if [[ -z "$CURRENT_CONVERSATION" ]]; then
         ADDENDUM="$(registry_addendum)"
@@ -916,7 +951,8 @@ $ADDENDUM"
 $PROMPT$FOOTER" --model "$MODEL")
     (( EDIT_ONLY )) && AGY_ARGS+=(--agent agent-kit-edit-only)
     [[ -n "$EFFORT" ]] && AGY_ARGS+=(--effort "$EFFORT")
-    AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${CURRENT_MIN}m" --settings "$SETTINGS_JSON")
+    AGY_ARGS+=(--mode accept-edits --output-format stream-json --print-timeout "${CURRENT_MIN}m")
+    if (( JAIL_ACTIVE )); then AGY_ARGS+=(--dangerously-skip-permissions); else AGY_ARGS+=(--settings "$SETTINGS_JSON"); fi
     [[ -n "$CURRENT_CONVERSATION" ]] && AGY_ARGS+=(--conversation "$CURRENT_CONVERSATION")
 
     RUN_ARGS=("$ID")
@@ -924,6 +960,7 @@ $PROMPT$FOOTER" --model "$MODEL")
     [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
     RUN_ARGS+=(--minutes "$CURRENT_MIN" --model "$MODEL" --launcher agent-agy)
     [[ -n "$EFFORT" ]] && RUN_ARGS+=(--effort "$EFFORT")
+    (( JAIL_ACTIVE )) && RUN_ARGS+=(--jail)
     ASK_ENV=()
     (( EDIT_ONLY )) && ASK_ENV+=("AGENT_KIT_ASK_ID=$ID")
     if [[ "$AGY_ACCOUNT" == default ]]; then
@@ -938,7 +975,11 @@ import json, sys
 print(json.dumps(dict(account=sys.argv[1], edit_only=sys.argv[2] == "1", pnpm=sys.argv[3] == "1", preset=sys.argv[4])))
 PYEXTRA
 )" || RECORD_EXTRA=""
-    AGENT_RUN_RECORD_EXTRA="$RECORD_EXTRA" AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+    if (( JAIL_ACTIVE )); then
+        AGENT_KIT_JAIL=require AGENT_RUN_RECORD_EXTRA="$RECORD_EXTRA" AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+    else
+        AGENT_RUN_RECORD_EXTRA="$RECORD_EXTRA" AGENT_RUN_HOLDER=$$ AGENT_RUN_WRAPPER_VERDICT=1 AGENT_RUN_AGENT=agy agent-run "${RUN_ARGS[@]}" "${AGY_ARGS[@]}"
+    fi
     STATUS=$?
     python3 - "$RUNS/$ID.run.json" "$AGY_ACCOUNT" "$EDIT_ONLY" "$PNPM" "$PRESET" <<'PY'
 import json, os, sys, tempfile
@@ -1280,7 +1321,11 @@ raise SystemExit(0 if found_result else 1)
         fi
         if [[ "${low:-0}" == 1 ]]; then
             tried_accounts="$tried_accounts $stop_account"
-            switched_to="$(pick_account "$tried_accounts")" || switched_to=""
+            if (( JAIL_AVAILABLE )); then
+                switched_to="$(pick_account "$tried_accounts default" 2>/dev/null)" || switched_to="$(pick_account "$tried_accounts")" || switched_to=""
+            else
+                switched_to="$(pick_account "$tried_accounts")" || switched_to=""
+            fi
             if [[ -n "$switched_to" ]]; then
                 AGY_ACCOUNT="$switched_to"
                 echo "agent-agy: account $switched_to" >&2
