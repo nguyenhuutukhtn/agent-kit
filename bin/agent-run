@@ -659,10 +659,37 @@ if append:
     marker = "--- agent-run resume %s ---\n" % time.strftime("%Y-%m-%dT%H:%M:%S%z")
     os.write(descriptor, marker.encode("utf-8", "replace"))
 else:
+    should_rotate = False
     try:
-        os.unlink(name, dir_fd=9)
-    except FileNotFoundError:
+        prev_stat = os.stat(name, dir_fd=9, follow_symlinks=False)
+        if stat.S_ISREG(prev_stat.st_mode) and prev_stat.st_nlink == 1 and prev_stat.st_size > 0:
+            should_rotate = True
+    except OSError:
         pass
+    if should_rotate:
+        stem = name[:-4] if name.endswith(".log") else name
+        n = 1
+        try:
+            while True:
+                dest = f"{stem}.{n}.log"
+                try:
+                    os.link(name, dest, src_dir_fd=9, dst_dir_fd=9, follow_symlinks=False)
+                except FileExistsError:
+                    n += 1
+                    continue
+                os.unlink(name, dir_fd=9)
+                break
+        except (OSError, NotImplementedError) as exc:
+            print(f"agent-run: could not keep previous log build/logs/{name}: {exc}", file=sys.stderr)
+            try:
+                os.unlink(name, dir_fd=9)
+            except FileNotFoundError:
+                pass
+    else:
+        try:
+            os.unlink(name, dir_fd=9)
+        except FileNotFoundError:
+            pass
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(name, flags, 0o600, dir_fd=9)
     metadata = os.fstat(descriptor)

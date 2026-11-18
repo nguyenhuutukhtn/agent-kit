@@ -44,6 +44,9 @@ tail -q -n0 -F build/logs/<ID>.pm build/logs/<ID>.ask
 - Line in `.pm`: user message via tab; relay with `agent-tell`. Lines with timestamp and `worker exit|killed|netcheck` come from `agent-run`.
 - Line in `.ask`: worker question; reply with `agent-answer <ID> "<answer>"`; `agent-asking <ID>` lists pending.
 - Do not grep worker log for `ASK-PM:` (file reads cause false alarms).
+
+A fresh run moves a non-empty previous `build/logs/<ID>.log` to `<ID>.<n>.log` with the lowest free n (normally the highest n is the most recent previous run); `--resume` appends.
+
 - Monitors expire: re-arm while run lives. Background launch also sends exit notification.
 - Simple wait: `agent-status <ID> --wait` (optional `--minutes N`); succeeds on `exit 0`/`done`; fails on killed/`stale`.
 - Read `<ID>.out` / final message at end; read log tail only on failure. `agent-watch <ID>` follows log.
