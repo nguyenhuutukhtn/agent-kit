@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Fake worker for `just agent-fake`: ~15 s of mixed codex-style events, no quota.
 e() { printf '%s\n' "$1"; sleep 1; }
 e '{"type":"thread.started","thread_id":"fake"}'

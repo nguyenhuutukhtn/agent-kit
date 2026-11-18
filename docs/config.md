@@ -38,7 +38,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |
 
 
-The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
+Codex writing workers without cache flags, DeepSeek/GLM, and Qwen request the shared jail. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
 
 ## Workspace mode
 

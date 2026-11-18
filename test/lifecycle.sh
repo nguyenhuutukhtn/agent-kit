@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Lifecycle tests: the status waiter's question channel, the watchdog soft cap note, and the
 # stale-question cleanup at run start. No paid agents; every wait carries a --minutes bound.
 export AGENT_NOTIFY=0

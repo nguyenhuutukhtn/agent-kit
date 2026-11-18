@@ -154,12 +154,12 @@ RUN_EXTRA=(--launcher agent-deepseek); [[ -n "$MODEL_ARG" ]] && RUN_EXTRA+=(--mo
 [[ -n "$PROVIDER" ]] && RUN_EXTRA+=(--provider "$PROVIDER")
 [[ -n "$RESUME_REQUESTED" ]] && RUN_EXTRA+=(--append)
 if [[ -n "$RESUME" ]]; then
-    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
+    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" --jail -- deepcode -x -r "$RESUME" -p "$1$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 else
     ADDENDUM="$(registry_addendum)"; PROMPT="$1"; [[ -n "$ADDENDUM" ]] && PROMPT="$PROMPT
 
 $ADDENDUM"
-    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" -- deepcode -x -p "$PROMPT$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
+    RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN" "${RUN_EXTRA[@]+"${RUN_EXTRA[@]}"}" --jail -- deepcode -x -p "$PROMPT$(footer "$ID")"); agent-run "${RUN_ARGS[@]}"
 fi
 STATUS=$?
 # 75 means agent-run refused the resume (run still alive, unsafe log): nothing ran, so leave .log/.out untouched.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
 # Offline cache launcher tests. Usage: bash test/cache.sh
 set -uo pipefail
 export AGENT_NOTIFY=0  # agent-run notifies on exit; tests never fire real desktop notifications

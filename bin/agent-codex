@@ -122,8 +122,40 @@ if [[ -z "$PROVIDER" && -n "${carried_provider:-}" ]]; then
     fi
 fi
 fi
+JAIL_REQUEST=0
+if [[ "$SANDBOX" == workspace-write || "$SANDBOX" == danger-full-access ]] && ((!GRADLE && !GO && !PNPM && !FLUTTER && !NPM)); then
+    JAIL_REQUEST=1
+    if [[ "${AGENT_KIT_JAIL:-}" == off ]]; then
+        jail_reason="disabled by configuration"; jail_status=1  # same answer as the probe, without calling it
+    else
+        jail_reason="$(cd "$ROOT" && agent-run --jail-probe 2>&1)"
+        jail_status=$?
+    fi
+    jail_reason=${jail_reason//$'\n'/ }
+    if [[ $jail_status -eq 2 ]]; then
+        echo "agent-codex: $jail_reason" >&2  # config error: agent-run would refuse the same way
+        exit 2
+    elif [[ $jail_status -eq 0 ]]; then
+        SANDBOX=danger-full-access
+    elif ((SANDBOX_SET)) && [[ "$SANDBOX" == danger-full-access ]]; then
+        echo "agent-codex: danger-full-access needs the jail: $jail_reason" >&2
+        exit 2
+    else
+        SANDBOX=workspace-write
+        # A jail turned off by configuration is a choice, not a fault: fall back silently.
+        [[ "$jail_reason" == "disabled by configuration" ]] || echo "agent-codex: jail unavailable ($jail_reason); using workspace-write" >&2
+    fi
+fi
 mkdir -p "$RUNS/tmp" || exit 1
-PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-codex.$ID.XXXXXX")" || exit 1
+if ((JAIL_REQUEST)); then
+    # agent-run may still activate the jail after a failed wrapper probe; inside it the run registry is read-only
+    # except tmp/jail-<ID> (lib/jail.py), and codex writes -o there. Same ID rule as lib/jail.py.
+    [[ "$ID" =~ ^[A-Za-z0-9._-]+$ && "$ID" != . && "$ID" != .. ]] || { echo "agent-codex: invalid run ID" >&2; exit 2; }
+    mkdir -p -m 700 "$RUNS/tmp/jail-$ID" || exit 1
+    PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/jail-$ID/agent-codex.XXXXXX")" || exit 1
+else
+    PRIVATE_OUT="$(mktemp -d "$RUNS/tmp/agent-codex.$ID.XXXXXX")" || exit 1
+fi
 chmod 700 "$PRIVATE_OUT"
 cleanup_proxy() {
     if [[ -n "${proxy_pid:-}" ]]; then
@@ -547,6 +579,7 @@ CACHE_FLAGS=""
 ((NPM)) && CACHE_FLAGS="${CACHE_FLAGS:+$CACHE_FLAGS,}npm"
 RUN_ARGS=("$ID"); [[ -n "$RESUME" ]] && RUN_ARGS+=(--append); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE")
 RUN_ARGS+=(--minutes "$MIN" --model "$MODEL" --effort "$EFFORT" --sandbox "$SANDBOX" --launcher agent-codex)
+((JAIL_REQUEST)) && RUN_ARGS+=(--jail)
 [[ -n "$PROVIDER" ]] && RUN_ARGS+=(--provider "$PROVIDER")
 [[ -n "$CACHE_FLAGS" ]] && RUN_ARGS+=(--flags "$CACHE_FLAGS")
 RUN_ARGS+=(-- codex)
