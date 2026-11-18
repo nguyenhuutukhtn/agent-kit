@@ -25,6 +25,7 @@ accounting for rework risk.
 | Runtime behavior, multi-file change, or weak verification | middle tier; launch autonomously when not expensive |
 | Contract/state/timing or hard design work | strong tier with a time cap; ask only when expensive or effort is raised |
 | Review | fresh different tier, then an allowed cross-model reviewer |
+| Claude coder (ask the user first) | fallback when Codex is out; shares the PM pool |
 | Claude reviewer (ask the user first) | security/state/money changes only: `--reviewer claude:sonnet` or `claude:opus`; shares the PM's quota |
 | Mechanical application of precise findings | script or cheap tier |
 

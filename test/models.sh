@@ -14,7 +14,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "14"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "16"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
@@ -27,6 +27,7 @@ pool=$(run pool --tool codex --model gpt-6-luna --provider luna-relay); ok "pool
 pool=$(run pool --tool deepseek); ok "pool deepseek" "$pool" "deepseek"
 pool=$(run pool --tool agy); ok "pool agy uses tool_default" "$pool" "agy-gemini"
 pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model" "$pool|$status" "|1"
+pool=$(run pool --tool claude --model sonnet); ok "pool claude shared by review and coding rows" "$pool" "claude"
 resolve_a=$(run resolve --tool codex --name gpt-6.1-terra); ok "resolve rule a id match" "$resolve_a" "gpt-6.1-terra"
 resolve_b=$(run resolve --tool codex --name codex-terra); ok "resolve rule b key match" "$resolve_b" "gpt-6.1-terra"
 resolve_c=$(run resolve --tool codex --name terra); ok "resolve rule c T-N match" "$resolve_c" "gpt-6.1-terra"
@@ -279,7 +280,11 @@ else
 fi
 printf '[routing]\ncoding_S = ["claude-sonnet"]\n' >"$T/size-bad-role.toml"
 expect_bad 'size routing role validated' "$T/size-bad-role.toml:2:" env AGENT_KIT_MODELS="$T/size-bad-role.toml" python3 "$HERE/lib/models.py"
+ok "resolve Claude sonnet unchanged" "$(run resolve --tool claude --name sonnet)" "sonnet"
+pick --role coding --size M --no-quota --include-ask >"$T/pick-coding-ask"
+ok "Claude coding ask order" "$(pick_names "$T/pick-coding-ask")" "luna-relay codex-terra claude-sonnet-code claude-opus-code deepseek-flash agy-flash-high codex-sol"
 pick --role coding --size M --no-quota >"$T/pick-coding"
+if grep -q '^skip claude-sonnet-code ask' "$T/pick-coding" && grep -q '^skip claude-opus-code ask' "$T/pick-coding"; then echo 'ok Claude coding skipped without ask'; else echo 'FAIL Claude coding skipped without ask'; FAIL=1; fi
 ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol"
 if grep -q '^pick role=coding size=M risk=low order=coding min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
 pick --role coding --size M --risk high --no-quota >"$T/pick-high"

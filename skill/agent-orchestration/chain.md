@@ -12,6 +12,8 @@ To replace a slow or stopped review, run `agent-chain --replace-reviewer ID --re
 
 The soft target defaults to `review.target_minutes` (10); `--review-target N` overrides it. The hard cap defaults to `review.cap_minutes` when set, otherwise the reviewer-specific cap; `--review-minutes N` overrides it. The target must be a positive integer below the cap. Crossing it sends one warning with the exact replacement command. `agent-chain --wait` exits 5 when a watched review crosses its target during that wait; an already-over-target review does not cause repeated wakeups. NEEDS-PM (6) and questions (4) take precedence. Replace the reviewer or wait again.
 
+Coders may use `agent-agy`, `agent-codex`, `agent-deepseek`, `agent-glm`, `agent-qwen`, or `agent-claude`. A Claude coder requires `--role coding` and a non-Claude-family reviewer, including when replacing a reviewer.
+
 ## Claude subagents (read-only mirror)
 
 After the user runs `agent-kit install-hooks` once, each Claude subagent (Agent tool) opens a read-only tab (`claude <short id>`)

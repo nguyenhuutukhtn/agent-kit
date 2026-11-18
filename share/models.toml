@@ -32,13 +32,13 @@ codex = 0
 [routing]
 # Ordered preference per role; agent-route pick filters by status, until, quota, size and family, then keeps this order.
 # <role>_high takes precedence for high risk, then <role>_S/M/L for size, then the role list; all use the same validation.
-coding = ["luna-relay", "codex-terra", "deepseek-flash", "agy-flash-high", "codex-sol"]
+coding = ["luna-relay", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "agy-flash-high", "codex-sol"]
 # user 2026-11-14: agy Flash first for S coding; M/L keep terra -> DeepSeek
-coding_S = ["agy-flash-high", "codex-terra", "deepseek-flash", "codex-sol"]
+coding_S = ["agy-flash-high", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "codex-sol"]
 review = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-luna", "minimax", "codex-terra"]
 research = ["luna-relay", "codex-luna", "deepseek-flash", "agy-flash-high"]
 qc = ["luna-relay", "codex-terra", "deepseek-flash"]
-coding_high = ["codex-sol", "codex-terra", "deepseek-flash", "luna-relay"]
+coding_high = ["codex-sol", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "luna-relay"]
 review_high = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-terra", "codex-sol"]
 
 [model.luna-relay]
@@ -321,3 +321,43 @@ ask_first = true
 status = "active"
 until = ""
 note = "Shares the PM's subscription quota; for security, state, and money reviews only."
+
+[model.claude-sonnet-code]
+tool = "claude"
+id = "sonnet"
+family = "claude"
+roles = ["coding"]
+cost_class = "subscription"
+quota_pool = "claude"
+effort = ""
+minutes_S = 30
+minutes_M = 60
+minutes_L = 90
+launch = "agent-claude {ID} --model sonnet --role coding --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = true
+status = "active"
+until = ""
+note = "2026-11-17: shares the PM's Claude quota; coder fallback when Codex is out"
+
+[model.claude-opus-code]
+tool = "claude"
+id = "opus"
+family = "claude"
+roles = ["coding"]
+cost_class = "subscription"
+quota_pool = "claude"
+effort = ""
+minutes_S = 30
+minutes_M = 60
+minutes_L = 90
+launch = "agent-claude {ID} --model opus --role coding --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = true
+status = "active"
+until = ""
+note = "2026-11-17: shares the PM's Claude quota; coder fallback when Codex is out"

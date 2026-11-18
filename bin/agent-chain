@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> | --no-review) [options] -- coder command' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -75,8 +75,18 @@ else
     [[ $# -ge 3 && $1 == -- ]] || usage
     shift
 fi
-case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen) ;; *) usage ;; esac
+case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude) ;; *) usage ;; esac
 [[ $2 == "$ID" && -n $BRIEF ]] || usage
+if [[ $1 == agent-claude ]]; then
+    CLAUDE_ROLE=review
+    CLAUDE_ARGS=("$@")
+    i=2
+    while (( i + 1 < ${#CLAUDE_ARGS[@]} )) && [[ ${CLAUDE_ARGS[$i]} == --* ]]; do
+        [[ ${CLAUDE_ARGS[$i]} != --role ]] || CLAUDE_ROLE=${CLAUDE_ARGS[$((i+1))]}
+        i=$((i+2))
+    done
+    [[ $CLAUDE_ROLE == coding ]] || { echo 'agent-chain: agent-claude coder requires --role coding' >&2; exit 2; }
+fi
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
 if [[ $NO_REVIEW == 1 ]]; then
@@ -112,6 +122,24 @@ case $REVIEWER in
         REVIEWER="${REVIEWER%%:*}:$RESOLVED"
         ;;
 esac
+if [[ $1 == agent-claude ]]; then
+    CLAUDE_REVIEW=0
+    case $REVIEWER in
+        claude:*) CLAUDE_REVIEW=1 ;;
+        agy:*)
+            if python3 - "$LIB" "${REVIEWER#agy:}" <<'PYFAMILY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry
+models = load_registry()
+sys.exit(not any(isinstance(row, dict) and key.startswith('model.') and
+                 row.get('tool') == 'agy' and row.get('id') == sys.argv[2] and
+                 row.get('family') == 'claude' for key, row in models.items()))
+PYFAMILY
+            then CLAUDE_REVIEW=1; fi ;;
+    esac
+    [[ $CLAUDE_REVIEW == 0 ]] || { echo 'agent-chain: Claude coder requires a non-Claude-family reviewer' >&2; exit 2; }
+fi
 [[ $EFFORT == low || $EFFORT == high ]] || usage
 if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
