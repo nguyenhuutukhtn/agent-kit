@@ -16,7 +16,8 @@ cat >"$T/bin/agent-run" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$ARGV_FILE"
 while (($#)); do
-    if [[ "$1" == -o && $# -ge 2 ]]; then : >"$2"; fi
+    # Only path values: agent-qwen's `-o stream-json` is an output format, not a file.
+    if [[ "$1" == -o && $# -ge 2 && "$2" == */* ]]; then : >"$2"; fi
     shift
 done
 exit 0
