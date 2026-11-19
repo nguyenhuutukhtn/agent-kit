@@ -214,7 +214,7 @@ symlink_done_ok() {
 }
 result "done worktree via symlinked parent" symlink_done_ok
 
-# A branch checked out in another worktree must be refused without switching the main checkout.
+# Non-standard worktrees: accept merged branches and refuse dirty or unmerged trees.
 REX=$(new_repo unexpected-worktree)
 mkdir -p "$REX/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$REX/.agent-kit.toml"; printf '# EX1\n\n## Goal\nG\n' >"$REX/docs/tasks/EX1.md"
 git -C "$REX" add .agent-kit.toml docs/tasks/EX1.md; git -C "$REX" commit -qm setup; git -C "$REX" push -q
@@ -222,14 +222,65 @@ git -C "$REX" add .agent-kit.toml docs/tasks/EX1.md; git -C "$REX" commit -qm se
 REX_EXPECTED="$(dirname "$REX")/$(basename "$REX")-EX1"
 git -C "$REX" worktree remove "$REX_EXPECTED"
 git -C "$REX" worktree add -q "$T/unexpected-EX1" task/EX1
+
+mkdir -p "$T/unexpected-EX1/build/logs"
+printf 'task log\n' >"$T/unexpected-EX1/build/logs/EX1.check.txt"
+printf 'ex1 work\n' >>"$T/unexpected-EX1/file.txt"
+git -C "$T/unexpected-EX1" add file.txt; git -C "$T/unexpected-EX1" commit -qm ex1-work
+git -C "$REX" push -q origin task/EX1:main
 unexpected_main_branch_before=$(git -C "$REX" branch --show-current)
 unexpected_main_head_before=$(git -C "$REX" rev-parse HEAD)
 (cd "$REX" && agent-task done EX1 >"$T/unexpected-done.out" 2>"$T/unexpected-done.err"); unexpected_done=$?
-unexpected_done_ok() {
-    [[ $unexpected_done == 1 && $(git -C "$REX" branch --show-current) == "$unexpected_main_branch_before" && $(git -C "$REX" rev-parse HEAD) == "$unexpected_main_head_before" ]] &&
-    grep -q 'refusing: expected task worktree is not registered' "$T/unexpected-done.err" && [[ -d $T/unexpected-EX1 ]]
+unexpected_merged_ok() {
+    [[ $unexpected_done == 0 && ! -e $T/unexpected-EX1 && ! -e $REX/.git/refs/heads/task/EX1 && -f $REX/build/logs/EX1.check.txt ]] &&
+    [[ $(git -C "$REX" branch --show-current) == "$unexpected_main_branch_before" && $(git -C "$REX" rev-parse HEAD) == "$unexpected_main_head_before" ]]
 }
-result "done refuses branch in unexpected worktree" unexpected_done_ok
+result "done removes merged branch in non-standard worktree" unexpected_merged_ok
+git -C "$REX" pull -q --ff-only
+
+printf '# EX2\n\n## Goal\nG\n' >"$REX/docs/tasks/EX2.md"
+git -C "$REX" add docs/tasks/EX2.md; git -C "$REX" commit -qm setup-ex2; git -C "$REX" push -q
+(cd "$REX" && agent-task start EX2 --worktree >/dev/null 2>&1)
+REX2_EXPECTED="$(dirname "$REX")/$(basename "$REX")-EX2"
+git -C "$REX" worktree remove "$REX2_EXPECTED"
+git -C "$REX" worktree add -q "$T/unexpected-EX2" task/EX2
+printf 'task work\n' >>"$T/unexpected-EX2/file.txt"
+git -C "$T/unexpected-EX2" add file.txt; git -C "$T/unexpected-EX2" commit -qm work
+unexpected_unmerged=0
+(export GH_STATE=OPEN; cd "$REX" && agent-task done EX2 >"$T/unexpected-unmerged.out" 2>"$T/unexpected-unmerged.err") || unexpected_unmerged=$?
+unexpected_unmerged_ok() {
+    [[ $unexpected_unmerged == 1 && -d $T/unexpected-EX2 ]] &&
+    git -C "$REX" show-ref --verify --quiet refs/heads/task/EX2 &&
+    grep -q 'not merged' "$T/unexpected-unmerged.err"
+}
+result "done refuses unmerged branch in non-standard worktree" unexpected_unmerged_ok
+
+# A plain directory at the expected path (branch not checked out anywhere) is still refused.
+git -C "$REX" branch task/EX4 main
+mkdir -p "$(dirname "$REX")/$(basename "$REX")-EX4"
+plain_dir_done=0
+(cd "$REX" && agent-task done EX4 >"$T/plain-dir-done.out" 2>"$T/plain-dir-done.err") || plain_dir_done=$?
+plain_dir_done_ok() {
+    [[ $plain_dir_done == 1 ]] && git -C "$REX" show-ref --verify --quiet refs/heads/task/EX4 &&
+    grep -q 'refusing: expected task worktree is not registered' "$T/plain-dir-done.err"
+}
+result "done refuses plain dir at expected worktree path" plain_dir_done_ok
+
+printf '# EX3\n\n## Goal\nG\n' >"$REX/docs/tasks/EX3.md"
+git -C "$REX" add docs/tasks/EX3.md; git -C "$REX" commit -qm setup-ex3; git -C "$REX" push -q
+(cd "$REX" && agent-task start EX3 --worktree >/dev/null 2>&1)
+REX3_EXPECTED="$(dirname "$REX")/$(basename "$REX")-EX3"
+git -C "$REX" worktree remove "$REX3_EXPECTED"
+git -C "$REX" worktree add -q "$T/unexpected-EX3" task/EX3
+git -C "$REX" push -q origin task/EX3:main
+echo dirty >"$T/unexpected-EX3/loose.txt"
+(cd "$REX" && agent-task done EX3 >"$T/unexpected-dirty.out" 2>"$T/unexpected-dirty.err"); unexpected_dirty=$?
+unexpected_dirty_ok() {
+    [[ $unexpected_dirty == 1 && -d $T/unexpected-EX3 ]] &&
+    git -C "$REX" show-ref --verify --quiet refs/heads/task/EX3 &&
+    grep -q 'worktree is dirty' "$T/unexpected-dirty.err"
+}
+result "done refuses dirty non-standard worktree" unexpected_dirty_ok
 
 # PR chain log warning and silence when present.
 RPR=$(new_repo pr-chain-warning)

@@ -1236,8 +1236,14 @@ done_task() {
         END { if (found) print first }
     ')
     canonical_path=
-    if [[ -n $listed_path && -d $listed_path ]]; then canonical_path=$(cd "$listed_path" && pwd -P); fi
-    if [[ -n $listed_path && $canonical_path == $(cd "$(dirname "$worktree_path")" && pwd -P)/$(basename "$worktree_path") ]]; then
+    if [[ -n $listed_path ]]; then
+        if [[ -d $listed_path ]]; then
+            canonical_path=$(cd "$listed_path" && pwd -P) || canonical_path=$listed_path
+        else
+            canonical_path=$listed_path
+        fi
+    fi
+    if [[ -n $canonical_path && $canonical_path != "$main_checkout" ]]; then
         worktree_path=$canonical_path
         [[ -d $worktree_path ]] || { echo "refusing: missing worktree: $worktree_path" >&2; exit 1; }
         worktree_status=$(git -C "$worktree_path" status --porcelain)
@@ -1263,7 +1269,7 @@ done_task() {
         archive_status
         return
     fi
-    if [[ -e $worktree_path || -L $worktree_path ]] || { [[ -n $listed_path ]] && [[ $(cd "$listed_path" && pwd -P) != "$main_checkout" ]]; }; then
+    if [[ -e $worktree_path || -L $worktree_path ]]; then
         echo "refusing: expected task worktree is not registered at $worktree_path" >&2
         exit 1
     fi
