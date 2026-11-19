@@ -25,6 +25,7 @@ DEFAULTS = {
     "repo.code_delta": "",
     "repo.regen_paths": [],
     "pm.pm_dir": "docs",
+    "pm.status_keep_days": 5,
     "pm.max_workers": 1,
     "pm.briefs_dir": "",
     "pm.attribution": "default",
@@ -279,7 +280,7 @@ def load(root: str, mode: str) -> dict:
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
             try:
                 raw_value = match.group(2)
-                if key in ("pm.max_workers", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
+                if key in ("pm.status_keep_days", "pm.max_workers", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
                     except ValueError as exc:
@@ -293,6 +294,9 @@ def load(root: str, mode: str) -> dict:
             if key in BOOL_KEYS:
                 if not isinstance(value, bool):
                     raise ConfigError(f"{path}:{number}: {key}: expected a boolean")
+            elif key == "pm.status_keep_days":
+                if type(value) is not int or value < 0:
+                    raise ConfigError(f"{path}:{number}: {key}: expected a nonnegative integer")
             elif key == "pm.max_workers":
                 if not isinstance(value, int) or isinstance(value, bool) or value not in (1, 2):
                     raise ConfigError(f"{path}:{number}: pm.max_workers: expected integer 1 or 2")

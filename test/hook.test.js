@@ -181,12 +181,12 @@ test('install-hooks: idempotent, keeps existing keys, backup once, remove-sample
   assert.strictEqual(fs.readFileSync(s, 'utf8'), once);
   const d = JSON.parse(once);
   assert.deepStrictEqual(d.permissions, orig.permissions);
-  assert.strictEqual(d.hooks.PostToolUse.length, 2); assert.ok(d.hooks.SubagentStop);
+  assert.strictEqual(d.hooks.PostToolUse.length, 3); assert.ok(d.hooks.SubagentStop);
   assert.strictEqual(d.hooks.SessionEnd.flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(s + '.bak-agent-kit', 'utf8')), orig);
   assert.doesNotMatch(ih('--sample').stdout, /backup:/); // backup already existed
   ih('--remove-sample');
-  assert.strictEqual(JSON.parse(fs.readFileSync(s, 'utf8')).hooks.PostToolUse.length, 2);
+  assert.strictEqual(JSON.parse(fs.readFileSync(s, 'utf8')).hooks.PostToolUse.length, 3);
 });
 
 test('install-hooks: quoted path, --settings without value, backup message only when written', () => {
@@ -296,6 +296,21 @@ test('read guard denies unbounded large text and worker logs, and fails open', a
   await check(withInput({ file_path: chain }));
   await check({ ...payload, cwd: outside }); await check({ ...payload, cwd: sub }, {}, /offset\/limit/);
   await check({ ...payload, tool_name: 'Bash' }); await check(payload, { AGENT_KIT_READ_GUARD: '0' });
+  if (spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0) {
+    const cache = path.join(root, 'cache');
+    for (const [size, expectOutput] of [['2000x1000', true], ['800x400', false]]) {
+      const image = path.join(root, size + '.png');
+      const make = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=' + size, '-frames:v', '1', '-threads', '1', image], { encoding: 'utf8' });
+      assert.strictEqual(make.status, 0, make.stderr);
+      const result = await guardedSpawn(script, root, JSON.stringify(withInput({ file_path: image })), { AGENT_KIT_CACHE: cache });
+      assert.strictEqual(result.status, 0); assert.strictEqual(result.stderr, '');
+      if (!expectOutput) { assert.strictEqual(result.stdout, ''); continue; }
+      const out = JSON.parse(result.stdout).hookSpecificOutput;
+      assert.strictEqual(out.permissionDecision, 'allow'); assert.ok(out.updatedInput.file_path.startsWith(cache + path.sep));
+      const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', out.updatedInput.file_path], { encoding: 'utf8' });
+      assert.strictEqual(probe.stdout.trim(), '1280,640');
+    }
+  }
   await check('{bad'); await check(withInput({ file_path: path.join(root, 'missing') }));
 });
 
@@ -303,7 +318,9 @@ test('install-hooks adds exactly one Read guard on repeated installs', () => {
   const dir = tmp(); const settings = path.join(dir, 'settings.json'); const installer = path.join(__dirname, '..', 'hooks', 'install_hooks.py');
   for (let i = 0; i < 2; i++) {
     assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
-    const groups = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks.PreToolUse;
+    const hooks = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+    assert.ok(hooks.PostToolUse.some(g => g.hooks.some(h => /claude-pm-guard\.sh/.test(h.command))));
+    const groups = hooks.PreToolUse;
     assert.strictEqual(groups.length, 1); assert.strictEqual(groups[0].matcher, 'Read');
     assert.strictEqual(groups[0].hooks.length, 1); assert.match(groups[0].hooks[0].command, /claude-read-guard\.sh/);
   }

@@ -13,6 +13,7 @@ Base branch policy: PM may checkout <base> and ff-pull it (start runs the ff-pul
 | Reset | `/clear` or new session | End the session and start a new `codex` session (no `/clear`) |
 | Subagents | Never self-spawn; CLI orchestration (`agent-chain`) | Never use Codex subagent/spawn tools; CLI orchestration only |
 | Guarded reads | `agent-kit install-hooks` | `agent-kit install-hooks --codex` (user trusts the hook once) |
+| PM guard | `agent-kit install-hooks` warns about context and polling; never blocks | — |
 | PM token logging | Claude transcripts | `agent-task close` reads `~/.codex/sessions` (non-`exec` sessions in the repo) |
 
 For both hosts, `agent-chain --wait` exit 5 means a review crossed its soft target during this wait. Read the elapsed time and last activity, then replace the reviewer using the printed command or keep waiting. Exit 6 (NEEDS-PM) and exit 4 (question) take precedence.

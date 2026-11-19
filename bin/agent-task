@@ -1205,6 +1205,14 @@ except (ValueError, AttributeError): sys.exit(1)
 
 done_task() {
     local done_brief done_rel done_commit
+    archive_status() {
+        local archive_dir archive_days
+        archive_dir=$(cd "$main_checkout" && config pm.pm_dir) || { echo "warning: status archive failed" >&2; return 0; }
+        [[ -f $archive_dir/STATUS.md ]] || return 0
+        archive_days=$(cd "$main_checkout" && config pm.status_keep_days) || { echo "warning: status archive failed" >&2; return 0; }
+        python3 "$lib/status_archive.py" --pm-dir "$archive_dir" --keep-days "$archive_days" || echo "warning: status archive failed" >&2
+        return 0
+    }
     # Fail on an unsupported forge before switching or pulling the shared checkout.
     load_forge || exit $?
     git show-ref --verify --quiet "refs/heads/$branch" || { echo "missing branch: $branch" >&2; exit 1; }
@@ -1252,6 +1260,7 @@ done_task() {
         git -C "$main_checkout" worktree remove "$worktree_path" || { echo "refusing: failed to remove worktree" >&2; exit 1; }
         git -C "$main_checkout" branch -D "$branch" || { echo "refusing: failed to remove branch $branch after worktree removal" >&2; exit 1; }
         clear_review_notice
+        archive_status
         return
     fi
     if [[ -e $worktree_path || -L $worktree_path ]] || { [[ -n $listed_path ]] && [[ $(cd "$listed_path" && pwd -P) != "$main_checkout" ]]; }; then
@@ -1274,6 +1283,7 @@ done_task() {
     git branch --unset-upstream "$branch" 2>/dev/null || true
     git branch -D "$branch"
     clear_review_notice
+    archive_status
 }
 
 case $action in

@@ -24,6 +24,8 @@ if [ "${AGENT_TEST_SUITES+x}" ]; then
     suites=$AGENT_TEST_SUITES
 else
     suites=$(cat <<'SUITES'
+pm-guard	bash test/pm-guard.sh
+status-archive	bash test/status-archive.sh
 snapshot	bash test/snapshot.sh
 tokencap	bash test/tokencap.sh
 redact	bash test/redact.sh
