@@ -213,7 +213,7 @@ effort = ""
 minutes_S = 20
 minutes_M = 45
 minutes_L = 90
-launch = "agent-agy {ID} --model gemini-3.8-flash-high --minutes {minutes}"
+launch = "agent-agy {ID} --model {model} --minutes {minutes}"
 prompt_addendum = "Stay focused: read only the files the brief names, use file tools not shell, never probe commands with which/ls/find. When compressing text, move rules verbatim; do not reword them."
 prompt_addendum_review = ""
 constraints = ["verify_one_command_per_line", "no_shell_probe"]
@@ -221,6 +221,14 @@ ask_first = false
 status = "active"
 until = ""
 note = "2026-11-11: promotion ended; ~2% weekly per 41k-token call, frequent 503 capacity errors. S tasks and docs reviews only, not M coding."
+
+[model.agy-neon-high]
+like = "agy-flash-high"
+id = "gemini-4-neon-high"
+roles = ["coding", "review"]
+cost_class = "scarce"
+ask_first = true
+note = "2026-11-19 user: advertised near Opus, drains quota fast; coding and review, ask first like Claude; offered on acc3 only (set accounts in the user registry)."
 
 [model.agy-sonnet]
 tool = "agy"
@@ -233,14 +241,20 @@ effort = ""
 minutes_S = 20
 minutes_M = 20
 minutes_L = 30
-launch = "agent-agy {ID} --allow-claude --model claude-sonnet-4-6 --role review --minutes {minutes}"
+launch = "agent-agy {ID} --allow-claude --model {model} --role review --minutes {minutes}"
 prompt_addendum = ""
 prompt_addendum_review = "Read-only: put findings as path:line — text and a last VERDICT line in your final message."
 constraints = ["verify_one_command_per_line", "no_shell_probe"]
-ask_first = true
+ask_first = false
 status = "active"
-until = "2026-11-18T00:00:00+00:00"
-note = "2026-11-11: ~9% weekly per 48k-token call; reported to leave free accounts on 2026-11-18 (acc2 is renewed). Good doc-diff reviewer."
+until = ""
+note = "2026-11-19 user: Claude via agy is picked by the PM without asking."
+
+[model.agy-sonnet-55]
+like = "agy-sonnet"
+id = "claude-sonnet-5-5-medium"
+cost_class = "scarce"
+note = "offered on acc3 only (set accounts in the user registry); 7/7 valid findings on AK-skill-split review"
 
 [model.agy-argon]
 tool = "agy"
