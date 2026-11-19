@@ -216,15 +216,16 @@ def claude_rows():
     try:
         data = json.loads((cache_dir() / "claude-rate.json").read_text())
         updated = data["updated"]
-        if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not math.isfinite(updated) or now_utc().timestamp() - updated > 1800:
+        if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not math.isfinite(updated):
             return [na_row("claude")]
+        age = max(0, int(now_utc().timestamp() - updated))
         for key, label in (("five_hour", "5h"), ("seven_day", "weekly")):
             try:
                 window = data[key]
                 used, reset = window["used_percentage"], window["resets_at"]
                 if isinstance(used, bool) or isinstance(reset, bool) or not isinstance(used, (int, float)) or not isinstance(reset, (int, float)) or not math.isfinite(used) or not math.isfinite(reset) or reset <= now_utc().timestamp():
                     continue
-                rows.append({"pool": "claude", "account": "-", "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset)})
+                rows.append({"pool": "claude", "account": "-", "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset), "age": age})
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
                 continue
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -359,7 +360,17 @@ def display(row):
         return f"{row['pool']} - - n/a -"
     if row["remaining"] == "error":
         return f"{row['pool']} - - error {row['reset']}"
-    return f"{row['pool']} {row['account']} {row['window']} {row['remaining']}% {row['reset']}"
+    age_suffix = ""
+    if row["pool"] == "claude" and isinstance(row.get("age"), (int, float)) and row["age"] >= 600:
+        age_sec = int(row["age"])
+        if age_sec < 3600:
+            age_str = f"{age_sec // 60}m"
+        elif age_sec < 48 * 3600:
+            age_str = f"{age_sec // 3600}h"
+        else:
+            age_str = f"{age_sec // 86400}d"
+        age_suffix = f" ({age_str} ago)"
+    return f"{row['pool']} {row['account']} {row['window']} {row['remaining']}%{age_suffix} {row['reset']}"
 
 
 def main(argv=None):

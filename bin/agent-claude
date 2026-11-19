@@ -119,12 +119,13 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-claude.XXXXXX") || exit 2
 trap 'rm -rf "$TMP"' EXIT
 python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" >"$TMP/log" || :
 python3 - "$TMP/log" "$TMP/out" "$TMP/meta" "$RUNS/$ID.run.json" "$LIB" "$MODEL" "$STATUS" <<'PY'
-import json, os, sys, tempfile
+import json, math, os, sys, tempfile, time
 log, out, meta, registry, lib, model, status = sys.argv[1:]
 sys.path.insert(0, lib)
 from usage import int_of, line_of, registry_usage, merge_registry
 result = None
 session = ''
+last_rate_limit = None
 with open(log, encoding='utf-8', errors='replace') as f:
     for line in f:
         if line.lstrip().startswith('--- agent-run resume '): result = None; session = ''
@@ -138,6 +139,8 @@ with open(log, encoding='utf-8', errors='replace') as f:
                 result = event
                 candidate = event.get('session_id')
                 if isinstance(candidate, str) and candidate: session = candidate
+            if event.get('type') == 'rate_limit_event':
+                last_rate_limit = event
 usage_line = 'usage: unavailable (no result)'
 error = ''
 if result is None:
@@ -165,6 +168,32 @@ try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(record, f); f.write('\n')
         os.replace(temp, registry)
 except (OSError, ValueError, TypeError): pass
+try:
+    if last_rate_limit is not None:
+        info = last_rate_limit.get('rate_limit_info')
+        windows = info.get('unifiedWindows') if isinstance(info, dict) else None
+        if isinstance(windows, dict):
+            snapshot = {'updated': int(time.time())}
+            for win_key in ('five_hour', 'seven_day'):
+                w = windows.get(win_key)
+                if not isinstance(w, dict): continue
+                u = w.get('utilization')
+                r = w.get('resetsAt')
+                if isinstance(u, bool) or not isinstance(u, (int, float)) or not math.isfinite(u) or not (0 <= u <= 1): continue
+                if isinstance(r, bool) or not isinstance(r, (int, float)) or not math.isfinite(r): continue
+                snapshot[win_key] = {'used_percentage': round(u * 100, 6), 'resets_at': r}
+            if len(snapshot) > 1:
+                root = os.environ.get('AGENT_KIT_CACHE') or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'), 'agent-kit')
+                os.makedirs(root, exist_ok=True)
+                fd, temp = tempfile.mkstemp(prefix='.claude-rate-', dir=root)
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(snapshot, f)
+                    os.replace(temp, os.path.join(root, 'claude-rate.json'))
+                finally:
+                    if os.path.exists(temp):
+                        try: os.unlink(temp)
+                        except OSError: pass
+except Exception: pass
 with open(out, 'w', encoding='utf-8') as f: f.write(text.rstrip('\n') + '\n')
 with open(meta, 'w', encoding='utf-8') as f: f.write(usage_line + '\n' + error + '\n')
 PY

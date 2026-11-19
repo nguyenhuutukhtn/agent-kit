@@ -15,6 +15,7 @@ cat >"$T/bin/claude" <<'FAKE'
 [[ ${1:-} != --version ]] || { echo fake; exit 0; }
 printf '%s\0' "$@" >"$T/argv"
 [[ ${NO_RESULT:-0} != 1 ]] || exit 0
+if [[ -n ${RATE_EVENTS:-} ]]; then printf '%b\n' "$RATE_EVENTS"; fi
 if [[ ${ERROR_RESULT:-0} == 1 ]]; then error=true; subtype=error; else error=false; subtype=success; fi
 printf '{"type":"result","subtype":"%s","is_error":%s,"result":"VERDICT: PASS","session_id":"abc-123","num_turns":2,"permission_denials":[{}],"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":20,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"modelUsage":{"claude-haiku-5-5":{}}}\n' "$subtype" "$error"
 FAKE
@@ -165,4 +166,21 @@ a=open(sys.argv[1], 'rb').read().decode().split('\0')
 assert a[a.index('--resume')+1] == 'capped-session'
 assert a[a.index('--effort')+1] == 'high'
 PY
+CACHE_TEMP="$T/rate-cache"
+mkdir -p "$CACHE_TEMP"
+RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.20,"resetsAt":1794800000}}}}\n{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794888000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.07,"resetsAt":1794867000,"status":"allowed"},"seven_day":{"utilization":0.61,"resetsAt":1794888000,"status":"allowed"}}}}' AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-test --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
+[[ $status == 0 ]] || fail rate-status
+python3 - "$CACHE_TEMP/claude-rate.json" <<'PY' || fail rate-cache-content
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["seven_day"]["used_percentage"] == 61
+assert data["seven_day"]["resets_at"] == 1794888000
+assert data["five_hour"]["used_percentage"] == 7
+assert data["five_hour"]["resets_at"] == 1794867000
+assert isinstance(data["updated"], int)
+PY
+printf '%s' '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' >"$CACHE_TEMP/claude-rate.json"
+RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":true,"resetsAt":1794867000}}}}\n{"type":"rate_limit_event","rate_limit_info":{}}' AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-bad --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
+[[ $status == 0 ]] || fail rate-bad-status
+[[ $(cat "$CACHE_TEMP/claude-rate.json") == '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' ]] || fail rate-bad-file
 printf 'ok claude launcher\n'
