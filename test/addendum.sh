@@ -16,7 +16,8 @@ cat >"$T/bin/agent-run" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$ARGV_FILE"
 while (($#)); do
-    if [[ "$1" == -o && $# -ge 2 ]]; then : >"$2"; fi
+    # Only path values: agent-qwen's `-o stream-json` is an output format, not a file.
+    if [[ "$1" == -o && $# -ge 2 && "$2" == */* ]]; then : >"$2"; fi
     shift
 done
 exit 0
@@ -30,7 +31,7 @@ ordered() { python3 - "$ARGV_FILE" <<'PY'
 import sys
 text = open(sys.argv[1], encoding='utf-8').read()
 a = text.find('Append to the report after each Do item')
-b = text.find('Before each major step run')
+b = text.find('Check the PM inbox only by prefixing a command you already run')
 print('yes' if a >= 0 and b > a else 'no')
 PY
 }
@@ -39,6 +40,10 @@ run_case() { rm -f "$ARGV_FILE"; "$@" >"$T/out" 2>"$T/err"; }
 run_case agent-codex luna --provider luna-relay --model gpt-6-luna 'PROMPT'
 ok 'codex luna-relay addendum' "$(ordered)" yes
 ok 'codex filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
+ok 'codex pm-state footer' "$(has 'Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.'; echo $?)" 0
+ok 'codex reading-code footer' "$(has 'Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.'; echo $?)" 0
+ok 'codex reuse footer' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
+ok 'codex concise reasoning' "$(has 'model_reasoning_summary=concise'; echo $?)" 0
 run_case agent-codex luna --model gpt-6-luna 'PROMPT'
 ok 'codex luna subscription no addendum' "$(has 'Append to the report after each Do item'; echo $?)" 1
 run_case agent-codex luna --resume abc --provider luna-relay --model gpt-6-luna 'PROMPT'
@@ -48,6 +53,9 @@ ok 'codex resume no addendum' "$(grep -qx resume "$ARGV_FILE" 2>/dev/null && ! h
 run_case agent-deepseek ds --model deepseek-v4.1-flash --role review 'PROMPT'
 ok 'deepseek review addendum' "$(has 'Write the findings and the PASS/FIX verdict by minute 8'; echo $?)" 0
 ok 'deepseek filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
+ok 'deepseek pm-state footer' "$(has 'Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.'; echo $?)" 0
+ok 'deepseek reading-code footer' "$(has 'Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.'; echo $?)" 0
+ok 'deepseek reuse footer' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
 run_case agent-deepseek ds --model deepseek-v4.1-flash 'PROMPT'
 ok 'deepseek non-review omits review addendum' "$(has 'Write the findings and the PASS/FIX verdict by minute 8'; echo $?)" 1
 run_case agent-deepseek ds --resume session-123 --role review --model deepseek-v4.1-flash 'PROMPT'
@@ -56,6 +64,13 @@ ok 'deepseek resume no addendum' "$(grep -Fqx -- '-r' "$ARGV_FILE" 2>/dev/null &
 run_case agent-agy agy --auto-resume 0 'PROMPT'
 ok 'agy default addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1
 ok 'agy filter footer' "$(has 'Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.'; echo $?)" 0
+ok 'agy pm-state footer' "$(has 'Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.'; echo $?)" 0
+ok 'agy reading-code footer' "$(has 'Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.'; echo $?)" 0
+ok 'agy reuse footer' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
+run_case agent-qwen qw 'PROMPT'
+ok 'qwen footer 1' "$(has 'Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.'; echo $?)" 0
+ok 'qwen footer 2' "$(has 'Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.'; echo $?)" 0
+ok 'qwen footer 3' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
 # Installed launcher layout can contain an unrelated sibling lib directory; registry lookup must
 # still use the configured agent-kit library so the default agy addendum is included.
 mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"
