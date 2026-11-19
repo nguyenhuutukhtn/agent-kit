@@ -74,7 +74,7 @@ case $name in
   fi
   if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
   # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
-  { echo 'session: abc'; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
+  { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
   echo 'session: abc' >> "build/logs/$1.log" ;;
  agent-route)
   attempt=0; [[ -f "$T/route-attempts" ]] && attempt=$(cat "$T/route-attempts"); attempt=$((attempt + 1)); echo "$attempt" >"$T/route-attempts"
@@ -103,7 +103,7 @@ n=$((n+1)); echo "$n" > "$T/check-count"
 SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
-reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL; makebrief '"$T/check"'; }
+reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA; makebrief '"$T/check"'; }
 run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
 check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
 contains() { grep -Fq -- "$2" "$1"; }
@@ -971,4 +971,22 @@ with mock.patch.object(c.runstatus,'read_record',return_value=run), mock.patch.o
  assert c.activity(record).endswith('s ago')
 print('ok   review activity reads Monitor session')
 PYACTIVITY
+# Review input and replacement regressions.
+reset_case; REVIEWER=agy:claude-sonnet-4-6 REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEWER REVIEW_VERDICT RESUME_VERDICT
+run_chain; unset REVIEWER REVIEW_VERDICT RESUME_VERDICT
+name='agy Claude resume keeps authorization'; check test "$code" -eq 0; check contains "$T/calls" $'--resume\tlast\t--minutes\t6\t--allow-claude'
+reset_case; REVIEWER=agy:gemini-3.8-flash-high; export REVIEWER; run_chain; unset REVIEWER
+name='review diff path is absolute'; check contains "$T/calls" "$T/repo/build/logs/task-review.diff"
+for extra in 'MISSING: review diff' 'wt/r@b/build/logs/task-review.diff:1 — Missing diff file'; do
+ reset_case; REVIEW_VERDICT=FIX REVIEW_OUT_EXTRA="$extra"; export REVIEW_VERDICT REVIEW_OUT_EXTRA
+ run_chain; unset REVIEW_VERDICT REVIEW_OUT_EXTRA
+ name='missing review input does not route'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: review input missing'; check count_is agent-route 0
+ "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; check test "$swap_code" -eq 0; check grep -qx 'State: READY' build/logs/task.chain.md
+done
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; unset REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replace READY after fix'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check count_is agent-agy 1; check count_is agent-route 1
+reset_case; run_chain; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='replace plain READY can fix'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check count_is agent-route 1; check count_is agent-agy 1
 exit "$failed"

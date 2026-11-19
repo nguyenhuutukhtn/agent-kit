@@ -30,6 +30,10 @@ cat >"$AGY_BIN/agy" <<'EOF'
 #!/usr/bin/env python3
 import json, os, sys, time
 
+if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
+    print("Claude and GPT models\tWeekly Limit Remaining\t90%\tsoon")
+    raise SystemExit(0)
+
 state_path = os.environ["AGY_STATE"]
 records = []
 if os.path.exists(state_path):
@@ -42,9 +46,6 @@ records.append({
 })
 with open(state_path, "w", encoding="utf-8") as handle:
     json.dump(records, handle)
-
-if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
-    raise SystemExit(0)
 
 seq_str = os.environ.get("AGY_SEQ", "success")
 seq = [x.strip() for x in seq_str.split(",") if x.strip()]
@@ -240,6 +241,19 @@ has_chain_interrupted_map=$(grep -c "STATE='NEEDS-PM: coder interrupted (resume)
 has_chain_exit_map=$(grep -c 'STATE="NEEDS-PM: coder exit \$CODER_EXIT"' "$HERE/bin/agent-chain" || true)
 ok "chain maps coder exit 7 to coder interrupted (resume)" "$has_chain_interrupted_map" "1"
 ok "chain maps other non-zero coder exit to coder exit N" "$has_chain_exit_map" "1"
+
+# Resuming a recorded Claude run requires explicit authorization.
+echo '[]' > "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" bash "$HERE/bin/agent-agy" CLAUDE-RESUME --model claude-sonnet-4-6 --allow-claude 'test' >/dev/null 2>&1); st=$?
+ok 'Claude initial run' "$st" 0
+echo '[]' > "$AGY_STATE"
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" bash "$HERE/bin/agent-agy" CLAUDE-RESUME --resume last 'test' >"$T/claude-error" 2>&1); st=$?
+ok 'Claude resume requires flag' "$st" 2
+ok 'Claude resume did not call agy' "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")" 0
+ok 'Claude resume explains flag' "$(grep -c 'previous run used claude-sonnet-4-6; pass --allow-claude (or --model)' "$T/claude-error")" 1
+(cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" bash "$HERE/bin/agent-agy" CLAUDE-RESUME --resume last --allow-claude 'test' >/dev/null 2>&1); st=$?
+ok 'Claude resume with flag' "$st" 0
+ok 'Claude resume carries model' "$(python3 -c 'import json,sys; print(int(any("claude-sonnet-4-6" in r["argv"] for r in json.load(open(sys.argv[1])))))' "$AGY_STATE")" 1
 
 if (( FAIL != 0 )); then
     exit 1

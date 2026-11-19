@@ -723,10 +723,11 @@ PYDIFF
     else
       ( cd "$WORKTREE" && git diff --no-color --no-ext-diff --no-textconv "$BASE" && printf '\nUntracked files:\n' && git ls-files --others --exclude-standard ) 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { STATE='NEEDS-PM: cannot write review diff'; finish; }
     fi
+    printf -v REVIEW_DIFF '%q' "$ROOT/build/logs/$ID-review.diff"
     if [[ $MULTI == True ]]; then
-        REVIEW_SOURCE="$MULTI_SOURCE"$'\n'"read build/logs/$ID-review.diff for the diff and untracked file list; use file tools to inspect files"
+        REVIEW_SOURCE="$MULTI_SOURCE"$'\n'"read $REVIEW_DIFF for the diff and untracked file list; use file tools to inspect files"
     else
-        REVIEW_SOURCE="read build/logs/$ID-review.diff for the diff and untracked file list; use file tools to inspect files"
+        REVIEW_SOURCE="read $REVIEW_DIFF for the diff and untracked file list; use file tools to inspect files"
         if [[ -n $WORKSPACE_BASE ]]; then REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
     fi
 fi
@@ -734,6 +735,7 @@ if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use p
 PROMPT="Brief: $BRIEF
 $REVIEW_SOURCE; read-only, no experiments, no edits; finish within $REVIEW_TARGET minutes.
 $(if [[ -s $DECISIONS ]]; then printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS"; fi)
+If the brief or the review diff cannot be read, write one line MISSING: <what> and VERDICT: FIX; never report a missing input as a finding.
 One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX."
 REVIEW_PROVIDER_FLAGS=""
 case $REVIEWER in
@@ -854,7 +856,10 @@ PYPROVIDER
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == agy:* ]]; then agent-agy "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        elif [[ $REVIEWER == agy:* ]]; then
+            RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)
+            [[ ${REVIEWER#agy:} == claude-* ]] && RESUME_ARGS+=(--allow-claude)
+            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
         close_review_if_verdict
         check_tree; tree_status=$?
@@ -877,9 +882,20 @@ if [[ $VERDICT == PASS ]]; then
     if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='READY (1 fix round)'; fi
     finish
 fi
-if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='NEEDS-PM: FIX after one fix round'; finish; fi
 python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | sed -nE '/^(.+):([0-9]+) — (.+)$/p' > "$FINDINGS"
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { STATE='NEEDS-PM: route failed'; finish; }
+if grep -q '^MISSING:' "$OUT" || python3 - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
+import re, sys
+for line in open(sys.argv[1], encoding='utf-8'):
+    match = re.match(r'^(.*):[0-9]+ — ', line)
+    if match:
+        path = match.group(1)
+        if re.search(r'(^|/)build/logs/', path) or path.rsplit('/', 1)[-1] == sys.argv[2]:
+            sys.exit(0)
+sys.exit(1)
+PYMISSING
+then STATE='NEEDS-PM: review input missing'; finish; fi
+if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='NEEDS-PM: FIX after one fix round'; finish; fi
 if grep -q '^DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
 [[ -s $FINDINGS ]] || { STATE='NEEDS-PM: FIX without precise findings'; finish; }
 FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
