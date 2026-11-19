@@ -678,7 +678,11 @@ PY
     { IFS= read -r carried_model; IFS= read -r carried_effort; IFS= read -r carried_cap; } <<<"$carried"
     if ((!MODEL_SET)) && [[ -n "${carried_model:-}" ]]; then
         if [[ "$carried_model" == claude-* ]]; then
-            if ((ALLOW_CLAUDE)) && [[ "$carried_model" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high)|-thinking)?$ ]]; then
+            if [[ "$carried_model" =~ ^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high)|-thinking)?$ ]]; then
+                if ((!ALLOW_CLAUDE)); then
+                    echo "agent-agy: previous run used $carried_model; pass --allow-claude (or --model) to resume it" >&2
+                    exit 2
+                fi
                 MODEL="$carried_model"
             fi
         elif [[ "$carried_model" =~ ^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$ ]]; then

@@ -238,7 +238,7 @@ def state_step(state):
     if text.startswith('READY'):
         return 4
     reason = text[len('NEEDS-PM:'):].strip() if text.startswith('NEEDS-PM:') else ''
-    if reason.startswith(('design finding', 'no reviewer verdict', 'FIX without precise findings')):
+    if reason.startswith(('design finding', 'no reviewer verdict', 'FIX without precise findings', 'review input missing')):
         return 3
     if reason.startswith('verify failed'):
         return 2

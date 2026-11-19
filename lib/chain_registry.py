@@ -95,7 +95,7 @@ def replaceable(state, fix_ran=False, verify_passed=True):
     state = state or ''
     if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
         return True
-    if state == 'READY (no review)':
+    if state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'NEEDS-PM: review input missing'):
         return True
     if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
         return True
