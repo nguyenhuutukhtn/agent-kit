@@ -90,9 +90,11 @@ def write(record):
             os.unlink(temp)
 
 
-def replaceable(state, fix_ran=False, verify_passed=True):
+def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
     """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
     state = state or ''
+    if coder_failed and (state.startswith('NEEDS-PM: coder exit ') or state == 'NEEDS-PM: coder interrupted (resume)'):
+        return True
     if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
         return True
     if state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'NEEDS-PM: review input missing'):
@@ -109,9 +111,9 @@ def entry_flags(ident):
     try:
         with open(os.path.join(DIRECTORY, ident + '.entry'), encoding='utf-8') as f:
             entry = json.load(f)
-            return entry.get('fix_ran') is True, entry.get('verify_passed', True) is not False
+            return entry.get('fix_ran') is True, entry.get('verify_passed', True) is not False, entry.get('coder_failed') is True
     except (OSError, ValueError, AttributeError):
-        return False, True
+        return False, True, False
 
 
 def admit(args):

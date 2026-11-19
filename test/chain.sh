@@ -824,6 +824,31 @@ PYFIXSTATE
 REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+# Coder exits leave a checkpoint that permits a hand-resumed tree to be verified.
+coder_failed_chain() { reset_case; CODER_FAIL=${1:-3}; export CODER_FAIL; run_chain; unset CODER_FAIL; }
+entry_coder_failed() { python3 -c 'import json,sys; assert json.load(open(sys.argv[1])).get("coder_failed") is (sys.argv[2] == "true")' "$AGENT_RUNS_DIR/chains/task.entry" "$1"; }
+coder_failed_chain; printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement after coder exit verifies and reviews'; check test "$code" -eq 6; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check contains build/logs/task.chain.md 'Coder exit: 3'; check contains build/logs/task.chain.md 'Replacement: running Verify after coder exit 3'; check count_is agent-deepseek 1; check count_is agent-agy 1; check entry_coder_failed false; check python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["verify_passed"] is True' "$AGENT_RUNS_DIR/chains/task.entry"
+coder_failed_chain; CHECK_FAIL=always; export CHECK_FAIL
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset CHECK_FAIL
+name='replacement after coder exit red verify needs pm'; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed:'; check count_is agent-deepseek 0; check entry_coder_failed true
+printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+coder_failed_chain 7
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replacement after coder interrupted reviews'; check test "$code" -eq 6; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check contains build/logs/task.chain.md 'Coder exit: 7'
+coder_failed_chain; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='replacement after coder exit FIX routes one round'; check test "$swap_code" -eq 0; check count_is agent-route 1; check contains build/logs/task.chain.md 'READY (1 fix round)'
+coder_failed_chain
+python3 - "$AGENT_RUNS_DIR/chains/task.entry" <<'PYLEGACYCODER'
+import json,sys
+p=sys.argv[1]; entry=json.load(open(p)); del entry['coder_failed']; json.dump(entry,open(p,'w'))
+PYLEGACYCODER
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='coder exit entry without coder_failed is refused'; check test "$swap_code" -eq 2; check count_is agent-deepseek 0
 # Failed initial Verify retains a checkpoint for replacement on the unchanged tree.
 failed_verify_chain() {
  reset_case; rm -f "$T/verify-green"; makebrief '"$T/check" && test -f "$T/verify-green"'
