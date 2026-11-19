@@ -14,6 +14,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/xdg"
+export XDG_CONFIG_HOME="$T/xdg"
 export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 export AGENT_RUNS_DIR="$T/runs"
 real_user_turn_temp_leaks() { python3 - "$HOME/.agent-runs/user-turn.json" "$T" <<'PY'
@@ -196,7 +198,8 @@ ok "agent-run --model needs a value" "$?" "2"
 agent-run BAD-EFFORT --effort >/dev/null 2>&1
 ok "agent-run --effort needs a value" "$?" "2"
 # ---- OS notifier: best effort, config/env gates, and fake notify-send argv ----
-NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN"
+NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN" "$T/xdg"
+export XDG_CONFIG_HOME="$T/xdg"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
 chmod +x "$NOTIFY_BIN/notify-send"
 (cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "PR ready" "body" --url https://example.test >/dev/null)
@@ -206,6 +209,16 @@ rm -f "$NOTIFY_LOG"
 (cd "$REPO" && AGENT_NOTIFY=0 DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify quiet body >/dev/null)
 sleep 0.1
 ok "AGENT_NOTIFY disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "none"
+USER_CFG="$T/user-cfg"; mkdir -p "$USER_CFG/agent-kit"
+printf '  off  \n' >"$USER_CFG/agent-kit/notify"
+(cd "$REPO" && XDG_CONFIG_HOME="$USER_CFG" AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "quiet file" body >/dev/null)
+sleep 0.1
+ok "notify file off disables" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "none"
+printf 'on\n' >"$USER_CFG/agent-kit/notify"
+(cd "$REPO" && XDG_CONFIG_HOME="$USER_CFG" AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "active file" body >/dev/null)
+wait_for_file "$NOTIFY_LOG"
+ok "notify file on allows" "$([[ -e "$NOTIFY_LOG" ]] && echo called || echo none)" "called"
+rm -f "$NOTIFY_LOG" "$USER_CFG/agent-kit/notify"
 rm -f "$AGENT_RUNS_DIR/user-turn.json"
 (cd "$REPO/sub" && AGENT_NOTIFY=0 agent-notify "one" "body" >/dev/null)
 ok "agent-notify records repo toplevel" "$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/user-turn.json'))[0]['cwd'])")" "$REPO"

@@ -4,11 +4,12 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_KIT_CACHE="$T/cache"
+unset CLAUDE_CONFIG_DIR
 mkdir -p "$HOME"
 FAIL=0
 check() { if "$@"; then echo "ok $name"; else echo "FAIL $name"; FAIL=1; fi; }
 name='statusline writes cache from rate_limits'
-printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1794710400},"seven_day":{"used_percentage":41,"resets_at":1795000000}}}' | bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
+printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1794710400},"seven_day":{"used_percentage":41,"resets_at":1795000000}}}' | CLAUDE_CONFIG_DIR= bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
 check python3 -c 'import json,sys,os; p=json.load(open(sys.argv[1])); assert p["five_hour"]["used_percentage"]==23.5 and p["seven_day"]["used_percentage"]==41 and os.stat(sys.argv[1]).st_mode & 0o777 == 0o600; assert open(sys.argv[2]).read().strip()=="Sonnet · 5h 76% · wk 59%"' "$AGENT_KIT_CACHE/claude-rate.json" "$T/out"
 cp "$AGENT_KIT_CACHE/claude-rate.json" "$T/before"
 name='statusline keeps cache when rate_limits absent'
@@ -20,6 +21,22 @@ check bash -c 'test "$(cat "$1")" = "5h 76% · wk 59%"' _ "$T/out"
 name='statusline invalid json exits 0'
 printf garbage | bash "$HERE/hooks/claude-statusline.sh" > "$T/out"; status=$?
 check bash -c 'test "$1" = 0 && ! grep -q Traceback "$2"' _ "$status" "$T/out"
+cp "$AGENT_KIT_CACHE/claude-rate.json" "$T/before"
+name='statusline per-account snapshot with CLAUDE_CONFIG_DIR'
+printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":1794710400}}}' | CLAUDE_CONFIG_DIR="$T/claude-b" bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
+check bash -c 'cmp -s "$1" "$2"' _ "$T/before" "$AGENT_KIT_CACHE/claude-rate.json"
+check python3 -c 'import glob,json,sys,os; p=glob.glob(sys.argv[1]+"/claude-rate.*.json"); b=[x for x in p if json.load(open(x)).get("account")=="claude-b"]; assert len(b)==1; d=json.load(open(b[0])); assert d["five_hour"]["used_percentage"]==10 and d["account"]=="claude-b" and os.stat(b[0]).st_mode & 0o777 == 0o600' "$AGENT_KIT_CACHE"
+name='statusline second non-default account does not overwrite first'
+printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":30,"resets_at":1794710400}}}' | CLAUDE_CONFIG_DIR="$T/claude-c" bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
+check bash -c 'cmp -s "$1" "$2"' _ "$T/before" "$AGENT_KIT_CACHE/claude-rate.json"
+check python3 -c 'import glob,json,sys; p=glob.glob(sys.argv[1]+"/claude-rate.*.json"); accs={json.load(open(x)).get("account"): json.load(open(x))["five_hour"]["used_percentage"] for x in p}; assert accs.get("claude-b")==10 and accs.get("claude-c")==30' "$AGENT_KIT_CACHE"
+name='statusline non-default dir named claude does not overwrite default'
+printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1794710400}}}' | CLAUDE_CONFIG_DIR="$T/work/claude" bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
+check bash -c 'cmp -s "$1" "$2"' _ "$T/before" "$AGENT_KIT_CACHE/claude-rate.json"
+check python3 -c 'import glob,json,sys; p=glob.glob(sys.argv[1]+"/claude-rate.*.json"); accs={json.load(open(x)).get("account"): json.load(open(x))["five_hour"]["used_percentage"] for x in p}; assert accs.get("claude")==40' "$AGENT_KIT_CACHE"
+name='statusline explicit default dir normalizes to -'
+printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1794710400}}}' | CLAUDE_CONFIG_DIR="$HOME/.claude" bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
+check python3 -c 'import json,sys; d=json.load(open(sys.argv[1]+"/claude-rate.json")); assert d["account"]=="-" and d["five_hour"]["used_percentage"]==50' "$AGENT_KIT_CACHE"
 name='install-hooks adds statusLine'
 printf '{}\n' > "$T/settings"
 python3 "$HERE/hooks/install_hooks.py" --settings "$T/settings" > /dev/null

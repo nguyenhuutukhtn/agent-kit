@@ -163,6 +163,38 @@ ok "claude $bad updated is n/a" "$("$CLI" --pool claude)" 'claude - - n/a -'
 done
 rm "$AGENT_KIT_CACHE/claude-rate.json"
 ok 'claude no cache is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+cat > "$AGENT_KIT_CACHE/claude-rate.default.json" <<'PYTEST'
+{"updated":1794441600,"account":"-","five_hour":{"used_percentage":10,"resets_at":1794710400}}
+PYTEST
+cat > "$AGENT_KIT_CACHE/claude-rate.acc2.json" <<'PYTEST'
+{"updated":1794441600,"account":"claude-b","five_hour":{"used_percentage":20,"resets_at":1794710400}}
+PYTEST
+"$CLI" --pool claude > "$T/multi"
+if grep -q '^claude - 5h 90% ' "$T/multi" && grep -q '^claude claude-b 5h 80% ' "$T/multi"; then echo 'ok claude multi-account rows'; else echo "FAIL claude multi-account rows: $(cat "$T/multi")"; FAIL=1; fi
+rm -f "$AGENT_KIT_CACHE/claude-rate.default.json"
+cat > "$AGENT_KIT_CACHE/claude-rate.acc2.json" <<'PYTEST'
+{"updated":1794423600,"account":"claude-b","five_hour":{"used_percentage":20,"resets_at":1}}
+PYTEST
+ok 'claude all expired shows stale hint' "$("$CLI" --pool claude)" 'claude - - n/a (last snapshot 5h ago) -'
+rm -f "$AGENT_KIT_CACHE/claude-rate.acc2.json"
+python3 - "$HERE/lib" <<'PYTEST'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from quota import resolve_claude_account, claude_cache_tag
+assert resolve_claude_account("") == ("-", "default", True)
+assert resolve_claude_account(None) == ("-", "default", True)
+assert resolve_claude_account("~/.claude") == ("-", "default", True)
+assert resolve_claude_account(os.path.expanduser("~/.claude")) == ("-", "default", True)
+acc, key, is_def = resolve_claude_account("~/work/claude")
+assert acc == "claude" and not is_def and key == os.path.realpath(os.path.expanduser("~/work/claude"))
+acc_b, key_b, is_def_b = resolve_claude_account("~/.claude-b")
+assert acc_b == "claude-b" and not is_def_b
+tag_acc, tag_val, tag_def = claude_cache_tag("~/.claude-b")
+assert tag_acc == "claude-b" and not tag_def and len(tag_val) == 16
+tag_acc0, tag_val0, tag_def0 = claude_cache_tag("")
+assert tag_acc0 == "-" and tag_def0 and len(tag_val0) == 16
+PYTEST
+if [[ $? -eq 0 ]]; then echo 'ok claude resolve_claude_account helper'; else echo 'FAIL claude resolve_claude_account helper'; FAIL=1; fi
 "$CLI" --pool vercel > "$T/rows"
 if grep -q '^vercel - - n/a -$' "$T/rows" && [[ ! -s "$T/hits" ]]; then echo 'ok vercel no profile no request'; else echo 'FAIL vercel no profile no request'; FAIL=1; fi
 printf '%s\n' '{"api_key":"test-secret-key","base_url":"https://example.com"}' > "$AGENT_KIT_PROVIDERS/vercel.json"

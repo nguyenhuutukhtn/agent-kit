@@ -47,6 +47,14 @@ finally:
     except Exception: pass
 PY
 [[ ${AGENT_NOTIFY:-1} == 0 ]] && exit 0
+_notify_file="${XDG_CONFIG_HOME:-$HOME/.config}/agent-kit/notify"
+if [[ -f "$_notify_file" ]]; then
+    _notify_word=''
+    read -r _notify_word < "$_notify_file" 2>/dev/null || true
+    _notify_word="${_notify_word#"${_notify_word%%[![:space:]]*}"}"
+    _notify_word="${_notify_word%"${_notify_word##*[![:space:]]}"}"
+    [[ "$_notify_word" == "off" ]] && exit 0
+fi
 src=${BASH_SOURCE[0]}; case $src in /*) ;; *) src=$PWD/$src ;; esac
 root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd) || exit 0
 os_enabled=$(python3 "$root/lib/config.py" notify.os 2>/dev/null || printf 'true')

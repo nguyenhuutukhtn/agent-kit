@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import math
@@ -207,29 +208,106 @@ def cache_dir():
     return Path(os.environ.get("AGENT_KIT_CACHE") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-kit")
 
 
+def resolve_claude_account(cfg_dir):
+    """Normalize Claude config directory to (account, hash_key, is_default)."""
+    if not cfg_dir:
+        return "-", "default", True
+    norm = os.path.realpath(os.path.expanduser(cfg_dir))
+    default_dir = os.path.realpath(os.path.expanduser("~/.claude"))
+    if norm == default_dir:
+        return "-", "default", True
+    raw_base = os.path.basename(os.path.normpath(cfg_dir))
+    stripped = raw_base.lstrip(".") if len(raw_base) > 1 and raw_base.startswith(".") else raw_base
+    return stripped or norm, norm, False
+
+
+def claude_cache_tag(cfg_dir):
+    account, key, is_default = resolve_claude_account(cfg_dir)
+    tag = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return account, tag, is_default
+
+
 def na_row(pool):
     return {"pool": pool, "account": "-", "window": "-", "remaining": "n/a", "reset": "-"}
 
 
 def claude_rows():
-    rows = []
-    try:
-        data = json.loads((cache_dir() / "claude-rate.json").read_text())
-        updated = data["updated"]
-        if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not math.isfinite(updated):
-            return [na_row("claude")]
-        age = max(0, int(now_utc().timestamp() - updated))
-        for key, label in (("five_hour", "5h"), ("seven_day", "weekly")):
-            try:
-                window = data[key]
-                used, reset = window["used_percentage"], window["resets_at"]
-                if isinstance(used, bool) or isinstance(reset, bool) or not isinstance(used, (int, float)) or not isinstance(reset, (int, float)) or not math.isfinite(used) or not math.isfinite(reset) or reset <= now_utc().timestamp():
-                    continue
-                rows.append({"pool": "claude", "account": "-", "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset), "age": age})
-            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+    root = cache_dir()
+    if not root.exists():
+        return [na_row("claude")]
+    candidates = []
+    legacy = root / "claude-rate.json"
+    if legacy.is_file():
+        candidates.append(legacy)
+    for p in sorted(root.glob("claude-rate.*.json")):
+        if p.is_file():
+            candidates.append(p)
+    if not candidates:
+        return [na_row("claude")]
+
+    accounts = {}
+    newest_updated = None
+
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
                 continue
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        pass
+            updated = data.get("updated")
+            if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not math.isfinite(updated):
+                continue
+            if newest_updated is None or updated > newest_updated:
+                newest_updated = updated
+            age = max(0, int(now_utc().timestamp() - updated))
+            cfg = data.get("config_dir")
+            if isinstance(cfg, str) and cfg:
+                account, _, _ = resolve_claude_account(cfg)
+            else:
+                account = data.get("account")
+                if not account or not isinstance(account, str):
+                    name = path.name
+                    if name in ("claude-rate.json", "claude-rate.default.json"):
+                        account = "-"
+                    elif name.startswith("claude-rate.") and name.endswith(".json"):
+                        part = name[len("claude-rate."):-len(".json")]
+                        account = "-" if part == "default" else part
+                    else:
+                        account = "-"
+                elif account != "-":
+                    account, _, _ = resolve_claude_account(account)
+            account_rows = []
+            for key, label in (("five_hour", "5h"), ("seven_day", "weekly")):
+                try:
+                    window = data[key]
+                    used, reset = window["used_percentage"], window["resets_at"]
+                    if isinstance(used, bool) or isinstance(reset, bool) or not isinstance(used, (int, float)) or not isinstance(reset, (int, float)) or not math.isfinite(used) or not math.isfinite(reset):
+                        continue
+                    if reset <= now_utc().timestamp():
+                        continue
+                    account_rows.append({"pool": "claude", "account": account, "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset), "age": age})
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    continue
+            if account_rows:
+                if account not in accounts or updated > accounts[account]["updated"]:
+                    accounts[account] = {"updated": updated, "rows": account_rows}
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            continue
+
+    if not accounts:
+        if newest_updated is not None:
+            age_sec = max(0, int(now_utc().timestamp() - newest_updated))
+            if age_sec < 3600:
+                age_str = f"{age_sec // 60}m"
+            elif age_sec < 48 * 3600:
+                age_str = f"{age_sec // 3600}h"
+            else:
+                age_str = f"{age_sec // 86400}d"
+            return [{"pool": "claude", "account": "-", "window": "-", "remaining": f"n/a (last snapshot {age_str} ago)", "reset": "-"}]
+        return [na_row("claude")]
+
+    rows = []
+    for acc in sorted(accounts.keys(), key=lambda a: (0 if a == "-" else 1, a)):
+        rows.extend(accounts[acc]["rows"])
     return rows or [na_row("claude")]
 
 
@@ -343,7 +421,7 @@ def account_minima(rows, pool):
 def gate(rows, pool, pct):
     """(status, passing account or None): 0 when the pool may run, 4 when every account is below pct."""
     selected = [r for r in rows if r["pool"] == pool]
-    if selected and selected[0]["remaining"] == "n/a":
+    if selected and str(selected[0]["remaining"]).startswith("n/a"):
         return 0, None
     if selected and selected[0]["remaining"] == "balance":
         return (0, "-") if selected[0]["balance_usd"] >= VERCEL_MIN_USD else (4, None)
@@ -356,8 +434,8 @@ def display(row):
         return f"{row['pool']} {row['account']} balance ${row['balance_usd']:.2f} {row['reset']}"
     if row["remaining"] == "not-logged-in":
         return f"{row['pool']} {row['account']} - not-logged-in -"
-    if row["remaining"] == "n/a":
-        return f"{row['pool']} - - n/a -"
+    if str(row["remaining"]).startswith("n/a"):
+        return f"{row['pool']} - - {row['remaining']} -"
     if row["remaining"] == "error":
         return f"{row['pool']} - - error {row['reset']}"
     age_suffix = ""
