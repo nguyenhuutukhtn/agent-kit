@@ -45,6 +45,7 @@ close	bash test/close.sh
 agy-accounts	bash test/agy-accounts.sh
 agy-edit-only	bash test/agy-edit-only.sh
 agy-status	bash test/agy-status.sh
+agy-interrupt	bash test/agy-interrupt.sh
 models	bash test/models.sh
 provider-failover	bash test/provider-failover.sh
 quota	bash test/quota.sh
