@@ -18,6 +18,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
 | repo.regen_paths | [] | Paths the check may regenerate and commit when they are its only changes. |
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
+| pm.status_keep_days | 5 | Age in days after which `agent-task done` archives closed STATUS entries. |
 | pm.max_workers | 1 | Worktree task limit: 1 or 2. `agent-task start --worktree` checks it now; `agent-chain` enforces the live cap later (AK-parallel-b). |
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
@@ -39,6 +40,14 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 
 
 Codex writing workers without cache flags, DeepSeek/GLM, Qwen, and agy writing workers on file-token accounts request the shared jail. Jailed agy runs have full permissions; the default keyring account and other unjailed agy runs use the allow-list. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
+
+
+Claude hooks installed by `agent-kit install-hooks` support these guard settings:
+
+- `AGENT_KIT_PM_GUARD=0` disables Claude PM context and polling warnings.
+- `AGENT_KIT_CONTEXT_WARN` sets the context warning threshold (default 150000 tokens).
+- `AGENT_KIT_CONTEXT_STEP` sets the additional tokens between context warnings (default 50000).
+- `AGENT_KIT_IMAGE_MAX_PX` sets the read guard image long-side limit (default 1280 pixels).
 
 ## Workspace mode
 

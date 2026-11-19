@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fail open if the payload or filesystem cannot be inspected.
 { python3 -c '
-import json, os, select, stat, sys, time
+import hashlib, json, os, select, shutil, stat, subprocess, sys, time
 
 def read_stdin():
     chunks = []
@@ -43,6 +43,41 @@ try:
         ext = os.path.splitext(name)[1].lower().lstrip(".")
         if all(inp.get(key) is None for key in ("offset", "limit", "pages")) and ext not in ("png", "jpg", "jpeg", "gif", "webp", "pdf", "ipynb") and stat.S_ISREG(info.st_mode) and info.st_size > threshold:
             reason = "agent-kit read guard: %s is %d KB; read only what you need: Read with offset/limit, grep -n PATTERN <path>, or a short python3/jq filter that prints the answer. Logs: agent-task ci <ID> / agent-task check <ID>." % (name, info.st_size // 1024)
+    if not reason and ext in ("png", "jpg", "jpeg", "webp") and "pages" not in inp:
+        try:
+            maximum = int(os.environ.get("AGENT_KIT_IMAGE_MAX_PX", "1280"))
+            if maximum < 64: maximum = 1280
+        except ValueError: maximum = 1280
+        probe, ffmpeg, sips = shutil.which("ffprobe"), shutil.which("ffmpeg"), shutil.which("sips")
+        if probe:
+            dims = subprocess.check_output([probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path], stderr=subprocess.DEVNULL, timeout=15, text=True).strip().split(",")
+            width, height = int(dims[0]), int(dims[1])
+        elif sips:
+            dims = subprocess.check_output([sips, "-g", "pixelWidth", "-g", "pixelHeight", path], stderr=subprocess.DEVNULL, timeout=15, text=True)
+            import re
+            width = int(re.search(r"pixelWidth:\s*(\d+)", dims).group(1)); height = int(re.search(r"pixelHeight:\s*(\d+)", dims).group(1))
+        else: sys.exit(0)
+        if width > 0 and height > 0 and max(width, height) > maximum:
+            w2 = max(1, round(width * maximum / max(width, height))); h2 = max(1, round(height * maximum / max(width, height)))
+            cache = os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit")
+            directory = os.path.join(cache, "img"); os.makedirs(directory, exist_ok=True)
+            key = hashlib.sha1(repr((path, info.st_mtime_ns, info.st_size, maximum)).encode()).hexdigest()
+            output = os.path.join(directory, key + os.path.splitext(name)[1])
+            if not os.path.isfile(output):
+                import tempfile
+                fd, temp = tempfile.mkstemp(suffix=os.path.splitext(name)[1], dir=directory); os.close(fd)
+                try:
+                    if ffmpeg:
+                        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", path, "-vf", "scale=%d:%d" % (w2, h2), temp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                    elif sips:
+                        subprocess.run([sips, "-Z", str(maximum), path, "--out", temp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                    else: sys.exit(0)
+                    if not os.path.isfile(temp) or os.path.getsize(temp) == 0: sys.exit(0)
+                    os.replace(temp, output)
+                finally:
+                    if os.path.exists(temp): os.unlink(temp)
+            updated = dict(inp); updated["file_path"] = output
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": "agent-kit read guard: image downscaled %dx%d -> %dx%d" % (width, height, w2, h2), "updatedInput": updated}}))
     if reason:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
 except Exception:

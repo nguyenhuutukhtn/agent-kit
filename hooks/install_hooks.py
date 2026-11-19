@@ -36,13 +36,13 @@ def entry(script, event):
 
 # (event, matcher or None, script)
 SAMPLE = [("PostToolUse", "Agent|Task", "dump-sample.sh"), ("SubagentStop", None, "dump-sample.sh")]
-REAL = [("PreToolUse", "Read", "claude-read-guard.sh"), ("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
+REAL = [("PostToolUse", None, "claude-pm-guard.sh"), ("PreToolUse", "Read", "claude-read-guard.sh"), ("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
 
 if codex and not os.path.exists(os.path.join(HERE, "codex-read-guard.sh")):
     sys.exit("hooks/codex-read-guard.sh does not exist yet")
 
 if mode == "real" and not codex:
-    for required in ("claude-subagent.sh", "claude-pm.sh", "claude-read-guard.sh", "claude-statusline.sh"):
+    for required in ("claude-subagent.sh", "claude-pm.sh", "claude-pm-guard.sh", "claude-read-guard.sh", "claude-statusline.sh"):
         if not os.path.exists(os.path.join(HERE, required)):
             sys.exit("hooks/%s does not exist yet (run --sample first)" % required)
 
