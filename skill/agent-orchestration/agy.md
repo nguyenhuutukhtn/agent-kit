@@ -1,13 +1,12 @@
 # Antigravity (agy) worker reference
 
-`agent-agy` runs the Antigravity CLI (`agy`) on weekly-only quota with `gemini-3.8-flash-high`,
-`gemini-3.8-flash-medium`, `gemini-3.8-flash-low`, `claude-sonnet-4-6`,
-`claude-opus-4-6-thinking`, or `gpt-oss-120b-medium` (`claude-*` models are refused unless `--allow-claude`).
-Argon and Claude 5.5 models are gone since 2026-11-11 (agy 1.5.5, promotion ended).
-`agent-agy --models [--account A]` lists accepted ids; launch refuses others.
+`agent-agy` runs the Antigravity CLI (`agy`) on weekly-only quota. The catalog differs per account:
+`agent-agy --models [--account A]` lists accepted ids; launch refuses others. As of 2026-11-19 acc3 also offers
+`gemini-4-neon-high` (registry `agy-neon-high`, near-Opus, drains quota fast, ask first) and `claude-sonnet-5-5-medium`
+(`agy-sonnet-55`). `claude-*` models are refused unless `--allow-claude`; Claude via agy needs no user approval.
 Measured 2026-11-11 on acc4: one ~41k-token Flash High call cost 2% of the weekly Gemini pool, one ~48k-token
 Sonnet 4.6 call 9% of the weekly Claude+GPT pool; Flash often answers `503 No capacity available` (retried by agy,
-quota still spent). Claude 4.6 and GPT-OSS are reported to leave free accounts on 2026-11-18.
+quota still spent).
 
 ## Accounts and authentication
 
@@ -16,6 +15,8 @@ weekly window resets soonest among those above `--account-min`, using expiring q
 `.gemini/antigravity-cli/antigravity-oauth-token` file exists and is non-empty. Re-running
 `agent-agy --account-add <name>` retries login for a half-created account. Extra-account quota reads are capped by
 `AGENT_AGY_QUOTA_SECONDS` (30 seconds by default).
+A registry row may set `accounts = ["acc3"]` (user registry) for a model offered on some accounts only;
+`agent-route pick` then checks quota on those accounts and appends `--account`.
 
 ## Permissions and presets
 
