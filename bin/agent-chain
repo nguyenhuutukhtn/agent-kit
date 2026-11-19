@@ -59,7 +59,8 @@ except (OSError, ValueError):
     entry = None
 fix_ran = bool(entry) and entry.get('fix_ran') is True
 verify_passed = not entry or entry.get('verify_passed', True) is not False
-if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran, verify_passed):
+coder_failed = bool(entry) and entry.get('coder_failed') is True
+if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran, verify_passed, coder_failed):
     fail('cannot replace reviewer in state ' + str(record.get('state')))
 try:
     command = entry['command']
@@ -431,14 +432,15 @@ for entry in repos:
      if not owned(path) and not generated(path): outside.append(path)
 snapshot={'files':result,'outside':sorted(set(outside))}
 with open(sys.argv[3],'w') as f: json.dump(snapshot,f,sort_keys=True)
-if sys.argv[7] in ('checkpoint', 'failed-checkpoint'):
+if sys.argv[7] in ('checkpoint', 'failed-checkpoint', 'coder-failed'):
  directory=os.path.join(sys.argv[6], 'chains')
  saved_repos=json.load(open(sys.argv[1]))
  entry=dict(id=sys.argv[4], brief=sys.argv[8], coder_exit=sys.argv[9], root=sys.argv[10],
             worktree=sys.argv[2], workspace_base=sys.argv[11], base_branch=sys.argv[12],
             decisions=open(sys.argv[13], encoding='utf-8').read(), verify_pairs=json.load(open(sys.argv[14])),
             verify_minutes=sys.argv[15], fix_minutes=sys.argv[16], command=sys.argv[17:],
-            tree=snapshot, repos=saved_repos, fix_ran=False, verify_passed=(sys.argv[7] == 'checkpoint'))
+            tree=snapshot, repos=saved_repos, fix_ran=False, verify_passed=(sys.argv[7] == 'checkpoint'),
+            coder_failed=(sys.argv[7] == 'coder-failed'))
  os.makedirs(directory,exist_ok=True)
  fd,path=tempfile.mkstemp(dir=directory,prefix='.entry-')
  try:
@@ -472,7 +474,9 @@ directory = os.path.join(sys.argv[3], 'chains')
 path = os.path.join(directory, ident + '.entry')
 with open(path, encoding='utf-8') as f: entry = json.load(f)
 entry['tree'] = snapshot
-if sys.argv[4] == 'verified': entry['verify_passed'] = True
+if sys.argv[4] == 'verified':
+    entry['verify_passed'] = True
+    entry['coder_failed'] = False
 fd, temp = tempfile.mkstemp(dir=directory, prefix='.entry-')
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(entry, f)
@@ -528,11 +532,11 @@ PYLOCK
     TREE_MODE=$(python3 - "$PRIVATE/entry.json" "$PRIVATE/current.json" <<'PYCHECK'
 import json,sys
 entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
-print('same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
+print('coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
     case $TREE_MODE in
-        same|post-fix) ;;
+        same|post-fix|coder-failed) ;;
         changed) echo 'agent-chain: tree changed since Verify; rerun the chain' >&2; exit 2 ;;
         *) echo 'agent-chain: cannot read review checkpoint' >&2; exit 2 ;;
     esac
@@ -656,6 +660,12 @@ printf -v CODER_CMD '%q ' "$@"
 if [[ $REPLACE == 0 ]]; then
 python3 "$LIB/chain_registry.py" phase "$ID" coding || true
 "$@" >>"$LOG" 2>&1; CODER_EXIT=$?
+if [[ $CODER_EXIT -ne 0 ]]; then
+    ENTRY_BASE=$WORKSPACE_BASE
+    if [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch); then
+        tree "$PRIVATE/coder-failed.json" coder-failed || true
+    fi
+fi
 if [[ $CODER_EXIT -eq 7 ]]; then
     STATE='NEEDS-PM: coder interrupted (resume)'
     finish
@@ -676,7 +686,11 @@ if [[ $NO_REVIEW == 1 ]]; then STATE='READY (no review)'; finish; fi
 else
     CODER_EXIT=$RESTORED_EXIT
     if python3 -c 'import json,sys; sys.exit(not (json.load(open(sys.argv[1])).get("verify_passed", True) is False))' "$PRIVATE/entry.json"; then
-        echo 'Replacement: rerunning Verify after verify failed' >> "$LOG"
+        if [[ $TREE_MODE == coder-failed ]]; then
+            echo "Replacement: running Verify after coder exit $CODER_EXIT" >> "$LOG"
+        else
+            echo 'Replacement: rerunning Verify after verify failed' >> "$LOG"
+        fi
         python3 "$LIB/chain_registry.py" phase "$ID" verify || true
         FAILED=$(verify verify) || { STATE="NEEDS-PM: verify failed: $FAILED"; finish; }
         tree "$PRIVATE/reverified.json" || { STATE='NEEDS-PM: cannot save review state'; finish; }
