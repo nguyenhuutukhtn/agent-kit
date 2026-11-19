@@ -45,4 +45,4 @@ The tab shows the brief (docs/tasks/<ID>.md, snapshot in build/logs/<ID>.brief.m
 
 A Codex worker exceeding three times the historical median uncached tokens for its model and role triggers a PM warning and continues. At six times the median, `caps.token_hard = true` enables a hard stop; the default is soft-only. A hard stop appears as `NEEDS-PM: coder exit 124` with `token cap:` in `<ID>.killed`. DeepSeek is checked after the run.
 
-DeepSeek and Codex reviewers use their registry row providers; a DeepSeek reviewer resume uses those providers, and a down provider gets one fresh retry before or after the resume.
+DeepSeek and Codex reviewers use their registry row providers; DeepSeek and Codex reviewer resumes use those providers, and a down provider gets one fresh retry before or after the resume.

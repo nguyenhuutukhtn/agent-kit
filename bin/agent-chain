@@ -832,7 +832,7 @@ VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
     RESUME=last
     REVIEW_FRESH_RETRY=0
-    if [[ $REVIEWER == deepseek ]]; then
+    if [[ $REVIEWER == deepseek || $REVIEWER == codex:* ]]; then
         REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
 import json, sys
 try:
@@ -852,6 +852,8 @@ PYPROVIDER
             VERDICT=$(verdict); VERDICT=${VERDICT:-none}
             [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict (provider down)'; finish; }
         fi
+    fi
+    if [[ $REVIEWER == deepseek ]]; then
         RESUME=$(review_session "$REVIEW_LOG_OFFSET")
         if [[ $VERDICT == none && -z $RESUME ]]; then
             # Only a recorded start failure is retried. No session without that marker means deepcode
@@ -879,13 +881,17 @@ PYPROVIDER
             RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)
             [[ ${REVIEWER#agy:} == claude-* ]] && RESUME_ARGS+=(--allow-claude)
             "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        elif [[ $REVIEWER == codex:* ]]; then
+            RESUME_ARGS=(agent-codex "$ID-review" --resume last --minutes 6)
+            [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
+            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
         close_review_if_verdict
         check_tree; tree_status=$?
         [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
         [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
         VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-        if [[ $REVIEWER == deepseek && $VERDICT == none && $REVIEW_FRESH_RETRY == 0 ]]; then
+        if [[ ( $REVIEWER == deepseek || $REVIEWER == codex:* ) && $VERDICT == none && $REVIEW_FRESH_RETRY == 0 ]]; then
             REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
 import json, sys
 try:

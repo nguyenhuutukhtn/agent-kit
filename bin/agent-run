@@ -135,7 +135,7 @@ shift
 python3 "$CHAIN_LIB/chain_registry.py" owner "$ID"
 owner_status=$?
 if [[ $owner_status -ne 0 ]]; then
-    if [[ $owner_status -eq 3 ]]; then exit 2; fi
+    if [[ $owner_status -eq 3 ]]; then exit 75; fi
     echo 'agent-run: cannot check chain ownership' >&2
     exit 1
 fi
@@ -282,7 +282,8 @@ if [[ "$JAIL_ACTIVE" != true ]]; then
     done
 fi
 # A resume must never restart a run that is still alive: that would overwrite the registry entry the live
-# worker and its watchdog still own. Checked before the log is opened, so a refusal leaves the log untouched.
+# worker and its watchdog still own. Exit 75 also covers an ID owned by a running chain.
+# Checked before the log is opened, so a refusal leaves the log untouched.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
     live_pid="$(python3 - "$RUNS/$ID.run.json" "$RUNSTATUS_LIB" <<'PY'
 import json, sys

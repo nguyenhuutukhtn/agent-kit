@@ -91,6 +91,7 @@ if [[ -n "$PROVIDERS" && -z "$RESUME" ]]; then
         [[ $attempted == 1 ]] || attempt_offset=0
         AGENT_KIT_FAILOVER_APPEND=$attempted "$0" "${launch[@]}"
         status=$?
+        [[ $status != 75 ]] || exit 75
         attempted=1
         usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((attempt_offset + 1)) | awk '/^usage: / {line=$0} END {print line}')
         [[ -n $usage_line ]] || usage_line='usage: unavailable'
