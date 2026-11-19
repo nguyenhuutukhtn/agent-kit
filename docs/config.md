@@ -245,7 +245,7 @@ remains the user's decision.
 ## Task close, usage ledger and scorecard
 
 `agent-task close <ID> [--size S|M|L] [--result pass|fix|fail] [--note "<text>"] [--runs <id>[,<id>…]] [--pm-since <ISO>] [--force]`
-does the PM's bookkeeping after a task verdict, in one command and at most four output lines:
+does the PM's bookkeeping after a task verdict, in one command and at most five output lines (one names the `token_log.md` path it wrote):
 
 - it sums every usage-ledger record of the task, inserts one `token_log.md` row directly below the table header
   (newest first), appends one record to `<pm.pm_dir>/scorecard.jsonl`, sets `"closed": "<ISO time>"` in each

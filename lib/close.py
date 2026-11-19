@@ -579,6 +579,7 @@ def main(argv=None):
         counted += ", no registry record: " + ", ".join(missing)
     print(counted)
     print("token_log: " + row)
+    print("token_log path: " + os.path.abspath(token_log))
     print("scorecard: " + scorecard_path)
     print(status_line(args.id, args.result, records, totals, date, pm))
     return 0
