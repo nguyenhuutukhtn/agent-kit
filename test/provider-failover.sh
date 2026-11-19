@@ -182,6 +182,16 @@ agent-deepseek FSTAY --resume S --providers a,b prompt >>"$T/stdout" 2>>"$T/stde
 grep -q 'provider b down; cannot resume on it' build/logs/FSTAY.out; note=$?
 [[ ! -e "$T/timeout-calls" ]]; no_call=$?
 ok 'resume stays on provider' "$status|$count_b|$down_status|$note|$no_call" '0|1|75|0|0'
+rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/argv"
+printf '{"provider":"b"}' > "$AGENT_RUNS_DIR/FCSTAY.run.json"
+agent-codex FCSTAY --resume S --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
+grep -q "model_provider=b.*127.0.0.1:$PORT/b.*resume S" "$T/argv"; called=$?
+python3 "$P" mark-down --name b --reason timeout
+rm -f "$T/argv"
+agent-codex FCSTAY --resume S --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; down_status=$?
+grep -q 'provider b down; cannot resume on it' build/logs/FCSTAY.out; note=$?
+[[ ! -e "$T/argv" ]]; no_call=$?
+ok 'codex resume stays on provider' "$status|$called|$down_status|$note|$no_call" '0|0|75|0|0'
 cat > "$T/bin/deepcode" <<'SH'
 #!/usr/bin/env bash
 printf 'run\n' >> "$FAKE_ROOT/http-invocations"

@@ -9,7 +9,7 @@ The wrapper reads the session id from `<ID>.log` (deepcode `session:` line, code
 to `running` with the new pid and then `exit N`, and exit notifications fire again. A resume keeps the first
 run's model, effort, wall-clock cap, brief and role unless this call passes new ones, and for Codex also its
 sandbox and cache flags (`--go`, `--pnpm`, …), so the worker really runs with them. A refused resume (the run
-is still alive, or the log is unsafe) exits 75 and changes nothing: no log line, no `<ID>.out`, no registry
+is still alive, or the log is unsafe), or a launch whose ID belongs to a running chain, exits 75 and changes nothing: no log line, no `<ID>.out`, no registry
 entry.
 
 A raw CLI resume (`codex exec … resume <session>`, `deepcode -r <session> -p`) bypasses the registry, tab and
@@ -24,7 +24,7 @@ For precise review findings that name the fix, `agent-review --route <ID> <findi
 Add `--provider NAME` (codex/deepseek) to run against a gateway profile in
 `${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json` (mode 0600; the name must match
 `^[a-z0-9][a-z0-9_-]*$` and `openai`, `ollama` and `lmstudio` are reserved); the key stays in the worker's
-environment, never in an argv or a log. A DeepSeek resume with `--providers` stays on the recorded session provider and exits 75 if it is down.
+environment, never in an argv or a log. A DeepSeek or Codex resume with `--providers` stays on the recorded session provider and exits 75 if it is down.
 
 ## Codex tier names
 

@@ -25,7 +25,7 @@ git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
 if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
-case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; elif [[ $2 == agents.allowed ]]; then echo codex; else echo main; fi;; esac
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -233,6 +233,21 @@ python3 "$SOURCE/lib/provider.py" mark-down --name default --reason 'http 5xx re
 export REVIEW_VERDICT=none
 run_chain
 name='chain-providers down fresh retry'; check test "$code" -eq 6; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'
+printf '[model.codex-terra]\nproviders = ["default", "gateway"]\n' > "$T/chain-providers.toml"
+REVIEWER=codex:terra; export REVIEWER
+reset_case; rm -f "$AGENT_KIT_CACHE/provider-health.json"; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain
+name='chain-providers codex resume passes providers'; check test "$code" -eq 0; check resume_ok agent-codex providers; check contains build/logs/task.chain.md 'State: READY'
+for retry_verdict in PASS none; do
+    reset_case; rm -f "$AGENT_KIT_CACHE/provider-health.json"
+    REVIEW_VERDICT=none RESUME_VERDICT=none DOWN_ON_RESUME=1 FRESH_RETRY_VERDICT=$retry_verdict
+    export REVIEW_VERDICT RESUME_VERDICT DOWN_ON_RESUME FRESH_RETRY_VERDICT; run_chain
+    name="chain-providers codex down after resume fresh retry $retry_verdict"; check count_is agent-codex 3; check contains build/logs/task.chain.log 'Reviewer provider default down after resume; retrying fresh'
+    if [[ $retry_verdict == PASS ]]; then check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; else check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'; fi
+done
+reset_case; rm -f "$AGENT_KIT_CACHE/provider-health.json"; python3 "$SOURCE/lib/provider.py" mark-down --name default --reason timeout
+REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain
+name='chain-providers codex down fresh retry'; check test "$code" -eq 6; check count_is agent-codex 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'
+unset REVIEWER
 export AGENT_KIT_CACHE="$T/cache"
 export AGENT_KIT_MODELS="$T/no-model-override.toml"
 unset REVIEW_NO_SESSION
@@ -690,12 +705,20 @@ reset_case; CODER_SLEEP=15; export CODER_SLEEP
 tries=0; while [[ ! -f $AGENT_RUNS_DIR/chains/task.json || ! -s $T/calls ]] && [[ $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
 for run_id in task task-p1; do
  "$SOURCE/bin/agent-run" "$run_id" -- true >"$T/owner.out" 2>&1; owner_code=$?
- name='live chain refuses manual run'; check test "$owner_code" -eq 2; check contains "$T/owner.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/$run_id.run.json"
+ name='live chain refuses manual run'; check test "$owner_code" -eq 75; check contains "$T/owner.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/$run_id.run.json"
 done
 for mode in fresh resume; do
  args=(); [[ $mode == resume ]] && args=(--resume session123)
  "$SOURCE/bin/agent-codex" task-p2 "${args[@]+"${args[@]}"}" prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
- name='codex launch and resume obey chain owner'; check test "$owner_code" -eq 2; check contains "$T/owner-wrapper.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/task-p2.run.json"
+ name='codex launch and resume obey chain owner'; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/task-p2.run.json"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+printf 'keep output\n' > build/logs/task-p3.out
+printf 'keep log\n' > build/logs/task-p3.log
+cp build/logs/task-p3.out "$T/owner-expected.out"; cp build/logs/task-p3.log "$T/owner-expected.log"
+for wrapper in agent-claude agent-codex; do
+ "$SOURCE/bin/$wrapper" task-p3 prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
+ name="chain owner refusal leaves outputs $wrapper"; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'is running (phase'; check cmp -s "$T/owner-expected.out" build/logs/task-p3.out; check cmp -s "$T/owner-expected.log" build/logs/task-p3.log
 done
 for run_id in task2 taskX-review; do
  python3 "$SOURCE/lib/chain_registry.py" owner "$run_id"; owner_code=$?

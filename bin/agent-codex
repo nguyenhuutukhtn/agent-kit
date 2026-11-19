@@ -81,6 +81,7 @@ if [[ -n "$PROVIDERS" && -z "$RESUME" ]]; then
         launch+=("${filtered[@]:1}")
         AGENT_KIT_FAILOVER_APPEND=$attempted "$0" "${launch[@]}"
         status=$?
+        [[ $status != 75 ]] || exit 75
         attempted=1
         usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | awk '/^usage: / {line=$0} END {print line}')
         if [[ $status -ne 0 && ( $usage_line =~ (^|[[:space:]])output=0([[:space:]]|$) || $usage_line == "usage: unavailable"* ) ]]; then
@@ -179,6 +180,16 @@ if [[ -z "$PROVIDER" && -n "${carried_provider:-}" ]]; then
         echo "agent-codex: provider $carried_provider: invalid name" >&2; exit 2
     fi
 fi
+fi
+if [[ -n "$RESUME" && -n "$PROVIDERS" ]]; then
+    if python3 "$PROVIDER_HELPER" status --name "${PROVIDER:-default}"; then resume_down=0; else resume_down=$?; fi
+    if [[ $resume_down == 3 ]]; then
+        message="provider ${PROVIDER:-default} down; cannot resume on it"
+        printf '%s\n' "$message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+        printf '%s\n' "$message" >&2
+        exit 75
+    fi
+    [[ $resume_down == 0 ]] || exit "$resume_down"
 fi
 JAIL_REQUEST=0
 if [[ "$SANDBOX" == workspace-write || "$SANDBOX" == danger-full-access ]] && ((!GRADLE && !GO && !PNPM && !FLUTTER && !NPM)); then
