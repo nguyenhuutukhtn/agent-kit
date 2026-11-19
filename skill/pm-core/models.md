@@ -49,13 +49,16 @@ Routing guidance (update as rows are added):
 - agy after 2026-11-11 (promotion ended, agy 1.5.5, all four accounts): only Gemini 3.8 Flash, Claude Sonnet/Opus 4.6 and
   GPT-OSS; weekly quota only. Measured: ~2% weekly per 41k-token Flash call (~50 such calls per account per week),
   ~9% per 48k-token Sonnet 4.6 call (~11 per week); frequent Flash 503 capacity errors. Use agy Flash for S tasks and
-  docs reviews spread over acc2-4, not for M coding; Claude via agy only for short reviews until 2026-11-18. Argon is removed by Google temporarily (user 2026-11-11): rows below are history; keep launcher support. Renewed paid accounts (acc2) get weekly + five-hour quota again but the same catalog.
+  docs reviews spread over acc2-4, not for M coding. Argon is removed by Google temporarily (user 2026-11-11): rows below are history; keep launcher support. Renewed paid accounts (acc2) get weekly + five-hour quota again but the same catalog.
 - Codex default (user decision 2026-11-06): use the newest tier (`gpt-6.1-terra` coder, `gpt-6-luna` cheap review) instead of 5.6. Token cost vs 5.6 is
   unmeasured; the user watches the Codex quota percentage. If he reports faster drain, fall back to `gpt-5.6-*` and add a row here.
 - Gemini 3.8 Flash High is a cheap-tier candidate for M tasks that copy an existing pattern when the brief carries real fixtures and a
   loud Verify. Sample size is 1: raise tier after a `-fix` caused by a missed brief.
 - Argon spends a separate scarce cap; keep it for hard design work or comparison trials, not for pattern-copy tasks.
-- Claude models through agy: `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
+- agy on acc3 (2026-11-19): Gemini 4 Neon High (`agy-neon-high`, ask first; user-registry order puts it first for
+  coding_S, coding and review) and Claude Sonnet 5.5 (`agy-sonnet-55`); both rows pin `accounts = ["acc3"]`.
+  A new agy model is a `like = "<row>"` registry row plus `id`; launch lines use `{model}`.
+- Claude models through agy: picked without asking; `agent-agy --allow-claude`; the launcher itself exits 4 when the shared pool is below `--min-quota`
   (default 20%) in either window, so fall back to real Claude then. GPT-OSS shares that pool and is weaker than Codex: skipped.
 - Not yet measured: Gemini 3.8 Flash Low/Medium, Argon High, review quality of any agy model.
 - DeepSeek, every run (user decision 2026-11-06, widened 2026-11-10 to all roles): set `--minutes` above 60 (e.g. 75) for
