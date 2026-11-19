@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+export AGENT_KIT_JAIL=off
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/repo" "$tmp/runs"; touch "$tmp/repo/.agent-kit.toml"

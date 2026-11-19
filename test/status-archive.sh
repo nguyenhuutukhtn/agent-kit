@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+export AGENT_KIT_JAIL=off
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export TEST_DIR="$tmp" TEST_ARCHIVE="$root/lib/status_archive.py"
