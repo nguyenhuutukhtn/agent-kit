@@ -115,10 +115,14 @@ assert os.stat(config_copy).st_mode & 0o777 == 0o600
 assert not any(a[i:i+3] == ['--bind',home+'/.claude.json',home+'/.claude.json'] for i in range(len(a)))
 for p in (c+'/.credentials.json',c+'/session-env'): assert idx(a,'--bind',p,p)
 assert idx(a,'--tmpfs',home+'/.config/claude-accounts')
-# Symlinked memory is not rebound at either the link or its resolved target.
+# A symlinked memory or project directory is refused: a skipped bind would leave it replaceable in the jail.
+def refused(message):
+    r=subprocess.run([sys.executable,source+'/lib/jail.py','argv','--root',root,'--runs',runs,'--launcher','agent-claude','--extra-rw',home],capture_output=True,text=True)
+    assert r.returncode==2 and message in r.stderr, (r.returncode, r.stderr)
 os.rmdir(memory); os.symlink(home+'/memory-target', memory)
-a=argv('agent-claude')
-assert not any(a[i:i+3] in (['--ro-bind',memory,memory], ['--ro-bind',home+'/memory-target',home+'/memory-target']) for i in range(len(a)))
+refused('Claude memory directory is a symlink')
+os.unlink(memory); os.rmdir(project); os.symlink(projects+'/linked', project)
+refused('Claude project directory is a symlink')
 b=argv('agent-codex')
 for p in (home+'/.claude.json',c+'/.credentials.json'): assert idx(b,'--ro-bind','/dev/null',p)
 assert '--tmpfs' in a and '/tmp' in a
