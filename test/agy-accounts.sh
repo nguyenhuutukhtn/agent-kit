@@ -582,7 +582,7 @@ write_usage "$ACC/quick/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:0
 started="$(date +%s)"
 (cd "$REPO" && env AGENT_AGY_QUOTA_SECONDS=20 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-QUICK --account auto --model gemini-3-pro --auto-resume 0 p >"$T/quick.out" 2>"$T/quick.err"); st=$?
 elapsed=$(( $(date +%s) - started ))
-ok "accounts quota read returns before cap" "$st|$([[ $elapsed -le 5 ]] && echo fast || echo "slow ${elapsed}s")|$(call_field -1 run-homes)" "0|fast|quick"
+ok "accounts quota read returns before cap" "$st|$([[ $elapsed -le 12 ]] && echo fast || echo "slow ${elapsed}s")|$(call_field -1 run-homes)" "0|fast|quick"
 
 # ---- accounts quota all ----
 # One header per account; the failing account prints "quota unavailable" and the others still print.

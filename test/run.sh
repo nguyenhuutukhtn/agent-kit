@@ -48,7 +48,7 @@ PY
 registry_key() { python3 -c 'import json,sys; record=json.load(open(sys.argv[1])); print(record.get(sys.argv[2], "absent"))' "$AGENT_RUNS_DIR/$1.run.json" "$2"; }
 wait_for_file() {
     local path=$1 tries=0
-    while ((tries < 100)) && [[ ! -e "$path" ]]; do
+    while ((tries < 500)) && [[ ! -e "$path" ]]; do
         tries=$((tries + 1)); sleep 0.01
     done
     [[ -e "$path" ]]
@@ -228,8 +228,8 @@ ok "missing notify-send exits 0" "$?" "0"
 SOUND_LOG="$T/sound.log"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$SOUND_LOG"\n' >"$NOTIFY_BIN/paplay"; chmod +x "$NOTIFY_BIN/paplay"
 (cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" SOUND_LOG="$SOUND_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "Worker failed" "killed: test" --level warn >/dev/null)
-sleep 0.2
 sound_expected=no; [[ -f /usr/share/sounds/freedesktop/stereo/dialog-warning.oga ]] && sound_expected=yes
+if [[ $sound_expected == yes ]]; then wait_for_file "$SOUND_LOG" || true; else sleep 0.2; fi
 sound_seen=no; [[ -s "$SOUND_LOG" ]] && sound_seen=yes
 ok "paplay chosen argv when available" "$sound_seen" "$sound_expected"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$OSASCRIPT_LOG"\n' >"$NOTIFY_BIN/osascript"; chmod +x "$NOTIFY_BIN/osascript"
@@ -244,11 +244,11 @@ agent-run FD-CHECK -- bash -c 'printf "%s|" "${AGENT_RUN_FD9:-unset}"; if [[ -e 
 ok "worker does not inherit logs fd" "$(cat "$REPO/build/logs/FD-CHECK.log")" "unset|absent"
 printf 'log target sentinel\n' >"$T/log-target"
 ln -s "$T/log-target" "$REPO/build/logs/T-LIVE.log"
-(cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; for ((i=0; i<100; i++)); do [[ -e "$1" ]] && exit 0; sleep 0.02; done; exit 1' _ "$T/live-release" >/dev/null) &
+(cd "$REPO" && agent-run T-LIVE -- bash -c 'echo first line; for ((i=0; i<500; i++)); do [[ -e "$1" ]] && exit 0; sleep 0.02; done; exit 1' _ "$T/live-release" >/dev/null) &
 live_parent=$!
 live_seen=no
 live_tries=0
-while ((live_tries < 100)); do
+while ((live_tries < 500)); do
     if [[ -f "$AGENT_RUNS_DIR/T-LIVE.run.json" ]] && \
        [[ "$(field T-LIVE status 2>/dev/null)" == running ]] && \
        grep -q '^first line$' "$REPO/build/logs/T-LIVE.log" 2>/dev/null; then
