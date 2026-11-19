@@ -72,7 +72,11 @@ case $name in
     printf 'I did not get to a verdict.\n' >"build/logs/$1.out"
     exit 0
   fi
-  if [[ " $* " == *' --resume '* ]]; then verdict=${RESUME_VERDICT:-none}; else verdict=${REVIEW_VERDICT:-PASS}; fi
+  if [[ " $* " == *' --resume '* ]]; then
+    verdict=${RESUME_VERDICT:-none}
+    if [[ ${DOWN_ON_RESUME:-0} == 1 ]]; then python3 "$SOURCE/lib/provider.py" mark-down --name default --reason timeout; fi
+  elif [[ ${DOWN_ON_RESUME:-0} == 1 && $count -ge 3 ]]; then verdict=${FRESH_RETRY_VERDICT:-none}
+  else verdict=${REVIEW_VERDICT:-PASS}; fi
   # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
   { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
   echo 'session: abc' >> "build/logs/$1.log" ;;
@@ -103,7 +107,7 @@ n=$((n+1)); echo "$n" > "$T/check-count"
 SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
-reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA; makebrief '"$T/check"'; }
+reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA; makebrief '"$T/check"'; }
 run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
 check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
 contains() { grep -Fq -- "$2" "$1"; }
@@ -128,11 +132,13 @@ assert args[:-1] == expected, (args, expected)
 assert 'One finding per line' in args[-1]
 PYTEST
 }
-resume_ok() { python3 - "$T/review-2.argv" "$1" <<'PYTEST'
+resume_ok() { python3 - "$T/review-2.argv" "$1" "${2:-}" <<'PYTEST'
 import sys
 args=open(sys.argv[1],'rb').read().decode().split('\0')[:-1]
 prompt='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
-assert args == [sys.argv[2], 'task-review', '--resume', 'abc' if sys.argv[2]=='agent-deepseek' else 'last', '--minutes', '6', prompt], args
+expected = [sys.argv[2], 'task-review', '--resume', 'abc' if sys.argv[2]=='agent-deepseek' else 'last', '--minutes', '6']
+if sys.argv[3] == 'providers': expected += ['--providers', 'default,gateway']
+assert args == expected + [prompt], args
 PYTEST
 }
 failed=0; EXTRA=()
@@ -209,6 +215,19 @@ printf '[model.deepseek-flash]\nproviders = ["default", "gateway"]\n' > "$T/chai
 export AGENT_KIT_MODELS="$T/chain-providers.toml"
 run_chain
 name='chain-providers reviewer flags'; check contains build/logs/task.chain.md '--providers default\,gateway'
+reset_case; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain
+name='chain-providers resume passes providers'; check test "$code" -eq 0; check resume_ok agent-deepseek providers; check contains "$T/calls" '--providers'; check contains build/logs/task.chain.md 'State: READY'
+for retry_verdict in PASS none; do
+    reset_case; rm -f "$AGENT_KIT_CACHE/provider-health.json"
+    REVIEW_VERDICT=none RESUME_VERDICT=none DOWN_ON_RESUME=1 FRESH_RETRY_VERDICT=$retry_verdict
+    export REVIEW_VERDICT RESUME_VERDICT DOWN_ON_RESUME FRESH_RETRY_VERDICT
+    run_chain
+    name="chain-providers down after resume fresh retry $retry_verdict"; check count_is agent-deepseek 3; check contains build/logs/task.chain.log 'Reviewer provider default down after resume; retrying fresh'
+    if [[ $retry_verdict == PASS ]]; then check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+    else check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'; fi
+done
+unset DOWN_ON_RESUME FRESH_RETRY_VERDICT
+rm -f "$AGENT_KIT_CACHE/provider-health.json"
 reset_case
 python3 "$SOURCE/lib/provider.py" mark-down --name default --reason 'http 5xx repeated'
 export REVIEW_VERDICT=none

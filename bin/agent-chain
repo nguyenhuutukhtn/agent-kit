@@ -831,6 +831,7 @@ check_tree; tree_status=$?
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
     RESUME=last
+    REVIEW_FRESH_RETRY=0
     if [[ $REVIEWER == deepseek ]]; then
         REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
 import json, sys
@@ -841,6 +842,7 @@ PYPROVIDER
 )
         if python3 "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
         if [[ $REVIEW_DOWN == 3 ]]; then
+            REVIEW_FRESH_RETRY=1
             printf 'Reviewer provider %s down; retrying fresh\n' "$REVIEW_PROVIDER" >>"$LOG"
             "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
             close_review_if_verdict
@@ -868,7 +870,10 @@ PYPROVIDER
     fi
     if [[ $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
-        if [[ $REVIEWER == deepseek ]]; then agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        if [[ $REVIEWER == deepseek ]]; then
+            RESUME_ARGS=(agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6)
+            [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
+            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then
             RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)
@@ -880,6 +885,26 @@ PYPROVIDER
         [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
         [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
         VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+        if [[ $REVIEWER == deepseek && $VERDICT == none && $REVIEW_FRESH_RETRY == 0 ]]; then
+            REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
+import json, sys
+try:
+    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
+except (OSError, ValueError, AttributeError): print("default")
+PYPROVIDER
+)
+            if python3 "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+            if [[ $REVIEW_DOWN == 3 ]]; then
+                printf 'Reviewer provider %s down after resume; retrying fresh\n' "$REVIEW_PROVIDER" >>"$LOG"
+                "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+                close_review_if_verdict
+                check_tree; tree_status=$?
+                [[ $tree_status -ne 2 ]] || { STATE='NEEDS-PM: cannot read tree'; finish; }
+                [[ $tree_status -eq 0 ]] || { STATE='NEEDS-PM: reviewer changed the tree'; finish; }
+                VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+                [[ $VERDICT != none ]] || { STATE='NEEDS-PM: no reviewer verdict (provider down)'; finish; }
+            fi
+        fi
     fi
 fi
 if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then

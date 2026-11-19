@@ -169,7 +169,7 @@ def now_epoch():
     return stamp.timestamp()
 
 
-def health_cache(update=None, strike=None):
+def health_cache(update=None, strike=None, strike_reason="http 5xx"):
     directory = os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit")
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, "provider-health.json")
@@ -193,9 +193,12 @@ def health_cache(update=None, strike=None):
                 entry = {}
             previous = entry.get("strike_at")
             repeated = (type(previous) in (int, float) and 0 <= now - previous <= settings()["providers.down_minutes"] * 60)
+            previous_reason = entry.get("strike_reason", "http 5xx")
             entry["strike_at"] = now
+            entry["strike_reason"] = strike_reason
             if repeated:
-                entry.update(down_until=now + settings()["providers.down_minutes"] * 60, reason="http 5xx repeated", at=now)
+                reason = strike_reason if previous_reason == strike_reason else "provider failure"
+                entry.update(down_until=now + settings()["providers.down_minutes"] * 60, reason=reason + " repeated", at=now)
             data[strike] = entry
         # Always rewrite, including after corruption.
         fd, tmp = tempfile.mkstemp(prefix=".provider-health-", dir=directory)
@@ -300,9 +303,9 @@ def main():
             return 3 if live_entry(health_cache(), args.name) else 0
         if not re.fullmatch(r"[a-z0-9][a-z0-9 ._-]{0,79}", args.reason):
             refuse(args.label, args.name, "invalid reason")
-        _, repeated = health_cache(strike=args.name)
+        data, repeated = health_cache(strike=args.name, strike_reason=args.reason)
         if repeated:
-            print("%s: provider %s: down (http 5xx repeated)" % (args.label, args.name), file=sys.stderr)
+            print("%s: provider %s: down (%s)" % (args.label, args.name, data[args.name]["reason"]), file=sys.stderr)
             return 3
         return 0
     if args.command in ("probe", "mark-down"):

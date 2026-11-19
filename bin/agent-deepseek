@@ -92,15 +92,28 @@ if [[ -n "$PROVIDERS" && -z "$RESUME" ]]; then
         AGENT_KIT_FAILOVER_APPEND=$attempted "$0" "${launch[@]}"
         status=$?
         attempted=1
-        usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | awk '/^usage: / {line=$0} END {print line}')
+        usage_line=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((attempt_offset + 1)) | awk '/^usage: / {line=$0} END {print line}')
+        [[ -n $usage_line ]] || usage_line='usage: unavailable'
         if [[ $status -ne 0 && ( $usage_line =~ (^|[[:space:]])output=0([[:space:]]|$) || $usage_line == "usage: unavailable"* ) ]]; then
             if python3 "$PROVIDER_HELPER" status --name "$name"; then down=0; else down=$?; fi
             if [[ $down == 3 ]]; then
-                pending="$name down (http 5xx repeated)"
+                reason=$(python3 - "$name" <<'PYREASON'
+import json, os, sys
+path = os.path.join(os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit"), "provider-health.json")
+try:
+    with open(path) as f: print(json.load(f).get(sys.argv[1], {}).get("reason", "provider failure repeated"))
+except (OSError, ValueError, AttributeError): print("provider failure repeated")
+PYREASON
+)
+                pending="$name down ($reason)"
                 break
             fi
-            if [[ $retried == 0 ]] && python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((attempt_offset + 1)) | grep '^Execution failed: HTTP 5[0-9][0-9]' >/dev/null; then
-                printf 'provider %s: http 5xx; retrying once\n' "$name" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+            failure=""
+            attempt_output=$(python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((attempt_offset + 1)))
+            if printf '%s\n' "$attempt_output" | grep '^Execution failed: HTTP 5[0-9][0-9]' >/dev/null; then failure="http 5xx"
+            elif printf '%s\n' "$attempt_output" | grep '^Execution failed: Request timed out' >/dev/null; then failure="timeout"; fi
+            if [[ $retried == 0 && -n $failure ]]; then
+                printf 'provider %s: %s; retrying once\n' "$name" "$failure" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
                 retried=1
                 continue
             fi
@@ -182,6 +195,16 @@ PY
     fi
 fi
 if [[ "$PROVIDER" == default ]]; then PROVIDER=""; fi
+if [[ -n "$RESUME" && -n "$PROVIDERS" ]]; then
+    if python3 "$PROVIDER_HELPER" status --name "${PROVIDER:-default}"; then resume_down=0; else resume_down=$?; fi
+    if [[ $resume_down == 3 ]]; then
+        message="provider ${PROVIDER:-default} down; cannot resume on it"
+        printf '%s\n' "$message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
+        printf '%s\n' "$message" >&2
+        exit 75
+    fi
+    [[ $resume_down == 0 ]] || exit "$resume_down"
+fi
 if ! python3 "$PROVIDER_HELPER" allowed --name "${PROVIDER:-default}"; then
     echo "agent-deepseek: provider ${PROVIDER:-default}: not allowed in this repo" >&2; exit 2
 fi
@@ -324,6 +347,8 @@ else
 fi
 if [[ $STATUS -ne 0 ]] && python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((OUT_OFFSET + 1)) | grep '^Execution failed: HTTP 5[0-9][0-9]' >/dev/null; then
     python3 "$PROVIDER_HELPER" strike --name "${PROVIDER:-default}" --reason 'http 5xx' --label agent-deepseek || true
+elif [[ $STATUS -ne 0 ]] && python3 "$SAFEFILE" --root "$ROOT" read "$ID.out" 2>/dev/null | tail -c +$((OUT_OFFSET + 1)) | grep '^Execution failed: Request timed out' >/dev/null; then
+    python3 "$PROVIDER_HELPER" strike --name "${PROVIDER:-default}" --reason timeout --label agent-deepseek || true
 fi
 append_killed_marker || exit 3
 append_failed_marker || exit 3

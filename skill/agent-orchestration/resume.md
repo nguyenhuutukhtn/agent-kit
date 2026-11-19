@@ -24,7 +24,7 @@ For precise review findings that name the fix, `agent-review --route <ID> <findi
 Add `--provider NAME` (codex/deepseek) to run against a gateway profile in
 `${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json` (mode 0600; the name must match
 `^[a-z0-9][a-z0-9_-]*$` and `openai`, `ollama` and `lmstudio` are reserved); the key stays in the worker's
-environment, never in an argv or a log, and a resume keeps the provider of the first run.
+environment, never in an argv or a log. A DeepSeek resume with `--providers` stays on the recorded session provider and exits 75 if it is down.
 
 ## Codex tier names
 
