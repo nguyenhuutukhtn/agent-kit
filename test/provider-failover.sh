@@ -130,6 +130,58 @@ provider=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("p
 grep -q 'provider a: http 5xx; retrying once' build/logs/FHTTP.out; first=$?
 grep -q 'provider a down (http 5xx repeated); retrying on b' build/logs/FHTTP.out; second=$?
 ok 'chain-providers repeated 5xx failover' "$status|$provider|$first|$second" '0|b|0|0'
+# Timeouts and mixed execution failures are retried and classified per attempt.
+cat > "$T/bin/deepcode" <<'SH'
+#!/usr/bin/env bash
+name=${DEEPCODE_BASE_URL##*/}
+printf '%s\n' "$name" >> "$FAKE_ROOT/timeout-calls"
+if [[ $name == a ]]; then
+    count=$(grep -c '^a$' "$FAKE_ROOT/timeout-calls")
+    if [[ ${TIMEOUT_MODE:-} == output ]]; then
+        dir="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.getcwd().encode()).hexdigest()[:16])')"
+        mkdir -p "$dir"
+        printf '%s\n' "$*" > "$dir/fake-session.jsonl"
+        printf '%s\n' '{"version":1,"entries":[{"id":"fake-session","usage":{"prompt_tokens":10,"completion_tokens":5},"usagePerModel":{"fake":{"total_reqs":1}}}]}' > "$dir/sessions-index.json"
+    fi
+    if [[ ${TIMEOUT_MODE:-} == once && $count -gt 1 ]]; then exit 0; fi
+    if [[ ${TIMEOUT_MODE:-} == mixed && $count == 1 ]]; then echo 'Execution failed: HTTP 500'; else echo 'Execution failed: Request timed out.'; fi
+    exit 1
+fi
+exit 0
+SH
+chmod +x "$T/bin/deepcode"
+for mode in twice once mixed; do
+    rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/timeout-calls"
+    TIMEOUT_MODE=$mode agent-deepseek "FTIME-$mode" --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
+    count_a=$(grep -c '^a$' "$T/timeout-calls" || true); count_b=$(grep -c '^b$' "$T/timeout-calls" || true)
+    if [[ $mode == once ]]; then
+        ok 'timeout once then ok' "$status|$count_a|$count_b" '0|2|0'
+    else
+        reason=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["a"]["reason"])' "$AGENT_KIT_CACHE/provider-health.json")
+        grep -q 'retrying on b' "build/logs/FTIME-$mode.out"; note=$?
+        if [[ $mode == twice ]]; then
+            grep -q 'provider a: timeout; retrying once' "build/logs/FTIME-$mode.out"; first=$?
+            ok 'timeout retries then fails over' "$status|$count_a|$count_b|$note|$first|$reason" '0|2|1|0|0|timeout repeated'
+        else
+            ok 'mixed 5xx then timeout' "$status|$count_a|$count_b|$note|$reason" '0|2|1|0|provider failure repeated'
+        fi
+    fi
+done
+rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/timeout-calls"
+TIMEOUT_MODE=output agent-deepseek FTIME-output --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
+count_a=$(grep -c '^a$' "$T/timeout-calls" || true); count_b=$(grep -c '^b$' "$T/timeout-calls" || true)
+grep -q 'output=5' build/logs/FTIME-output.out; has_usage=$?
+ok 'timeout with output no failover' "$status|$count_a|$count_b|$has_usage" '1|1|0|0'
+rm -f "$AGENT_KIT_CACHE/provider-health.json" "$T/timeout-calls"
+printf '{"provider":"b"}' > "$AGENT_RUNS_DIR/FSTAY.run.json"
+agent-deepseek FSTAY --resume S --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; status=$?
+count_b=$(grep -c '^b$' "$T/timeout-calls" || true)
+python3 "$P" mark-down --name b --reason timeout
+rm -f "$T/timeout-calls"
+agent-deepseek FSTAY --resume S --providers a,b prompt >>"$T/stdout" 2>>"$T/stderr"; down_status=$?
+grep -q 'provider b down; cannot resume on it' build/logs/FSTAY.out; note=$?
+[[ ! -e "$T/timeout-calls" ]]; no_call=$?
+ok 'resume stays on provider' "$status|$count_b|$down_status|$note|$no_call" '0|1|75|0|0'
 cat > "$T/bin/deepcode" <<'SH'
 #!/usr/bin/env bash
 printf 'run\n' >> "$FAKE_ROOT/http-invocations"
