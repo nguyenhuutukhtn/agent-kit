@@ -131,16 +131,36 @@ import json,sys
 p=sys.argv[1]; d=json.load(open(p)); d["five_hour"]["resets_at"]=1; json.dump(d,open(p,"w"))
 PYTEST
 "$CLI" --pool claude > "$T/rows"
-if [[ $(wc -l < "$T/rows") -eq 1 ]] && grep -q '^claude - weekly 59% ' "$T/rows"; then echo 'ok claude expired window dropped'; else echo 'FAIL claude expired window dropped'; FAIL=1; fi
+if [[ $(wc -l < "$T/rows") -eq 1 ]] && grep -q '^claude - weekly 59% ' "$T/rows" && ! grep -q 'ago' "$T/rows"; then echo 'ok claude expired window dropped'; else echo 'FAIL claude expired window dropped'; FAIL=1; fi
 mkdir -p "$T/installed/bin"
 cp "$CLI" "$T/installed/bin/agent-quota"
 AGENT_KIT_LIB="$HERE/lib" "$T/installed/bin/agent-quota" --pool claude > "$T/rows"
-if grep -q '^claude - weekly 59% ' "$T/rows"; then echo 'ok installed layout claude rows'; else echo 'FAIL installed layout claude rows'; FAIL=1; fi
+if grep -q '^claude - weekly 59% ' "$T/rows" && ! grep -q 'ago' "$T/rows"; then echo 'ok installed layout claude rows'; else echo 'FAIL installed layout claude rows'; FAIL=1; fi
 python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
 import json,sys
-p=sys.argv[1]; d=json.load(open(p)); d["updated"]-=31*60; json.dump(d,open(p,"w"))
+p=sys.argv[1]; d=json.load(open(p)); d["updated"]-=2*3600; json.dump(d,open(p,"w"))
 PYTEST
-ok 'claude stale cache is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+"$CLI" --pool claude > "$T/rows"
+if grep -q '^claude - weekly 59% (2h ago) ' "$T/rows"; then echo 'ok claude 2h cache shows age'; else echo 'FAIL claude 2h cache shows age'; FAIL=1; fi
+"$CLI" --pool claude --json > "$T/rows"
+if python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert len(r)==1 and r[0]["window"]=="weekly" and r[0]["remaining"]==59 and type(r[0]["remaining"]) is int and abs(r[0]["age"]-7200)<5' "$T/rows"; then echo 'ok claude 2h cache json remaining and age'; else echo 'FAIL claude 2h cache json remaining and age'; FAIL=1; fi
+python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["updated"]=True; json.dump(d,open(p,"w"))
+PYTEST
+ok 'claude bool updated is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["updated"]="nan"; json.dump(d,open(p,"w"))
+PYTEST
+ok 'claude string updated is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
+for bad in nan inf; do
+python3 - "$AGENT_KIT_CACHE/claude-rate.json" "$bad" <<'PYTEST'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["updated"]=float(sys.argv[2]); json.dump(d,open(p,"w"))
+PYTEST
+ok "claude $bad updated is n/a" "$("$CLI" --pool claude)" 'claude - - n/a -'
+done
 rm "$AGENT_KIT_CACHE/claude-rate.json"
 ok 'claude no cache is n/a' "$("$CLI" --pool claude)" 'claude - - n/a -'
 "$CLI" --pool vercel > "$T/rows"
