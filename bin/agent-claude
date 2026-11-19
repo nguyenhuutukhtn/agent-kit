@@ -52,12 +52,16 @@ if [[ ${AGENT_KIT_NO_ADDENDUM:-} != 1 ]]; then
     ADDENDUM=$(python3 "$LIB/models.py" addendum --tool claude --model "$MODEL" --role "$ROLE") || { echo 'agent-claude: registry addendum skipped' >&2; ADDENDUM=''; }
 fi
 RULES="You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.
-Before each major step run: agent-ask $ID --inbox. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output."
+Check the PM inbox only by prefixing a command you already run: agent-ask $ID --inbox; <command>. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output.
+Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
 if [[ $ROLE == coding ]]; then
     RULES="You are a coder. Stay inside the brief's Owns, run the brief's Verify, and leave changes uncommitted. Never edit STATUS.md or token_log.md. Write the report where the prompt or brief says.
-Before each major step run: agent-ask $ID --inbox (new notes = instructions).
+Check the PM inbox only by prefixing a command you already run: agent-ask $ID --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).
 Missing information? Run: agent-ask $ID \"<question>\" and use its answer instead of guessing.
-Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
+Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.
+Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.
+Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.
+Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests."
 fi
 [[ -z $ADDENDUM ]] || RULES="$RULES
 

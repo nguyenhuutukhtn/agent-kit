@@ -27,7 +27,7 @@ agent-claude task --model opus --effort high --minutes 1 prompt >"$T/stdout" 2>"
 python3 - "$T/argv" "$AGENT_RUNS_DIR/task.run.json" <<'PY' || fail argv-registry
 import json, sys
 a=open(sys.argv[1], 'rb').read().decode().split('\0')
-rules='You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.\nBefore each major step run: agent-ask task --inbox. Missing information? Run: agent-ask task "<question>" and use its answer. Filter large output.'
+rules='You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.\nCheck the PM inbox only by prefixing a command you already run: agent-ask task --inbox; <command>. Missing information? Run: agent-ask task "<question>" and use its answer. Filter large output.\nDo not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.'
 assert a == ['-p','--model','opus','--output-format','stream-json','--verbose','--tools','Read,Grep,Glob,Bash','--allowedTools','Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(agent-ask:*)','--permission-prompts','none','--strict-mcp-config','--setting-sources','','--append-system-prompt',rules,'--name','agent-kit task','--effort','high','prompt','']
 for arg in ('--model','opus','--effort','high','--output-format','stream-json','--verbose','--tools','Read,Grep,Glob,Bash','--permission-prompts','none','--strict-mcp-config','--setting-sources','','--name','agent-kit task'): assert arg in a, arg
 assert not any(x in arg for arg in a for x in ('Write','Edit','--bare','bypassPermissions','--dangerously'))
@@ -49,6 +49,7 @@ s=json.loads(val('--settings'))['sandbox']
 assert s['enabled'] and s['autoAllowBashIfSandboxed'] and not s['allowUnsandboxedCommands'] and s['failIfUnavailable']
 assert s['filesystem']['allowWrite'] == [os.path.realpath(sys.argv[3]), os.path.realpath(sys.argv[4])]
 r=json.load(open(sys.argv[2])); assert r['role'] == 'coding' and r['sandbox'] == 'workspace-write'
+assert all(l in val('--append-system-prompt') for l in ('Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl.', 'Reading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB.', 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'))
 PYTEST
 # Relative run directories and symlinked roots resolve to canonical grants.
 ln -s "$T/repo" "$T/link"

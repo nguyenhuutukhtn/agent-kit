@@ -31,9 +31,10 @@ agent_kit_block() {
 ## Worker callback channel (agent-kit)
 
 If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
-- Before each major step run: `agent-ask <ID> --inbox` (new notes = instructions from the PM).
+- Check the inbox only by prefixing a command you already run: `agent-ask <ID> --inbox; <command>` (at the start, before Verify, before the report). New notes = instructions from the PM.
 - Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
 - After `agent-ask`, keep working on other steps; do not end the run because a question is open.
+- Do not read PM state files (STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl).
 <!-- /agent-kit -->
 B
 }

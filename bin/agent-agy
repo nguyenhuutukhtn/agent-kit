@@ -886,6 +886,9 @@ footer() {
         printf "\nRun Verify only with \`agent-brief verify %s\` (all) or \`agent-brief verify %s <n>\` (one command); never cd, --dir or -C." "$1" "$1"
     fi
     printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
+    printf "\nDo not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
+    printf "\nReading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB."
+    printf "\nBefore writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests."
 }
 registry_addendum() {
     [[ "${AGENT_KIT_NO_ADDENDUM:-}" == 1 ]] && return 0
