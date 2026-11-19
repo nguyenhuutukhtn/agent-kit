@@ -18,7 +18,7 @@ MODEL_KEYS = {
     "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
     "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
 }
-OPTIONAL_MODEL_KEYS = {"tool_default", "providers"}
+OPTIONAL_MODEL_KEYS = {"tool_default", "providers", "accounts", "like"}
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
@@ -175,8 +175,18 @@ def validate(data, lines, origins, section_origins):
             if tool in tool_defaults:
                 fail(*origins[section].get("tool_default", (path, line)), f"multiple tool_default rows for tool {tool!r}")
             tool_defaults[tool] = section
+        if "accounts" in values:
+            accounts = values["accounts"]
+            if not isinstance(accounts, list) or not accounts or any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) for name in accounts):
+                fail(*origins[section].get("accounts", (path, line)), "invalid accounts list")
+            if values["tool"] != "agy":
+                fail(*origins[section].get("accounts", (path, line)), "accounts allowed only on agy models")
+        if "like" in values:
+            if not isinstance(values["like"], str) or not values["like"]:
+                fail(*origins[section].get("like", (path, line)), "like must be a string")
         # User rule 2026-11-14: every Claude-family launch (any tool or pool) needs the user's approval first.
-        if values["family"] == "claude" and not values["ask_first"]:
+        # User rule 2026-11-19: agy Claude is picked by the PM without asking; other tools stay ask-first.
+        if values["family"] == "claude" and values["tool"] != "agy" and not values["ask_first"]:
             fail(*origins[section].get("ask_first", (path, line)), "family claude requires ask_first = true")
         until = values["until"]
         if until:
@@ -221,6 +231,34 @@ def load_registry():
                 if is_new:
                     base_lines[section]["__section__"] = over_lines[section].get("__section__", 1)
                     section_origins[section] = (str(override_path), over_lines[section].get("__section__", 1))
+    like_sections = [s for s in base if s.startswith("model.") and "like" in base[s]]
+    for section in like_sections:
+        values = base[section]
+        path, line = origins[section].get("like", section_origins[section])
+        target_name = values["like"]
+        if not isinstance(target_name, str) or not target_name:
+            fail(path, line, "like must be a string")
+        if target_name == section[6:]:
+            fail(path, line, f"like on itself: {target_name!r}")
+        target_section = "model." + target_name
+        if target_section not in base:
+            fail(path, line, f"unknown target {target_name!r}")
+        if "like" in base[target_section]:
+            fail(path, line, f"chained like not allowed: target {target_name!r} itself has like")
+        target = base[target_section]
+        for k, v in target.items():
+            if k not in values and k not in ("like", "accounts", "note", "until", "tool_default"):
+                values[k] = list(v) if isinstance(v, list) else v
+                origins[section][k] = origins[target_section].get(k, section_origins[target_section])
+                base_lines[section][k] = base_lines[target_section].get(k, section_origins[target_section][1])
+        values.setdefault("note", "")
+        values.setdefault("until", "")
+        if "note" not in origins[section]:
+            origins[section]["note"] = section_origins[section]
+            base_lines[section]["note"] = section_origins[section][1]
+        if "until" not in origins[section]:
+            origins[section]["until"] = section_origins[section]
+            base_lines[section]["until"] = section_origins[section][1]
     validate(base, base_lines, origins, section_origins)
     base["quota_floor"].setdefault("default", 10)
     now_text = os.environ.get("AGENT_KIT_NOW")
@@ -338,7 +376,7 @@ def rank(data, role, size, risk, not_families, include_ask):
             continue
         minutes = model["minutes_" + size]
         ask = "yes" if model["ask_first"] or EFFORT_RANK.get(effort, 0) > EFFORT_RANK.get(model["effort"], 0) else "no"
-        candidates.append({
+        cand = {
             "name": name,
             "tool": model["tool"],
             "id": model["id"],
@@ -349,9 +387,12 @@ def rank(data, role, size, risk, not_families, include_ask):
             "minutes": minutes,
             "ask": ask,
             "quota": "skipped",
-            "launch": launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)),
+            "launch": launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)).replace("{model}", model["id"]),
             "note": model["note"],
-        })
+        }
+        if "accounts" in model:
+            cand["accounts"] = model["accounts"]
+        candidates.append(cand)
     return candidates, skipped
 
 
@@ -374,14 +415,20 @@ def apply_quota(quota, candidates, min_quota, floors):
     skipped = []
     for candidate in candidates:
         pool = candidate["quota_pool"]
+        cand_accounts = candidate.get("accounts")
+        cand_rows = [r for r in rows if r["account"] in cand_accounts] if cand_accounts is not None else rows
+        cand_minima = quota.account_minima(cand_rows, pool)
+        if cand_accounts is not None and not cand_minima:
+            skipped.append({"name": candidate["name"], "reason": f"quota {pool}: no row for accounts {', '.join(cand_accounts)}"})
+            continue
         if pool in errors:
             candidate["quota"] = "error"
             kept.append(candidate)
             continue
         floor = min_quota if min_quota is not None else floors.get(pool, floors["default"])
-        status, passing_account = quota.gate(rows, pool, floor)
-        minima = quota.account_minima(rows, pool)
-        balance = next((row["balance_usd"] for row in rows if row["pool"] == pool and row["remaining"] == "balance"), None)
+        status, passing_account = quota.gate(cand_rows, pool, floor)
+        minima = cand_minima
+        balance = next((row["balance_usd"] for row in cand_rows if row["pool"] == pool and row["remaining"] == "balance"), None)
         if balance is not None:
             if status == 0:
                 candidate["quota"] = f"${balance:.2f}"

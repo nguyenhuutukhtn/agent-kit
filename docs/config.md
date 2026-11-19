@@ -73,6 +73,18 @@ Run registry entries may include `launcher`, supplied automatically by the four 
 
 A model registry row may specify `providers = ["default", "gateway"]` to try providers in order. Two or more names render as `--providers default,gateway`; one non-default name renders as `--provider NAME`. `default` uses the tool's own configuration. The two options are mutually exclusive. DeepSeek and Codex chain reviewers use the selected registry row’s providers. Resume keeps the recorded provider and does not fail over.
 
+A model registry row with `tool = "agy"` may set `accounts = ["acc1", "acc2"]` to consider only those accounts during quota checks and append the best eligible account to `--account`; non-agy rows reject `accounts`. Claude models run through agy do not require `ask_first = true` (non-agy Claude models still require user approval).
+
+A row may set `like = "<target>"` to inherit all keys from `<target>` except `like`, `accounts`, `note`, `until`, and `tool_default`. Launch lines may include `{model}` to substitute the row's `id`. A new model can be added in five lines:
+
+```toml
+[model.agy-neon-high]
+like = "agy-flash-high"
+id = "gemini-4-neon-high"
+roles = ["coding", "review"]
+ask_first = true
+```
+
 Set `[providers] allowed = ["default", "gateway"]` to restrict provider names for this repo; an absent or empty list allows all names, including for explicit `--provider`. Set `down_minutes = 15` (a positive integer) to change the default health cooldown. Health is shared across repos in `${AGENT_KIT_CACHE:-${XDG_CACHE_HOME:-~/.cache}/agent-kit}/provider-health.json`. Before launch, candidates marked down are skipped and others are probed with a one-token chat completion. Connect errors, timeouts, 401, 403, 429 and 5xx mark a provider down; other HTTP responses count as usable. Codex's default and profiles without a `base_url` are not probed. Set `AGENT_KIT_PROVIDER_PROBE=0` to disable probes. A DeepSeek attempt that fails with an HTTP 5xx or request timeout records a strike in the cache. A second strike within `down_minutes` marks that provider down for the same interval, even if its probe succeeds. With no output tokens, the first failure is retried once on the same provider, then a down provider is skipped for the next candidate. A DeepSeek or Codex resume with `--providers` stays on the session’s provider and exits 75 if it is down. A chain reviewer whose provider is down gets one fresh retry before or after resume. Other failed attempts with no output tokens use a second probe to detect failure. If no provider is usable, or the ID belongs to a running chain, the wrapper exits 75. Keys are sent only in the authorization header and never stored in the health cache.
 
 `agent-deepseek <ID> --provider NAME` and `agent-codex <ID> --provider NAME` run the worker against a
