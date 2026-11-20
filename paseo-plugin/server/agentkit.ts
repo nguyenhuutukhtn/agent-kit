@@ -15,7 +15,74 @@ function invoke<T>(args: string[], input?: string, timeout = 20000): Promise<T> 
     child.stdin?.end(input);
   });
 }
+
+type QuotaResult = RpcOutput<typeof quotaRpc>;
+
+let lastGoodValue: QuotaResult | null = null;
+let lastResult: QuotaResult | null = null;
+let lastTime = 0;
+let inFlight: Promise<QuotaResult> | null = null;
+
+const TTL_MS = 120000;
+
+function handleFailure(errOrMessage: unknown): QuotaResult {
+  const line = errOrMessage instanceof Error ? errOrMessage.message : String(errOrMessage || "Quota check failed");
+  if (lastGoodValue) {
+    const fallback: QuotaResult = { ...lastGoodValue, error: line };
+    lastResult = fallback;
+    lastTime = Date.now();
+    return fallback;
+  }
+  throw errOrMessage instanceof Error ? errOrMessage : new Error(line);
+}
+
+function startRefresh(): Promise<QuotaResult> {
+  if (inFlight) return inFlight;
+  const promise = invoke<QuotaResult>(["--quota"], undefined, 50000)
+    .then((data) => {
+      if (data.error) {
+        return handleFailure(data.error);
+      }
+      lastGoodValue = data;
+      lastResult = data;
+      lastTime = Date.now();
+      return data;
+    })
+    .catch((err) => {
+      return handleFailure(err);
+    })
+    .finally(() => {
+      inFlight = null;
+    });
+
+  inFlight = promise;
+  return promise;
+}
+
 export const snapshot = () => invoke<RpcOutput<typeof snapshotRpc>>([]);
 export const detail = ({ id }: { id: string }) => invoke<RpcOutput<typeof detailRpc>>(["--detail", id]);
-export const quota = () => invoke<RpcOutput<typeof quotaRpc>>(["--quota"], undefined, 50000);
+export const quota = async ({ force }: { force?: boolean } = {}): Promise<QuotaResult> => {
+  if (force) {
+    return inFlight || startRefresh();
+  }
+  if (lastResult !== null) {
+    const stale = Date.now() - lastTime >= TTL_MS;
+    if (stale && !inFlight) {
+      startRefresh().catch(() => {});
+    }
+    return lastResult;
+  }
+  return inFlight || startRefresh();
+};
 export const answer = ({ id, text }: { id: string; text: string }) => invoke<RpcOutput<typeof answerRpc>>(["--answer", id], text);
+
+export const _test = {
+  getCache: () => ({ lastGoodValue, lastResult, lastTime, inFlight }),
+  setLastTime: (t: number) => { lastTime = t; },
+  reset: () => {
+    lastGoodValue = null;
+    lastResult = null;
+    lastTime = 0;
+    inFlight = null;
+  },
+};
