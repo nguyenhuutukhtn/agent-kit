@@ -41,8 +41,16 @@ for ((i=0; i<${#args[@]}; i++)); do
     if [[ ${args[i]} == -m ]]; then printf '%s\n' "${args[i+1]}" >>"$GLAB_NOTE_LOG"; fi
 done
 if [[ $1 == auth && $2 == status ]]; then exit 0; fi
-if [[ $1 == mr && $2 == create ]]; then printf 'opened\n' >"$mr_file"; exit 0; fi
-if [[ $1 == mr && $2 == update ]]; then exit 0; fi
+if [[ $1 == mr && $2 == create ]]; then
+    if [[ ${GLAB_FAIL:-0} == 1 ]]; then exit 1; fi
+    if [[ ${GLAB_REJECT_FENCE:-0} == 1 && -f "$GLAB_BODY_DIR/$key" ]] && grep -q '```' "$GLAB_BODY_DIR/$key"; then exit 1; fi
+    printf 'opened\n' >"$mr_file"; exit 0
+fi
+if [[ $1 == mr && $2 == update ]]; then
+    if [[ ${GLAB_FAIL:-0} == 1 ]]; then exit 1; fi
+    if [[ ${GLAB_REJECT_FENCE:-0} == 1 && -f "$GLAB_BODY_DIR/$key" ]] && grep -q '```' "$GLAB_BODY_DIR/$key"; then exit 1; fi
+    exit 0
+fi
 if [[ $1 == mr && $2 == note ]]; then exit 0; fi
 if [[ $1 == mr && $2 == view ]]; then
     state=${GLAB_STATE:-}; [[ -n $state ]] || state=$(cat "$mr_file" 2>/dev/null) || exit 1
@@ -102,6 +110,8 @@ create_update_ok() {
     grep -q -- '--remove-source-branch --yes' "$GLAB_LOG" &&
     grep -q -- 'mr update task/T1 --title Draft: T1 — GitLab lifecycle --description-file' "$GLAB_LOG" &&
     ! grep -Eq -- '--ready|mr update .*--draft' "$GLAB_LOG" &&
+    ! grep -q 'retried as plain text' "$T/pr1.err" &&
+    ! grep -q 'retried as plain text' "$T/pr2.err" &&
     grep -q 'https://git.example.org/group/project/-/merge_requests/7' "$T/pr1.out"
 }
 result "workspace pr creates Draft MR then updates title and description" create_update_ok
@@ -135,6 +145,75 @@ done_ok() {
     grep -q 'not merged into dev' "$T/done-open.err"
 }
 result "workspace done keeps opened MR and accepts squash-merged head sha" done_ok
+
+# WAF retry: GitLab WAF rejecting fenced code blocks retries with sanitized plain-text body.
+rm -f "$GLAB_MR_FILE" "$GLAB_SHA_FILE"
+printf '%s\n' '# W1 — WAF retry' 'Repo: apps/a · Base: dev · Hotfix: no' '' '## Goal' 'Verify WAF plain-text retry with `inline code`.' '' '## Acceptance' 'MR retry succeeds without fences or backticks.' >"$WS/docs/tasks/W1.md"
+(cd "$WS" && agent-task start W1 >/dev/null)
+WWT="$WS/wt/apps.a@task-W1"
+printf 'waf-one\n' >"$WWT/waf.txt"; git -C "$WWT" add waf.txt; git -C "$WWT" commit -qm waf-one
+: >"$GLAB_LOG"
+(cd "$WS" && GLAB_REJECT_FENCE=1 agent-task pr W1 >"$T/w1-pr1.out" 2>"$T/w1-pr1.err"); w1_pr1=$?
+w1_body="$GLAB_BODY_DIR/${WWT//\//_}"
+
+waf_create_ok() {
+    [[ $w1_pr1 == 0 ]] &&
+    [[ $(grep -c $'\tmr create ' "$GLAB_LOG") == 2 ]] &&
+    grep -q '^forge: GitLab rejected the MR body (.*); retried as plain text$' "$T/w1-pr1.err" &&
+    ! grep -q '```' "$w1_body" &&
+    ! grep -q '`' "$w1_body" &&
+    grep -q '(code block omitted)' "$w1_body" &&
+    grep -q 'Verify WAF plain-text retry with inline code' "$w1_body" &&
+    grep -q '^## Check$' "$w1_body" &&
+    grep -q 'https://git.example.org/group/project/-/merge_requests/7' "$T/w1-pr1.out"
+}
+result "workspace pr creates Draft MR retrying with fence-free and backtick-free plain text" waf_create_ok
+
+printf 'waf-two\n' >>"$WWT/waf.txt"; git -C "$WWT" commit -qam waf-two
+: >"$GLAB_LOG"
+(cd "$WS" && GLAB_REJECT_FENCE=1 agent-task pr W1 >"$T/w1-pr2.out" 2>"$T/w1-pr2.err"); w1_pr2=$?
+
+waf_edit_ok() {
+    [[ $w1_pr2 == 0 ]] &&
+    [[ $(grep -c $'\tmr update ' "$GLAB_LOG") == 2 ]] &&
+    grep -q '^forge: GitLab rejected the MR body (.*); retried as plain text$' "$T/w1-pr2.err" &&
+    ! grep -q '```' "$w1_body" &&
+    ! grep -q '`' "$w1_body" &&
+    grep -q '(code block omitted)' "$w1_body"
+}
+result "workspace pr updates MR retrying with fence-free and backtick-free plain text" waf_edit_ok
+
+# Persistent failure on body without fences retries once and returns non-zero after two attempts.
+plain_body_file="$T/plain-body.txt"
+printf '%s\n' 'Plain text body without fences or backticks' >"$plain_body_file"
+: >"$GLAB_LOG"
+(cd "$WWT" && GLAB_FAIL=1 forge_pr_create dev task/W1 "Title" "$plain_body_file" >"$T/fail-create.out" 2>"$T/fail-create.err"); fail_create_status=$?
+
+persistent_fail_ok() {
+    [[ $fail_create_status != 0 ]] &&
+    [[ $(grep -c $'\tmr create ' "$GLAB_LOG") == 2 ]] &&
+    grep -q '^forge: GitLab rejected the MR body (.*); retried as plain text$' "$T/fail-create.err"
+}
+(cd "$WWT" && GLAB_FAIL=1 forge_pr_edit task/W1 "Title" "$plain_body_file" >/dev/null 2>"$T/fail-edit.err"); fail_edit_status=$?
+persistent_edit_fail_ok() {
+    [[ $fail_edit_status != 0 ]] && [[ $(grep -c $'\tmr update ' "$GLAB_LOG") == 2 ]]
+}
+result "persistent failure on edit fails after two attempts" persistent_edit_fail_ok
+result "persistent failure on body without fences retries once and fails after two attempts" persistent_fail_ok
+
+# Success path calls glab exactly once without retry warning.
+: >"$GLAB_LOG"
+(cd "$WWT" && forge_pr_edit task/W1 "Title" "$plain_body_file" >"$T/succ-edit.out" 2>"$T/succ-edit.err"); succ_edit_status=$?
+
+success_path_ok() {
+    [[ $succ_edit_status == 0 ]] &&
+    [[ $(grep -c $'\tmr update ' "$GLAB_LOG") == 1 ]] &&
+    ! grep -q 'retried as plain text' "$T/succ-edit.err"
+}
+result "success path calls glab exactly once without retry warning" success_path_ok
+
+w_tip=$(git -C "$WWT" rev-parse HEAD); printf 'merged\n' >"$GLAB_MR_FILE"; printf '%s\n' "$w_tip" >"$GLAB_SHA_FILE"
+(cd "$WS" && agent-task done W1 >/dev/null 2>&1)
 
 # Multi-repo MRs use each worktree's project, then receive cross-links in a second edit pass.
 export GLAB_DISTINCT=1

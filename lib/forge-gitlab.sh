@@ -23,17 +23,43 @@ forge_pr_url() {
     _forge_gitlab_view_field "$1" web_url
 }
 
+_forge_gitlab_plain_body() {
+    awk '
+        /^[[:space:]]*```/ {
+            if (!fence) {
+                fence = 1
+                print "(code block omitted)"
+            } else {
+                fence = 0
+            }
+            next
+        }
+        !fence {
+            gsub(/`/, "")
+            print
+        }
+    ' "${1:--}"
+}
+
 forge_pr_create() {
-    glab mr create --draft --source-branch "$2" --target-branch "$1" --title "$3" \
-        --description-file - --remove-source-branch --yes <"$4" >/dev/null || return $?
+    local err
+    if ! err=$(glab mr create --draft --source-branch "$2" --target-branch "$1" --title "$3" \
+        --description-file - --remove-source-branch --yes <"$4" 2>&1 >/dev/null); then
+        printf 'forge: GitLab rejected the MR body (%s); retried as plain text\n' "${err:-no output}" >&2
+        _forge_gitlab_plain_body "$4" | glab mr create --draft --source-branch "$2" --target-branch "$1" --title "$3" \
+            --description-file - --remove-source-branch --yes >/dev/null || return $?
+    fi
     forge_pr_url "$2"
 }
 
 forge_pr_edit() {
     # GitLab keeps Draft in the title: a plain new title marks the MR ready, which only the user may do.
-    local title=$2
+    local title=$2 err
     [[ $(_forge_gitlab_view_field "$1" draft 2>/dev/null) == True ]] && title="Draft: $title"
-    glab mr update "$1" --title "$title" --description-file - <"$3" >/dev/null || return $?
+    if ! err=$(glab mr update "$1" --title "$title" --description-file - <"$3" 2>&1 >/dev/null); then
+        printf 'forge: GitLab rejected the MR body (%s); retried as plain text\n' "${err:-no output}" >&2
+        _forge_gitlab_plain_body "$3" | glab mr update "$1" --title "$title" --description-file - >/dev/null || return $?
+    fi
     forge_pr_url "$1"
 }
 
