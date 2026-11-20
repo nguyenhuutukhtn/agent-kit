@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import hashlib
 import importlib.util
@@ -231,8 +232,200 @@ def na_row(pool):
     return {"pool": pool, "account": "-", "window": "-", "remaining": "n/a", "reset": "-"}
 
 
+def claude_account_dirs() -> list[str]:
+    dirs = [os.path.expanduser("~/.claude")]
+    accounts_path = os.environ.get("AGENT_KIT_CLAUDE_ACCOUNTS")
+    if not accounts_path:
+        accounts_path = os.path.expanduser("~/.config/claude-accounts/accounts.json")
+    try:
+        data = json.loads(Path(accounts_path).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for name, val in data.items():
+                if isinstance(val, str) and val.strip():
+                    dirs.append(os.path.expanduser(val))
+    except (OSError, ValueError, TypeError):
+        pass
+
+    seen = set()
+    result = []
+    for d in dirs:
+        rp = os.path.realpath(d)
+        if rp not in seen:
+            seen.add(rp)
+            result.append(d)
+    return result
+
+
+def write_claude_cache(root: Path, tag: str, is_default: bool, snapshot: dict) -> None:
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        target_name = f"claude-rate.{tag}.json"
+        fd, path = tempfile.mkstemp(prefix=".claude-rate-", dir=str(root))
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(snapshot, f)
+            os.replace(path, root / target_name)
+        finally:
+            if os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        if is_default:
+            fd, path = tempfile.mkstemp(prefix=".claude-rate-", dir=str(root))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(snapshot, f)
+                os.replace(path, root / "claude-rate.json")
+            finally:
+                if os.path.exists(path):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def claude_account_newest_cache(cfg_dir: str, root: Path) -> float | None:
+    account, tag, is_default = claude_cache_tag(cfg_dir)
+    norm = os.path.realpath(os.path.expanduser(cfg_dir))
+    candidates = [root / f"claude-rate.{tag}.json"]
+    if is_default:
+        candidates.extend([root / "claude-rate.json", root / "claude-rate.default.json"])
+    newest = None
+    for p in candidates:
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                up = data.get("updated")
+                if not isinstance(up, bool) and isinstance(up, (int, float)) and math.isfinite(up):
+                    if newest is None or up > newest:
+                        newest = float(up)
+            except Exception:
+                pass
+    if root.is_dir():
+        for p in root.glob("claude-rate.*.json"):
+            if p in candidates or not p.is_file():
+                continue
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                c = data.get("config_dir")
+                if isinstance(c, str) and c:
+                    matched = (os.path.realpath(os.path.expanduser(c)) == norm)
+                else:
+                    matched = (data.get("account") == account)
+                if matched:
+                    up = data.get("updated")
+                    if not isinstance(up, bool) and isinstance(up, (int, float)) and math.isfinite(up):
+                        if newest is None or up > newest:
+                            newest = float(up)
+            except Exception:
+                pass
+    return newest
+
+
+def refresh_claude_account(cfg_dir: str, root: Path, now_ts: int) -> None:
+    newest = claude_account_newest_cache(cfg_dir, root)
+    if newest is not None and (now_ts - newest) < 600:
+        return
+
+    cred_path = Path(os.path.expanduser(cfg_dir)) / ".credentials.json"
+    if not cred_path.is_file():
+        return
+    try:
+        cred_data = json.loads(cred_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(cred_data, dict):
+        return
+    oauth = cred_data.get("claudeAiOauth")
+    if not isinstance(oauth, dict):
+        return
+    token = oauth.get("accessToken")
+    if not isinstance(token, str) or not token:
+        return
+    expires_at = oauth.get("expiresAt")
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or not math.isfinite(expires_at):
+        return
+    if (expires_at / 1000.0) <= now_ts:
+        return
+
+    url = os.environ.get("AGENT_KIT_CLAUDE_USAGE_URL", "https://api.anthropic.com/api/oauth/usage")
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "anthropic-beta": "oauth-2025-04-20",
+        },
+    )
+    try:
+        if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost"):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            resp = opener.open(req, timeout=5)
+        else:
+            resp = urllib.request.urlopen(req, timeout=5)
+        with resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return
+
+    if not isinstance(payload, dict):
+        return
+
+    account, tag, is_default = claude_cache_tag(cfg_dir)
+    snapshot = {
+        "updated": now_ts,
+        "account": account,
+        "config_dir": cfg_dir,
+        "source": "api",
+    }
+    windows_found = False
+    for key in ("five_hour", "seven_day"):
+        if key not in payload or not isinstance(payload[key], dict):
+            continue
+        win = payload[key]
+        util = win.get("utilization")
+        if isinstance(util, bool) or not isinstance(util, (int, float)) or not math.isfinite(util):
+            continue
+        reset_raw = win.get("resets_at")
+        reset_epoch = None
+        if isinstance(reset_raw, str):
+            try:
+                parsed = dt.datetime.fromisoformat(reset_raw.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=dt.timezone.utc)
+                reset_epoch = int(parsed.timestamp())
+            except Exception:
+                continue
+        elif isinstance(reset_raw, (int, float)) and not isinstance(reset_raw, bool) and math.isfinite(reset_raw):
+            reset_epoch = int(reset_raw)
+        elif reset_raw is not None:
+            continue
+        snapshot[key] = {"used_percentage": util, "resets_at": reset_epoch}
+        windows_found = True
+
+    if windows_found:
+        write_claude_cache(root, tag, is_default, snapshot)
+
+
+def refresh_claude_accounts(root: Path, now_ts: int) -> None:
+    dirs = claude_account_dirs()
+    if not dirs:
+        return
+    if len(dirs) == 1:
+        refresh_claude_account(dirs[0], root, now_ts)
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(dirs), 8)) as executor:
+        futures = [executor.submit(refresh_claude_account, d, root, now_ts) for d in dirs]
+        concurrent.futures.wait(futures, timeout=6)
+
+
 def claude_rows():
     root = cache_dir()
+    now_ts = int(now_utc().timestamp())
+    refresh_claude_accounts(root, now_ts)
     if not root.exists():
         return [na_row("claude")]
     candidates = []
@@ -280,11 +473,21 @@ def claude_rows():
                 try:
                     window = data[key]
                     used, reset = window["used_percentage"], window["resets_at"]
-                    if isinstance(used, bool) or isinstance(reset, bool) or not isinstance(used, (int, float)) or not isinstance(reset, (int, float)) or not math.isfinite(used) or not math.isfinite(reset):
+                    if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used):
                         continue
-                    if reset <= now_utc().timestamp():
-                        continue
-                    account_rows.append({"pool": "claude", "account": account, "window": label, "remaining": max(0, min(100, 100 - math.ceil(used))), "reset": iso_reset(reset), "age": age})
+                    if reset is not None:
+                        if isinstance(reset, bool) or not isinstance(reset, (int, float)) or not math.isfinite(reset):
+                            continue
+                    if reset is not None and reset <= now_utc().timestamp():
+                        remaining = 100
+                        reset_str = "-"
+                    elif reset is None:
+                        remaining = max(0, min(100, 100 - math.ceil(used)))
+                        reset_str = "-"
+                    else:
+                        remaining = max(0, min(100, 100 - math.ceil(used)))
+                        reset_str = iso_reset(reset)
+                    account_rows.append({"pool": "claude", "account": account, "window": label, "remaining": remaining, "reset": reset_str, "age": age})
                 except (KeyError, TypeError, ValueError, OverflowError, OSError):
                     continue
             if account_rows:
