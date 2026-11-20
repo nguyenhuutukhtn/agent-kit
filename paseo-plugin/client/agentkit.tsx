@@ -2,7 +2,7 @@ import type { PluginScreenProps, PluginOpenScreenInput } from "@getpaseo/plugin/
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { snapshotRpc, detailRpc, quotaRpc } from "../shared/agentkit";
 import type { Chain, Kind, Run } from "../shared/agentkit";
@@ -39,8 +39,23 @@ function Track({ ui, step, kind }: { ui: UI; step: number; kind: Kind }) {
 export function Main({ theme, layout, openScreen }: PluginScreenProps & { openScreen: (input: PluginOpenScreenInput) => void }) {
   const ui: UI = { theme, compact: layout.compact }, c = theme.colors;
   const snapshot = useRpc(snapshotRpc), quota = useRpc(quotaRpc);
+  const forceQuotaRef = useRef(false);
   const data = useQuery({ queryKey: ["agentkit", "snapshot"], queryFn: () => snapshot({}), refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
-  const q = useQuery({ queryKey: ["agentkit", "quota"], queryFn: () => quota({}), refetchInterval: 300000, refetchIntervalInBackground: false, retry: 1 });
+  const q = useQuery({
+    queryKey: ["agentkit", "quota"],
+    queryFn: () => {
+      const force = forceQuotaRef.current;
+      forceQuotaRef.current = false;
+      return quota(force ? { force: true } : {});
+    },
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
+    retry: 1,
+  });
+  const retryQuota = () => {
+    forceQuotaRef.current = true;
+    void q.refetch();
+  };
   const now = useNow();
   const [repo, setRepo] = useState<string | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
@@ -153,10 +168,10 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
       </View>}
 
       <View style={{ gap: 10 }}>
-        <Head ui={ui} title="Quota" right={q.dataUpdatedAt ? <Text style={{ fontSize: TYPE.xs, color: c.foregroundMuted }}>{`checked ${ago(q.dataUpdatedAt, now)} ago`}</Text> : undefined} />
-        {(q.data?.error || q.error) && <Banner ui={ui} text={/time/i.test(quotaError || "") ? "Quota check timed out after 40 s." : `Quota check failed. ${quotaError}`.trim()} action="Try again" onAction={() => void q.refetch()} />}
+        <Head ui={ui} title="Quota" right={q.data?.generated ? <Text style={{ fontSize: TYPE.xs, color: c.foregroundMuted }}>{`checked ${ago(q.data.generated, now)} ago`}</Text> : undefined} />
+        {(q.data?.error || q.error) && <Banner ui={ui} text={/time/i.test(quotaError || "") ? "Quota check timed out after 40 s." : `Quota check failed. ${quotaError}`.trim()} action="Try again" onAction={retryQuota} />}
         {q.isLoading && <Skeleton ui={ui} />}
-        {entries.length > 0 && <QuotaList ui={ui} entries={entries} onRetry={() => void q.refetch()} />}
+        {entries.length > 0 && <QuotaList ui={ui} entries={entries} onRetry={retryQuota} />}
       </View>
 
       {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>

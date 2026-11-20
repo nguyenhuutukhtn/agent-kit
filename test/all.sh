@@ -51,6 +51,7 @@ agy-interrupt	bash test/agy-interrupt.sh
 models	bash test/models.sh
 provider-failover	bash test/provider-failover.sh
 quota	bash test/quota.sh
+paseo-quota	bash test/paseo-quota.sh
 statusline	bash test/statusline.sh
 addendum	bash test/addendum.sh
 init-block	bash test/init-block.sh
