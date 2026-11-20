@@ -294,6 +294,8 @@ append_killed_marker() {
 current_run_log() {
     python3 "$SAFEFILE" --root "$ROOT" read "$ID.log" | python3 -c '
 import sys
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(errors="replace")
 lines = sys.stdin.read().splitlines()
 start = 0
 for index, line in enumerate(lines):
@@ -312,9 +314,13 @@ if [[ -n "$RESUME" && $STATUS -ne 0 ]]; then
         *"No saved session found"*) START_FAILED='deepcode resume failed (unknown session)' ;;
     esac
 fi
+RUN_FAILED=""
 append_failed_marker() {
-    [[ -n "$START_FAILED" ]] || return 0
-    printf 'FAILED: %s\n' "$START_FAILED" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out"
+    if [[ -n "$START_FAILED" ]]; then
+        printf 'FAILED: %s\n' "$START_FAILED" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out"
+    elif [[ -n "$RUN_FAILED" ]]; then
+        printf 'FAILED: %s\n' "$RUN_FAILED" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out"
+    fi
 }
 SESSION="$RESUME"
 # A resume that never reached its session is not re-recorded: the ID may not exist at all.
@@ -346,6 +352,28 @@ PY
 )"; fi
 # A wall-clock kill is not a start failure: it already gets its KILLED marker below.
 if [[ -z "$SESSION" && -z "$START_FAILED" && $STATUS -ne 0 && $STATUS -ne 124 ]]; then START_FAILED='deepcode start failed (no session created)'; fi
+if [[ $STATUS -ne 0 && $STATUS -ne 124 && -z "$START_FAILED" && -n "$SESSION" ]]; then
+    ELAPSED=$(( $(date +%s) - STARTED_EPOCH ))
+    [[ $ELAPSED -ge 0 ]] || ELAPSED=0
+    RUN_FAILED="$(current_run_log | python3 -c '
+import sys
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(errors="replace")
+elapsed, status = sys.argv[1], sys.argv[2]
+run_text = sys.stdin.read()
+patterns = [
+    "Execution failed: HTTP 5",
+    "HTTP 429",
+    "Request timed out",
+    "Execution failed before a session was created",
+]
+is_provider = any(p in run_text for p in patterns)
+failure_class = "provider error (retryable)" if is_provider else "local failure"
+error_lines = [l.strip() for l in run_text.splitlines() if l.strip().startswith("Execution failed")]
+detail = error_lines[-1][:160] if error_lines else "no error line in log"
+print(f"deepcode run failed after {elapsed}s exit {status} ({failure_class}): {detail}")
+' "$ELAPSED" "$STATUS")" || RUN_FAILED="deepcode run failed after ${ELAPSED}s exit ${STATUS} (local failure): no error line in log"
+fi
 if [[ -n "$SESSION" ]]; then printf 'session: %s\n' "$SESSION" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.log" || exit 3; fi
 if [[ "${AGENT_KIT_FAILOVER_APPEND:-0}" == 1 ]]; then
     current_run_log | python3 "$SAFEFILE" --root "$ROOT" append "$ID.out" || exit 3
