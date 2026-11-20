@@ -870,6 +870,31 @@ ok "deepseek from subdir footers" "$(grep -c '^session: fake-session$' "$REPO/bu
 (cd "$REPO" && env HOME="$DEEP_HOME" FAKE_LEGACY=1 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-LEGACY "prompt" >/dev/null)
 ok "deepseek legacy session footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-LEGACY.out")" "1"
 
+# Issue #136: deepcode mid-run failures with session created get a run failed marker
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=1 DEEP_STDERR='Execution failed: HTTP 502' /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-A "prompt" >/dev/null); ds_diag_a_status=$?
+ok "deepseek run failed provider error marker" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit [0-9]* (provider error (retryable)): ' "$REPO/build/logs/DS-DIAG-A.out")" "1"
+ok "deepseek run failed provider error detail" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit 1 (provider error (retryable)): Execution failed: HTTP 502$' "$REPO/build/logs/DS-DIAG-A.out")" "1"
+ok "deepseek run failed provider error session" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-A.out")" "1"
+ok "deepseek run failed provider error keeps exit" "$ds_diag_a_status" "1"
+ok "deepseek run failed emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-A.out")" "0"
+
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=3 DEEP_STDERR='boom' /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-B "prompt" >/dev/null); ds_diag_b_status=$?
+ok "deepseek run failed local failure marker" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit 3 (local failure): no error line in log$' "$REPO/build/logs/DS-DIAG-B.out")" "1"
+ok "deepseek run failed local failure session" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-B.out")" "1"
+ok "deepseek run failed local failure keeps exit" "$ds_diag_b_status" "3"
+ok "deepseek run failed local failure emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-B.out")" "0"
+
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=1 DEEP_STDERR='Execution failed before a session was created.' /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-C "prompt" >/dev/null); ds_diag_c_status=$?
+ok "deepseek run failed mid-run provider error marker" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit 1 (provider error (retryable)): Execution failed before a session was created\.$' "$REPO/build/logs/DS-DIAG-C.out")" "1"
+ok "deepseek run failed mid-run session recorded" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-C.out")" "1"
+ok "deepseek run failed mid-run keeps exit" "$ds_diag_c_status" "1"
+ok "deepseek run failed mid-run emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-C.out")" "0"
+
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=0 /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-D0 "prompt" >/dev/null)
+ok "deepseek run failed absent on exit 0" "$(grep -c 'deepcode run failed' "$REPO/build/logs/DS-DIAG-D0.out")" "0"
+(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=124 /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-D124 "prompt" >/dev/null)
+ok "deepseek run failed absent on exit 124" "$(grep -c 'deepcode run failed' "$REPO/build/logs/DS-DIAG-D124.out")" "0"
+
 # ---- AK-usage: one usage line per run, from the session index or codex log ----
 printf '[agents]\nallowed = ["codex", "deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
 U_INDEX_PY="$T/usage-index.py"
