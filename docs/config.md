@@ -418,6 +418,8 @@ a worker-created symlink or hardlink.
 `notify.os` and `notify.sound` are booleans and default to `true`. Set either to
 `false` to disable OS notifications or their explicit sound. `AGENT_NOTIFY=0`
 temporarily disables the notifier for tests or a quiet session.
+Placing the single word `off` in `${XDG_CONFIG_HOME:-$HOME/.config}/agent-kit/notify`
+silences notifications across all sessions without requiring shell environment variables.
 
 `agent-run` warns when a Codex worker exceeds three times its historical median uncached tokens; `[caps] token_hard = true` enables a stop at six times the median.
 
@@ -509,4 +511,4 @@ clock cap in seconds, so lifecycle tests can exercise the soft cap note and the 
 `agent-route pick` uses percentage floors from `[quota_floor]` in the model registry: the shipped default is 10% and Codex is 0%.
 Override individual pools in your registry; `--min-quota N` overrides all floors for one pick. A pool at 0% is exhausted.
 
-`agent-quota` reads Claude's five-hour and weekly usage from Claude Code's statusline (run `agent-kit install-hooks` to install) and `agent-claude` runs' rate events; `claude-rate.json` caches rate limits and values are kept with age until the window resets. Vercel credits come from the AI Gateway using the `vercel` provider profile and are cached for 600 seconds in `vercel-credits.json`. Both files live under `AGENT_KIT_CACHE`, defaulting to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit`. `AGENT_KIT_VERCEL_CREDITS_URL` overrides the credits URL. The Vercel gate and `agent-route pick` require a balance of at least $0.20. DeepSeek, GLM, luna-relay, and muse remain `n/a`.
+`agent-quota` reads Claude's five-hour and weekly usage from Claude Code's statusline (run `agent-kit install-hooks` to install) and `agent-claude` runs' rate events; rate limits are cached per account in `claude-rate.<hash>.json` snapshots (with legacy `claude-rate.json` retained for the default config directory) and values are kept with age until the window resets. Vercel credits come from the AI Gateway using the `vercel` provider profile and are cached for 600 seconds in `vercel-credits.json`. Both files live under `AGENT_KIT_CACHE`, defaulting to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit`. `AGENT_KIT_VERCEL_CREDITS_URL` overrides the credits URL. The Vercel gate and `agent-route pick` require a balance of at least $0.20. DeepSeek, GLM, luna-relay, and muse remain `n/a`.

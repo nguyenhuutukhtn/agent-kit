@@ -4,6 +4,7 @@ set -uo pipefail
 SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_NO_ADDENDUM=1
+unset CLAUDE_CONFIG_DIR
 mkdir -p "$HOME" "$T/bin" "$T/repo"
 export PATH="$T/bin:$SOURCE/bin:/usr/bin:/bin" CLAUDE_BIN="$T/bin/claude" T
 cat >"$T/bin/agent-kit" <<'FAKE'
@@ -169,19 +170,34 @@ assert a[a.index('--effort')+1] == 'high'
 PY
 CACHE_TEMP="$T/rate-cache"
 mkdir -p "$CACHE_TEMP"
-RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.20,"resetsAt":1794800000}}}}\n{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794888000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.07,"resetsAt":1794867000,"status":"allowed"},"seven_day":{"utilization":0.61,"resetsAt":1794888000,"status":"allowed"}}}}' AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-test --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
+RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.20,"resetsAt":1794800000}}}}\n{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794888000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.07,"resetsAt":1794867000,"status":"allowed"},"seven_day":{"utilization":0.61,"resetsAt":1794888000,"status":"allowed"}}}}' CLAUDE_CONFIG_DIR= AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-test --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
 [[ $status == 0 ]] || fail rate-status
-python3 - "$CACHE_TEMP/claude-rate.json" <<'PY' || fail rate-cache-content
-import json, sys
+python3 - "$CACHE_TEMP/claude-rate.json" "$CACHE_TEMP" <<'PY' || fail rate-cache-content
+import glob, json, sys
 data = json.load(open(sys.argv[1]))
 assert data["seven_day"]["used_percentage"] == 61
 assert data["seven_day"]["resets_at"] == 1794888000
 assert data["five_hour"]["used_percentage"] == 7
 assert data["five_hour"]["resets_at"] == 1794867000
+assert data["account"] == "-"
 assert isinstance(data["updated"], int)
+hashed = [x for x in glob.glob(sys.argv[2] + "/claude-rate.*.json") if not x.endswith("/claude-rate.json")]
+assert len(hashed) >= 1
+hdata = json.load(open(hashed[0]))
+assert hdata["account"] == "-" and hdata["five_hour"]["used_percentage"] == 7
+PY
+RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1794867000}}}}' CLAUDE_CONFIG_DIR="$T/claude-b" AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-account --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
+[[ $status == 0 ]] || fail rate-account-status
+python3 - "$CACHE_TEMP" <<'PY' || fail rate-account-content
+import glob, json, sys
+p = [x for x in glob.glob(sys.argv[1] + "/claude-rate.*.json") if not x.endswith("/claude-rate.json")]
+accs = {json.load(open(x)).get("account"): json.load(open(x))["five_hour"]["used_percentage"] for x in p}
+assert accs.get("claude-b") == 15
+default_data = json.load(open(sys.argv[1] + "/claude-rate.json"))
+assert default_data["five_hour"]["used_percentage"] == 7
 PY
 printf '%s' '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' >"$CACHE_TEMP/claude-rate.json"
-RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":true,"resetsAt":1794867000}}}}\n{"type":"rate_limit_event","rate_limit_info":{}}' AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-bad --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
+RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":true,"resetsAt":1794867000}}}}\n{"type":"rate_limit_event","rate_limit_info":{}}' CLAUDE_CONFIG_DIR= AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-bad --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
 [[ $status == 0 ]] || fail rate-bad-status
 [[ $(cat "$CACHE_TEMP/claude-rate.json") == '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' ]] || fail rate-bad-file
 printf 'ok claude launcher\n'

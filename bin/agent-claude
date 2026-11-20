@@ -123,10 +123,25 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-claude.XXXXXX") || exit 2
 trap 'rm -rf "$TMP"' EXIT
 python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" >"$TMP/log" || :
 python3 - "$TMP/log" "$TMP/out" "$TMP/meta" "$RUNS/$ID.run.json" "$LIB" "$MODEL" "$STATUS" <<'PY'
-import json, math, os, sys, tempfile, time
+import hashlib, json, math, os, sys, tempfile, time
 log, out, meta, registry, lib, model, status = sys.argv[1:]
 sys.path.insert(0, lib)
 from usage import int_of, line_of, registry_usage, merge_registry
+try:
+    from quota import claude_cache_tag
+except Exception:
+    def resolve_claude_account(cfg_dir):
+        if not cfg_dir: return "-", "default", True
+        norm = os.path.realpath(os.path.expanduser(cfg_dir))
+        default_dir = os.path.realpath(os.path.expanduser("~/.claude"))
+        if norm == default_dir: return "-", "default", True
+        raw_base = os.path.basename(os.path.normpath(cfg_dir))
+        stripped = raw_base.lstrip(".") if len(raw_base) > 1 and raw_base.startswith(".") else raw_base
+        return stripped or norm, norm, False
+    def claude_cache_tag(cfg_dir):
+        account, key, is_default = resolve_claude_account(cfg_dir)
+        tag = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        return account, tag, is_default
 result = None
 session = ''
 last_rate_limit = None
@@ -177,7 +192,11 @@ try:
         info = last_rate_limit.get('rate_limit_info')
         windows = info.get('unifiedWindows') if isinstance(info, dict) else None
         if isinstance(windows, dict):
-            snapshot = {'updated': int(time.time())}
+            cfg_dir = os.environ.get('CLAUDE_CONFIG_DIR') or ''
+            account, tag, is_default = claude_cache_tag(cfg_dir)
+            target_name = 'claude-rate.%s.json' % tag
+            snapshot = {'updated': int(time.time()), 'account': account, 'config_dir': cfg_dir}
+            windows_found = False
             for win_key in ('five_hour', 'seven_day'):
                 w = windows.get(win_key)
                 if not isinstance(w, dict): continue
@@ -186,17 +205,27 @@ try:
                 if isinstance(u, bool) or not isinstance(u, (int, float)) or not math.isfinite(u) or not (0 <= u <= 1): continue
                 if isinstance(r, bool) or not isinstance(r, (int, float)) or not math.isfinite(r): continue
                 snapshot[win_key] = {'used_percentage': round(u * 100, 6), 'resets_at': r}
-            if len(snapshot) > 1:
+                windows_found = True
+            if windows_found:
                 root = os.environ.get('AGENT_KIT_CACHE') or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'), 'agent-kit')
                 os.makedirs(root, exist_ok=True)
                 fd, temp = tempfile.mkstemp(prefix='.claude-rate-', dir=root)
                 try:
                     with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(snapshot, f)
-                    os.replace(temp, os.path.join(root, 'claude-rate.json'))
+                    os.replace(temp, os.path.join(root, target_name))
                 finally:
                     if os.path.exists(temp):
                         try: os.unlink(temp)
                         except OSError: pass
+                if is_default:
+                    fd, temp = tempfile.mkstemp(prefix='.claude-rate-', dir=root)
+                    try:
+                        with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump(snapshot, f)
+                        os.replace(temp, os.path.join(root, 'claude-rate.json'))
+                    finally:
+                        if os.path.exists(temp):
+                            try: os.unlink(temp)
+                            except OSError: pass
 except Exception: pass
 with open(out, 'w', encoding='utf-8') as f: f.write(text.rstrip('\n') + '\n')
 with open(meta, 'w', encoding='utf-8') as f: f.write(usage_line + '\n' + error + '\n')
