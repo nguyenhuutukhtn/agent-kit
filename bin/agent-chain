@@ -927,7 +927,16 @@ if [[ $VERDICT == PASS ]]; then
     if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='READY (1 fix round)'; fi
     finish
 fi
-python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | sed -nE '/^(.+):([0-9]+) — (.+)$/p' > "$FINDINGS"
+python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 -c '
+import re, sys
+for line in open(0, encoding="utf-8", errors="replace"):
+    line = re.sub(r"^(?:[-*] |[0-9]+\. )", "", line.rstrip("\r\n"))
+    m = re.match(r"^`([^`]+)`(.*)$", line)
+    if m:
+        line = m.group(1) + m.group(2)
+    if re.match(r"^(.+):([0-9]+) — (.+)$", line):
+        print(line)
+' > "$FINDINGS"
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { STATE='NEEDS-PM: route failed'; finish; }
 if grep -q '^MISSING:' "$OUT" || python3 - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
 import re, sys
@@ -941,7 +950,7 @@ sys.exit(1)
 PYMISSING
 then STATE='NEEDS-PM: review input missing'; finish; fi
 if [[ $REPLACE == 1 ]] && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["fix_ran"])' "$PRIVATE/entry.json"; then STATE='NEEDS-PM: FIX after one fix round'; finish; fi
-if grep -q '^DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
+if grep -qE '^([-*] )?DESIGN:' "$OUT"; then STATE='NEEDS-PM: design finding'; finish; fi
 [[ -s $FINDINGS ]] || { STATE='NEEDS-PM: FIX without precise findings'; finish; }
 FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }

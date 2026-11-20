@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 export AGENT_KIT_JAIL=off
+unset AGENT_RUN_TOKEN
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
@@ -1297,10 +1298,13 @@ EOF
 chmod 755 "$ROUTE_TOOLS"/agent-*
 ROUTE_ROOT="$T/route-root"; mkdir -p "$ROUTE_ROOT/build/logs"
 printf 'src/app.js:7 — use the named fix\n' >"$T/route-findings.md"
-route_record() { python3 - "$1" "$2" "$3" "$ROUTE_ROOT" "${4:-99999999}" <<'PY'
+route_record() { python3 - "$1" "$2" "$3" "$ROUTE_ROOT" "${4:-99999999}" "${5:-}" <<'PY'
 import json, os, sys
-run_id, agent, status, root, runner = sys.argv[1:]
-json.dump({'id': run_id, 'agent': agent, 'status': status, 'runner': int(runner), 'cwd': root}, open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w'))
+run_id, agent, status, root, runner, model = sys.argv[1:]
+rec = {'id': run_id, 'agent': agent, 'status': status, 'runner': int(runner), 'cwd': root}
+if model:
+    rec['model'] = model
+json.dump(rec, open(os.path.join(os.environ['AGENT_RUNS_DIR'], run_id + '.run.json'), 'w'))
 PY
 }
 export ROUTE_LOG="$T/route.log"
@@ -1322,6 +1326,14 @@ route_record ROUTE-AGY agy 'exit 1'
 AGY_ROUTE_LOG="$T/route-agy.log"
 (cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_ROUTE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY "$T/route-findings.md" --minutes 7 >/dev/null); route_agy=$?
 ok "route resumes agy with findings and minutes" "$route_agy|$(head -1 "$AGY_ROUTE_LOG")|$(grep -c '^arg=--resume$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=last$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--minutes$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=7$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--pnpm$' "$AGY_ROUTE_LOG")|$(grep -c 'src/app.js:7 — use the named fix' "$AGY_ROUTE_LOG")" "0|agy|1|1|1|1|0|1"
+route_record ROUTE-AGY-CLAUDE agy 'exit 1' 99999999 claude-sonnet-4-6
+AGY_CLAUDE_LOG="$T/route-agy-claude.log"
+(cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_CLAUDE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-CLAUDE "$T/route-findings.md" >/dev/null); route_agy_claude=$?
+ok "route resumes agy claude with allow-claude" "$route_agy_claude|$(grep -c '^arg=--allow-claude$' "$AGY_CLAUDE_LOG")" "0|1"
+route_record ROUTE-AGY-GEMINI agy 'exit 1' 99999999 gemini-3.8-flash-high
+AGY_GEMINI_LOG="$T/route-agy-gemini.log"
+(cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_GEMINI_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-GEMINI "$T/route-findings.md" >/dev/null); route_agy_gemini=$?
+ok "route resumes agy gemini without allow-claude" "$route_agy_gemini|$(grep -c '^arg=--allow-claude$' "$AGY_GEMINI_LOG")" "0|0"
 route_record ROUTE-AGY-LIVE agy running $$
 (cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_ROUTE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-LIVE "$T/route-findings.md" >/dev/null)
 ok "route running agy goes to inbox" "$(grep -c '^id=ROUTE-AGY-LIVE$' "$AGY_ROUTE_LOG")" "1"

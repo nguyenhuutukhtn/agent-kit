@@ -55,6 +55,7 @@ if not valid:
 print(derive(record))
 print(record.get("agent", ""))
 print(record.get("cwd", ""))
+print(record.get("model", "") if isinstance(record.get("model"), str) else "")
 PY
 ) || {
     status=$?
@@ -63,6 +64,7 @@ PY
 STATUS=$(printf '%s\n' "$META" | sed -n '1p')
 AGENT=$(printf '%s\n' "$META" | sed -n '2p')
 ROOT=$(printf '%s\n' "$META" | sed -n '3p')
+MODEL=$(printf '%s\n' "$META" | sed -n '4p')
 case "$AGENT" in
     codex) WRAPPER=agent-codex ;;
     deepcode) WRAPPER=agent-deepseek ;;
@@ -84,4 +86,8 @@ if [[ "$STATUS" == running ]]; then
     echo "routed to inbox of running $ID"
     exit 0
 fi
-"$WRAPPER" "$ID" --resume last --minutes "$MINUTES" "$PROMPT"
+ALLOW_CLAUDE=()
+if [[ "$AGENT" == agy && "$MODEL" == claude-* ]]; then
+    ALLOW_CLAUDE=(--allow-claude)
+fi
+"$WRAPPER" "$ID" --resume last --minutes "$MINUTES" ${ALLOW_CLAUDE[@]+"${ALLOW_CLAUDE[@]}"} "$PROMPT"
