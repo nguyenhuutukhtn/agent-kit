@@ -159,6 +159,8 @@ constraints = []
 ask_first = false
 status = "active"
 until = ""
+# DeepSeek peak price (2x) since 2026-08-16 per third-party trackers; user 2026-11-25: ask before peak use.
+peak_utc = ["mon-fri 01:00-04:00", "mon-fri 06:00-10:00"]
 note = "2026-11-10 user: every DeepSeek run uses --minutes above 60, all roles. --effort accepts low|high|max; ask before max. Review effort high only for security, state or contract changes."
 
 [model.minimax]

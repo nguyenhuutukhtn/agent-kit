@@ -18,7 +18,8 @@ MODEL_KEYS = {
     "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
     "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
 }
-OPTIONAL_MODEL_KEYS = {"tool_default", "providers", "accounts", "like"}
+OPTIONAL_MODEL_KEYS = {"tool_default", "providers", "accounts", "like", "peak_utc"}
+PEAK_DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
@@ -181,6 +182,30 @@ def validate(data, lines, origins, section_origins):
                 fail(*origins[section].get("accounts", (path, line)), "invalid accounts list")
             if values["tool"] != "agy":
                 fail(*origins[section].get("accounts", (path, line)), "accounts allowed only on agy models")
+        if "peak_utc" in values:
+            windows = values["peak_utc"]
+            if not isinstance(windows, list) or any(not isinstance(entry, str) for entry in windows):
+                fail(*origins[section].get("peak_utc", (path, line)), "invalid peak_utc list")
+            for entry in windows:
+                match = re.fullmatch(r"([a-z]{3}(?:-[a-z]{3}|(?:,[a-z]{3})*)?) ([0-2][0-9]:[0-5][0-9])-([0-2][0-9]:[0-5][0-9])", entry)
+                valid = bool(match)
+                if valid:
+                    day_spec, start, end = match.groups()
+                    if "-" in day_spec:
+                        first, last = day_spec.split("-")
+                        valid = first in PEAK_DAYS and last in PEAK_DAYS and PEAK_DAYS[first] <= PEAK_DAYS[last]
+                        days = list(range(PEAK_DAYS[first], PEAK_DAYS[last] + 1)) if valid else []
+                    else:
+                        named = day_spec.split(",")
+                        valid = all(day in PEAK_DAYS for day in named) and len(set(named)) == len(named)
+                        days = [PEAK_DAYS[day] for day in named] if valid else []
+                    def peak_minutes(value):
+                        hour, minute = map(int, value.split(":"))
+                        return hour * 60 + minute
+                    start_min, end_min = peak_minutes(start), peak_minutes(end)
+                    valid = valid and start_min < 24 * 60 and end_min <= 24 * 60 and start_min < end_min
+                if not valid:
+                    fail(*origins[section].get("peak_utc", (path, line)), f"invalid peak_utc entry {entry!r}")
         if "like" in values:
             if not isinstance(values["like"], str) or not values["like"]:
                 fail(*origins[section].get("like", (path, line)), "like must be a string")
@@ -268,12 +293,32 @@ def load_registry():
             raise ValueError("missing offset")
     except ValueError as exc:
         raise RegistryError(f"AGENT_KIT_NOW: invalid ISO time: {exc}") from exc
+    peak_now = now.astimezone(dt.timezone.utc)
     for key, model in base.items():
         if not key.startswith("model."):
             continue
         model.setdefault("tool_default", False)
         until = model["until"]
         model["effective_status"] = "expired" if until and dt.datetime.fromisoformat(until.replace("Z", "+00:00")) < now else model["status"]
+        peak = False
+        for entry in model.get("peak_utc", []):
+            days, hours = entry.split(" ", 1)
+            start, end = hours.split("-")
+            if "," in days:
+                named_days = days.split(",")
+            elif "-" in days:
+                first, last = days.split("-")
+                named_days = [day for day, number in PEAK_DAYS.items() if PEAK_DAYS[first] <= number <= PEAK_DAYS[last]]
+            else:
+                named_days = [days]
+            minute = peak_now.hour * 60 + peak_now.minute
+            def to_minutes(value):
+                hour, mins = map(int, value.split(":"))
+                return hour * 60 + mins
+            if peak_now.weekday() in (PEAK_DAYS[day] for day in named_days) and to_minutes(start) <= minute < to_minutes(end):
+                peak = True
+                break
+        model["in_peak"] = peak
     return base
 
 
@@ -303,6 +348,8 @@ def skip_reason(model, excluded, include_ask):
         return f"family={model['family']}"
     if model["ask_first"] and not include_ask:
         return "ask-first"
+    if model.get("in_peak") and not include_ask:
+        return "ask-first(peak)"
     return None
 
 
@@ -375,7 +422,7 @@ def rank(data, role, size, risk, not_families, include_ask):
             skipped.append({"name": name, "reason": "no-effort"})
             continue
         minutes = model["minutes_" + size]
-        ask = "yes" if model["ask_first"] or EFFORT_RANK.get(effort, 0) > EFFORT_RANK.get(model["effort"], 0) else "no"
+        ask = "yes" if model["ask_first"] or model.get("in_peak") or EFFORT_RANK.get(effort, 0) > EFFORT_RANK.get(model["effort"], 0) else "no"
         cand = {
             "name": name,
             "tool": model["tool"],
@@ -727,7 +774,8 @@ def main(argv=None):
             status = model["effective_status"]
             if not args.all and status != "active":
                 continue
-            print(f"{name} {model['tool']} {model['id']} {model['family']} {model['cost_class']} {model['quota_pool']} minutes={model['minutes_S']}/{model['minutes_M']}/{model['minutes_L']} status={status}")
+            peak_suffix = " peak=yes" if model.get("in_peak") else ""
+            print(f"{name} {model['tool']} {model['id']} {model['family']} {model['cost_class']} {model['quota_pool']} minutes={model['minutes_S']}/{model['minutes_M']}/{model['minutes_L']} status={status}{peak_suffix}")
         return 0
     except RegistryError as exc:
         print(str(exc), file=sys.stderr)
