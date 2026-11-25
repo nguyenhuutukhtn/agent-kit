@@ -226,9 +226,30 @@ if run --all >/dev/null 2>&1; then echo 'ok registry loader with config'; else e
 export AGENT_KIT_NOW=2026-11-12T00:00:00Z
 export AGENT_QUOTA_CODEX_DIR="$T/sessions" AGENT_QUOTA_AGY="$T/bin/agy"
 mkdir -p "$AGENT_QUOTA_CODEX_DIR" "$T/bin"
-pick() { "$HERE/bin/agent-route" pick "$@"; }
+pick() { AGENT_KIT_NOW="${AGENT_KIT_NOW:-2026-11-12T00:00:00Z}" "$HERE/bin/agent-route" pick "$@"; }
 names_of() { sed -n 's/^[0-9][0-9]* \([^ ]*\) .*/\1/p'; }
 pick_names() { names_of <"$1" | paste -sd' '; }
+cat >"$T/peak.toml" <<'EOF'
+[model.deepseek-flash]
+peak_utc = ["mon-fri 01:00-04:00", "mon-fri 06:00-10:00"]
+EOF
+AGENT_KIT_NOW=2026-11-25T02:00:00Z AGENT_KIT_MODELS="$T/peak.toml" pick --role review --size S --no-quota >"$T/peak-inside"
+AGENT_KIT_NOW=2026-11-25T02:00:00Z AGENT_KIT_MODELS="$T/peak.toml" pick --role review --size S --no-quota --include-ask >"$T/peak-include"
+AGENT_KIT_NOW=2026-11-25T04:00:00Z AGENT_KIT_MODELS="$T/peak.toml" pick --role review --size S --no-quota >"$T/peak-end"
+AGENT_KIT_NOW=2026-11-28T02:00:00Z AGENT_KIT_MODELS="$T/peak.toml" pick --role review --size S --no-quota >"$T/peak-saturday"
+if grep -q '^skip deepseek-flash ask-first(peak)$' "$T/peak-inside" &&
+   ! grep -q '^[0-9][0-9]* deepseek-flash ' "$T/peak-inside" &&
+   grep -qE '^[0-9]+ deepseek-flash .* ask=yes$' "$T/peak-include" &&
+   grep -qE '^[0-9]+ deepseek-flash .* ask=no$' "$T/peak-end" &&
+   grep -qE '^[0-9]+ deepseek-flash .* ask=no$' "$T/peak-saturday"; then
+    echo 'ok peak UTC routing and boundaries'
+else
+    echo 'FAIL peak UTC routing and boundaries'; FAIL=1
+fi
+for bad_peak in 'mon 10:00-09:00' 'xyz 01:00-02:00'; do
+    printf '[model.deepseek-flash]\npeak_utc = ["%s"]\n' "$bad_peak" >"$T/bad-peak.toml"
+    expect_bad "invalid peak entry $bad_peak" "$T/bad-peak.toml:2: invalid peak_utc entry '$bad_peak'" env AGENT_KIT_MODELS="$T/bad-peak.toml" python3 "$HERE/lib/models.py"
+done
 cat >"$T/bin/agy" <<'EOF'
 #!/usr/bin/env bash
 cat <<'OUT'
