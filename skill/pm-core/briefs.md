@@ -1,3 +1,13 @@
+# Brief depth
+
+- Specify outcome, contracts (CLI flags, output formats, state, config), Owns, Acceptance and Verify; name entry
+  files and one or two existing patterns. The worker reads the code and decides the implementation: PM reading is
+  Claude quota, worker reading is cheap (PM in-tokens matched or exceeded the coder's on S/M tasks, 2026-11).
+- PM reads code only to settle a contract or acceptance value: grep and short ranges, not whole files; no
+  function-by-function or line-by-line instructions.
+- Spell out implementation detail only where a miss costs a chain: state, security, money or contract changes;
+  the brief after a `-fix` caused by a worker missing the brief; a known past failure (keep it as a one-line lesson).
+
 # Writing Acceptance and Verify
 
 - Check content, not only counts: name concrete expected values. Coverage can be high while the data is wrong.

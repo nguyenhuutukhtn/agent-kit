@@ -2,7 +2,7 @@
 Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Lane: <chain (default) or quick> · Device check: <user (default) or agent (one scripted command)>
 <!-- Optional for quick only: Split: accepted — <reason> (add as a header segment) -->
 Reuse: <UI tasks only — shared components the worker must use>
-Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.md, token_log.md) are always implied — say so> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
+Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.md, token_log.md) are PM-only — write "do not edit STATUS.md or token_log.md"> · Depends on: <IDs or none> · Checkpoint after: <yes/no>
 <!-- workspace mode only: Repo: <path>[, <path>…] · Base: <branch> · Hotfix: no · Version: <row> — remove the comment markers to use -->
 
 ## Goal
@@ -11,11 +11,11 @@ Wave: <name or none> · Owns: <exact files/directories; PM state files (STATUS.m
 
 ## Read only
 
-<Files and sections needed to do the work.>
+<Entry files plus 1-2 existing patterns to follow; the worker reads the code itself. No line-by-line maps.>
 
 ## Do
 
-1. <Implementation requirement.>
+1. <Required behavior and contract (flags, formats, state, config); not how to write the code.>
 
 ## Acceptance
 
