@@ -5,6 +5,7 @@ A PM session (pm-core loaded) follows pm-core; of these notes only the test, bas
 - Tests: `bash test/all.sh` (default 4 jobs; set `AGENT_TEST_JOBS` to change it). Each suite must finish within 60 s, except `test/run.sh` (about 120 s on the host) and `test/chain.sh` (120-245 s); a worker's sandbox cannot run the full check, so the PM runs it once on the host.
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
+- A new `test/*.sh` suite needs a line exactly `export AGENT_KIT_JAIL=off` (enforced by `test/jail-wrappers.sh`).
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
 - Never edit `~/.claude`, `~/.codex`, `~/.deepcode`, or other files outside this repo.
 - Leave changes uncommitted and write the brief's report at task end. Do not edit `docs/STATUS.md` or
