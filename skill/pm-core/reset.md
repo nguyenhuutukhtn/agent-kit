@@ -26,7 +26,8 @@ Before a session reset (host.md) or a new session, stop every background shell a
 invisible PM). Wait loops wait on a PID (`while kill -0 <pid>`) or use a self-excluding pattern
 (`pgrep -f '[c]heck.sh …'`). One PM session owns a task: never Reload Window mid-turn (Claude Code). If a reset
 helps, give a short reason and a one-line opening prompt pointing to PM state and the active brief.
-When the next task is known, name the PM model for the new session: Sonnet for an S/M task that follows an existing
+Always put `Model: Sonnet|Opus — <reason>` on the line before the opening prompt (no known next task: STATUS Next's
+first item; still unclear: Opus). Sonnet for an S/M task that follows an existing
 pattern; Opus for feature design, size L, contract/state/security changes, or after a `-fix` caused by the worker
 missing the brief.
 
