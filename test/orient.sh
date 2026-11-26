@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+export AGENT_KIT_JAIL=off
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_KIT_JAIL=off
