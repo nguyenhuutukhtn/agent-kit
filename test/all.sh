@@ -49,6 +49,7 @@ agy-edit-only	bash test/agy-edit-only.sh
 agy-status	bash test/agy-status.sh
 agy-interrupt	bash test/agy-interrupt.sh
 models	bash test/models.sh
+orient	bash test/orient.sh
 provider-failover	bash test/provider-failover.sh
 quota	bash test/quota.sh
 paseo-quota	bash test/paseo-quota.sh

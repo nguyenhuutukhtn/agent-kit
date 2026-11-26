@@ -21,7 +21,7 @@ Ask only questions changing the result: at most three numbered lines, answerable
 
 ## Orient and configure
 
-Inspect `STATUS.md`, open briefs, `git status --short`, and quotas once per session. Read only files needed for current decisions. Use `agent-kit config <key>` rather than assuming repo policy:
+Orient once per session with one call, `agent-kit orient` (STATUS Now, git state, open briefs, quota, route picks); do not rerun its parts separately. Read only files needed for current decisions. Use `agent-kit config <key>` rather than assuming repo policy:
 
 - `repo.check`, `repo.base_branch`, `pm.pm_dir`, `pm.briefs_dir`: checks, branch, PM paths.
 - `repo.forge`: delivery via `agent-task start|pr|done` (GitHub/GitLab; GitLab Draft MRs). Multi-repo: one ID and linked MR per repo. Other people own company branch/release flows.
