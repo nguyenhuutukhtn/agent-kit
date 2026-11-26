@@ -78,7 +78,7 @@ case $name in
   elif [[ ${DOWN_ON_RESUME:-0} == 1 && $count -ge 3 ]]; then verdict=${FRESH_RETRY_VERDICT:-none}
   else verdict=${REVIEW_VERDICT:-PASS}; fi
   # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
-  { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; BULLETS) printf '%s\n' '- `src/x.tsx:25` — fix it' '* `src/y.ts:3` — fix too' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; BULLET_DESIGN) printf '%s\n' '- DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
+  { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; BULLETS) printf '%s\n' '- `src/x.tsx:25` — fix it' '* `src/y.ts:3` — fix too' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; IMPRECISE) echo 'VERDICT: FIX';; BULLET_DESIGN) printf '%s\n' '- DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
   echo 'session: abc' >> "build/logs/$1.log" ;;
  agent-route)
   attempt=0; [[ -f "$T/route-attempts" ]] && attempt=$(cat "$T/route-attempts"); attempt=$((attempt + 1)); echo "$attempt" >"$T/route-attempts"
@@ -868,6 +868,29 @@ PYFIXSTATE
 REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+# Review verdicts needing PM work can be verified and reviewed again, with the fix round spent.
+pm_review_chain() { reset_case; REVIEW_VERDICT=$1; export REVIEW_VERDICT; run_chain; unset REVIEW_VERDICT; : > "$T/calls"; }
+pm_review_chain DESIGN; printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek --review-effort high >"$T/swap" 2>&1; swap_code=$?
+name='PM design fix verifies and reviews'; check test "$code" -eq 6; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY (1 fix round)'; check contains build/logs/task.chain.md 'Verify PASS'; check contains build/logs/task.chain.md 'Replacement: rerunning Verify after PM fix (NEEDS-PM: design finding)'; check count_is agent-route 0; check test "$(cat "$T/check-count")" -eq 2; check contains build/logs/task-review.attempt-1.out 'DESIGN: decide'; check python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["reviewer"] == "deepseek" and r["review_effort"] == "high"' "$AGENT_RUNS_DIR/chains/task.json"
+pm_review_chain DESIGN
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='PM design second opinion reruns verify'; check test "$swap_code" -eq 0; check test "$(cat "$T/check-count")" -eq 2; check contains build/logs/task.chain.md 'State: READY (1 fix round)'
+pm_review_chain IMPRECISE; printf changed >> tracked; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='PM imprecise fix cannot route again'; check test "$code" -eq 6; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: FIX after one fix round'; check count_is agent-route 0
+printf more >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='second PM fix verifies and reviews'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY (1 fix round)'; check contains build/logs/task.chain.md 'Replacement: rerunning Verify after PM fix (NEEDS-PM: FIX after one fix round)'; check count_is agent-route 0
+pm_review_chain DESIGN; printf changed >> tracked; CHECK_FAIL=always; export CHECK_FAIL
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset CHECK_FAIL
+name='PM fix verify failure stops review'; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed:'; check count_is agent-route 0; check count_is agent-deepseek 0
+printf more >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
+name='PM fix verify failure preserves fix round'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY (1 fix round)'; check test "$(cat "$T/check-count")" -eq 4
+pm_review_chain DESIGN; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
+name='PM replacement preserves design finding'; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'
 # Coder exits leave a checkpoint that permits a hand-resumed tree to be verified.
 coder_failed_chain() { reset_case; CODER_FAIL=${1:-3}; export CODER_FAIL; run_chain; unset CODER_FAIL; }
 entry_coder_failed() { python3 -c 'import json,sys; assert json.load(open(sys.argv[1])).get("coder_failed") is (sys.argv[2] == "true")' "$AGENT_RUNS_DIR/chains/task.entry" "$1"; }

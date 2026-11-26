@@ -90,6 +90,11 @@ def write(record):
             os.unlink(temp)
 
 
+def review_verdict_state(state):
+    return state in ('NEEDS-PM: design finding', 'NEEDS-PM: FIX without precise findings',
+                     'NEEDS-PM: FIX after one fix round')
+
+
 def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
     """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
     state = state or ''
@@ -97,7 +102,7 @@ def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
         return True
     if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
         return True
-    if state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'NEEDS-PM: review input missing'):
+    if review_verdict_state(state) or state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'NEEDS-PM: review input missing'):
         return True
     if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
         return True
@@ -232,15 +237,15 @@ def activity(record):
 
 
 def review_start(args):
-    ident, reviewer, target, cap = args
+    ident, reviewer, target, cap, effort = args
     record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
     if not record or record.get('state') != 'running':
         return 2
     started = now().isoformat()
     attempts = record.setdefault('review_attempts', [])
-    attempts.append(dict(reviewer=reviewer, start=started, end=None, elapsed=None, end_reason=None, verdict=None, archive=None))
+    attempts.append(dict(reviewer=reviewer, effort=effort, start=started, end=None, elapsed=None, end_reason=None, verdict=None, archive=None))
     record.update(phase='review', phase_started=started, review_started=started, reviewer=reviewer,
-                  review_target=int(target), review_cap=int(cap), review_over_target=False,
+                  review_target=int(target), review_cap=int(cap), review_effort=effort, review_over_target=False,
                   phase_detail='reviewer %s · target %sm · cap %sm' % (reviewer, target, cap))
     write(record)
     print(started)
