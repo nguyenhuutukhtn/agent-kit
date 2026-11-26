@@ -29,7 +29,7 @@ accounting for rework risk.
 | Claude reviewer (ask the user first) | security/state/money changes only: `--reviewer claude:sonnet` or `claude:opus`; shares the PM's quota |
 | Mechanical application of precise findings | script or cheap tier |
 
-DeepSeek review uses `--effort high` for security, state, or contract changes and `--effort low` otherwise; ask first before using `--effort max`. Review prompts forbid experiments
+High-effort review exists only on DeepSeek: a security, state, or contract change uses `--reviewer deepseek --review-effort high`; everything else uses the low default (any reviewer). Other reviewers refuse `--review-effort`; ask first before using `--effort max`. Review prompts forbid experiments
 and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first.
 
 Model evidence: read [the model scorecard](models.md) before routing and add a row after every reviewed task.
@@ -50,7 +50,7 @@ P4-API-P, 2026-11-13). Use Codex or DeepSeek for that work.
 A `-fix` means the brief also failed: identify the missing expected value, real-path check, fixture, or constraint
 and repair the reusable brief guidance. Escalate one tier only when the worker missed or broke what the brief
 asked; when review findings are precise and name the fix, keep the tier or drop to low. Review effort is high only
-for security, state, or contract changes; otherwise low (the chain default).
+for security, state, or contract changes (`--reviewer deepseek --review-effort high`); otherwise low (the chain default).
 
 Precise `path:line` findings with a named fix go through `agent-review --route <ID> <findings-file>` and keep the
 tier. A design decision or tier escalation goes through a PM `-fix` brief instead.
