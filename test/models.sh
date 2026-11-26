@@ -657,4 +657,13 @@ else
     echo "FAIL like does not inherit accounts: $(cat "$T/pick-user-no-acc")"; FAIL=1
 fi
 
+# ---- AK-peak-review: peak --tool deepseek ----
+peak_in=$(AGENT_KIT_NOW=2026-11-26T07:00:00Z run peak --tool deepseek); peak_in_rc=$?
+ok "peak deepseek inside window" "$peak_in|$peak_in_rc" "peak deepseek-flash|0"
+peak_out=$(AGENT_KIT_NOW=2026-11-26T11:00:00Z run peak --tool deepseek); peak_out_rc=$?
+ok "peak deepseek outside window" "$peak_out|$peak_out_rc" "|1"
+peak_sat=$(AGENT_KIT_NOW=2026-11-28T07:00:00Z run peak --tool deepseek); peak_sat_rc=$?
+ok "peak deepseek Saturday outside window" "$peak_sat|$peak_sat_rc" "|1"
+expect_bad "peak malformed override exits 2" "unknown key 'bad_key'" env AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" peak --tool deepseek
+
 exit "$FAIL"

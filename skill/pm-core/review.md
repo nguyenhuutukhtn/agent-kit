@@ -11,7 +11,7 @@ Checkpoint immediately after a contract or schema change and after any task that
 checkpoint at wave end. At a checkpoint:
 
 1. Use Codex in a fresh session on a different suitable tier from the author when allowed and quota permits.
-2. Use DeepSeek as the final worker reviewer when it is in `agents.allowed`.
+2. Use DeepSeek as the final worker reviewer when it is in `agents.allowed`. In a DeepSeek peak window, ask the user before a high-effort review (then pass `--allow-peak`); any low-effort review uses the next allowed reviewer from `agent-route pick --role review`.
 3. PM reruns each brief's Verify, runs the repository check once for the whole checkpoint, maps every Acceptance
    bullet to a test or other evidence, reads risk hunks, and decides pass or fix. Reviewer order skips any
    unavailable or disallowed reviewer.

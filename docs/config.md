@@ -85,7 +85,7 @@ roles = ["coding", "review"]
 ask_first = true
 ```
 
-A row may set `peak_utc = ["mon-fri 01:00-04:00"]` for UTC windows using a day, day range, or comma list and a 24-hour start-end time (end exclusive; windows do not cross midnight). During a window, the row is ask-first for `agent-route pick`: it is skipped by default and included with `ask=yes` under `--include-ask`; `like` rows inherit this key.
+A row may set `peak_utc = ["mon-fri 01:00-04:00"]` for UTC windows using a day, day range, or comma list and a 24-hour start-end time (end exclusive; windows do not cross midnight). During a window, `agent-route pick` skips the row unless `--include-ask` is passed (`ask=yes`), and `agent-chain --reviewer deepseek` refuses with exit 2 unless `--allow-peak` is passed; `like` rows inherit this key.
 
 Set `[providers] allowed = ["default", "gateway"]` to restrict provider names for this repo; an absent or empty list allows all names, including for explicit `--provider`. Set `down_minutes = 15` (a positive integer) to change the default health cooldown. Health is shared across repos in `${AGENT_KIT_CACHE:-${XDG_CACHE_HOME:-~/.cache}/agent-kit}/provider-health.json`. Before launch, candidates marked down are skipped and others are probed with a one-token chat completion. Connect errors, timeouts, 401, 403, 429 and 5xx mark a provider down; other HTTP responses count as usable. Codex's default and profiles without a `base_url` are not probed. Set `AGENT_KIT_PROVIDER_PROBE=0` to disable probes. A DeepSeek attempt that fails with an HTTP 5xx or request timeout records a strike in the cache. A second strike within `down_minutes` marks that provider down for the same interval, even if its probe succeeds. With no output tokens, the first failure is retried once on the same provider, then a down provider is skipped for the next candidate. A DeepSeek or Codex resume with `--providers` stays on the session’s provider and exits 75 if it is down. A chain reviewer whose provider is down gets one fresh retry before or after resume. Other failed attempts with no output tokens use a second probe to detect failure. If no provider is usable, or the ID belongs to a running chain, the wrapper exits 75. Keys are sent only in the authorization header and never stored in the health cache.
 
@@ -337,7 +337,8 @@ so agy sees an allow rule for it instead of one rule per Verify command.
 `agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:<model>|agy:<model> [options] -- <coder command>`
 runs one coder, the brief's Verify commands, one read-only cross review and at most one fix round, then writes
 `build/logs/<ID>.chain.md`, one `.pm` line and one notification. Exit codes are 0 for `READY*`, 6 for `NEEDS-PM:
-<reason>` and 2 for usage or a brief the chain cannot parse. Verify comes from the shared parser in `lib/brief.py`
+<reason>` and 2 for usage, a brief the chain cannot parse, or `--reviewer deepseek` during a `peak_utc` window without
+`--allow-peak` (normal launch and `--replace-reviewer`). Verify comes from the shared parser in `lib/brief.py`
 (`brief.py verify-json <brief> [<state>] [--root <dir>]`; `--root` resolves a non-workspace `Verify cwd`
 against the repository root, as the chain passes it); each `(command, cwd)` pair runs under one total deadline, its own
 process-group kill, and its own working directory.

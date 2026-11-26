@@ -12,6 +12,7 @@ export T SOURCE
 export AGENT_RUNS_DIR="$T/runs"
 export AGENT_KIT_CACHE="$T/cache"  # never read the host provider-health cache
 export AGENT_KIT_MODELS="$T/no-model-override.toml"
+export AGENT_KIT_NOW=2026-11-26T11:00:00Z
 cd "$T/repo" || exit 1
 git init -q
 git config user.email test@example.com
@@ -291,7 +292,7 @@ reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions';
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
 reset_case; REVIEWER=codex:terra; run_chain; name='chain codex terra alias resolves'; check test "$code" -eq 0; check argv_ok 1 agent-codex task-review --model gpt-6.1-terra --sandbox read-only --role review --minutes 15
 # agy-sonnet carries a dated until; pin the clock so the alias case does not expire with the registry row.
-reset_case; REVIEWER=agy:sonnet; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00; export AGENT_KIT_NOW; run_chain; unset AGENT_KIT_NOW; name='chain agy sonnet alias resolves with allow-claude'; check test "$code" -eq 0; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-6 --role review --minutes 15 --allow-claude
+reset_case; REVIEWER=agy:sonnet; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00; export AGENT_KIT_NOW; run_chain; export AGENT_KIT_NOW=2026-11-26T11:00:00Z; name='chain agy sonnet alias resolves with allow-claude'; check test "$code" -eq 0; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-6 --role review --minutes 15 --allow-claude
 reset_case; rm -f build/logs/task.chain.md; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:deepseek-flash -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain wrong tool reviewer refused'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --reviewer codex:deepseek-flash: models: deepseek-flash is a deepseek model, not codex'; check test ! -s "$T/calls"; check test ! -e build/logs/task.chain.md
 
 reset_case; REVIEWER=claude:opus; run_chain; name='chain claude reviewer argv'; check test "$code" -eq 0; check argv_ok 1 agent-claude task-review --model opus --role review --minutes 15
@@ -1081,4 +1082,34 @@ name='replace READY after fix'; check test "$swap_code" -eq 0; check contains bu
 reset_case; run_chain; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replace plain READY can fix'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check count_is agent-route 1; check count_is agent-agy 1
+# AK-peak-review: DeepSeek review peak gate and --allow-peak.
+PEAK_MSG='agent-chain: --reviewer deepseek is in a peak window (deepseek-flash); ask the user, then pass --allow-peak, or pick another reviewer'
+reset_case
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" peak-deny --brief brief.md --reviewer deepseek -- agent-agy peak-deny >"$T/stdout" 2>"$T/stderr"; code=$?
+name='peak refuses deepseek reviewer without allow-peak'; check test "$code" -eq 2; check test "$(wc -l < "$T/stderr" | tr -d ' ')" -eq 1; check test "$(cat "$T/stderr")" = "$PEAK_MSG"; check test ! -s "$T/calls"; check test ! -e "$AGENT_RUNS_DIR/chains/peak-deny.json"
+reset_case
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='peak accepts deepseek reviewer with allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-deepseek 1
+reset_case
+AGENT_KIT_NOW=2026-11-26T11:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='off-peak accepts deepseek reviewer without allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-deepseek 1
+reset_case
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='peak accepts codex reviewer without allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-codex 1
+reset_case
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='peak ignores allow-peak on non-deepseek reviewer'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-codex 1
+reset_case; run_chain; : > "$T/calls"
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/stdout" 2>"$T/stderr"; swap_code=$?
+name='replace-reviewer refuses deepseek in peak without allow-peak'; check test "$swap_code" -eq 2; check test "$(wc -l < "$T/stderr" | tr -d ' ')" -eq 1; check test "$(cat "$T/stderr")" = "$PEAK_MSG"; check test ! -s "$T/calls"
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek --allow-peak >"$T/stdout" 2>"$T/stderr"; swap_code=$?
+name='replace-reviewer accepts deepseek in peak with allow-peak'; check test "$swap_code" -eq 0; check count_is agent-deepseek 1
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='no-review rejects allow-peak'; check test "$code" -eq 2; check test ! -s "$T/calls"
+reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --allow-peak --detach --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='detach accepts allow-peak before detach'; check test "$code" -eq 0
+"$SOURCE/bin/agent-chain" --wait task --new >/dev/null 2>&1; check test "$?" -eq 0
+
 exit "$failed"

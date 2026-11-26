@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -19,7 +19,7 @@ if [[ $1 == --replace-reviewer ]]; then
 fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
-NO_REVIEW=0 REVIEW_OPTIONS=0
+NO_REVIEW=0 REVIEW_OPTIONS=0 ALLOW_PEAK=0
 BRIEF= REVIEWER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
 while [[ $# -gt 0 && $1 != -- ]]; do
     if [[ $1 == --detach ]]; then
@@ -27,6 +27,7 @@ while [[ $# -gt 0 && $1 != -- ]]; do
         DETACH=1; shift; continue
     fi
     if [[ $1 == --no-review ]]; then NO_REVIEW=1; shift; continue; fi
+    if [[ $1 == --allow-peak ]]; then ALLOW_PEAK=1; REVIEW_OPTIONS=1; shift; continue; fi
     [[ $# -ge 2 ]] || usage
     case $1 in
         --brief) BRIEF=$2 ;; --reviewer) REVIEWER=$2; REVIEW_OPTIONS=1 ;; --review-effort) EFFORT=$2; EFFORT_GIVEN=1; REVIEW_OPTIONS=1 ;;
@@ -145,6 +146,24 @@ fi
 if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
     exit 2
+fi
+if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
+    [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
+    PEAK_ERR=$(mktemp "${TMPDIR:-/tmp}/agent-chain.peak.XXXXXX") || exit 2
+    PEAK_OUT=$(python3 "$LIB/models.py" peak --tool deepseek 2>"$PEAK_ERR"); PEAK_RC=$?
+    if [[ $PEAK_RC -eq 0 ]]; then
+        rm -f "$PEAK_ERR"
+        PEAK_NAME=${PEAK_OUT#peak }
+        [[ -n $PEAK_NAME ]] || PEAK_NAME=deepseek
+        echo "agent-chain: --reviewer deepseek is in a peak window ($PEAK_NAME); ask the user, then pass --allow-peak, or pick another reviewer" >&2
+        exit 2
+    elif [[ $PEAK_RC -ne 1 ]]; then
+        PEAK_MSG=$(head -n 1 "$PEAK_ERR")
+        rm -f "$PEAK_ERR"
+        echo "agent-chain: --reviewer deepseek: $PEAK_MSG" >&2
+        exit 2
+    fi
+    rm -f "$PEAK_ERR"
 fi
 # DeepSeek is slow (user decision): its review and fix rounds get 60 minutes unless set explicitly.
 review_config() { if [[ $REPLACE == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
@@ -594,7 +613,7 @@ while args[index] != '--':
     if args[index] == '--detach':
         del args[index]
         break
-    index += 1 if args[index] == '--no-review' else 2
+    index += 1 if args[index] in ('--no-review', '--allow-peak') else 2
 path = os.path.join(registry.DIRECTORY, ident + '.json')
 try:
     with open(log, 'a', encoding='utf-8') as output:

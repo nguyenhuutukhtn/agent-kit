@@ -362,6 +362,13 @@ def provider_flags(model):
     return ""
 
 
+def deepseek_review_row(data):
+    rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row.get("tool") == "deepseek"]
+    ordered = data["routing"].get("review", [])
+    rows.sort(key=lambda pair: ordered.index(pair[0]) if pair[0] in ordered else len(ordered))
+    return rows[0] if rows else None
+
+
 def provider_flags_main(argv):
     parser = argparse.ArgumentParser(prog="models provider-flags")
     parser.add_argument("--tool", required=True, choices=("deepseek", "codex"))
@@ -372,14 +379,31 @@ def provider_flags_main(argv):
     except RegistryError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row.get("tool") == args.tool]
     if args.tool == "deepseek":
-        ordered = data["routing"].get("review", [])
-        rows.sort(key=lambda pair: ordered.index(pair[0]) if pair[0] in ordered else len(ordered))
+        pair = deepseek_review_row(data)
+        print(provider_flags(pair[1]) if pair else "")
     else:
-        rows = [(key, row) for key, row in rows if row.get("id") == args.model and not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"])]
-    print(provider_flags(rows[0][1]) if rows else "")
+        rows = [(key[6:], row) for key, row in data.items()
+                if key.startswith("model.") and row.get("tool") == "codex"
+                and row.get("id") == args.model and not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"])]
+        print(provider_flags(rows[0][1]) if rows else "")
     return 0
+
+
+def peak_main(argv):
+    parser = argparse.ArgumentParser(prog="models peak")
+    parser.add_argument("--tool", required=True, choices=("deepseek",))
+    parser.parse_args(argv)
+    try:
+        data = load_registry()
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    pair = deepseek_review_row(data)
+    if pair and pair[1].get("in_peak"):
+        print(f"peak {pair[0]}")
+        return 0
+    return 1
 
 
 def rank(data, role, size, risk, not_families, include_ask):
@@ -737,6 +761,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["provider-flags"]:
         return provider_flags_main(argv[1:])
+    if argv[:1] == ["peak"]:
+        return peak_main(argv[1:])
     if argv[:1] == ["pool"]:
         return pool_main(argv[1:])
     if argv[:1] == ["pick"]:
