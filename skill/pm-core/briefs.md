@@ -8,6 +8,12 @@
 - Spell out implementation detail only where a miss costs a chain: state, security, money or contract changes;
   the brief after a `-fix` caused by a worker missing the brief; a known past failure (keep it as a one-line lesson).
 
+# Size before drafting
+
+- Before writing a brief, estimate it from the spec with the `agent-brief lint` thresholds: Size L, more than 8
+  numbered Do items, or more than 10 Owns paths (test and locale paths excluded). If any applies, split first
+  (contract/port task, then UI task) and draft each part; do not draft the L brief and split after lint warns.
+
 # Writing Acceptance and Verify
 
 - Check content, not only counts: name concrete expected values. Coverage can be high while the data is wrong.
