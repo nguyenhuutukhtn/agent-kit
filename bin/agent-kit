@@ -105,6 +105,48 @@ else:
 PYBLOCK
 }
 
+if [[ "${1:-}" == "orient" ]]; then
+    shift
+    orient_size=M
+    if [[ $# -eq 2 && $1 == --size ]]; then orient_size=$2; shift 2; fi
+    case $orient_size in S|M|L) ;; *) echo 'usage: agent-kit orient [--size S|M|L]' >&2; exit 2;; esac
+    [[ $# -eq 0 ]] || { echo 'usage: agent-kit orient [--size S|M|L]' >&2; exit 2; }
+    pm_dir=$(python3 "$LIB/config.py" pm.pm_dir 2>/dev/null) || pm_dir=
+    briefs_dir=$(python3 "$LIB/config.py" pm.briefs_dir 2>/dev/null) || briefs_dir=
+    printf '== now ==\n'
+    if [[ -n $pm_dir && -f $pm_dir/STATUS.md && -r $pm_dir/STATUS.md ]]; then
+        now=$(awk '/^## Now[[:space:]]*$/ {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' "$pm_dir/STATUS.md" 2>/dev/null) && printf '%s\n' "$now" || echo 'unavailable: Now section'
+    else echo 'unavailable: STATUS.md'; fi
+    printf '== git ==\n'
+    if branch=$(git branch --show-current 2>/dev/null) && state=$(git status --short 2>/dev/null); then
+        printf '%s\n' "$branch"
+        if [[ -n $state ]]; then printf '%s\n' "$state"; else echo clean; fi
+    else echo 'unavailable: git state'; fi
+    printf '== briefs ==\n'
+    if [[ -n $briefs_dir && -d $briefs_dir && -r $briefs_dir && -x $briefs_dir ]]; then
+        found_brief=0
+        for brief in "$briefs_dir"/*.md; do
+            [[ -f $brief ]] || continue
+            brief=${brief##*/}
+            case $brief in WAVE-*.md) continue;; esac
+            printf '%s\n' "$brief"; found_brief=1
+        done
+        [[ $found_brief -eq 1 ]] || echo none
+    else echo 'unavailable: briefs directory'; fi
+    printf '== quota ==\n'
+    if quota=$(agent-quota 2>/dev/null); then
+        printf '%s\n' "$quota" | awk '$3 == "not-logged-in" || $3 == "n/a" || $4 == "not-logged-in" || $4 == "n/a" {next} {print}'
+    else echo 'unavailable: agent-quota'; fi
+    printf '== route ==\n'
+    if coding=$(agent-route pick --role coding --size "$orient_size" --risk low 2>/dev/null) && review=$(agent-route pick --role review --size "$orient_size" --risk low 2>/dev/null); then
+        for role in coding review; do
+            if [[ $role == coding ]]; then route=$coding; else route=$review; fi
+            printf '%s\n' "$route" | awk -v role="$role" '/^[[:space:]]*skip([[:space:]]|$)/ {next} /^[[:space:]]*1[[:space:]]/ {print role ": " $0; found=1; next} found {print; exit}'
+        done
+    else echo 'unavailable: agent-route'; fi
+    exit 0
+fi
+
 if [[ "${1:-}" == "snapshot" ]]; then
     shift
     [[ -f "$LIB/snapshot.py" ]] || { echo "agent-kit snapshot: snapshot loader missing; run install.sh to update agent-kit" >&2; exit 2; }
@@ -397,7 +439,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi
