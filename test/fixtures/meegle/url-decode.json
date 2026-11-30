@@ -1,0 +1,9 @@
+{
+  "url_kind": "workitem_detail",
+  "host": "project.larksuite.com",
+  "pathname": "/demo01/bug/detail/10000001",
+  "simple_name": "demo01",
+  "work_item_type": "bug",
+  "work_item_id": "10000001",
+  "raw": "https://project.larksuite.com/demo01/bug/detail/10000001"
+}

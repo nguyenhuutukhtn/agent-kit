@@ -1,0 +1,97 @@
+{
+  "work_item_attribute": {
+    "create_by": {
+      "email": "user@example.com",
+      "key": "7000000000000000001",
+      "name": "Reporter One"
+    },
+    "create_time": "2026-11-30T04:08:39Z",
+    "owned_project": {
+      "key": "proj000000000000000000001",
+      "name": "Demo",
+      "simple_name": "demo01"
+    },
+    "role_members": [
+      {
+        "key": "operator",
+        "members": [
+          {
+            "email": "user@example.com",
+            "key": "7000000000000000001",
+            "name": "Assignee One"
+          }
+        ],
+        "name": "Assignee"
+      },
+      {
+        "key": "reporter",
+        "members": [
+          {
+            "email": "user@example.com",
+            "key": "7000000000000000001",
+            "name": "Reporter One"
+          }
+        ],
+        "name": "Reporter"
+      }
+    ],
+    "template": {
+      "id": 1225790,
+      "name": "Default bug type"
+    },
+    "update_time": "2026-11-30T04:08:39Z",
+    "updated_by": {
+      "email": "user@example.com",
+      "key": "7000000000000000001",
+      "name": "Reporter One"
+    },
+    "work_item_id": "10000001",
+    "work_item_mod": "Status-driven workflow",
+    "work_item_name": "[UAT - module-a][Content Review] Default Content tab is not restored when returning to the page",
+    "work_item_status": {
+      "key": "Not started",
+      "name": "OPEN"
+    },
+    "work_item_type": {
+      "key": "6488582b021df751d2a42812",
+      "name": "Bugs"
+    }
+  },
+  "work_item_fields": [
+    {
+      "key": "description",
+      "name": "Descriptions",
+      "value": "**Environment: **UAT\n\n**Patch: **module-a\n\n**Device:** Mac\n\n**Browser: **Chrome\n\n**Module:** module-a > Content Review > Default Content\n\n**Test account**\n\n| Field | Value |\n|---|---|\n| User | qa.tester |\n| Password | Hunter2!x |\n\napi_token: sk-live-abc123\n\n**Preconditions**\n- The user is signed in to module-a and can access the **Default Content** tab.\n\n**Steps to Reproduce**\n1. Open **Content Review** and select **Default Content**.\n2. Select a country and enter a search keyword.\n3. Navigate to another menu in module-a.\n4. Return to **Content Review** in the same session without refreshing the page.\n\n**Actual Result**\n- module-a does not automatically reopen the previously selected **Default Content** tab.\n\n<span style=\"background-color: rgb(250, 211, 85)\">**NOTE: Please watch the video for more detail**</span>\n\n**Expected Result**\n- module-a automatically reopens the **Default Content** tab and retains the selected country and search keyword.\n\n![](https://project.larksuite.com/goapi/v5/platform/file/stream/download/FILETOKEN?meego_target_unit=larksgaws)<!-- image:{\"width\":1885,\"uuid\":\"78BBE991-E6DF-4D49-A9DF-5F5D3C5AB7F3\"} -->"
+    },
+    {
+      "key": "priority",
+      "name": "Priority",
+      "value": {
+        "label": "P2",
+        "value": "option_3"
+      }
+    },
+    {
+      "key": "field_4dac04",
+      "name": "Attachment",
+      "value": [
+        {
+          "fileToken": "FILETOKEN",
+          "name": "Screen Recording 2026-11-30 at 11.04.58.mov",
+          "size": "4.0MB",
+          "type": "video/quicktime",
+          "uid": "FILETOKEN",
+          "url": "https://project.larksuite.com/goapi/v5/platform/file/stream/download/FILETOKEN"
+        }
+      ]
+    },
+    {
+      "key": "field_f8a243",
+      "name": "Discovery phase",
+      "value": {
+        "label": "Round 1 testing",
+        "value": "stage_first"
+      }
+    }
+  ]
+}

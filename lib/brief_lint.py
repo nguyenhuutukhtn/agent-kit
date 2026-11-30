@@ -47,6 +47,8 @@ PACKAGE_SKIP = {"exec", "dlx", "install", "i", "add", "ci", "remove", "update", 
 PACKAGE_VALUE_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace", "--cwd"}
 META_CHARS = set("*?<>[]{}()$'\"`\\|&;=!\n\r\t")
 SELF_REFERENCE = re.compile(r"`?(^|[;&|(]\s*)agent-brief\s+verify\b")
+BUG_REQUIRED_SECTIONS = ("Repro", "Cause", "Fix", "Verify", "Retest")
+TODO_RE = re.compile(r"\bTODO\b")
 # A slash-less Read only token is a path only when it ends in a real file extension,
 # so config keys such as `agy.allow` or `repo.check` are not reported as missing files.
 FILE_SUFFIXES = (
@@ -394,6 +396,7 @@ class Linter:
                 self.error("Split", "Split acceptance requires Lane: quick and a reason")
             else:
                 self.split_acceptance = match.group(1).strip()
+        self.check_bug(text)
         self.size_reason = self.size_warning(text)
         base = self.check_base(text)
         if base is None:
@@ -402,6 +405,25 @@ class Linter:
         self.check_read_only(text)
         self.check_verify(text)
         return self.report()
+
+    def check_bug(self, text: str) -> None:
+        bug = header_segment(text, "Bug")
+        if bug is None:
+            return
+        if not bug.strip():
+            self.error("bug brief", "Bug header is empty")
+        header_lines = [
+            line for line in header_text(text).splitlines()
+            if not line.lstrip().startswith("<!--")
+        ]
+        if TODO_RE.search("\n".join(header_lines)):
+            self.error("bug brief", "header still TODO")
+        for name in BUG_REQUIRED_SECTIONS:
+            body = section_text(text, name)
+            if body is None or not body.strip():
+                self.error("bug brief", f"missing or empty {name} section")
+            elif TODO_RE.search(body):
+                self.error("bug brief", f"{name} still TODO")
 
     def size_warning(self, text: str) -> str:
         size = header_segment(text, "Size") or ""
