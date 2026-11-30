@@ -897,4 +897,117 @@ printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffo
 installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1) || installed_status=$?
 ok "verify installed committed scaffold" "$installed_out|$installed_status" "lint: 0 errors, 0 warnings|0"
 
+# ---- bug briefs (Bug: header segment) ----
+base_brief BUG_STUB 'Suggested agent: agy · Session: new · Size: S · Lane: quick · Bug: https://project.larksuite.com/demo01/bug/detail/10000001
+Wave: none · Owns: TODO · Depends on: none · Checkpoint after: no' '## Bug
+
+- Title: Tab is not restored
+
+## Repro
+
+1. Open page.
+
+## Attachments
+
+- (none)
+
+## Cause
+
+TODO
+
+## Fix
+
+TODO
+
+## Verify
+
+```sh
+TODO
+```
+
+## Retest
+
+1. Open page.
+'
+out=$(lint_repo BUG_STUB)
+ok "bug stub fails with TODO errors" "$(has "$out" 'error: bug brief: header still TODO')|$(has "$out" 'error: bug brief: Cause still TODO')|$(has "$out" 'error: bug brief: Fix still TODO')|$(has "$out" 'error: bug brief: Verify still TODO')|$(status_of "$out")" "yes|yes|yes|yes|1"
+
+base_brief BUG_FILLED 'Suggested agent: agy · Session: new · Size: S · Lane: quick · Bug: https://project.larksuite.com/demo01/bug/detail/10000001
+Wave: none · Owns: `src/app.ts` · Depends on: none · Checkpoint after: no' '## Bug
+
+- Title: Tab is not restored
+
+## Repro
+
+1. Open page.
+
+## Cause
+
+State was reset on unmount.
+
+## Fix
+
+Persist selected tab in session state.
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+
+## Retest
+
+1. Open page and return; tab stays selected.
+'
+out=$(lint_repo BUG_FILLED)
+ok "filled Size S bug brief passes without Read only" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief BUG_MISSING_RETEST 'Suggested agent: agy · Size: S · Lane: quick · Bug: https://project.larksuite.com/demo01/bug/detail/10000001
+Owns: `src/app.ts`' '## Repro
+
+Steps here.
+
+## Cause
+
+Root cause.
+
+## Fix
+
+Fix description.
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo BUG_MISSING_RETEST)
+ok "bug brief missing Retest fails" "$(has "$out" 'error: bug brief: missing or empty Retest section')|$(status_of "$out")" "yes|1"
+
+base_brief BUG_BAD_OWNS 'Suggested agent: agy · Size: L · Lane: quick · Bug: https://project.larksuite.com/demo01/bug/detail/10000001
+Owns: `ghost/nope/x.ts`' '## Repro
+
+Steps.
+
+## Cause
+
+Cause.
+
+## Fix
+
+Fix.
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+
+## Retest
+
+Steps.
+'
+out=$(lint_repo BUG_BAD_OWNS)
+ok "bug brief keeps Owns and Lane checks" "$(has "$out" 'error: Lane: quick lane requires Size S or M')|$(has "$out" 'error: Owns: ghost/nope/x.ts')|$(status_of "$out")" "yes|yes|1"
+
 exit "$FAIL"

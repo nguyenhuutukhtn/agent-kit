@@ -224,6 +224,8 @@ branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to th
 
 In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), while `agent-task check <ID>` runs `repo.check` and records a reusable result when tracked files stay clean; `agent-task pr <ID>` reuses a successful result for the same HEAD and command. Never reused with `repo.regen_paths`, because `pr` must rerun the check to commit regenerated files.
 
+In both repo and workspace modes, `agent-task start <ID> --bug <meegle-url>` fetches a Meegle bug via the `meegle` CLI in memory (no raw JSON on disk), masks secrets and `goapi` file URLs, downloads attachments and inline images to `build/scratch/<ID>/`, and writes a `bug` brief stub at `<pm.briefs_dir>/<ID>.md` without creating a branch, worktree, or commit (`--dry-run --bug` prints the stub to stdout and writes nothing; refuses an existing brief or `--worktree`). Complete `Owns`, `Cause`, `Fix`, and `Verify`, then run `agent-task start <ID>`.
+
 `agent-task start <ID>` preflights every named repository (in repo mode `--dry-run` previews; pre-created branches refuse with a recovery hint), then fetches the shared base and creates the same task
 branch in one isolated worktree per repository without switching
 or cleaning the shared checkout. With the default directory and branch prefix, repository `apps/example` and task
@@ -311,6 +313,8 @@ window, request and token counts, and request, input and output totals by model.
 branch that exists in every participating repository, every backticked `Owns` path must exist on the base or sit
 under an existing directory, `Read only` paths and line ranges must exist on the base, and `Verify` commands must
 parse, run in an existing `Verify cwd`, and reference package scripts, interpreter files, and binaries that exist.
+Briefs whose header includes a `Bug:` segment are linted as bug briefs: `Repro`, `Cause`, `Fix`, `Verify`, and `Retest`
+must be non-empty with no `TODO` left in the header or those sections, while Size S needs no `Read only`.
 It prints `error: <field>: <text>` and `warn: <field>: <text>` lines plus `lint: <E> errors, <W> warnings`, and exits
 1 when there are errors. Findings read the base ref through git, never the working tree. No tool has special Verify
 rules: every tool's brief writes ordinary commands, because a Verify command that calls `agent-brief verify` is a

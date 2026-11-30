@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] [--dry-run] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
 verbose=no
 comments_action=list comments_run= ci_route=no
-worktree_flag=no dry_run=no
+worktree_flag=no dry_run=no bug_url=
 base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -16,6 +16,9 @@ while [[ $# -gt 0 ]]; do
         --run) [[ $# -ge 2 && -n ${2:-} ]] || usage; comments_run=$2; shift 2 ;;
         --worktree) worktree_flag=yes; shift ;;
         --dry-run) dry_run=yes; shift ;;
+        --bug)
+            [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --bug needs a URL" >&2; exit 2; }
+            bug_url=$2; shift 2 ;;
         --base)
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --base needs a branch name" >&2; exit 2; }
             base_override=$2; shift 2 ;;
@@ -46,6 +49,8 @@ done
 [[ -z $comments_run || $action == comments || $action == ci && $ci_route == yes ]] || usage
 [[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
 [[ $dry_run == no || $action == start ]] || { echo "agent-task: --dry-run is only valid with start" >&2; exit 2; }
+[[ -z $bug_url || $action == start ]] || { echo "agent-task: --bug is only valid with start" >&2; exit 2; }
+[[ -z $bug_url || $worktree_flag == no ]] || { echo "agent-task: --bug cannot be used with --worktree" >&2; exit 2; }
 [[ -z $base_override || $action != start && $action != check && $action != ci ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
 [[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != comments ]] || { echo "agent-task: comments does not take --base" >&2; exit 2; }
@@ -865,6 +870,13 @@ workspace_ci_task() {
     return "$best"
 }
 
+
+if [[ -n $bug_url ]]; then
+    bug_args=(--id "$id" --url "$bug_url" --root "$root" --brief "$brief_path")
+    [[ $dry_run == no ]] || bug_args+=(--dry-run)
+    python3 "$lib/bugbrief.py" "${bug_args[@]}"
+    exit $?
+fi
 
 if [[ $mode == workspace ]]; then
     [[ $dry_run == no ]] || usage

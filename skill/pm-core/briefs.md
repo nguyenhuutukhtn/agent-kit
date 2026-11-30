@@ -15,6 +15,14 @@
   numbered Do items, or more than 10 Owns paths (test and locale paths excluded). If any applies, split first
   (contract/port task, then UI task) and draft each part; do not draft the L brief and split after lint warns.
 
+# Bug briefs
+
+- Start a Meegle bug task with `agent-task start <ID> --bug <meegle-url>` (or `--dry-run --bug` to preview): it fetches
+  the work item via `meegle`, masks credentials, downloads attachments to `build/scratch/<ID>/`, and writes a bug stub
+  from `templates/bug.md` without creating a branch or worktree.
+- Fill `Owns`, `Cause`, `Fix`, and `Verify` (and confirm `Retest`; Size S needs no `Read only`, and lane is usually
+  `quick`), then run `agent-brief lint <ID>` and `agent-task start <ID>`.
+
 # Writing Acceptance and Verify
 
 - Check content, not only counts: name concrete expected values. Coverage can be high while the data is wrong.
