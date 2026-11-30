@@ -22,6 +22,12 @@
   from `templates/bug.md` without creating a branch or worktree.
 - Fill `Owns`, `Cause`, `Fix`, and `Verify` (and confirm `Retest`; Size S needs no `Read only`, and lane is usually
   `quick`), then run `agent-brief lint <ID>` and `agent-task start <ID>`.
+- When `[tracker] kind = "meegle"` is set, `agent-task done <ID>` (after the merge check) reports root cause,
+  solution, evidence (optional `## Evidence` section plus the last `Verify PASS:` / `Verify FLAKY:` lines from
+  `build/logs/<ID>.chain.md`), and retest steps to QC, then transitions to `tracker.retest_transition` if set. If
+  `tracker.deploy_check` was not ready at `done` time, rerun only the tracker step later with `agent-task report <ID>`.
+  Posting defaults to dry-run (`tracker.post = false`); enable `tracker.post = true` per repo only after the user
+  approves it.
 
 # Writing Acceptance and Verify
 

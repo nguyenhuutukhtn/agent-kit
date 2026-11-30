@@ -48,14 +48,20 @@ DEFAULTS = {
     "agy.allow": [],
     "providers.allowed": [],
     "providers.down_minutes": 15,
+    "tracker.kind": "",
+    "tracker.post": False,
+    "tracker.retest_transition": "",
+    "tracker.deploy_check": "",
+    "tracker.deploy_env": "",
 }
 ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},
     "review.post": {"inline", "summary", "none"},
+    "tracker.kind": {"", "meegle"},
 }
 SECTION = re.compile(r"^\[([A-Za-z0-9_-]+)\]$")
 ASSIGN = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$")
@@ -310,7 +316,7 @@ def load(root: str, mode: str) -> dict:
                 expected = "an array of strings" if key in ARRAY_KEYS else "a string"
                 raise ConfigError(f"{path}:{number}: {key}: expected {expected}")
             if key in ENUMS and value not in ENUMS[key]:
-                choices = ", ".join(sorted(ENUMS[key]))
+                choices = ", ".join(choice or '""' for choice in sorted(ENUMS[key]))
                 raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
             if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in value):
                 raise ConfigError(f"{path}:{number}: agy.allow: empty or control character in rule")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
         *) usage ;;
     esac
 done
-[[ $action == start || $action == check || $action == ci || $action == comments || $action == pr || $action == done || $action == close ]] || usage
+[[ $action == start || $action == check || $action == ci || $action == comments || $action == pr || $action == done || $action == report || $action == close ]] || usage
 [[ $verbose == no || $action == check || $action == ci || $action == comments ]] || { echo "agent-task: --verbose is only valid with check/ci/comments" >&2; exit 2; }
 [[ $action == comments || $comments_action == list ]] || usage
 [[ $ci_route == no || $action == ci ]] || usage
@@ -146,6 +146,32 @@ try:
 finally:
     lock.close()
 PY
+}
+
+last_brief_from_git() {
+    local git_dir=$1 ref=$2 rel=$3 commit
+    commit=$(git -C "$git_dir" log --diff-filter=AM -1 --format=%H "$ref" -- "$rel" 2>/dev/null) || return 0
+    [[ -n $commit ]] || return 0
+    git -C "$git_dir" show "$commit:$rel" 2>/dev/null || true
+}
+
+mark_task_done() {
+    mkdir -p "$1/build/logs" && : >"$1/build/logs/$id.done" || echo "warning: cannot write $1/build/logs/$id.done" >&2
+}
+
+require_done_record() {
+    [[ -f $1/build/logs/$id.done ]] && return 0
+    echo "refusing: $id has no done record; run agent-task done $id" >&2
+    return 1
+}
+
+run_tracker_done() {
+    local tracker_root=$1 tracker_base=$2 tracker_brief_file=${3:-} tracker_brief_text=${4:-}
+    if [[ -n $tracker_brief_file && -f $tracker_brief_file ]]; then
+        python3 "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief "$tracker_brief_file" || true
+    elif [[ -n $tracker_brief_text ]]; then
+        printf '%s\n' "$tracker_brief_text" | python3 "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief-stdin || true
+    fi
 }
 
 run_repo_check() {
@@ -764,6 +790,37 @@ workspace_done_task() {
     rm -f "$ws_state"
     rm -f "$root/build/tasks/$id.setup"
     clear_review_notice
+    mark_task_done "$root"
+    run_tracker_done "$root" "$ws_base" "$brief_path"
+}
+
+workspace_report_task() {
+    local report_base=$base repo_rel repo_abs wt
+    if [[ -e "$root/build/tasks/$id.json" || -L "$root/build/tasks/$id.json" ]]; then
+        echo "refusing: $id is not done; run agent-task done $id" >&2
+        return 1
+    fi
+    while IFS= read -r repo_rel; do
+        [[ -n $repo_rel ]] || continue
+        repo_abs="$root/$repo_rel"
+        wt=$(workspace_expected_worktree "$repo_rel" "$branch") || return $?
+        if git -C "$repo_abs" show-ref --verify --quiet "refs/heads/$branch" || [[ -e $wt || -L $wt ]]; then
+            echo "refusing: $id is not done; run agent-task done $id" >&2
+            return 1
+        fi
+    done < <(python3 "$lib/config.py" --workspace-repos)
+    require_done_record "$root" || return 1
+    if [[ ! -f $brief_path ]]; then
+        echo "agent-task: tracker: brief not found: $brief_path" >&2
+        return 0
+    fi
+    if [[ -n $base_override ]]; then
+        report_base=$base_override
+    else
+        report_base=$(brief_value "$brief_path" Base 2>/dev/null || true)
+        [[ -n $report_base ]] || report_base=$base
+    fi
+    run_tracker_done "$root" "$report_base" "$brief_path"
 }
 
 run_check_log() {
@@ -887,6 +944,7 @@ if [[ $mode == workspace ]]; then
         start) workspace_start_task ;;
         pr) workspace_pr_task ;;
         done) workspace_done_task ;;
+        report) workspace_report_task ;;
         close) close_task ;;
         *) usage ;;
     esac
@@ -1216,7 +1274,7 @@ except (ValueError, AttributeError): sys.exit(1)
 }
 
 done_task() {
-    local done_brief done_rel done_commit
+    local done_brief= done_rel= done_commit= tracker_brief_text=
     archive_status() {
         local archive_dir archive_days
         archive_dir=$(cd "$main_checkout" && config pm.pm_dir) || { echo "warning: status archive failed" >&2; return 0; }
@@ -1269,6 +1327,18 @@ done_task() {
             [[ $(cd "$worktree_path" && forge_pr_merged_head "$branch" || true) == "MERGED $tip" ]] && merged=true
         fi
         [[ $merged == true ]] || { echo "refusing: $branch is not merged into $base" >&2; exit 1; }
+        if [[ $(inside_repo "$brief_path") == yes ]]; then
+            done_rel=${brief_path#"$root"/}
+            if [[ -f "$main_checkout/$done_rel" && -n $(git -C "$main_checkout" status --porcelain --untracked-files=no -- "$done_rel" 2>/dev/null) ]]; then
+                tracker_brief_text=$(cat "$main_checkout/$done_rel")
+            elif [[ -f "$worktree_path/$done_rel" ]]; then
+                tracker_brief_text=$(cat "$worktree_path/$done_rel")
+            else
+                tracker_brief_text=$(last_brief_from_git "$main_checkout" "$branch" "$done_rel")
+            fi
+        elif [[ -f $brief_path ]]; then
+            tracker_brief_text=$(cat "$brief_path")
+        fi
         mkdir -p "$main_checkout/build/logs"
         for source_file in "$worktree_path"/build/logs/"$id".* "$worktree_path"/build/logs/"$id"-*; do
             [[ -f $source_file && ! -L $source_file ]] || continue
@@ -1279,6 +1349,8 @@ done_task() {
         git -C "$main_checkout" branch -D "$branch" || { echo "refusing: failed to remove branch $branch after worktree removal" >&2; exit 1; }
         clear_review_notice
         archive_status
+        mark_task_done "$main_checkout"
+        run_tracker_done "$main_checkout" "$base" "" "$tracker_brief_text"
         return
     fi
     if [[ -e $worktree_path || -L $worktree_path ]]; then
@@ -1298,10 +1370,56 @@ done_task() {
         if [[ $(forge_pr_merged_head "$branch" || true) == "MERGED $tip" ]]; then merged=true; fi
     fi
     [[ $merged == true ]] || { echo "refusing: $branch is not merged into $base" >&2; exit 1; }
+    if [[ $(inside_repo "$brief_path") == yes ]]; then
+        done_rel=${brief_path#"$root"/}
+        if [[ -f $brief_path && -n $(git -C "$main_checkout" status --porcelain -- "$done_rel" 2>/dev/null) ]]; then
+            tracker_brief_text=$(cat "$brief_path")
+        else
+            tracker_brief_text=$(last_brief_from_git "$main_checkout" "$branch" "$done_rel")
+            if [[ -z $tracker_brief_text && -f $brief_path ]]; then
+                tracker_brief_text=$(cat "$brief_path")
+            fi
+        fi
+    elif [[ -f $brief_path ]]; then
+        tracker_brief_text=$(cat "$brief_path")
+    fi
     git branch --unset-upstream "$branch" 2>/dev/null || true
     git branch -D "$branch"
     clear_review_notice
     archive_status
+    mark_task_done "$main_checkout"
+    run_tracker_done "$main_checkout" "$base" "" "$tracker_brief_text"
+}
+
+report_task() {
+    local report_root report_rel report_brief_text= report_wt
+    report_root=$(main_root)
+    report_wt=$(task_worktree_path "$id")
+    if git -C "$report_root" show-ref --verify --quiet "refs/heads/$branch" || [[ -e $report_wt || -L $report_wt ]]; then
+        echo "refusing: $id is not done; run agent-task done $id" >&2
+        return 1
+    fi
+    require_done_record "$report_root" || return 1
+    if [[ -n $base_override ]]; then base=$base_override; fi
+    if [[ -f $brief_path ]]; then
+        apply_repo_headers_file "$brief_path"
+        report_brief_text=$(cat "$brief_path")
+    elif [[ $(inside_repo "$brief_path") == yes ]]; then
+        report_rel=${brief_path#"$root"/}
+        if [[ -f "$report_root/$report_rel" ]]; then
+            apply_repo_headers_file "$report_root/$report_rel"
+            report_brief_text=$(cat "$report_root/$report_rel")
+        else
+            report_brief_text=$(last_brief_from_git "$report_root" "$base" "$report_rel")
+            if [[ -z $report_brief_text ]] && git -C "$report_root" show-ref --verify --quiet "refs/remotes/origin/$base"; then
+                report_brief_text=$(last_brief_from_git "$report_root" "origin/$base" "$report_rel")
+            fi
+            if [[ -n $report_brief_text ]]; then
+                apply_repo_headers_text "$report_brief_text"
+            fi
+        fi
+    fi
+    run_tracker_done "$report_root" "$base" "" "$report_brief_text"
 }
 
 case $action in
@@ -1316,6 +1434,7 @@ case $action in
         python3 "$lib/prcomments.py" "${args[@]}" ;;
     pr) pr_task ;;
     done) done_task ;;
+    report) report_task ;;
     close) close_task ;;
     *) usage ;;
 esac
