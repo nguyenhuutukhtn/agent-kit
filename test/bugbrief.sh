@@ -306,6 +306,7 @@ ok "workspace mode dry-run bug prints stub and writes nothing" "$st|$([[ -e $W/d
 # ---- Installed-style layout: bin copied without sibling lib/ ----
 mkdir -p "$T/inst-bin" "$T/inst-lib"
 cp "$HERE/bin/agent-task" "$HERE/bin/agent-kit" "$T/inst-bin/"
+cp "$HERE"/lib/task-*.sh "$T/inst-lib/"
 cp "$HERE"/lib/*.py "$T/inst-lib/"
 st=0
 (cd "$R" && AGENT_KIT_LIB="$T/inst-lib" PATH="$T/meegle-bin:$T/inst-bin:$BASE_PATH" "$T/inst-bin/agent-task" start BUG-INST --dry-run --bug "$URL" >"$T/inst.out" 2>"$T/inst.err") || st=$?
