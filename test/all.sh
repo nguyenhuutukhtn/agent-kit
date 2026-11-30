@@ -44,6 +44,7 @@ claude	bash test/claude.sh
 chain	bash test/chain.sh
 brief-lint	bash test/brief-lint.sh
 bugbrief	bash test/bugbrief.sh
+tracker	bash test/tracker.sh
 close	bash test/close.sh
 agy-accounts	bash test/agy-accounts.sh
 agy-edit-only	bash test/agy-edit-only.sh

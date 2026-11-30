@@ -444,13 +444,8 @@ def download_attachment(
     return True, final_rel, ""
 
 
-def build_stub(
-    task_id: str,
-    original_url: str,
-    root: str,
-    dry_run: bool,
-) -> tuple[str, list[str]]:
-    """Fetch bug data, download attachments (unless dry_run), and return (stub_markdown, warnings)."""
+def resolve_work_item(original_url: str, root: str) -> tuple[str, str]:
+    """Decode a Meegle workitem_detail URL and resolve (project_key, work_item_id)."""
     decoded = run_meegle_json(["url", "decode", "--url", original_url], cwd=root)
     url_kind = decoded.get("url_kind")
     if url_kind != "workitem_detail":
@@ -487,10 +482,21 @@ def build_stub(
             f"agent-task: expected 1 Meegle project for {mask_text(simple_name)}, found {len(projects)}: {', '.join(names)}",
             exit_code=1,
         )
-    project_key = projects[0].get("project_key")
+    first_project = projects[0]
+    project_key = first_project.get("project_key") if isinstance(first_project, dict) else None
     if not isinstance(project_key, str) or not project_key.strip():
         raise BugBriefError("agent-task: matched Meegle project missing project_key", exit_code=1)
-    project_key = project_key.strip()
+    return project_key.strip(), work_item_id
+
+
+def build_stub(
+    task_id: str,
+    original_url: str,
+    root: str,
+    dry_run: bool,
+) -> tuple[str, list[str]]:
+    """Fetch bug data, download attachments (unless dry_run), and return (stub_markdown, warnings)."""
+    project_key, work_item_id = resolve_work_item(original_url, root)
 
     params_json = json.dumps({"fields": ["_all"], "page_size": 200}, separators=(",", ":"))
     item = run_meegle_json(

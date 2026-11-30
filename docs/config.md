@@ -37,6 +37,11 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
 | workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
 | workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |
+| tracker.kind | "" | Issue tracker adapter: `""` (disabled, no sync or output) or `"meegle"`. |
+| tracker.post | false | Opt-in write switch for tracker sync on `agent-task done`; `false` prints a dry-run preview without posting. |
+| tracker.retest_transition | "" | Meegle workflow transition ID to move a fixed bug to retest after commenting; empty posts comment only. |
+| tracker.deploy_check | "" | Shell command run via `bash -c` from the repo root (or once at the workspace root) before reporting; non-zero skips reporting without failing `done`. |
+| tracker.deploy_env | "" | Environment name shown in `**Fixed on …**`; empty uses `<base branch> (not deployed yet)`. |
 
 
 Codex writing workers without cache flags, DeepSeek/GLM, Qwen, and agy writing workers on file-token accounts request the shared jail. Jailed agy runs have full permissions; the default keyring account and other unjailed agy runs use the allow-list. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
@@ -257,6 +262,41 @@ task worktrees and local branches before deleting state; entries whose worktree 
 treated as cleaned so a partial cleanup can be rerun. Removal never uses force. Remote branches are never deleted,
 and no other worktree or shared-checkout HEAD is changed. For hotfixes, whether to back-merge or cherry-pick
 remains the user's decision.
+
+## Tracker sync
+
+When `[tracker] kind = "meegle"` is set and a brief header includes `Bug: <meegle-url>`, `agent-task done <ID>`
+syncs the fix back to Meegle after the merge check passes (once per task in workspace mode). `agent-task pr` never
+posts to the tracker. The project key is resolved from the `Bug:` URL (`url decode` + `project search`); there is no
+`tracker.project_key`.
+
+- **Dry-run default:** `tracker.post` defaults to `false`. In dry-run mode, `done` resolves the URL and prints
+  `tracker (dry-run): comment on <work_item_id>:` followed by the comment and (when set)
+  `tracker (dry-run): transition-state <transition_id>`, making no write calls and recording nothing. Enable
+  `tracker.post = true` per repo only after the user approves posting.
+- **Deploy probe and `agent-task report`:** if `tracker.deploy_check` is non-empty, it runs via `bash -c` from the repo
+  root (in workspace mode, once at the workspace root) first; a non-zero exit prints
+  `agent-task: tracker: deploy check failed (exit N); not reporting fix; rerun: agent-task report <ID>` to stderr and
+  skips reporting while `done` finishes normally. Once deployment is ready, run `agent-task report <ID> [--base <branch>]`
+  to rerun only the tracker step after the task is done (if the local task branch or worktree still exists, `report`
+  refuses with exit 1 and `refusing: <ID> is not done; run agent-task done <ID>`; `done` writes
+  `build/logs/<ID>.done` after its merge check, and without it `report` refuses with
+  `refusing: <ID> has no done record; run agent-task done <ID>`). In single-repo mode it reads the
+  brief from disk or the last content revision in the base branch history (`git log --diff-filter=AM -1`). In workspace
+  mode `report` reads the on-disk workspace brief only (workspace briefs stay outside git); when missing it prints
+  `agent-task: tracker: brief not found: <path>` to stderr and exits 0. Both modes read `build/logs/<ID>.chain.md` from
+  the main checkout (or workspace root) and share `build/logs/<ID>.tracker` so already-posted actions are skipped.
+- **Comment contents:** every text passes through secret masking and is formatted in Markdown in order:
+  `**Fixed on <deploy_env, or "<base branch> (not deployed yet)">**`, `**Root cause:**` (`## Cause`),
+  `**Solution:**` (`## Fix`), `**Evidence:**` (optional PM-written `## Evidence` section plus `- passed: <command>`
+  for each passing `Verify PASS:` / `Verify FLAKY:` line of the last Verify block in `build/logs/<ID>.chain.md`, or
+  `- automated checks: not recorded`), and `**Please retest:**` (`## Retest`). Comments never contain PR/MR URLs,
+  task branch names, task IDs, model names, or agent names.
+- **Transition and idempotency:** after `meegle comment add`, `done` calls `meegle workflow transition-state` when
+  `tracker.retest_transition` is non-empty (otherwise prints `agent-task: tracker: no retest_transition set; comment only`).
+  Posted actions (`done comment`, `done transition <id>`) are recorded in `build/logs/<ID>.tracker`; reruns skip
+  recorded actions with `agent-task: tracker: already posted <action>`. Any tracker error prints one masked
+  `agent-task: tracker: <error>` warning and leaves `done`'s exit status unchanged.
 
 ## Task close, usage ledger and scorecard
 
