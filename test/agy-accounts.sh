@@ -74,7 +74,7 @@ if args == ["models"]:
             time.sleep(5)
         sys.stdout.write(text)
     else:
-        sys.stdout.write("Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n")
+        sys.stdout.write("Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n")
     raise SystemExit(0)
 if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage":
     text = None
@@ -305,11 +305,11 @@ case_reset
 mkdir -p "$ACC/solo"
 ready_accounts solo
 write_usage "$ACC/solo/usage.txt" - - - - - - 99 2026-11-18T00:00:00Z - -
-(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-WEEKLY --allow-claude --model claude-sonnet-4-6 --auto-resume 0 "p" >"$T/claude-weekly.out" 2>"$T/claude-weekly.err"); claude_weekly=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-WEEKLY --allow-claude --model claude-sonnet-5-5-medium --auto-resume 0 "p" >"$T/claude-weekly.out" 2>"$T/claude-weekly.err"); claude_weekly=$?
 ok "allow-claude gate passes with weekly-only quota" "$claude_weekly|$(call_field -1 run-n)|$(grep -c '^agent-agy: Claude pool ok (weekly=99% five-hour=n/a)$' "$T/claude-weekly.err")|$(python3 - "$AGY_STATE" <<'PY'
 import json,sys
 calls=json.load(open(sys.argv[1],encoding="utf-8"))
-print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "claude-sonnet-4-6" for c in calls) else "no")
+print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "claude-sonnet-5-5-medium" for c in calls) else "no")
 PY
 )" "0|1|1|yes"
 
@@ -317,7 +317,7 @@ case_reset
 mkdir -p "$ACC/solo"
 ready_accounts solo
 write_usage "$ACC/solo/usage.txt" - - - - - - 10 2026-11-18T00:00:00Z - - - -
-(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-LOW --account solo --allow-claude --min-quota 20 --model claude-sonnet-4-6 --auto-resume 0 "p" >"$T/claude-low.out" 2>"$T/claude-low.err"); claude_low=$?
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CLAUDE-LOW --account solo --allow-claude --min-quota 20 --model claude-sonnet-5-5-medium --auto-resume 0 "p" >"$T/claude-low.out" 2>"$T/claude-low.err"); claude_low=$?
 ok "allow-claude gate refuses weekly-only quota below min-quota" "$claude_low|$(grep -c 'five-hour=n/a' "$T/claude-low.err" || true)|$(call_field -1 run-n)" "4|1|0"
 
 case_reset
@@ -331,10 +331,10 @@ ok "claude bad id refused" "$claude_bad|$(call_field -1 run-n)|$(grep -c '^agent
 
 case_reset
 (cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-DEFAULT --auto-resume 0 "p" >"$T/default.out" 2>"$T/default.err"); default_status=$?
-ok "default model is gemini-3.8-flash-high" "$default_status|$(python3 - "$AGY_STATE" <<'PY'
+ok "default model is gemini-4-hydrogen-high" "$default_status|$(python3 - "$AGY_STATE" <<'PY'
 import json,sys
 calls=json.load(open(sys.argv[1],encoding="utf-8"))
-print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "gemini-3.8-flash-high" for c in calls) else "no")
+print("yes" if any("--model" in c["argv"] and c["argv"][c["argv"].index("--model")+1] == "gemini-4-hydrogen-high" for c in calls) else "no")
 PY
 )" "0|yes"
 
@@ -612,51 +612,51 @@ ok "accounts quota all" \
 
 # ---- model offer validation and listing ----
 case_reset
-(launch_model AGY-MODEL-BAD --model claude-sonnet-4-6-thinking --allow-claude --auto-resume 0 p >"$T/model-bad.out" 2>"$T/model-bad.err"); model_bad=$?
-ok "model check refuses unknown model" "$model_bad|$(grep -c 'model claude-sonnet-4-6-thinking not offered' "$T/model-bad.err")|$(grep -c 'accepted:.*claude-sonnet-4-6' "$T/model-bad.err")|$(call_field -1 kind)|$(call_field -1 models-n)|$(call_field -1 run-n)" "2|1|1|models|1|0"
+(launch_model AGY-MODEL-BAD --model claude-sonnet-5-5-thinking --allow-claude --auto-resume 0 p >"$T/model-bad.out" 2>"$T/model-bad.err"); model_bad=$?
+ok "model check refuses unknown model" "$model_bad|$(grep -c 'model claude-sonnet-5-5-thinking not offered' "$T/model-bad.err")|$(grep -c 'accepted:.*claude-sonnet-5-5-medium' "$T/model-bad.err")|$(call_field -1 kind)|$(call_field -1 models-n)|$(call_field -1 run-n)" "2|1|1|models|1|0"
 
 case_reset
-(launch_model AGY-MODEL-OK --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-ok.err"); model_ok=$?
+(launch_model AGY-MODEL-OK --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>"$T/model-ok.err"); model_ok=$?
 ok "model check accepts listed model" "$model_ok|$(call_field -1 kind)" "0|run"
 
 case_reset
-(launch_model AGY-MODEL-CACHE --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1)
-(launch_model AGY-MODEL-CACHE2 --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); cache_status=$?
+(launch_model AGY-MODEL-CACHE --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1)
+(launch_model AGY-MODEL-CACHE2 --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1); cache_status=$?
 cache_format="$(head -1 "$T/runs/agy-models/default.txt" | grep -Ec '^# [0-9]+$')"
 cache_models_n="$(call_field -1 models-n)"
-(launch_model AGENT_AGY_MODELS_TTL=0 AGY-MODEL-TTL --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); ttl_status=$?
+(launch_model AGENT_AGY_MODELS_TTL=0 AGY-MODEL-TTL --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1); ttl_status=$?
 ttl_models_n="$(call_field -1 models-n)"
 ok "model check uses cache" "$cache_status|$cache_models_n|$cache_format|$ttl_status|$ttl_models_n" "0|1|1|0|2"
 
 case_reset
 mkdir -p "$T/runs/agy-models"
-printf '# %s\ngemini-3.8-flash-high\n' "$(date +%s)" >"$T/runs/agy-models/default.txt"
-(launch_model AGY-MODEL-STALE --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); stale_status=$?
+printf '# %s\ngemini-4-hydrogen-high\n' "$(date +%s)" >"$T/runs/agy-models/default.txt"
+(launch_model AGY-MODEL-STALE --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1); stale_status=$?
 ok "model check refreshes stale miss" "$stale_status|$(call_field 0 kind)|$(call_field -1 kind)" "0|models|run"
 
 case_reset
 printf 'FAIL\n' >"$HOME/models.txt"
-(launch_model AGY-MODEL-FAIL --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-fail.err"); fail_status=$?
+(launch_model AGY-MODEL-FAIL --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>"$T/model-fail.err"); fail_status=$?
 ok "model check list unavailable continues" "$fail_status|$(grep -c 'model list unavailable (account default); skipping model check' "$T/model-fail.err")|$(call_field -1 kind)" "0|1|run"
 
 case_reset
 printf 'SLEEP\n' >"$HOME/models.txt"
 started="$(date +%s)"
-(launch_model AGENT_AGY_QUOTA_SECONDS=1 AGY-MODEL-TIMEOUT --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-timeout.err"); timeout_status=$?
+(launch_model AGENT_AGY_QUOTA_SECONDS=1 AGY-MODEL-TIMEOUT --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>"$T/model-timeout.err"); timeout_status=$?
 elapsed=$(( $(date +%s) - started ))
 ok "model check timeout continues" "$timeout_status|$(grep -c 'model list unavailable (account default); skipping model check' "$T/model-timeout.err")|$(call_field -1 kind)|$([[ $elapsed -lt 10 ]] && echo fast || echo slow)" "0|1|run|fast"
 
 case_reset
 ready_accounts a b
-printf 'gemini-3.8-flash-low\tFlash Low\n' >"$ACC/a/models.txt"
-printf 'gemini-3.8-flash-high\tFlash High\n' >"$ACC/b/models.txt"
-(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-B --account b --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-b.err"); model_b=$?
-(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-A --account a --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>"$T/model-a.err"); model_a=$?
-ok "model check per account" "$model_b|$model_a|$(grep -c 'model gemini-3.8-flash-low not offered' "$T/model-b.err")|$(call_field -1 home)" "2|0|1|a"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/b/models.txt"
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-B --account b --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>"$T/model-b.err"); model_b=$?
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-MODEL-A --account a --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>"$T/model-a.err"); model_a=$?
+ok "model check per account" "$model_b|$model_a|$(grep -c 'model gemini-4-hydrogen-low not offered' "$T/model-b.err")|$(call_field -1 home)" "2|0|1|a"
 
 case_reset
 (launch_model --models >"$T/models.out" 2>"$T/models.err"); models_status=$?
-models_expected=$'gemini-3.8-flash-high\ngemini-3.8-flash-medium\ngemini-3.8-flash-low\nclaude-sonnet-4-6\nclaude-opus-4-6-thinking\ngpt-oss-120b-medium'
+models_expected=$'gemini-4-hydrogen-high\ngemini-4-hydrogen-medium\ngemini-4-hydrogen-low\nclaude-sonnet-5-5-medium\nclaude-opus-4-6-thinking\ngpt-oss-120b-medium'
 ok "models flag lists slugs" "$models_status|$(cat "$T/models.out")|$(grep -c Fetching "$T/models.out")" "0|$models_expected|0"
 printf 'FAIL\n' >"$HOME/models.txt"
 (launch_model --models >/dev/null 2>"$T/models-fail.err"); models_fail=$?
@@ -665,13 +665,13 @@ ok "models flag unavailable exits 3" "$models_fail" "3"
 case_reset
 ready_accounts a
 mkdir -p "$ACC/empty"
-printf 'gemini-3.8-flash-low\tFlash Low\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/a/models.txt"
 (launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" --models --account a >"$T/models-a.out" 2>"$T/models-a.err"); models_a=$?
 (launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" --models --account empty >/dev/null 2>"$T/models-empty.err"); models_empty=$?
-ok "models flag per account" "$models_a|$(cat "$T/models-a.out")|$models_empty" "0|gemini-3.8-flash-low|2"
+ok "models flag per account" "$models_a|$(cat "$T/models-a.out")|$models_empty" "0|gemini-4-hydrogen-low|2"
 
 case_reset
-(cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-MODEL-OPT --model gemini-3.8-flash-low --auto-resume 0 p >/dev/null 2>&1); opt_status=$?
+(cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-MODEL-OPT --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1); opt_status=$?
 ok "model check opt-out" "$opt_status|$(call_field -1 models-n)|$(call_field -1 kind)" "0|0|run"
 
 # ---- quota and models outside repo / disallowed repo ----

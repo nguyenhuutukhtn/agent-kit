@@ -32,14 +32,14 @@ codex = 0
 [routing]
 # Ordered preference per role; agent-route pick filters by status, until, quota, size and family, then keeps this order.
 # <role>_high takes precedence for high risk, then <role>_S/M/L for size, then the role list; all use the same validation.
-coding = ["luna-relay", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "agy-flash-high", "codex-sol"]
-# user 2026-11-14: agy Flash first for S coding; M/L keep terra -> DeepSeek
-coding_S = ["agy-flash-high", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "codex-sol"]
-review = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-luna", "minimax", "codex-terra"]
-research = ["luna-relay", "codex-luna", "deepseek-flash", "agy-flash-high"]
+coding = ["luna-relay", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "agy-hydrogen-high", "codex-sol"]
+# user 2026-11-14: agy first for S coding; M/L keep terra -> DeepSeek (Hydrogen replaced 3.8 Flash 2026-12-01)
+coding_S = ["agy-hydrogen-high", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "codex-sol"]
+review = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet-55", "codex-luna", "minimax", "codex-terra"]
+research = ["luna-relay", "codex-luna", "deepseek-flash", "agy-hydrogen-high"]
 qc = ["luna-relay", "codex-terra", "deepseek-flash"]
 coding_high = ["codex-sol", "codex-terra", "claude-sonnet-code", "claude-opus-code", "deepseek-flash", "luna-relay"]
-review_high = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet", "codex-terra", "codex-sol"]
+review_high = ["claude-sonnet", "claude-opus", "deepseek-flash", "agy-sonnet-55", "codex-terra", "codex-sol"]
 
 [model.luna-relay]
 tool = "codex"
@@ -203,9 +203,9 @@ status = "active"
 until = ""
 note = "Mechanical checks and Chinese-text review only."
 
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 tool = "agy"
-id = "gemini-3.8-flash-high"
+id = "gemini-4-hydrogen-high"
 family = "gemini"
 roles = ["coding", "review", "research"]
 cost_class = "subscription"
@@ -222,22 +222,23 @@ constraints = ["verify_one_command_per_line", "no_shell_probe"]
 ask_first = false
 status = "active"
 until = ""
-note = "2026-11-11: promotion ended; ~2% weekly per 41k-token call, frequent 503 capacity errors. S tasks and docs reviews only, not M coding."
+note = "2026-12-01 replaces removed 3.8 Flash, quality unmeasured."
 
 [model.agy-neon-high]
-like = "agy-flash-high"
+like = "agy-hydrogen-high"
 id = "gemini-4-neon-high"
 roles = ["coding", "review"]
 cost_class = "scarce"
 ask_first = true
-note = "2026-11-19 user: advertised near Opus, drains quota fast; coding and review, ask first like Claude; offered on acc3 only (set accounts in the user registry)."
+status = "paused"
+note = "2026-12-01 user: do not use Neon."
 
-[model.agy-sonnet]
+[model.agy-sonnet-55]
 tool = "agy"
-id = "claude-sonnet-4-6"
+id = "claude-sonnet-5-5-medium"
 family = "claude"
 roles = ["review"]
-cost_class = "subscription"
+cost_class = "scarce"
 quota_pool = "agy-claude"
 effort = ""
 minutes_S = 20
@@ -250,13 +251,7 @@ constraints = ["verify_one_command_per_line", "no_shell_probe"]
 ask_first = false
 status = "active"
 until = ""
-note = "2026-11-19 user: Claude via agy is picked by the PM without asking."
-
-[model.agy-sonnet-55]
-like = "agy-sonnet"
-id = "claude-sonnet-5-5-medium"
-cost_class = "scarce"
-note = "offered on acc3 only (set accounts in the user registry); 7/7 valid findings on AK-skill-split review"
+note = "2026-11-19 user: Claude via agy is picked by the PM without asking. Offered on acc2/acc3 (set accounts in the user registry); 7/7 valid findings on AK-skill-split review."
 
 [model.agy-argon]
 tool = "agy"

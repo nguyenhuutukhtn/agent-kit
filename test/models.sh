@@ -14,7 +14,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "18"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "17"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
@@ -31,7 +31,7 @@ pool=$(run pool --tool claude --model sonnet); ok "pool claude shared by review 
 resolve_a=$(run resolve --tool codex --name gpt-6.1-terra); ok "resolve rule a id match" "$resolve_a" "gpt-6.1-terra"
 resolve_b=$(run resolve --tool codex --name codex-terra); ok "resolve rule b key match" "$resolve_b" "gpt-6.1-terra"
 resolve_c=$(run resolve --tool codex --name terra); ok "resolve rule c T-N match" "$resolve_c" "gpt-6.1-terra"
-resolve_c_agy=$(AGENT_KIT_NOW=2026-11-17T00:00:00+00:00 run resolve --tool agy --name sonnet); ok "resolve rule c agy sonnet" "$resolve_c_agy" "claude-sonnet-4-6"
+resolve_c_agy=$(AGENT_KIT_NOW=2026-11-17T00:00:00+00:00 run resolve --tool agy --name sonnet-55); ok "resolve rule c agy sonnet-55" "$resolve_c_agy" "claude-sonnet-5-5-medium"
 resolve_d=$(run resolve --tool codex --name gpt-x); ok "resolve rule d unregistered" "$resolve_d" "gpt-x"
 expect_bad "resolve wrong-tool exit 2" "models: deepseek-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-flash
 expect_bad "resolve other-tool model id exit 2" "models: deepseek-v4.1-flash is a deepseek model, not codex" run resolve --tool codex --name deepseek-v4.1-flash
@@ -68,8 +68,8 @@ AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role review >"$T/review"
-ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "claude-sonnet claude-opus deepseek-flash agy-sonnet codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-flash-high agy-neon-high agy-sonnet-55"
-ok "role filter excludes models without the role" "$(AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding | grep -cE '^(minimax|glm-flash|agy-sonnet|codex-luna) ')" "0"
+ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "claude-sonnet claude-opus deepseek-flash agy-sonnet-55 codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-hydrogen-high"
+ok "role filter excludes models without the role" "$(AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding | grep -cE '^(minimax|glm-flash|agy-sonnet-55|codex-luna) ')" "0"
 printf '[model.luna-relay]\nuntil = "2026-11-13T11:50:00+07:00"\n' >"$T/until.toml"
 AGENT_KIT_NOW=2026-11-13T04:49:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-active"
 AGENT_KIT_NOW=2026-11-13T04:51:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-expired"
@@ -176,7 +176,7 @@ ask_first = false
 EOF
 expect_bad "claude family requires ask_first" "family claude requires ask_first = true" env AGENT_KIT_MODELS="$T/claude-no-ask.toml" python3 "$HERE/lib/models.py"
 cat >"$T/claude-agy-no-ask.toml" <<'EOF'
-[model.agy-sonnet]
+[model.agy-sonnet-55]
 ask_first = false
 EOF
 if env AGENT_KIT_MODELS="$T/claude-agy-no-ask.toml" python3 "$HERE/lib/models.py" >/dev/null 2>&1; then
@@ -283,11 +283,11 @@ pick --role coding --size L --no-quota >"$T/pick-size-l"
 pick --role coding --size S --no-quota --json >"$T/pick-size.json"
 pick --role review --size S --no-quota >"$T/pick-size-review"
 if grep -q '^pick role=coding size=S risk=low order=coding_S ' "$T/pick-size-s" &&
-   grep -q '^1 agy-flash-high ' "$T/pick-size-s" &&
+   grep -q '^1 agy-hydrogen-high ' "$T/pick-size-s" &&
    grep -q '^skip luna-relay not-in-order$' "$T/pick-size-s" &&
-   grep -q '^skip agy-flash-high not-in-order$' "$T/pick-size-high" &&
+   grep -q '^skip agy-hydrogen-high not-in-order$' "$T/pick-size-high" &&
    grep -q '^pick role=coding size=L risk=low order=coding ' "$T/pick-size-l" &&
-   [[ "$(pick_names "$T/pick-size-l")" == "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol" ]] &&
+   [[ "$(pick_names "$T/pick-size-l")" == "luna-relay codex-terra deepseek-flash agy-hydrogen-high codex-sol" ]] &&
    ! grep -q ' not-in-order$' "$T/pick-size-l" &&
    grep -q '^pick role=coding size=S risk=high order=coding_high ' "$T/pick-size-high" &&
    grep -q '^pick role=review size=S risk=low order=review ' "$T/pick-size-review"; then
@@ -300,10 +300,10 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 assert {"name": "luna-relay", "reason": "not-in-order"} in data["skipped"]
 PYJSON
-printf '[routing]\ncoding_S = ["codex-terra", "agy-flash-high"]\n' >"$T/size-override.toml"
+printf '[routing]\ncoding_S = ["codex-terra", "agy-hydrogen-high"]\n' >"$T/size-override.toml"
 AGENT_KIT_MODELS="$T/size-override.toml" pick --role coding --size S --no-quota >"$T/pick-size-override"
 if grep -q '^pick role=coding size=S risk=low order=coding_S ' "$T/pick-size-override" &&
-   [[ "$(pick_names "$T/pick-size-override")" == "codex-terra agy-flash-high" ]]; then
+   [[ "$(pick_names "$T/pick-size-override")" == "codex-terra agy-hydrogen-high" ]]; then
     echo 'ok pick size override replaces order'
 else
     echo 'FAIL pick size override replaces order'; FAIL=1
@@ -312,16 +312,16 @@ printf '[routing]\ncoding_S = ["claude-sonnet"]\n' >"$T/size-bad-role.toml"
 expect_bad 'size routing role validated' "$T/size-bad-role.toml:2:" env AGENT_KIT_MODELS="$T/size-bad-role.toml" python3 "$HERE/lib/models.py"
 ok "resolve Claude sonnet unchanged" "$(run resolve --tool claude --name sonnet)" "sonnet"
 pick --role coding --size M --no-quota --include-ask >"$T/pick-coding-ask"
-ok "Claude coding ask order" "$(pick_names "$T/pick-coding-ask")" "luna-relay codex-terra claude-sonnet-code claude-opus-code deepseek-flash agy-flash-high codex-sol"
+ok "Claude coding ask order" "$(pick_names "$T/pick-coding-ask")" "luna-relay codex-terra claude-sonnet-code claude-opus-code deepseek-flash agy-hydrogen-high codex-sol"
 pick --role coding --size M --no-quota >"$T/pick-coding"
 if grep -q '^skip claude-sonnet-code ask' "$T/pick-coding" && grep -q '^skip claude-opus-code ask' "$T/pick-coding"; then echo 'ok Claude coding skipped without ask'; else echo 'FAIL Claude coding skipped without ask'; FAIL=1; fi
-ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-flash-high codex-sol"
+ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-hydrogen-high codex-sol"
 if grep -q '^pick role=coding size=M risk=low order=coding min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
 pick --role coding --size M --risk high --no-quota >"$T/pick-high"
 pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
 if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
    grep -q '^1 deepseek-flash .* effort=high .* ask=no$' "$T/pick-review-high" &&
-   grep -q '^2 agy-sonnet claude subscription ' "$T/pick-review-high" &&
+   grep -q '^2 agy-sonnet-55 claude scarce ' "$T/pick-review-high" &&
    grep -q '^3 codex-terra .* effort=high .* ask=yes$' "$T/pick-review-high"; then
     echo 'ok pick risk high order'
 else
@@ -330,7 +330,7 @@ fi
 pick --role review --size M --no-quota >"$T/pick-review-low"
 if grep -q '^1 deepseek-flash .* effort=low .* ask=no$' "$T/pick-review-low" &&
    grep -q '^  agent-deepseek <ID> --effort low --minutes 75$' "$T/pick-review-low" &&
-   grep -q '^  agent-agy <ID> --allow-claude --model claude-sonnet-4-6 --role review --minutes 20$' "$T/pick-review-low"; then
+   grep -q '^  agent-agy <ID> --allow-claude --model claude-sonnet-5-5-medium --role review --minutes 20$' "$T/pick-review-low"; then
     echo 'ok pick review low effort'
 else
     echo "FAIL pick review low effort: $(cat "$T/pick-review-low")"; FAIL=1
@@ -375,14 +375,14 @@ chmod +x "$T/bin/agy-low"
 write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 92 1794607200 92 1795194000
 AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M >"$T/pick-gate"
 if grep -qE '^[0-9]+ codex-terra .* quota=8% ' "$T/pick-gate" &&
-   grep -q '^skip agy-flash-high quota agy-gemini 8% < 10%$' "$T/pick-gate" &&
+   grep -q '^skip agy-hydrogen-high quota agy-gemini 8% < 10%$' "$T/pick-gate" &&
    grep -q '^pick role=coding size=M risk=low order=coding min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
     echo 'ok pick pool floors'
 else
     echo "FAIL pick pool floors: $(cat "$T/pick-gate")"; FAIL=1
 fi
 AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M --min-quota 0 >"$T/pick-zero"
-if grep -qE '^[0-9]+ agy-flash-high .* quota=8% ' "$T/pick-zero"; then
+if grep -qE '^[0-9]+ agy-hydrogen-high .* quota=8% ' "$T/pick-zero"; then
     echo 'ok pick explicit zero floor'
 else
     echo "FAIL pick explicit zero floor: $(cat "$T/pick-zero")"; FAIL=1
@@ -390,7 +390,7 @@ fi
 cp "$HERE/lib/quota.py" "$T/fallback-run/lib/quota.py"
 awk '/^\[quota_floor\]$/ { skip=1; next } /^\[/ { skip=0 } !skip { print }' "$HERE/share/models.toml" >"$T/share-root/share/models.toml"
 AGENT_KIT_SHARE="$T/share-root" AGENT_QUOTA_AGY="$T/bin/agy-low" python3 "$T/fallback-run/lib/models.py" pick --role coding --size M >"$T/pick-default-floor"
-if grep -q '^skip agy-flash-high quota agy-gemini 8% < 10%$' "$T/pick-default-floor"; then
+if grep -q '^skip agy-hydrogen-high quota agy-gemini 8% < 10%$' "$T/pick-default-floor"; then
     echo 'ok pick missing default floor'
 else
     echo "FAIL pick missing default floor: $(cat "$T/pick-default-floor")"; FAIL=1
@@ -426,22 +426,22 @@ done
 ok 'agent-kit models --all' "$?" '0'
 write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-pass.jsonl" 5 1794607200 1 1795194000
 AGENT_QUOTA_AGY="$T/bin/agy-fail" pick --role coding --size M >"$T/pick-qerr"
-if [[ "$(pick_names "$T/pick-qerr" | awk '{print $NF}')" == "agy-flash-high" ]] &&
-   grep -qE '^[0-9]+ agy-flash-high .* quota=error ' "$T/pick-qerr" &&
+if [[ "$(pick_names "$T/pick-qerr" | awk '{print $NF}')" == "agy-hydrogen-high" ]] &&
+   grep -qE '^[0-9]+ agy-hydrogen-high .* quota=error ' "$T/pick-qerr" &&
    grep -qE '^[0-9]+ codex-terra .* quota=95% ' "$T/pick-qerr"; then
     echo 'ok pick quota error ranks last'
 else
     echo "FAIL pick quota error ranks last: $(cat "$T/pick-qerr")"; FAIL=1
 fi
 pick --role coding --size M >"$T/pick-account"
-if grep -q '^  agent-agy <ID> --model gemini-3.8-flash-high --minutes 45 --account acc2$' "$T/pick-account"; then
+if grep -q '^  agent-agy <ID> --model gemini-4-hydrogen-high --minutes 45 --account acc2$' "$T/pick-account"; then
     echo 'ok pick agy account'
 else
     echo "FAIL pick agy account: $(cat "$T/pick-account")"; FAIL=1
 fi
 pick --role coding --size S --id AK-x --no-quota >"$T/pick-id"
-if grep -q '^1 agy-flash-high ' "$T/pick-id" &&
-   grep -q '^  agent-agy AK-x --model gemini-3.8-flash-high --minutes 20' "$T/pick-id"; then
+if grep -q '^1 agy-hydrogen-high ' "$T/pick-id" &&
+   grep -q '^  agent-agy AK-x --model gemini-4-hydrogen-high --minutes 20' "$T/pick-id"; then
     echo 'ok pick fills id and minutes'
 else
     echo "FAIL pick fills id and minutes: $(cat "$T/pick-id")"; FAIL=1
@@ -497,12 +497,12 @@ fi
 printf '[model.claude-sonnet]\nask_first = false\n' >"$T/claude-bad.toml"
 expect_bad "claude requires approval" "family claude requires ask_first" env AGENT_KIT_MODELS="$T/claude-bad.toml" python3 "$HERE/lib/models.py"
 cat >"$T/bad-duplicate-tool-default.toml" <<'EOF'
-[model.agy-sonnet]
+[model.agy-sonnet-55]
 tool_default = true
 EOF
 expect_bad "duplicate tool_default refused" "multiple tool_default rows for tool 'agy'" env AGENT_KIT_MODELS="$T/bad-duplicate-tool-default.toml" python3 "$HERE/lib/models.py"
 cat >"$T/bad-tool-default-type.toml" <<'EOF'
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 tool_default = "yes"
 EOF
 expect_bad "bad tool_default type refused" "tool_default must be true or false" env AGENT_KIT_MODELS="$T/bad-tool-default-type.toml" python3 "$HERE/lib/models.py"
@@ -534,7 +534,7 @@ ok 'chain-providers codex unpinned row' "$flags" '--provider gateway'
 
 # ---- AK-agy-neon: accounts key, quota filter, and like rows ----
 cat >"$T/bad-accounts-type.toml" <<'EOF'
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 accounts = "acc3"
 EOF
 expect_bad "bad accounts type refused" "invalid accounts list" env AGENT_KIT_MODELS="$T/bad-accounts-type.toml" python3 "$HERE/lib/models.py"
@@ -546,19 +546,19 @@ EOF
 expect_bad "accounts on non-agy refused" "accounts allowed only on agy models" env AGENT_KIT_MODELS="$T/bad-accounts-tool.toml" python3 "$HERE/lib/models.py"
 
 cat >"$T/agy-acc3.toml" <<'EOF'
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 accounts = ["acc3"]
 EOF
 AGENT_KIT_MODELS="$T/agy-acc3.toml" pick --role coding --size M >"$T/pick-acc3-norow"
-if grep -q '^skip agy-flash-high quota agy-gemini: no row for accounts acc3$' "$T/pick-acc3-norow"; then
+if grep -q '^skip agy-hydrogen-high quota agy-gemini: no row for accounts acc3$' "$T/pick-acc3-norow"; then
     echo 'ok pick agy account missing row skipped'
 else
     echo "FAIL pick agy account missing row skipped: $(cat "$T/pick-acc3-norow")"; FAIL=1
 fi
 
 AGENT_KIT_MODELS="$T/agy-acc3.toml" AGENT_QUOTA_AGY="$T/bin/agy-fail" pick --role coding --size M >"$T/pick-acc3-qerr"
-if grep -q '^skip agy-flash-high quota agy-gemini: no row for accounts acc3$' "$T/pick-acc3-qerr" &&
-   ! grep -q 'agy-flash-high .* quota=error' "$T/pick-acc3-qerr"; then
+if grep -q '^skip agy-hydrogen-high quota agy-gemini: no row for accounts acc3$' "$T/pick-acc3-qerr" &&
+   ! grep -q 'agy-hydrogen-high .* quota=error' "$T/pick-acc3-qerr"; then
     echo 'ok pick agy account on pool error skipped as no row'
 else
     echo "FAIL pick agy account on pool error skipped as no row: $(cat "$T/pick-acc3-qerr")"; FAIL=1
@@ -578,8 +578,8 @@ exit 0
 EOF
 chmod +x "$T/bin/agy-acc3"
 AGENT_KIT_MODELS="$T/agy-acc3.toml" AGENT_QUOTA_AGY="$T/bin/agy-acc3" pick --role coding --size M >"$T/pick-acc3"
-if grep -q '^  agent-agy <ID> --model gemini-3.8-flash-high --minutes 45 --account acc3$' "$T/pick-acc3" &&
-   grep -qE '^[0-9]+ agy-flash-high .* quota=80% ' "$T/pick-acc3"; then
+if grep -q '^  agent-agy <ID> --model gemini-4-hydrogen-high --minutes 45 --account acc3$' "$T/pick-acc3" &&
+   grep -qE '^[0-9]+ agy-hydrogen-high .* quota=80% ' "$T/pick-acc3"; then
     echo 'ok pick agy account respects accounts list'
 else
     echo "FAIL pick agy account respects accounts list: $(cat "$T/pick-acc3")"; FAIL=1
@@ -607,16 +607,16 @@ cat >"$T/user-like.toml" <<'EOF'
 [routing]
 review = ["user-reviewer", "user-reviewer-ask"]
 
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 accounts = ["acc3"]
 
 [model.user-reviewer]
-like = "agy-flash-high"
+like = "agy-hydrogen-high"
 id = "gemini-4-custom-review"
 roles = ["review"]
 
 [model.user-reviewer-ask]
-like = "agy-flash-high"
+like = "agy-hydrogen-high"
 id = "gemini-4-custom-ask"
 roles = ["review"]
 ask_first = true
@@ -639,18 +639,18 @@ fi
 
 cat >"$T/user-like-no-acc.toml" <<'EOF'
 [routing]
-coding = ["agy-flash-high", "user-coder"]
+coding = ["agy-hydrogen-high", "user-coder"]
 
-[model.agy-flash-high]
+[model.agy-hydrogen-high]
 accounts = ["acc3"]
 
 [model.user-coder]
-like = "agy-flash-high"
+like = "agy-hydrogen-high"
 id = "gemini-4-custom-coder"
 roles = ["coding"]
 EOF
 AGENT_KIT_MODELS="$T/user-like-no-acc.toml" pick --role coding --size M >"$T/pick-user-no-acc"
-if grep -q '^skip agy-flash-high quota agy-gemini: no row for accounts acc3$' "$T/pick-user-no-acc" &&
+if grep -q '^skip agy-hydrogen-high quota agy-gemini: no row for accounts acc3$' "$T/pick-user-no-acc" &&
    grep -q '^  agent-agy <ID> --model gemini-4-custom-coder --minutes 45 --account acc2$' "$T/pick-user-no-acc"; then
     echo 'ok like does not inherit accounts'
 else
