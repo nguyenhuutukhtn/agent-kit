@@ -674,6 +674,88 @@ case_reset
 (cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-MODEL-OPT --model gemini-4-hydrogen-low --auto-resume 0 p >/dev/null 2>&1); opt_status=$?
 ok "model check opt-out" "$opt_status|$(call_field -1 models-n)|$(call_field -1 kind)" "0|0|run"
 
+# ---- auto account selection with model offer ----
+case_reset
+ready_accounts a b
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-MODEL-SKIP --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amskip.out" 2>"$T/amskip.err"); am_skip=$?
+ok "auto skips account without the model" "$am_skip|$(call_field -1 run-homes)" "0|b"
+
+case_reset
+ready_accounts a b
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$HOME/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-MODEL-NONE --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amnone.out" 2>"$T/amnone.err"); am_none=$?
+ok "auto no account offers model exits 2" "$am_none|$(grep -c 'model gemini-4-hydrogen-low not offered by any logged-in account' "$T/amnone.err")|$(call_field -1 run-n)" "2|1|0"
+
+case_reset
+ready_accounts a b
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$HOME/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 10 2026-11-13T00:00:00Z 90 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-MODEL-QUOTA --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amquota.out" 2>"$T/amquota.err"); am_quota=$?
+ok "auto offering account out of quota exits 4" \
+    "$am_quota|$(count_lines '^b: model gemini-4-hydrogen-low not offered$' "$T/amquota.err")|$(count_lines '^a: gemini weekly 10% five-hour 90%$' "$T/amquota.err")|$(count_lines '^default: model gemini-4-hydrogen-low not offered$' "$T/amquota.err")|$(call_field -1 run-n)" \
+    "4|1|1|1|0"
+
+case_reset
+ready_accounts a b
+printf 'FAIL\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-UNK1 --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amunk1.out" 2>"$T/amunk1.err"); am_unk1=$?
+am_unk1_home="$(call_field -1 run-homes)"
+case_reset
+ready_accounts a b
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$HOME/models.txt"
+printf 'FAIL\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-UNK2 --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amunk2.out" 2>"$T/amunk2.err"); am_unk2=$?
+ok "auto unavailable model list ranks last" "$am_unk1|$am_unk1_home|$am_unk2|$(call_field -1 run-homes)" "0|b|0|a"
+
+case_reset
+ready_accounts a b
+mkdir -p "$T/runs/agy-models"
+printf '# %s\ngemini-4-hydrogen-high\n' "$(date +%s)" >"$T/runs/agy-models/a.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY-AUTO-STALE --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amstale.out" 2>"$T/amstale.err"); am_stale=$?
+ok "auto stale model cache refreshes before skipping" "$am_stale|$(call_field -1 run-homes)" "0|a"
+
+case_reset
+ready_accounts a b c
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/b/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/c/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-15T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/c/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+drop="$(printf 'Gemini Models\tWeekly Limit Remaining\t96%%\t2026-11-13T00:00:00Z\nGemini Models\tFive Hour Limit Remaining\t2%%\t2026-11-11T12:00:00Z\n')"
+(launch_model AGENT_AGY_ACCOUNTS_DIR="$ACC" AGY_FAIL_HOME="$ACC/a" AGY_DROP_TEXT="$drop" AGY-AUTO-SWITCH --model gemini-4-hydrogen-low --auto-resume 0 "original prompt" >"$T/amswitch.out" 2>"$T/amswitch.err"); am_switch=$?
+ok "auto switch skips account without the model" "$am_switch|$(call_field -1 run-n)|$(call_field -1 run-homes)" "0|2|a,c"
+
+case_reset
+ready_accounts a b
+printf 'gemini-4-hydrogen-high\tHydrogen High\n' >"$ACC/a/models.txt"
+printf 'gemini-4-hydrogen-low\tHydrogen Low\n' >"$ACC/b/models.txt"
+write_usage "$ACC/a/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+write_usage "$ACC/b/usage.txt" 95 2026-11-20T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
+(cd "$REPO" && env AGENT_AGY_NO_MODEL_CHECK=1 AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-AUTO-NOMODEL --model gemini-4-hydrogen-low --auto-resume 0 p >"$T/amnomodel.out" 2>"$T/amnomodel.err"); am_nomodel=$?
+ok "auto no model check keeps quota only" "$am_nomodel|$(call_field -1 models-n)|$(call_field -1 run-homes)" "0|0|a"
+
 # ---- quota and models outside repo / disallowed repo ----
 case_reset
 NOREPO="$(mktemp -d)"
