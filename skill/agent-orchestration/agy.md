@@ -1,12 +1,10 @@
 # Antigravity (agy) worker reference
 
 `agent-agy` runs the Antigravity CLI (`agy`) on weekly-only quota. The catalog differs per account:
-`agent-agy --models [--account A]` lists accepted ids; launch refuses others. As of 2026-11-19 acc3 also offers
-`gemini-4-neon-high` (registry `agy-neon-high`, near-Opus, drains quota fast, ask first) and `claude-sonnet-5-5-medium`
-(`agy-sonnet-55`). `claude-*` models are refused unless `--allow-claude`; Claude via agy needs no user approval.
-Measured 2026-11-11 on acc4: one ~41k-token Flash High call cost 2% of the weekly Gemini pool, one ~48k-token
-Sonnet 4.6 call 9% of the weekly Claude+GPT pool; Flash often answers `503 No capacity available` (retried by agy,
-quota still spent).
+`agent-agy --models [--account A]` lists accepted ids; launch refuses others. As of 2026-12-01 all logged-in
+accounts offer `gemini-4-hydrogen-high` (registry `agy-hydrogen-high`, default), and acc2/acc3 offer
+`claude-sonnet-5-5-medium` (`agy-sonnet-55`). `gemini-4-neon-high` (`agy-neon-high`) is paused.
+`claude-*` models are refused unless `--allow-claude`; Claude via agy needs no user approval.
 
 ## Accounts and authentication
 

@@ -412,7 +412,7 @@ if [[ "${1:-}" == "--account-add" ]]; then
 fi
 ID="${1:?$USAGE}"; shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-MODEL="gemini-3.8-flash-high"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
+MODEL="gemini-4-hydrogen-high"; EFFORT=""; MIN=20; ROLE=""; RESUME=""
 MODEL_SET=0; EFFORT_SET=0; MIN_SET=0
 ALLOW_CLAUDE=0; MIN_QUOTA=20; PRESET=""; PNPM=0; AUTO_RESUME=2
 PRESET_SET=0; PNPM_SET=0

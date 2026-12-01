@@ -272,7 +272,7 @@ reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CH
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-claude task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
 name='claude coder reaches review'; check test "$code" -eq 0; check count_is agent-claude 1; check count_is agent-deepseek 1; check contains build/logs/task.chain.md 'State: READY'
-for reviewer in claude:sonnet agy:agy-sonnet; do
+for reviewer in claude:sonnet agy:agy-sonnet-55; do
     reset_case; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00 "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$reviewer" -- agent-claude task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
     name="claude coder rejects $reviewer"; check test "$code" -eq 2; check test ! -s "$T/calls"; check contains "$T/stderr" 'non-Claude-family reviewer'
 done
@@ -291,8 +291,7 @@ reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex ta
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
 reset_case; REVIEWER=codex:terra; run_chain; name='chain codex terra alias resolves'; check test "$code" -eq 0; check argv_ok 1 agent-codex task-review --model gpt-6.1-terra --sandbox read-only --role review --minutes 15
-# agy-sonnet carries a dated until; pin the clock so the alias case does not expire with the registry row.
-reset_case; REVIEWER=agy:sonnet; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00; export AGENT_KIT_NOW; run_chain; export AGENT_KIT_NOW=2026-11-26T11:00:00Z; name='chain agy sonnet alias resolves with allow-claude'; check test "$code" -eq 0; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-6 --role review --minutes 15 --allow-claude
+reset_case; REVIEWER=agy:sonnet-55; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00; export AGENT_KIT_NOW; run_chain; export AGENT_KIT_NOW=2026-11-26T11:00:00Z; name='chain agy sonnet-55 alias resolves with allow-claude'; check test "$code" -eq 0; check argv_ok 1 agent-agy task-review --model claude-sonnet-5-5-medium --role review --minutes 15 --allow-claude
 reset_case; rm -f build/logs/task.chain.md; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:deepseek-flash -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain wrong tool reviewer refused'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --reviewer codex:deepseek-flash: models: deepseek-flash is a deepseek model, not codex'; check test ! -s "$T/calls"; check test ! -e build/logs/task.chain.md
 
 reset_case; REVIEWER=claude:opus; run_chain; name='chain claude reviewer argv'; check test "$code" -eq 0; check argv_ok 1 agent-claude task-review --model opus --role review --minutes 15
@@ -430,7 +429,7 @@ done
 printf 'Owns: `alpha/`\n\n## Verify\n- true\n' > "$T/workspace/a.md"
 printf 'Owns: `beta/`\n\n## Verify\n- true\n' > "$T/workspace/b.md"
 : > "$T/calls"
-( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-3.8-flash-high >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
+( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-4-hydrogen-high >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
 name='non-git workspace reaches coder and ready'; check test "$ws_ready" -eq 0; check contains "$T/calls" 'agent-agy'; check contains "$T/workspace/build/logs/wsA.chain.md" 'State: READY'
 rm -rf "$AGENT_RUNS_DIR/chains"
 ( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA >"$T/wsA.out" 2>&1 ) & ws_pid=$!
@@ -438,9 +437,9 @@ tries=0
 while [[ ! -f $AGENT_RUNS_DIR/chains/wsA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
 wsA_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool"))' "$AGENT_RUNS_DIR/chains/wsA.json")
 name='agy coder without --model gets agy-gemini pool'; check test "$wsA_pool" = "agy-gemini"
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-4-6 >"$T/wsSame.out" 2>&1 ); ws_same=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-5-5-medium >"$T/wsSame.out" 2>&1 ); ws_same=$?
 name='non-git workspace refuses symlinked same worktree'; check test "$ws_same" -eq 2; check contains "$T/wsSame.out" 'needs its own worktree'
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-4-6 >"$T/wsB.out" 2>&1 ); ws_b=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-5-5-medium >"$T/wsB.out" 2>&1 ); ws_b=$?
 name='non-git workspace admits distinct worktree while live'; check test "$ws_b" -eq 0; check kill -0 "$ws_pid"; check contains "$T/workspace/build/logs/wsB.chain.md" 'State: READY'
 wait "$ws_pid"; ws_a=$?; check test "$ws_a" -eq 0
 ws_wait=$("$SOURCE/bin/agent-chain" --wait wsA --minutes 1); ws_wait_status=$?
@@ -458,10 +457,10 @@ PYMULTI
 printf 'Owns: `alpha/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-a.md"
 printf 'Owns: `beta/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-b.md"
 rm -rf "$AGENT_RUNS_DIR/chains"
-( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" multiA --brief multi-a.md --reviewer deepseek -- agent-agy multiA --model gemini-3.8-flash-high >"$T/multiA.out" 2>&1 ) & multi_pid=$!
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" multiA --brief multi-a.md --reviewer deepseek -- agent-agy multiA --model gemini-4-hydrogen-high >"$T/multiA.out" 2>&1 ) & multi_pid=$!
 tries=0
 while [[ ! -f $AGENT_RUNS_DIR/chains/multiA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-4-6 >"$T/multiB.out" 2>&1 ); multi_status=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-5-5-medium >"$T/multiB.out" 2>&1 ); multi_status=$?
 name='workspace refuses shared second worktree'; check test "$multi_status" -eq 2; check contains "$T/multiB.out" 'needs its own worktree'; check kill -0 "$multi_pid"
 wait "$multi_pid"; multi_a=$?; check test "$multi_a" -eq 0
 # Capture the registry from inside each stage, including the fix Verify.
@@ -1065,10 +1064,10 @@ with mock.patch.object(c.runstatus,'read_record',return_value=run), mock.patch.o
 print('ok   review activity reads Monitor session')
 PYACTIVITY
 # Review input and replacement regressions.
-reset_case; REVIEWER=agy:claude-sonnet-4-6 REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEWER REVIEW_VERDICT RESUME_VERDICT
+reset_case; REVIEWER=agy:claude-sonnet-5-5-medium REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEWER REVIEW_VERDICT RESUME_VERDICT
 run_chain; unset REVIEWER REVIEW_VERDICT RESUME_VERDICT
 name='agy Claude resume keeps authorization'; check test "$code" -eq 0; check contains "$T/calls" $'--resume\tlast\t--minutes\t6\t--allow-claude'
-reset_case; REVIEWER=agy:gemini-3.8-flash-high; export REVIEWER; run_chain; unset REVIEWER
+reset_case; REVIEWER=agy:gemini-4-hydrogen-high; export REVIEWER; run_chain; unset REVIEWER
 name='review diff path is absolute'; check contains "$T/calls" "$T/repo/build/logs/task-review.diff"
 for extra in 'MISSING: review diff' 'wt/r@b/build/logs/task-review.diff:1 — Missing diff file'; do
  reset_case; REVIEW_VERDICT=FIX REVIEW_OUT_EXTRA="$extra"; export REVIEW_VERDICT REVIEW_OUT_EXTRA

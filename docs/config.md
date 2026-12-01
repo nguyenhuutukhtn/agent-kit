@@ -83,11 +83,11 @@ A model registry row with `tool = "agy"` may set `accounts = ["acc1", "acc2"]` t
 A row may set `like = "<target>"` to inherit all keys from `<target>` except `like`, `accounts`, `note`, `until`, and `tool_default`. Launch lines may include `{model}` to substitute the row's `id`. A new model can be added in five lines:
 
 ```toml
-[model.agy-neon-high]
-like = "agy-flash-high"
-id = "gemini-4-neon-high"
+[model.agy-hydrogen-medium]
+like = "agy-hydrogen-high"
+id = "gemini-4-hydrogen-medium"
 roles = ["coding", "review"]
-ask_first = true
+ask_first = false
 ```
 
 A row may set `peak_utc = ["mon-fri 01:00-04:00"]` for UTC windows using a day, day range, or comma list and a 24-hour start-end time (end exclusive; windows do not cross midnight). During a window, `agent-route pick` skips the row unless `--include-ask` is passed (`ask=yes`), and `agent-chain --reviewer deepseek` refuses with exit 2 unless `--allow-peak` is passed; `like` rows inherit this key.
@@ -165,7 +165,7 @@ Include `"agy"` in `agents.allowed` to enable `agent-agy <ID> [--model M] [--eff
 - `agent-agy --models [--account NAME]` lists accepted model slugs. `AGENT_AGY_MODELS_TTL` sets the cache lifetime in seconds (default 86400; invalid values use the default); `AGENT_AGY_NO_MODEL_CHECK=1` skips launch validation. Launch refuses a model absent from the selected account's `agy models` list (exit 2); an unavailable list never blocks launch.
 - `agent-agy --help` or `agent-agy -h` prints the usage line and exits without checking permissions or launching agy.
 - Quota check (`agent-agy --quota`): prints the Antigravity pool quotas (`agy -p "/usage"`, no model call, no ID, no registry entry) and exits 0 (exit 3 if `agy` is not in `agents.allowed`; non-zero exit prints `agent-agy: could not read quota`).
-- Models (default `gemini-4-argon-medium`): must match `^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$` (e.g., `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, `gpt-oss-120b-medium`), or with `--allow-claude`, `^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$`. Without `--allow-claude`, any `claude-*` model is refused with exit 2 (`claude models are reserved for the PM`).
+- Models (default `gemini-4-hydrogen-high`): must match `^(gemini-[0-9.]+-[a-z]+(-(low|medium|high))?|gpt-oss-[0-9a-z]+(-(low|medium|high))?)$` (e.g., `gemini-4-hydrogen-{low,medium,high}`, `gemini-4-argon-{low,medium,high}`, `gpt-oss-120b-medium`), or with `--allow-claude`, `^claude-(opus|sonnet)-[0-9]+-[0-9]+(-(low|medium|high))?$`. Without `--allow-claude`, any `claude-*` model is refused with exit 2 (`claude models are reserved for the PM`).
 - Claude quota guard (`--allow-claude`, `--min-quota N`): when running a `claude-*` model with `--allow-claude`, the shared "Claude and GPT models" pool (the Claude pool is shared with GPT-OSS) must have at least `--min-quota N` percent (default 20, integer 0–100, invalid value exits 2) left in both its weekly and five-hour windows. If either window is `< N%`, either row is missing, or the quota call fails, `agent-agy` prints `agent-agy: Claude pool low (weekly=<w>% five-hour=<f>%, min=<N>%): use real Claude` to stderr and exits 4 without starting `agy`, allowing the PM to fall back to real Claude. Otherwise it prints `agent-agy: Claude pool ok (weekly=<w>% five-hour=<f>%)` and continues.
 - Exit codes: 0 on success; 2 on bad ID/args/model/min-quota/account name or `claude-*` without `--allow-claude`, or when an explicit `--account` differs from the account recorded for `--resume`; 3 if `agy` not in `agents.allowed`; 4 if Claude pool low, quota unreadable, or no account is eligible under `auto`; 7 on stream interrupted after `--auto-resume`; 75 on refused resume or when the ID belongs to a running chain.
 - Denied actions exit 5 and record `blocked: <commands>` in the registry and output; `--resume last` prints the previous denial.

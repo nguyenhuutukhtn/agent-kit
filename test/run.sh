@@ -1326,11 +1326,11 @@ route_record ROUTE-AGY agy 'exit 1'
 AGY_ROUTE_LOG="$T/route-agy.log"
 (cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_ROUTE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY "$T/route-findings.md" --minutes 7 >/dev/null); route_agy=$?
 ok "route resumes agy with findings and minutes" "$route_agy|$(head -1 "$AGY_ROUTE_LOG")|$(grep -c '^arg=--resume$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=last$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--minutes$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=7$' "$AGY_ROUTE_LOG")|$(grep -c '^arg=--pnpm$' "$AGY_ROUTE_LOG")|$(grep -c 'src/app.js:7 — use the named fix' "$AGY_ROUTE_LOG")" "0|agy|1|1|1|1|0|1"
-route_record ROUTE-AGY-CLAUDE agy 'exit 1' 99999999 claude-sonnet-4-6
+route_record ROUTE-AGY-CLAUDE agy 'exit 1' 99999999 claude-sonnet-5-5-medium
 AGY_CLAUDE_LOG="$T/route-agy-claude.log"
 (cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_CLAUDE_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-CLAUDE "$T/route-findings.md" >/dev/null); route_agy_claude=$?
 ok "route resumes agy claude with allow-claude" "$route_agy_claude|$(grep -c '^arg=--allow-claude$' "$AGY_CLAUDE_LOG")" "0|1"
-route_record ROUTE-AGY-GEMINI agy 'exit 1' 99999999 gemini-3.8-flash-high
+route_record ROUTE-AGY-GEMINI agy 'exit 1' 99999999 gemini-4-hydrogen-high
 AGY_GEMINI_LOG="$T/route-agy-gemini.log"
 (cd "$ROUTE_ROOT" && ROUTE_LOG="$AGY_GEMINI_LOG" PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-AGY-GEMINI "$T/route-findings.md" >/dev/null); route_agy_gemini=$?
 ok "route resumes agy gemini without allow-claude" "$route_agy_gemini|$(grep -c '^arg=--allow-claude$' "$AGY_GEMINI_LOG")" "0|0"
@@ -1538,7 +1538,7 @@ cp "$HERE/bin/agent-agy" "$HERE/bin/agent-run" "$AGY_TEST_BIN/"
 rm -f "$EXIT_NOTIFY_LOG"
 (cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED --auto-resume 0 "prompt" >/dev/null); agy_verdict_blocked=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
-ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-3.8-flash-high|--level|warn"
+ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-4-hydrogen-high|--level|warn"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
 secret_cmd="curl -s -X POST https://uat.example/login -H 'Authorization: Bearer tok-SEKRET-1' -d '{\"email\":\"a@b.c\" \"password\":\"PW-SEKRET-2\"}'"
 (cd "$REPO" && env AGY_DENY_SEQ="$secret_cmd" AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-SECRET --auto-resume 0 prompt >/dev/null); ar=$?
@@ -1571,7 +1571,7 @@ ok "agy warns on combined allow commands" "$(grep -c 'one prefix rule' "$T/allow
 rm -f "$EXIT_NOTIFY_LOG"
 (cd "$REPO" && env AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-CLEAN "prompt" >/dev/null); agy_verdict_clean=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
-ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-3.8-flash-high|--level|ok"
+ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-4-hydrogen-high|--level|ok"
 (cd "$REPO" && env AGY_NO_RESULT=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-NORESULT "prompt" >/dev/null); agy_verdict_noresult=$?
 ok "agy no result pm line" "$agy_verdict_noresult|$(grep -c ' worker exit 1$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-NORESULT.pm" || true)" "1|1|0"
 # A run killed at its cap keeps the killed: status and exit 124 even though the log holds a denial.
@@ -1647,7 +1647,7 @@ a=json.load(open(sys.argv[1]))[1]['argv']
 print('ok' if a[a.index('--conversation')+1]=='4e14eebf-6024-4fed-b2d8-2a7cc0c4a947' and 'sed -n 1p README.md' in a[1] and 'Edit with file tools' in a[1] and 'agent-ask AGY-AUTO-FIRST --inbox' in a[1] else 'bad')
 PY
 )"
-ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-3.8-flash-high|--level|ok|exit 0|20|1|1"
+ok "agy auto-resume continues after denial" "$ar|$(agy_calls)|$ar_args|$(grep -c ' worker blocked: sed -n 1p README.md (auto-resume 1/2)$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-AUTO-FIRST.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')|$(cat "$EXIT_NOTIFY_LOG")|$(field AGY-AUTO-FIRST status)|$(field AGY-AUTO-FIRST capMinutes)|$(grep -c '^--- agent-run resume ' "$REPO/build/logs/AGY-AUTO-FIRST.log")|$(grep -c "requests=3 prompt=360 cached=283 output=102 reasoning=36" "$REPO/build/logs/AGY-AUTO-FIRST.out")" "0|2|ok|1|1|1|AGY-AUTO-FIRST exit 0|agent-agy/gemini-4-hydrogen-high|--level|ok|exit 0|20|1|1"
 agy_resume_prompt="$(python3 - "$AGY_STATE" <<'PYRESUMEPROMPT'
 import json, sys
 a = json.load(open(sys.argv[1]))[1]['argv']
@@ -1749,7 +1749,7 @@ printf '[agents]\nallowed = ["codex", "agy"]\n[agy]\nallow = [""]\n' >"$REPO/.ag
 ok "agy config allow rejects unsafe" "$ar|$ar_newline|$ar_empty|$ar_dump|$(agy_calls)" "2|2|2|2|0"
 printf '[agents]\nallowed = ["codex", "agy"]\n' >"$REPO/.agent-kit.toml"
 
-(cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-FLAGS --model gemini-3.8-flash-high --effort high --minutes 15 --role review --allow "npm test" "headless prompt" >/dev/null); agy_flags_status=$?
+(cd "$REPO" && env SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" SSH_CLIENT="1.2.3.4 1234 22" SSH_TTY="/dev/pts/9" SSH_AUTH_SOCK="/tmp/ssh-agent.sock" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-FLAGS --model gemini-4-hydrogen-high --effort high --minutes 15 --role review --allow "npm test" "headless prompt" >/dev/null); agy_flags_status=$?
 agy_flags_check="$(python3 - "$AGY_STATE" <<'PY'
 import json, sys
 rec = json.load(open(sys.argv[1], encoding="utf-8"))[-1]
@@ -1760,7 +1760,7 @@ def val(flag):
 has_p = argv[0] == "-p" and "headless prompt\n\nRun at most one agent-ask AGY-FLAGS --inbox per major step" in argv[1]
 flags_ok = (
     has_p
-    and val("--model") == "gemini-3.8-flash-high"
+    and val("--model") == "gemini-4-hydrogen-high"
     and val("--effort") == "high"
     and val("--mode") == "accept-edits"
     and val("--output-format") == "stream-json"
@@ -1769,7 +1769,7 @@ flags_ok = (
 print("ok" if flags_ok else f"bad:{argv}")
 PY
 )"
-ok "agy launcher passes headless flags" "$agy_flags_status|$agy_flags_check|$(field AGY-FLAGS agent)|$(field AGY-FLAGS model)|$(field AGY-FLAGS effort)|$(field AGY-FLAGS capMinutes)|$(field AGY-FLAGS role)" "0|ok|agy|gemini-3.8-flash-high|high|15|review"
+ok "agy launcher passes headless flags" "$agy_flags_status|$agy_flags_check|$(field AGY-FLAGS agent)|$(field AGY-FLAGS model)|$(field AGY-FLAGS effort)|$(field AGY-FLAGS capMinutes)|$(field AGY-FLAGS role)" "0|ok|agy|gemini-4-hydrogen-high|high|15|review"
 
 agy_ssh_check="$(python3 - "$AGY_STATE" <<'PY'
 import json, sys
@@ -1822,13 +1822,13 @@ agy_other_argv="$(python3 - "$AGY_STATE" "$agy_other_count_before" <<'PY'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2])]["argv"]
 parts = []
-parts.append("default-model" if argv[argv.index("--model") + 1] == "gemini-3.8-flash-high" else "carried-model")
+parts.append("default-model" if argv[argv.index("--model") + 1] == "gemini-4-hydrogen-high" else "carried-model")
 parts.append("no-effort" if "--effort" not in argv else "carried-effort")
 parts.append("conv" if argv[argv.index("--conversation") + 1] == "bbbbbbbb-cccc-dddd-eeee-ffffffffffff" else "bad-conv")
 print("|".join(parts))
 PY
 )"
-ok "agy resume ignores registry from other repo" "$agy_other_status|$agy_other_argv|$(field AGY-OTHER model)|$(field AGY-OTHER capMinutes)|$(grep -c "^agent-agy: ignoring registry of AGY-OTHER from another repo ($T/other-repo)$" "$T/resume-agy-other.err")" "0|default-model|no-effort|conv|gemini-3.8-flash-high|20|1"
+ok "agy resume ignores registry from other repo" "$agy_other_status|$agy_other_argv|$(field AGY-OTHER model)|$(field AGY-OTHER capMinutes)|$(grep -c "^agent-agy: ignoring registry of AGY-OTHER from another repo ($T/other-repo)$" "$T/resume-agy-other.err")" "0|default-model|no-effort|conv|gemini-4-hydrogen-high|20|1"
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-BADRES1 --resume not-a-uuid "p" >/dev/null 2>&1); agy_badres1=$?
 agy_badres_before="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$AGY_STATE")"
@@ -1838,7 +1838,7 @@ ok "agy launcher resume bad id" "$agy_badres1|$agy_badres2|$((agy_res_count_bad 
 
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-OUT "out prompt" >/dev/null)
 agy_out_lines="$(tr '\n' '|' <"$REPO/build/logs/AGY-OUT.out")"
-ok "agy launcher writes out and usage" "$agy_out_lines" "Final agy answer|usage: model=gemini-3.8-flash-high provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35|"
+ok "agy launcher writes out and usage" "$agy_out_lines" "Final agy answer|usage: model=gemini-4-hydrogen-high provider=google requests=2 prompt=350 cached=280 output=100 reasoning=35|"
 
 AGY_PWN="$T/agy-pwned"
 agy_tricky_prompt="\$(touch $AGY_PWN) \"double\" 'single'"
