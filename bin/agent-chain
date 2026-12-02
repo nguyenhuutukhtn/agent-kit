@@ -143,8 +143,8 @@ PYFAMILY
     [[ $CLAUDE_REVIEW == 0 ]] || { echo 'agent-chain: Claude coder requires a non-Claude-family reviewer' >&2; exit 2; }
 fi
 [[ $EFFORT == low || $EFFORT == high ]] || usage
-if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek ]]; then
-    echo "agent-chain: --review-effort applies only to --reviewer deepseek" >&2
+if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek && $REVIEWER != codex:* ]]; then
+    echo "agent-chain: --review-effort applies only to --reviewer deepseek|codex:<model|key>" >&2
     exit 2
 fi
 if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
@@ -808,7 +808,7 @@ case $REVIEWER in
  minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
  claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
- codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
+ codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && REVIEW_ARGS+=(--effort "$EFFORT"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
 esac
 printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 # A review run only counts sessions it recorded itself: the log survives earlier chain runs for
