@@ -21,10 +21,13 @@ assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
 assert c['provider']['deploy']['options']['baseURL'] == 'https://api.deploy.com/api/v1'
 PY
 [[ "${FAKE_SLOW:-}" != 1 ]] || sleep 30
+printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"a:1 — fix one\nVERDICT: FIX"}}'
 printf '%s\n' '{"type":"step_finish","sessionID":"ses_test","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
 SH
 chmod +x "$T/bin/opencode"
 agent-opencode TEST --role review hello >/dev/null
+grep -qx "a:1 — fix one" build/logs/TEST.out
+grep -qx "VERDICT: FIX" build/logs/TEST.out
 python3 - "$AGENT_RUNS_DIR/TEST.run.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1])); assert r['provider']=='deploycom'; assert r['usage']['requests']==1; assert r['usage']['prompt']==13; assert r['usage']['cached']==3; assert r['usage']['output']==5
@@ -32,6 +35,7 @@ PY
 ! grep -R 'SECRET_TEST_KEY' "$T/argv" "$T/repo/build" "$AGENT_RUNS_DIR"
 agent-opencode TEST --resume last hello >/dev/null
 grep -qx -- '--session' "$T/argv"; grep -qx ses_test "$T/argv"
+grep -qx "VERDICT: FIX" build/logs/TEST.out
 chmod 644 "$AGENT_KIT_PROVIDERS/deploycom.json"
 if agent-opencode BAD hello >"$T/error" 2>&1; then exit 1; fi
 grep -q 'provider deploycom' "$T/error"

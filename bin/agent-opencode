@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 ID="${1:-}"; [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'agent-opencode: invalid ID' >&2; exit 2; }; shift
-MIN=20; MIN_SET=; ROLE=research; PROVIDER=; RESUME=
+MIN=20; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
         --minutes) MIN=$2; MIN_SET=1;;
-        --role) ROLE=$2; [[ "$ROLE" == research || "$ROLE" == review ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
+        --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
         --resume) RESUME=$2;;
         *) echo "agent-opencode: unknown option $1" >&2; exit 2;;
@@ -26,12 +26,13 @@ import json, os, sys
 try:
     with open(sys.argv[1]) as f: r = json.load(f)
     if r.get('cwd') and os.path.realpath(r['cwd']) != os.path.realpath(sys.argv[2]): r = {}
-    print(r.get('provider', '')); print(r.get('capMinutes', ''))
-except (OSError, ValueError, AttributeError): print('\n')
+    print(r.get('provider', '')); print(r.get('capMinutes', '')); print(r.get('role', ''))
+except (OSError, ValueError, AttributeError): print('\n\n')
 PY
 )
-    { IFS= read -r old_provider; IFS= read -r old_cap; } <<< "$carried"
+    { IFS= read -r old_provider; IFS= read -r old_cap; IFS= read -r old_role; } <<< "$carried"
     [[ -n "$PROVIDER" ]] || PROVIDER=${old_provider:-}
+    if [[ -z "$ROLE_SET" && ( ${old_role:-} == review || ${old_role:-} == research ) ]]; then ROLE=$old_role; fi
     if [[ -z "$MIN_SET" && "${old_cap:-}" =~ ^[0-9]+$ && "$old_cap" != 0 ]]; then MIN=$old_cap; fi
     if [[ "$RESUME" == last ]]; then
         RESUME=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c 'import json,sys
@@ -70,7 +71,22 @@ CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$
 agent-run "${ARGS[@]}" -- "${CMD[@]}" "$1"
 status=$?
 [[ $status == 75 ]] && exit "$status"
-python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+if [[ $ROLE == review ]]; then
+    python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(event, dict) and event.get("type") == "text":
+        part = event.get("part")
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            print(part["text"])
+' | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+else
+    python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+fi
 if [[ $status == 124 ]]; then
     message=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.killed" 2>/dev/null) || message=
     [[ -z "$message" ]] || printf 'KILLED: %s\n' "${message%%$'\n'*}" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out"
