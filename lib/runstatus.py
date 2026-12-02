@@ -7,23 +7,54 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+CLAUDE_ID_RE = re.compile(r"^claude-[A-Za-z0-9._-]+\Z")
+GHOST_IDLE_SECONDS = 30 * 60
+
+
+def _runs_dir():
+    return os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
+
+
+def _pid_alive(value):
+    try:
+        num = float(value) if not isinstance(value, bool) and value is not None else 0
+        if num > 0 and num.is_integer():
+            os.kill(int(num), 0)
+            return True
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError, TypeError):
+        pass
+    return False
+
+
+def _ghost_ended(record):
+    run_id = record.get("id")
+    if not isinstance(run_id, str) or not CLAUDE_ID_RE.match(run_id):
+        return False
+    if _pid_alive(record.get("pid")):
+        return False
+    try:
+        registry_mtime = os.stat(os.path.join(_runs_dir(), run_id + ".run.json")).st_mtime
+    except OSError:
+        return False
+    log_mtime = 0
+    log = record.get("log")
+    if isinstance(log, str) and log:
+        try:
+            log_mtime = os.stat(log).st_mtime
+        except OSError:
+            pass
+    return time.time() - max(registry_mtime, log_mtime) >= GHOST_IDLE_SECONDS
 
 
 def derive(record):
     status = record.get("status")
-    if status == "running":
-        holder = record.get("holder")
-        try:
-            holder = float(holder) if not isinstance(holder, bool) and holder is not None else 0
-            if holder > 0 and holder.is_integer():
-                os.kill(int(holder), 0)
-                return "running"
-        except PermissionError:
-            return "running"
-        except (OSError, OverflowError, ValueError, TypeError):
-            pass
+    if status == "running" and _pid_alive(record.get("holder")):
+        return "running"
     runner = record.get("runner")
     # Same coercion as extension/runstate.js (`Number(run.runner) > 0`): a numeric string counts.
     try:
@@ -33,12 +64,15 @@ def derive(record):
     if status == "running" and runner > 0:
         try:
             os.kill(runner, 0)
+            return "running"
         except ProcessLookupError:
             return "stale"
         except PermissionError:
-            pass
+            return "running"
         except OSError:
-            pass
+            return "running"
+    if status == "running" and _ghost_ended(record):
+        return "done"
     return status
 
 
@@ -78,7 +112,7 @@ def line(record):
 def read_record(run_id):
     if not ID_RE.match(run_id):
         return None
-    directory = os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
+    directory = _runs_dir()
     try:
         with open(os.path.join(directory, run_id + ".run.json"), encoding="utf-8") as handle:
             record = json.load(handle)

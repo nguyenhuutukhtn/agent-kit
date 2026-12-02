@@ -94,6 +94,47 @@ with tempfile.TemporaryDirectory() as temp:
         assert derive({'status':'exit 0', 'holder':99999999}) == 'exit 0'
         assert derive({'status':'exit 0'}) == 'exit 0'
     case('holder status derivation', holder_derive)
+    def claude_ghost_derive():
+        import sys
+        sys.path.insert(0, str(here/'lib'))
+        import snapshot
+        from runstatus import derive
+        ghost_runs = base/'ghost_runs'; ghost_runs.mkdir()
+        old_env = os.environ.get('AGENT_RUNS_DIR'); os.environ['AGENT_RUNS_DIR'] = str(ghost_runs)
+        try:
+            now = time.time()
+            aged = now - 40 * 60
+            recent = now - 60
+            assert derive({'id':'claude-missing', 'status':'running', 'pid':0}) == 'running'
+            ghost_log = logs/'claude-ghost1.jsonl'
+            ghost_rec = {'id':'claude-ghost1', 'agent':'claude', 'cwd':str(repo), 'log':str(ghost_log), 'status':'running', 'pid':0, 'agentId':'ghost1abcdef'}
+            ghost_reg = ghost_runs/'claude-ghost1.run.json'
+            ghost_reg.write_text(json.dumps(ghost_rec))
+            os.utime(ghost_reg, (aged, aged))
+            assert derive(ghost_rec) == 'done'
+            row = snapshot.run_row(ghost_rec)
+            assert row['status'] == 'done' and row['subagent'] is True and row['kind'] == 'ready', row
+            ghost_log.write_text('x\n')
+            os.utime(ghost_log, (recent, recent))
+            assert derive(ghost_rec) == 'running'
+            os.utime(ghost_log, (aged, aged))
+            assert derive(ghost_rec) == 'done'
+            fresh_rec = {'id':'claude-fresh1', 'agent':'claude', 'status':'running', 'pid':0}
+            (ghost_runs/'claude-fresh1.run.json').write_text(json.dumps(fresh_rec))
+            assert derive(fresh_rec) == 'running'
+            other_rec = {'id':'OTHER-old', 'agent':'claude', 'status':'running', 'pid':0}
+            other_reg = ghost_runs/'OTHER-old.run.json'
+            other_reg.write_text(json.dumps(other_rec))
+            os.utime(other_reg, (aged, aged))
+            assert derive(other_rec) == 'running'
+            assert derive(dict(ghost_rec, pid=os.getpid())) == 'running'
+            assert derive(dict(ghost_rec, holder=os.getpid())) == 'running'
+            assert derive(dict(ghost_rec, runner=os.getpid())) == 'running'
+            assert derive(dict(ghost_rec, runner=99999999)) == 'stale'
+        finally:
+            if old_env is None: os.environ.pop('AGENT_RUNS_DIR', None)
+            else: os.environ['AGENT_RUNS_DIR'] = old_env
+    case('claude ghost subagent status derivation', claude_ghost_derive)
     def consumers():
         import sys
         sys.path.insert(0, str(here/'lib'))
