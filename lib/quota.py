@@ -201,7 +201,7 @@ def agy_rows():
     return rows
 
 
-N_A_POOLS = ("deepseek", "glm", "luna-relay", "muse")
+N_A_POOLS = ("deploy", "deepseek", "glm", "luna-relay", "muse")
 VERCEL_MIN_USD = 0.20
 
 
