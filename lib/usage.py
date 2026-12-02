@@ -271,6 +271,43 @@ def cmd_codex(args):
     return 0
 
 
+
+def cmd_opencode(args):
+    prompt = cached = output = reasoning = requests = 0
+    try:
+        data = sys.stdin.buffer.read() if args.log == "-" else open(args.log, "rb").read()
+        lines = data.splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i].lstrip().startswith(b"--- agent-run resume "):
+                lines = lines[i + 1:]
+                break
+        for raw in lines:
+            try:
+                event = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "step_finish":
+                continue
+            part = event.get("part", {})
+            tokens = part.get("tokens", {}) if isinstance(part, dict) else {}
+            if not isinstance(tokens, dict):
+                continue
+            cache = tokens.get("cache", {})
+            cache = cache if isinstance(cache, dict) else {}
+            prompt += int_of(tokens.get("input")) + int_of(cache.get("read"))
+            cached += int_of(cache.get("read"))
+            output += int_of(tokens.get("output"))
+            reasoning += int_of(tokens.get("reasoning"))
+            requests += 1
+        if not requests:
+            return unavailable("no completed step")
+        print(line_of(args.model, args.provider, requests, prompt, cached, output, reasoning))
+        if args.registry:
+            merge_registry(args.registry, registry_usage(args.model, args.provider, requests, prompt, cached, output, reasoning))
+    except Exception as exc:
+        return unavailable(short_reason(exc))
+    return 0
+
 class Parser(argparse.ArgumentParser):
     """Argparse that keeps the one-line contract: bad arguments are just unavailable."""
 
@@ -303,6 +340,13 @@ def main():
     code.add_argument("--registry")
     code.add_argument("--provider", default="")
     code.set_defaults(func=cmd_codex)
+
+    oc = sub.add_parser("opencode")
+    oc.add_argument("--log", required=True)
+    oc.add_argument("--model", required=True)
+    oc.add_argument("--provider", required=True)
+    oc.add_argument("--registry")
+    oc.set_defaults(func=cmd_opencode)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

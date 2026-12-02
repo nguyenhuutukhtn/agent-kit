@@ -372,3 +372,23 @@ ask_first = true
 status = "active"
 until = ""
 note = "2026-11-17: shares the PM's Claude quota; coder fallback when Codex is out"
+
+[model.opencode-deploy]
+tool = "opencode"
+id = "deepseek-ai/deepseek-v4.1-flash-1017"
+family = "deepseek"
+roles = ["research", "review"]
+cost_class = "subscription"
+quota_pool = "deploy"
+effort = ""
+minutes_S = 20
+minutes_M = 20
+minutes_L = 20
+launch = "agent-opencode {ID} --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = false
+status = "paused"
+until = ""
+note = "Deploy rejects deepcode extra_body; OpenCode completed a tool loop against Deploy on 2026-12-02."

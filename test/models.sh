@@ -14,7 +14,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "17"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "18"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
