@@ -25,10 +25,10 @@ HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
 CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
 ENUMS = {
-    "tool": {"codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
+    "tool": {"opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
     "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},
     "cost_class": {"subscription", "pay-per-use", "free-temp", "scarce"},
-    "quota_pool": {"codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
+    "quota_pool": {"deploy", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
     "status": {"active", "paused", "removed"},
 }
 

@@ -53,6 +53,7 @@ agy-interrupt	bash test/agy-interrupt.sh
 models	bash test/models.sh
 orient	bash test/orient.sh
 provider-failover	bash test/provider-failover.sh
+opencode	bash test/opencode.sh
 quota	bash test/quota.sh
 paseo-quota	bash test/paseo-quota.sh
 statusline	bash test/statusline.sh
