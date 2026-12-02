@@ -8,9 +8,13 @@ accounts offer `gemini-4-hydrogen-high` (registry `agy-hydrogen-high`, default),
 
 ## Accounts and authentication
 
-With several Antigravity accounts, `--account auto` (the default once an extra account exists) picks the account whose
-weekly window resets soonest among those above `--account-min`, using expiring quota first. It is not round-robin; pin `--account accN` to rotate or spread load. An extra account is logged in when its
-`.gemini/antigravity-cli/antigravity-oauth-token` file exists and is non-empty. Re-running
+With several Antigravity accounts, `--account auto` (the default once an extra account exists) skips logged-in
+accounts whose model list lacks the requested model (refreshing a cached miss once) and ranks unavailable model
+lists below every confirmed account (when jailed, non-`default` wins within each tier so a confirmed `default` still
+beats an unconfirmed extra account). Among remaining accounts above `--account-min`, it picks the soonest weekly
+reset, using expiring quota first, and applies the same filter on mid-run quota switches; if every logged-in account
+lacks the model, launch exits 2. It is not round-robin; pin `--account accN` to rotate or spread load. An extra account
+is logged in when its `.gemini/antigravity-cli/antigravity-oauth-token` file exists and is non-empty. Re-running
 `agent-agy --account-add <name>` retries login for a half-created account. Extra-account quota reads are capped by
 `AGENT_AGY_QUOTA_SECONDS` (30 seconds by default).
 A registry row may set `accounts = ["acc3"]` (user registry) for a model offered on some accounts only;

@@ -276,13 +276,43 @@ PY
 # Pool of a model: argon needs the Argon weekly row plus the Gemini Models weekly row, gemini the Gemini
 # Models weekly row, claude/gpt-oss the Claude and GPT weekly row. A missing weekly row means ineligible;
 # a missing five-hour row (agy >= 1.5.5) means no five-hour limit and counts as 100.
-pick_account() { # excluded names; echoes a name, or prints one stderr line per account and fails
-    local excluded=" $1 " name chosen="" best_reset="" best_five="" diag="" cache raw exhausted eval_out eligible reset five weekly low five_display now
+account_model_offered() { # account -> 0 offered, 1 not offered (MODEL_SLUGS set), 2 unavailable
+    local AGY_ACCOUNT="$1"
+    if ! model_list 0; then
+        return 2
+    fi
+    if printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
+        return 0
+    fi
+    if (( MODEL_LIST_LIVE )) || model_list 1; then
+        if printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
+            return 0
+        fi
+        return 1
+    fi
+    return 2
+}
+pick_account() { # excluded names; echoes a name, or prints one stderr line per account and returns 1 (2 if all ready accounts lack MODEL)
+    local excluded=" $1 " name chosen="" best_tier=9 best_reset="" best_five="" best_confirmed=1
+    local diag="" cache raw exhausted eval_out eligible reset five weekly low five_display now
+    local ready_n=0 not_offered_n=0 confirmed tier mrc
     now="$(date +%s)"
     while IFS= read -r name; do
         [[ -n "$name" ]] || continue
         case "$excluded" in *" $name "*) continue ;; esac
         if ! account_ready "$name"; then diag+="$name: not logged in (run agent-agy --account-add $name)"$'\n'; continue; fi
+        ready_n=$((ready_n + 1))
+        confirmed=1
+        if [[ "${AGENT_AGY_NO_MODEL_CHECK:-}" != 1 ]]; then
+            account_model_offered "$name"; mrc=$?
+            if (( mrc == 1 )); then
+                not_offered_n=$((not_offered_n + 1))
+                diag+="$name: model $MODEL not offered"$'\n'
+                continue
+            elif (( mrc == 2 )); then
+                confirmed=0
+            fi
+        fi
         cache="$RUNS/agy-quota/$name.json"
         raw=""; exhausted=0
         if quota_cache_read "$cache" && (( now - CACHE_TIME < QUOTA_CACHE_SECONDS )); then
@@ -299,16 +329,32 @@ pick_account() { # excluded names; echoes a name, or prints one stderr line per 
         eval_out="$(quota_eval "$raw" "$POOL" "$AGY_ACCOUNT_MIN")" || { diag+="$name: quota unavailable"$'\n'; continue; }
         IFS='|' read -r eligible reset five weekly low five_display <<<"$eval_out"
         if [[ "$eligible" == 1 && "$exhausted" != 1 ]]; then
-            if [[ -z "$chosen" || "$reset" < "$best_reset" ]] || { [[ "$reset" == "$best_reset" ]] && (( five > best_five )); } || { [[ "$reset" == "$best_reset" ]] && (( five == best_five )) && [[ "$name" < "$chosen" ]]; }; then
-                chosen="$name"; best_reset="$reset"; best_five="$five"
+            if (( JAIL_AVAILABLE )); then
+                if (( confirmed )); then
+                    if [[ "$name" != default ]]; then tier=0; else tier=1; fi
+                else
+                    if [[ "$name" != default ]]; then tier=2; else tier=3; fi
+                fi
+            else
+                if (( confirmed )); then tier=0; else tier=1; fi
+            fi
+            if [[ -z "$chosen" ]] || (( tier < best_tier )) || { (( tier == best_tier )) && [[ "$reset" < "$best_reset" ]]; } || { (( tier == best_tier )) && [[ "$reset" == "$best_reset" ]] && (( five > best_five )); } || { (( tier == best_tier )) && [[ "$reset" == "$best_reset" ]] && (( five == best_five )) && [[ "$name" < "$chosen" ]]; }; then
+                chosen="$name"; best_tier="$tier"; best_reset="$reset"; best_five="$five"; best_confirmed="$confirmed"
             fi
         else
             diag+="$name: $POOL weekly $weekly% five-hour $five_display"$'\n'
         fi
     done < <(account_names)
     if [[ -z "$chosen" ]]; then
+        if (( ready_n > 0 && not_offered_n == ready_n )); then
+            echo "agent-agy: model $MODEL not offered by any logged-in account" >&2
+            return 2
+        fi
         printf '%s' "$diag" >&2
         return 1
+    fi
+    if (( ! best_confirmed )); then
+        echo "agent-agy: model list unavailable (account $chosen); skipping model check" >&2
     fi
     printf '%s\n' "$chosen"
 }
@@ -741,27 +787,23 @@ elif [[ "$AGY_ACCOUNT_MODE" == auto && -z "$RESUME" ]]; then
     AGY_ACCOUNT_AUTO=1
     POOL="$(model_pool "$MODEL")"
     mkdir -p "$RUNS/agy-quota" || exit 1
-    if (( JAIL_AVAILABLE )); then
-        chosen="$(pick_account "default" 2>/dev/null)" || chosen="$(pick_account "")" || exit 4
-    else
-        chosen="$(pick_account "")" || exit 4
+    rc=0
+    chosen="$(pick_account "")" || rc=$?
+    if (( rc != 0 )); then
+        (( rc == 2 )) && exit 2
+        exit 4
     fi
     AGY_ACCOUNT="$chosen"
     echo "agent-agy: account $chosen" >&2
 fi
 
-if [[ "${AGENT_AGY_NO_MODEL_CHECK:-}" != 1 ]]; then
-    if ! model_list 0; then
+if (( ! AGY_ACCOUNT_AUTO )) && [[ "${AGENT_AGY_NO_MODEL_CHECK:-}" != 1 ]]; then
+    account_model_offered "$AGY_ACCOUNT"; mrc=$?
+    if (( mrc == 2 )); then
         echo "agent-agy: model list unavailable (account $AGY_ACCOUNT); skipping model check" >&2
-    elif ! printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
-        if (( MODEL_LIST_LIVE )) || model_list 1; then
-            if ! printf '%s\n' "$MODEL_SLUGS" | grep -qxF "$MODEL"; then
-                echo "agent-agy: model $MODEL not offered by agy (account $AGY_ACCOUNT); accepted: $(printf '%s\n' "$MODEL_SLUGS" | tr '\n' ' ' | sed 's/ $//')" >&2
-                exit 2
-            fi
-        else
-            echo "agent-agy: model list unavailable (account $AGY_ACCOUNT); skipping model check" >&2
-        fi
+    elif (( mrc == 1 )); then
+        echo "agent-agy: model $MODEL not offered by agy (account $AGY_ACCOUNT); accepted: $(printf '%s\n' "$MODEL_SLUGS" | tr '\n' ' ' | sed 's/ $//')" >&2
+        exit 2
     fi
 fi
 
@@ -1377,11 +1419,7 @@ raise SystemExit(0 if found_result else 1)
         fi
         if [[ "${low:-0}" == 1 ]]; then
             tried_accounts="$tried_accounts $stop_account"
-            if (( JAIL_AVAILABLE )); then
-                switched_to="$(pick_account "$tried_accounts default" 2>/dev/null)" || switched_to="$(pick_account "$tried_accounts")" || switched_to=""
-            else
-                switched_to="$(pick_account "$tried_accounts")" || switched_to=""
-            fi
+            switched_to="$(pick_account "$tried_accounts")" || switched_to=""
             if [[ -n "$switched_to" ]]; then
                 AGY_ACCOUNT="$switched_to"
                 echo "agent-agy: account $switched_to" >&2
