@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -105,12 +105,29 @@ PYLANE
     REVIEWER=none
 fi
 case $REVIEWER in
- none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2; } ;;
- deepseek|minimax|codex:?*|agy:?*|claude:?*) ;;
+ none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2; } ;;
+ deepseek|minimax|opencode|codex:?*|agy:?*|claude:?*) ;;
  codex|agy|claude) echo "agent-chain: invalid reviewer: $REVIEWER (use $REVIEWER:<model|key>)" >&2; exit 2 ;;
- *) echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2 ;;
+ *) echo "agent-chain: invalid reviewer: $REVIEWER (accepted: deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; exit 2 ;;
 esac
 case $REVIEWER in
+    opencode)
+        [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
+        python3 - "$LIB" <<'PYOPENCODE' || exit 2
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry, RegistryError
+try:
+    row = load_registry().get('model.opencode-deploy')
+    if row is None:
+        raise ValueError('registry row opencode-deploy is missing')
+    if row.get('status') != 'active':
+        raise ValueError('registry row opencode-deploy is not active')
+except (RegistryError, ValueError) as exc:
+    print('agent-chain: --reviewer opencode: ' + str(exc), file=sys.stderr)
+    sys.exit(2)
+PYOPENCODE
+        ;;
     codex:*|agy:*|claude:*)
         [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
         RESOLVE_ERR=$(mktemp "${TMPDIR:-/tmp}/agent-chain.resolve.XXXXXX") || exit 2
@@ -165,13 +182,13 @@ if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
     fi
     rm -f "$PEAK_ERR"
 fi
-# DeepSeek is slow (user decision): its review and fix rounds get 60 minutes unless set explicitly.
+# DeepSeek and OpenCode reviews are slow; DeepSeek coder fix rounds also get 60 minutes by default.
 review_config() { if [[ $REPLACE == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
 CONFIG_REVIEW=$(review_config --review-settings 2>/dev/null) || exit 2
 read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 [[ $CONFIG_CAP =~ ^[0-9]+$ ]] || CONFIG_CAP=0
 [[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
-[[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
+[[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == deepseek || $REVIEWER == opencode ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
 [[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
 for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
@@ -805,6 +822,7 @@ case $REVIEWER in
 esac
 case $REVIEWER in
  deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
+ opencode) REVIEW_ARGS=(agent-opencode "$ID-review" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
  agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
  claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
@@ -826,8 +844,8 @@ else:
 PY
 }
 review_session() { # byte offset recorded before the review run
-    python3 - "$ROOT" "$ID" "$1" <<'PY'
-import os, sys
+    python3 - "$ROOT" "$ID" "$1" "$REVIEWER" <<'PY'
+import json, os, sys
 path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
 offset = int(sys.argv[3])
 try:
@@ -840,9 +858,17 @@ except OSError:
     data = b''
 found = ''
 for line in data.decode('utf-8', 'replace').splitlines():
-    if not line.startswith('session: '):
-        continue
-    candidate = line[len('session: '):].strip()
+    if sys.argv[4] == 'opencode':
+        try:
+            event = json.loads(line)
+            candidate = event.get('sessionID', '') if isinstance(event, dict) else ''
+        except ValueError:
+            candidate = ''
+        candidate = candidate.strip() if isinstance(candidate, str) else ''
+    else:
+        if not line.startswith('session: '):
+            continue
+        candidate = line[len('session: '):].strip()
     if candidate:
         found = candidate
 print(found)
@@ -917,12 +943,14 @@ PYPROVIDER
             fi
         fi
     fi
+    if [[ $REVIEWER == opencode ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
     if [[ $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then
             RESUME_ARGS=(agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6)
             [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
             "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        elif [[ $REVIEWER == opencode ]]; then agent-opencode "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then
             RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)

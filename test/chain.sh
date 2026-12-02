@@ -31,7 +31,7 @@ SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
-if [[ ( $name == agent-deepseek || $name == agent-codex || $name == agent-claude || $name == agent-agy ) && $1 == task-review ]]; then
+if [[ ( $name == agent-deepseek || $name == agent-codex || $name == agent-claude || $name == agent-agy || $name == agent-opencode ) && $1 == task-review ]]; then
   count=0; [[ -f "$T/review-count" ]] && count=$(cat "$T/review-count")
   count=$((count + 1)); echo "$count" > "$T/review-count"
   printf '%s\0' "$name" "$@" > "$T/review-$count.argv"
@@ -40,7 +40,7 @@ printf '%s' "$name" >> "$T/calls"
 for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 case $name in
- agent-agy|agent-deepseek|agent-codex|agent-claude)
+ agent-agy|agent-deepseek|agent-codex|agent-claude|agent-opencode)
   if [[ ( $name == agent-agy || $name == agent-claude ) && $1 != task-review ]]; then
     if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
@@ -80,7 +80,7 @@ case $name in
   else verdict=${REVIEW_VERDICT:-PASS}; fi
   # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
   { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; BULLETS) printf '%s\n' '- `src/x.tsx:25` — fix it' '* `src/y.ts:3` — fix too' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; IMPRECISE) echo 'VERDICT: FIX';; BULLET_DESIGN) printf '%s\n' '- DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
-  echo 'session: abc' >> "build/logs/$1.log" ;;
+  if [[ $name == agent-opencode ]]; then echo '{"type":"text","sessionID":"abc","part":{"text":"review"}}' >> "build/logs/$1.log"; else echo 'session: abc' >> "build/logs/$1.log"; fi ;;
  agent-route)
   attempt=0; [[ -f "$T/route-attempts" ]] && attempt=$(cat "$T/route-attempts"); attempt=$((attempt + 1)); echo "$attempt" >"$T/route-attempts"
   if [[ -n ${ROUTE_FAIL:-} ]]; then
@@ -98,7 +98,7 @@ case $name in
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
-for x in agent-agy agent-qwen agent-deepseek agent-codex agent-claude agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
+for x in agent-agy agent-qwen agent-deepseek agent-codex agent-claude agent-opencode agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
 export PATH="$T/bin:$SOURCE/bin:$PATH"
 cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
@@ -291,6 +291,27 @@ for reviewer in minimax agy:sonnet-55 claude:sonnet; do
 done
 reset_case; REVIEWER=deepseek; EXTRA=(--review-effort high); run_chain; name='chain accepts deepseek high review effort'; check test "$code" -eq 0; check argv_ok 1 agent-deepseek task-review --role review --effort high --minutes 60; EXTRA=()
 reset_case; REVIEWER=deepseek; EXTRA=(--review-minutes 15); run_chain; name='chain deepseek explicit review minutes'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 15; EXTRA=()
+# Enable the shipped paused row only inside this isolated registry override.
+printf '[model.opencode-deploy]\nstatus = "active"\n' > "$AGENT_KIT_MODELS"
+reset_case; REVIEWER=opencode; run_chain; name='chain opencode pass'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --role review --minutes 60; check contains build/logs/task.chain.md 'opencode'; check contains build/logs/task.chain.md 'State: READY'
+reset_case; REVIEWER=opencode REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain opencode fix'; check test "$code" -eq 0; check contains "$T/routed" 'a:1 — fix one'; check contains build/logs/task.chain.md 'READY (1 fix round)'
+reset_case; REVIEWER=opencode REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain opencode resume'; check test "$code" -eq 0; check resume_ok agent-opencode
+reset_case; REVIEWER=opencode REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run_chain; name='chain opencode no session'; check test "$code" -eq 6; check count_is agent-opencode 1; check contains build/logs/task.chain.md 'no reviewer verdict'
+reset_case; REVIEWER=opencode; EXTRA=(--review-effort high); run_chain; name='chain opencode effort refused'; check test "$code" -eq 2; check test ! -s "$T/calls"; EXTRA=()
+reset_case; REVIEWER=opencode:x; run_chain; name='chain opencode model refused'; check test "$code" -eq 2; check test ! -s "$T/calls"
+rm -f "$AGENT_KIT_MODELS"
+reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"
+# Installed layout with a registry predating the opencode row.
+mkdir -p "$T/old-install/bin" "$T/old-install/lib" "$T/old-install/share"
+cp "$SOURCE/bin/agent-chain" "$T/old-install/bin/agent-chain"
+cp "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$T/old-install/lib/"
+python3 - "$SOURCE/share/models.toml" "$T/old-install/share/models.toml" <<'PYOLD'
+import re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r'(?ms)^\[model\.opencode-deploy\]\n.*?(?=^\[|\Z)', '', text)
+open(sys.argv[2], 'w').write(text)
+PYOLD
+reset_case; AGENT_KIT_LIB="$T/old-install/lib" "$T/old-install/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode missing row refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is missing'; check test ! -s "$T/calls"
 reset_case; REVIEWER=minimax; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-codex task-review --provider vercel --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex task-review --model gpt-6-luna --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'

@@ -33,7 +33,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | review.target_minutes | 10 | Positive soft review target in minutes; must be below the review cap. |
-| review.cap_minutes | 0 | Optional positive hard review cap in minutes; 0 keeps the reviewer-specific default (60 for DeepSeek, 15 otherwise). |
+| review.cap_minutes | 0 | Optional positive hard review cap in minutes; 0 keeps the reviewer-specific default (60 for DeepSeek and opencode, 15 otherwise). |
 | workspace.repos | [] | Workspace-relative globs used to discover repositories and worktrees. |
 | workspace.worktrees_dir | "wt" | Workspace-relative directory used for task worktrees. |
 | workspace.setup | "" | Host-side command run once in each task worktree after `agent-task start`; empty disables setup. |
@@ -378,7 +378,7 @@ so agy sees an allow rule for it instead of one rule per Verify command.
 
 ## `agent-chain`
 
-`agent-chain <ID> --brief <path> --reviewer deepseek|minimax|codex:<model>|agy:<model> [options] -- <coder command>`
+`agent-chain <ID> --brief <path> --reviewer deepseek|minimax|opencode|codex:<model>|agy:<model>|claude:<model> [options] -- <coder command>`
 runs one coder, the brief's Verify commands, one read-only cross review and at most one fix round, then writes
 `build/logs/<ID>.chain.md`, one `.pm` line and one notification. Exit codes are 0 for `READY*`, 6 for `NEEDS-PM:
 <reason>` and 2 for usage, a brief the chain cannot parse, or `--reviewer deepseek` during a `peak_utc` window without
@@ -386,6 +386,8 @@ runs one coder, the brief's Verify commands, one read-only cross review and at m
 (`brief.py verify-json <brief> [<state>] [--root <dir>]`; `--root` resolves a non-workspace `Verify cwd`
 against the repository root, as the chain passes it); each `(command, cwd)` pair runs under one total deadline, its own
 process-group kill, and its own working directory.
+
+`opencode` uses DeepSeek via deploy.com, no effort knob.
 
 A workspace task with one `Repo` behaves as before: the chain reads the worktree and base from
 `build/tasks/<ID>.json`, runs every Verify command in that worktree (plus its `Verify cwd`), diffs against
