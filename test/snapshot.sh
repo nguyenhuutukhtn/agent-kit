@@ -234,6 +234,32 @@ for ident,name in (('demo','../outside.png'),('demo','escape.png'),('demo','note
  p=run('--image',ident,name)
  check('image rejects '+ident+' '+name, p.returncode in (1,2) and not p.stdout)
 
+# Containment, completion timestamps, cache recovery, and screenshot races.
+outside=tmp+'/outside.md'
+with open(outside,'w') as f: f.write('secret outside')
+rec=dict(id='escape',root=root,brief=outside,state='READY',started=date(192),phase_started=date(190),ended=date(1))
+check('outside brief and title rejected', snapshot.brief_file(rec) is None and snapshot.chain_title(rec) is None)
+os.symlink(tmp,root+'/build/scratch/escape')
+check('symlinked scratch rejected', snapshot.shots_dir(rec) is None)
+check('parent id scratch rejected', snapshot.shots_dir(dict(rec,id='..')) is None)
+put('chains/escape.json',rec)
+s=json.loads(run().stdout)
+check('old chain finished today in stats and feed', any(x['id']=='escape' for x in s['chains']) and s['stats']['shipped']>=2 and any(x['id']=='escape' for x in s['feed']))
+put('escape.run.json',dict(base,id='escape',status='done',started=date(192),ended=date(90)))
+timing=snapshot.chain_timing(rec)
+check('timing uses ended', timing is not None and timing['total']==11460.0)
+for value in (None, []):
+ with open(snapshot.TITLES,'w') as f: json.dump(value,f)
+ check('corrupt title cache '+str(value), snapshot.git_title(root,'missing.md','cache') is None)
+original=snapshot.os.path.getsize
+try:
+ def gone(path): raise OSError('gone')
+ snapshot.os.path.getsize=gone
+ check('screenshot size error skipped', snapshot.list_shots(dict(id='demo',root=root))==[])
+finally: snapshot.os.path.getsize=original
+check('evil bug host rejected', snapshot.chain_bug(rec,'https://evil.example/?x=meegle') is None)
+check('valid bug host accepted', snapshot.chain_bug(rec,'https://a.meegle.com/123456')['url']=='https://a.meegle.com/123456')
+
 # All remote discovery commands are fakes, including git itself.
 fake=tmp+'/remote-bin'; os.makedirs(fake)
 import shutil
@@ -244,16 +270,16 @@ def stub(name, body):
  path=fake+'/'+name
  with open(path,'w') as f: f.write('#!/bin/sh\n'+body+'\n')
  os.chmod(path,0o755)
-stub('git', 'printf "https://github.com/example/repo.git\\n"')
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://github.com/example/repo.git; fi')
 stub('gh', 'printf %s ' + __import__('shlex').quote(json.dumps([dict(url='https://github.com/example/repo/pull/1',state='OPEN',title='Fix --token secret')])))
 stub('glab', 'printf %s ' + __import__('shlex').quote(json.dumps([dict(web_url='https://gitlab.example/repo/-/merge_requests/1',state='opened',title='Fix --token secret')])))
 remote_env=dict(os.environ,PATH=fake)
 p=run('--links','demo',env=remote_env); links=json.loads(p.stdout)['links']
 check('links github redacted', p.returncode==0 and len(links)==1 and links[0]['url']=='https://github.com/example/repo/pull/1' and links[0]['state']=='open' and 'secret' not in links[0]['title'])
-stub('git', 'printf "https://gitlab.example/repo.git\\n"')
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://gitlab.example/repo.git; fi')
 p=run('--links','demo',env=remote_env); links=json.loads(p.stdout)['links']
 check('links gitlab redacted', p.returncode==0 and len(links)==1 and links[0]['url']=='https://gitlab.example/repo/-/merge_requests/1' and links[0]['state']=='opened' and 'secret' not in links[0]['title'])
-stub('git', 'printf "https://github.com/example/repo.git\\n"')
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://github.com/example/repo.git; fi')
 stub('gh', 'exit 1')
 p=run('--links','demo',env=remote_env)
 check('links failing gh', p.returncode==0 and json.loads(p.stdout)['links']==[])

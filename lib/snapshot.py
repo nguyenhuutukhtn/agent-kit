@@ -8,6 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
 
 import chain_registry
 import redact
@@ -26,6 +29,19 @@ def timestamp(value):
     except (ValueError, TypeError, AttributeError):
         return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 
+
+
+def inside(root, path):
+    try:
+        root, path = os.path.realpath(root), os.path.realpath(path)
+        return os.path.commonpath((root, path)) == root
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def chain_end(record):
+    state = record.get('state')
+    return record.get('ended') or (record.get('phase_started') if isinstance(state, str) and state.startswith(('READY', 'NEEDS-PM', 'FAILED')) else None)
 
 def logs_fd(root):
     """Open build/logs without creating components or following symlinks."""
@@ -176,6 +192,8 @@ def run_row(record):
 def chain_row(record):
     row = {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root',
                                       'review_target', 'review_cap', 'review_started', 'review_over_target')}
+    if chain_end(record):
+        row['phase_started'] = chain_end(record)
     attempts = record.get('review_attempts')
     row['review_attempts'] = len(attempts) if isinstance(attempts, list) else 0
     state = record.get('state')
@@ -205,14 +223,14 @@ def brief_file(record):
     if isinstance(root, str) and ID.fullmatch(ident):
         paths.append(os.path.join(root, 'docs', 'archive', 'tasks', ident + '.md'))
     for path in paths:
-        if os.path.isfile(path) and path.endswith('.md'):
+        if path.endswith('.md') and inside(root, path) and os.path.isfile(path):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     return redact.redact(f.read(65536), limit=None)
             except OSError:
                 return None
     brief = record.get('brief')
-    if isinstance(root, str) and isinstance(brief, str):
+    if isinstance(root, str) and isinstance(brief, str) and brief.endswith('.md') and inside(root, brief):
         rel = os.path.relpath(brief, root)
         if not rel.startswith('..'):
             try:
@@ -233,10 +251,11 @@ IMAGE_EXT = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '
 def shots_dir(record):
     ident = record.get('id') or ''
     root = record.get('logs_root') or record.get('repo') or record.get('root')
-    if not isinstance(root, str) or not ID.fullmatch(ident):
+    if not isinstance(root, str) or not ID.fullmatch(ident) or ident in ('.', '..'):
         return None
-    path = os.path.join(root, 'build', 'scratch', ident)
-    return path if os.path.isdir(path) else None
+    scratch = os.path.join(root, 'build', 'scratch')
+    path = os.path.join(scratch, ident)
+    return path if inside(root, scratch) and inside(scratch, path) and os.path.isdir(path) else None
 
 
 def list_shots(record):
@@ -250,8 +269,11 @@ def list_shots(record):
             dirnames[:] = []
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
-            if os.path.splitext(name)[1].lower() in IMAGE_EXT and not os.path.islink(full) and os.path.getsize(full) <= 8 << 20:
-                found.append(os.path.relpath(full, base))
+            try:
+                if os.path.splitext(name)[1].lower() in IMAGE_EXT and not os.path.islink(full) and os.path.getsize(full) <= 8 << 20:
+                    found.append(os.path.relpath(full, base))
+            except OSError:
+                continue
             if len(found) >= 24:
                 return found
     return found
@@ -280,26 +302,41 @@ def repo_dirs(record):
             root = os.path.join(base, rest.split('@', 1)[0])
         if not os.path.isdir(root):
             root = record.get('repo') if isinstance(record.get('repo'), str) else None
-        if root and os.path.isdir(root) and root not in dirs:
-            dirs.append(root)
+        if root and os.path.isdir(root):
+            root = os.path.realpath(root)
+            if root not in dirs:
+                dirs.append(root)
     return dirs
 
 
 def find_links(record):
     ident, links = record.get('id'), []
     branch = f'task/{ident}'
+    deadline = time.monotonic() + 45
     for path in repo_dirs(record):
         try:
-            remote = subprocess.run(['git', '-C', path, 'remote', 'get-url', 'origin'], capture_output=True, text=True, timeout=5).stdout.strip()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            check = subprocess.run(['git', '-C', path, 'rev-parse', '--is-inside-work-tree'], capture_output=True, text=True, timeout=min(5, remaining))
+            if check.returncode or check.stdout.strip() != 'true':
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            remote = subprocess.run(['git', '-C', path, 'remote', 'get-url', 'origin'], capture_output=True, text=True, timeout=min(5, remaining)).stdout.strip()
             if not remote:
                 continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if 'github.com' in remote:
                 out = subprocess.run(['gh', 'pr', 'list', '--head', branch, '--state', 'all', '--json', 'url,state,title'],
-                                     cwd=path, capture_output=True, text=True, timeout=25).stdout
+                                     cwd=path, capture_output=True, text=True, timeout=min(25, remaining)).stdout
                 items = [(m.get('url'), m.get('state'), m.get('title')) for m in json.loads(out or '[]')]
             else:
                 out = subprocess.run(['glab', 'mr', 'list', '--source-branch', branch, '--all', '-F', 'json'],
-                                     cwd=path, capture_output=True, text=True, timeout=25).stdout
+                                     cwd=path, capture_output=True, text=True, timeout=min(25, remaining)).stdout
                 items = [(m.get('web_url'), m.get('state'), m.get('title')) for m in json.loads(out or '[]')]
         except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
             continue
@@ -316,7 +353,7 @@ def report_file(record):
         return None
     for rel in (os.path.join('docs', 'reports', ident + '.md'), os.path.join('docs', 'archive', 'reports', ident + '.md')):
         path = os.path.join(root, rel)
-        if os.path.isfile(path):
+        if inside(root, path) and os.path.isfile(path):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     return redact.redact(f.read(65536), limit=None)
@@ -378,7 +415,7 @@ def chain_timing(record):
         steps.append(('Review', minutes(review.get('started'), review.get('ended'))))
     if fix:
         steps.append(('Fix', minutes(fix.get('started'), fix.get('ended'))))
-    end = record.get('phase_started') if record.get('state') != 'running' else NOW.isoformat()
+    end = chain_end(record) if record.get('state') != 'running' else NOW.isoformat()
     total = minutes(record.get('started'), end)
     steps = [dict(name=n, minutes=m) for n, m in steps if m is not None]
     spent = sum(x['minutes'] for x in steps)
@@ -394,8 +431,11 @@ def chain_cost(record):
     root = record.get('logs_root') or record.get('repo') or record.get('root')
     if not isinstance(root, str):
         return None
+    path = os.path.join(root, 'docs', 'token_log.md')
+    if not inside(root, path):
+        return None
     try:
-        with open(os.path.join(root, 'docs', 'token_log.md'), encoding='utf-8', errors='replace') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             rows = [l for l in f if l.startswith('|') and f'| {ident} |' in l]
     except OSError:
         return None
@@ -411,15 +451,25 @@ def chain_cost(record):
 def chain_bug(record, brief):
     ident = record.get('id') or ''
     text = brief or ''
-    url = next((m.group(0) for m in re.finditer(r'https://\S*(?:meegle|feishu|larksuite)\S*', text)), None)
+    url = None
+    for match in re.finditer(r'https://[^\s<>]+', text):
+        candidate = match.group(0).rstrip('>).,')
+        try:
+            host = (urlsplit(candidate).hostname or '').lower()
+        except ValueError:
+            continue
+        if any(host == domain or host.endswith('.' + domain) for domain in ('meegle.com', 'feishu.cn', 'larksuite.com', 'feishu.com')):
+            url = candidate
+            break
     num = re.search(r'(?:Meegle|meegle)[ #:]*([0-9]{6,})', text) or (re.search(r'/([0-9]{6,})', url) if url else None)
     if not num and not url:
         return None
     root = record.get('logs_root') or record.get('repo') or record.get('root')
     posted = False
-    if isinstance(root, str):
+    path = os.path.join(root, 'build', 'logs', ident + '.tracker') if isinstance(root, str) else None
+    if path and inside(root, path):
         try:
-            with open(os.path.join(root, 'build', 'logs', ident + '.tracker'), encoding='utf-8') as f:
+            with open(path, encoding='utf-8') as f:
                 posted = any('done comment' in l for l in f)
         except OSError:
             pass
@@ -429,7 +479,7 @@ def chain_bug(record, brief):
 def week_stats(chains):
     done = [c for c in chains if isinstance(c.get('state'), str) and c['state'].startswith('READY')]
     first = [c for c in done if 'fix round' not in c['state']]
-    totals = [m for m in (minutes(c.get('started'), c.get('phase_started')) for c in done) if m]
+    totals = [m for m in (minutes(c.get('started'), chain_end(c)) for c in done) if m]
     return dict(shipped=len(done), first_pass=round(100 * len(first) / len(done)) if done else None,
                 avg_minutes=round(sum(totals) / len(totals)) if totals else None)
 
@@ -480,9 +530,9 @@ def feed(runs, chains):
     for c in chains:
         st = str(c.get('state') or '')
         if st.startswith('READY'):
-            events.append((c.get('phase_started'), 'ready', f"{c.get('id')} passed all checks \u2192 ready for human merge", c.get('id'), repo_name(c.get('root'))))
+            events.append((chain_end(c), 'ready', f"{c.get('id')} passed all checks \u2192 ready for human merge", c.get('id'), repo_name(c.get('root'))))
         elif st.startswith('NEEDS-PM'):
-            events.append((c.get('phase_started'), 'pm', f"{c.get('id')} needs a PM decision: {st[9:].strip()[:50]}", c.get('id'), repo_name(c.get('root'))))
+            events.append((chain_end(c), 'pm', f"{c.get('id')} needs a PM decision: {st[9:].strip()[:50]}", c.get('id'), repo_name(c.get('root'))))
     events = [e for e in events if timestamp(e[0]).year > 2000]
     events.sort(key=lambda e: timestamp(e[0]), reverse=True)
     return [dict(at=timestamp(t).isoformat(), kind=k, text=redact.redact(x, limit=140), id=i, repo=rp) for t, k, x, i, rp in events[:20]]
@@ -497,7 +547,7 @@ def chain_title(record):
         briefs.append(os.path.join(root, 'docs', 'archive', 'tasks', ident + '.md'))
     try:
         for brief in briefs:
-            if not os.path.isfile(brief):
+            if not brief.endswith('.md') or not inside(root, brief) or not os.path.isfile(brief):
                 continue
             with open(brief, encoding='utf-8', errors='replace') as f:
                 line = f.readline().strip().lstrip('#').strip()
@@ -507,15 +557,15 @@ def chain_title(record):
         brief = record.get('brief')
         if isinstance(root, str):
             report = os.path.join(root, 'docs', 'reports', ident + '.md')
-            if os.path.isfile(report):
+            if inside(root, report) and os.path.isfile(report):
                 with open(report, encoding='utf-8', errors='replace') as f:
                     for line in f:
                         if line.startswith('Changed:'):
                             return redact.redact(line[8:].strip(), limit=110) or None
-        rel = os.path.relpath(brief, root) if isinstance(brief, str) and isinstance(root, str) else None
+        rel = os.path.relpath(brief, root) if isinstance(brief, str) and brief.endswith('.md') and inside(root, brief) else None
         if rel and not rel.startswith('..'):
             return git_title(root, rel, ident)
-    except OSError:
+    except Exception:
         return None
     return None
 
@@ -529,8 +579,10 @@ def git_title(root, rel, ident):
             cache = json.load(f)
     except (OSError, ValueError):
         cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
     if ident in cache:
-        return cache[ident] or None
+        return cache[ident] if isinstance(cache[ident], str) and cache[ident] else None
     title = ''
     try:
         out = subprocess.run(['git', '-C', root, 'log', '--all', '-1', '--format=%H', '--diff-filter=D', '--', rel],
@@ -545,10 +597,15 @@ def git_title(root, rel, ident):
         return None
     cache[ident] = title
     try:
-        tmp = TITLES + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(cache, f)
-        os.replace(tmp, TITLES)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=os.path.dirname(TITLES), delete=False) as f:
+                tmp = f.name
+                json.dump(cache, f)
+            os.replace(tmp, TITLES)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
     except OSError:
         pass
     return title or None
@@ -651,7 +708,7 @@ def records(subdir, suffix, chain=False):
 
 
 def recent(record, state):
-    return state == 'running' or timestamp(record.get('ended') or record.get('started')) >= NOW - datetime.timedelta(days=7)
+    return state == 'running' or timestamp(chain_end(record) or record.get('ended') or record.get('started')) >= NOW - datetime.timedelta(days=7)
 
 
 def main(args):

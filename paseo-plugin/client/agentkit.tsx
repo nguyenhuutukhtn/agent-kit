@@ -3,7 +3,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { snapshotRpc, detailRpc, quotaRpc } from "../shared/agentkit";
 import type { Chain, Kind, Run } from "../shared/agentkit";
 import { AnswerSheet } from "./answer";
@@ -269,7 +269,7 @@ export function Detail({ theme, layout, params }: PluginScreenProps) {
       </View>}
       {(d.timing || d.cost || d.bug) && <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, padding: 14, gap: 10 }}>
         {d.bug && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <Pressable disabled={!d.bug.url} onPress={() => d.bug?.url && void openExternalUrl(d.bug.url)} style={{ height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: "#FEE2E2", justifyContent: "center" }}>
+          <Pressable disabled={!d.bug.url} onPress={() => d.bug?.url?.startsWith("https://") && void openExternalUrl(d.bug.url)} style={{ height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: "#FEE2E2", justifyContent: "center" }}>
             <Text style={{ fontSize: TYPE.sm, fontWeight: "700", color: "#991B1B" }}>{`🐞 Meegle bug ${d.bug.id ?? ""}${d.bug.url ? " ›" : ""}`}</Text></Pressable>
           <Text style={{ fontSize: TYPE.sm, color: d.bug.qc_posted ? "#166534" : c.foregroundMuted }}>{d.bug.qc_posted ? "✅ Fix report sent to QC" : "bug → fix → merge request"}</Text>
         </View>}

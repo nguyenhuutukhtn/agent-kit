@@ -1,7 +1,7 @@
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { ActivityIndicator, Linking, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { linksRpc } from "../shared/agentkit";
 import { TYPE } from "./status";
 import type { UI } from "./ui";
@@ -24,7 +24,7 @@ export function Links({ ui, id }: { ui: UI; id: string }) {
       : links.map(l => {
         const [bg, fg] = STATE[l.state] || ["#F3F4F6", "#374151"];
         const num = l.url.match(/(?:pull|merge_requests)\/(\d+)/)?.[1];
-        return <Pressable key={l.url} accessibilityRole="link" accessibilityLabel={`Open ${l.url}`} onPress={() => void openExternalUrl(l.url)}
+        return <Pressable key={l.url} accessibilityRole="link" accessibilityLabel={`Open ${l.url}`} onPress={() => l.url.startsWith("https://") && void openExternalUrl(l.url)}
           style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, padding: 14, gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text style={{ fontSize: TYPE.md, fontWeight: "700", color: c.foreground }}>{`${l.url.includes("/pull/") ? "PR #" : "MR !"}${num ?? ""}`}</Text>
