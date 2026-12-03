@@ -167,6 +167,44 @@ def codex_rows():
     return []
 
 
+def agy_label(account):
+    try:
+        if account == "default":
+            root = Path(os.environ.get("AGENT_AGY_LOG_DIR") or Path.home() / ".gemini/antigravity-cli/log")
+            files = []
+            for path in root.glob("*"):
+                try:
+                    files.append((path.stat().st_mtime, path))
+                except OSError:
+                    continue
+            files.sort(key=lambda item: item[0], reverse=True)
+            email = None
+            for _, path in files[:20]:
+                try:
+                    with path.open("rb") as log:
+                        log.seek(0, os.SEEK_END)
+                        log.seek(max(0, log.tell() - 1024 * 1024))
+                        tail = log.read(1024 * 1024).decode("utf-8", errors="replace")
+                except OSError:
+                    continue
+                matches = re.findall(r"authenticated successfully as ([^\s]+@[^\s]+)", tail)
+                if matches:
+                    email = matches[-1]
+                    break
+        else:
+            root = Path(os.environ.get("AGENT_AGY_ACCOUNTS_DIR") or Path.home() / ".config/agent-kit/agy-accounts")
+            if account in (".", "..") or Path(account).name != account:
+                return None
+            email = json.loads((root / account / ".gemini/antigravity-cli/antigravity-oauth-token").read_text(encoding="utf-8")).get("id_token_email")
+        if isinstance(email, str) and email.count("@") == 1:
+            local, domain = email.split("@")
+            if local and domain and not any(c.isspace() for c in email):
+                return local
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def agy_rows():
     command = os.environ.get("AGENT_QUOTA_AGY", "agent-agy")
     result = subprocess.run([command, "--quota", "--account", "all"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -198,6 +236,13 @@ def agy_rows():
             except ValueError:
                 continue
             rows.append({"pool":pool, "account":account, "window":window, "remaining":remaining, "reset":reset})
+    labels = {}
+    for row in rows:
+        account = row["account"]
+        if account not in labels:
+            labels[account] = agy_label(account)
+        if labels[account]:
+            row["label"] = labels[account]
     return rows
 
 

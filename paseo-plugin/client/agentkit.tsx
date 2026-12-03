@@ -171,7 +171,7 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
         <Head ui={ui} title="Quota" right={q.data?.generated ? <Text style={{ fontSize: TYPE.xs, color: c.foregroundMuted }}>{`checked ${ago(q.data.generated, now)} ago`}</Text> : undefined} />
         {(q.data?.error || q.error) && <Banner ui={ui} text={/time/i.test(quotaError || "") ? "Quota check timed out after 40 s." : `Quota check failed. ${quotaError}`.trim()} action="Try again" onAction={retryQuota} />}
         {q.isLoading && <Skeleton ui={ui} />}
-        {entries.length > 0 && <QuotaList ui={ui} entries={entries} onRetry={retryQuota} />}
+        {entries.some(section => section.entries.length > 0) && <QuotaList ui={ui} entries={entries} onRetry={retryQuota} />}
       </View>
 
       {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>

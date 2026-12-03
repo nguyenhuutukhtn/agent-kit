@@ -64,12 +64,55 @@ SH
 chmod +x "$TMP/bin/agent-kit"
 
 "$ROOT/paseo-plugin/node_modules/.bin/tsc" -p "$ROOT/paseo-plugin/tsconfig.server.json" --outDir "$TMP/dist" --noEmit false
+printf '{"extends":"%s/paseo-plugin/tsconfig.server.json","include":["%s/paseo-plugin/client/status.ts"],"compilerOptions":{"rootDir":"%s/paseo-plugin","typeRoots":["%s/paseo-plugin/node_modules/@types"]}}\n' "$ROOT" "$ROOT" "$ROOT" "$ROOT" > "$TMP/status-config.json"
+"$ROOT/paseo-plugin/node_modules/.bin/tsc" -p "$TMP/status-config.json" --outDir "$TMP/dist" --noEmit false
 printf '{"type":"module"}\n' > "$TMP/package.json"
 printf '{"type":"module"}\n' > "$TMP/dist/package.json"
 
 cat > "$TMP/test.mjs" <<'MJS'
 import assert from "node:assert";
 import fs from "node:fs";
+import { buildQuota, resetText, agyLowFive } from "./dist/client/status.js";
+const row = (pool, account, remaining, label, window = "weekly") => ({ pool, account, remaining, label, window, reset: "1970-01-01T00:00:00Z" });
+const fixture = [row("agy-claude", "default", 99, "same"), row("agy-claude", "main", 99, "same"), ...[1,2,3,4].map(n => row("agy-claude", `acc${n+1}`, n * 10)), row("agy-gemini", "acc5", 63), row("deepseek", "-", "n/a"), row("vercel", "-", "error"), row("deploy", "-", "n/a"), row("codex", "-", 90)];
+const sections = buildQuota(fixture);
+assert.equal(sections[1].entries.length, 5);
+assert.equal(sections[1].entries[0].title, "same (main)");
+assert(sections[1].entries.some(e => e.title === "acc5"));
+assert.deepEqual(sections[2].entries.map(e => e.title), ["Vercel", "deploy.com · DeepSeek"]);
+assert.equal(sections[2].entries[0].rows[0].remaining, "error");
+assert.equal(resetText("1970-01-01T00:00:00Z"), "");
+const additional = buildQuota([
+  row("claude", "!first", 30), row("claude", "other", 30), row("codex", "-", 80), row("claude", "-", 70),
+  row("agy-claude", "default", 10, "shared"), row("agy-claude", "main", 70, "shared"),
+  row("agy-gemini", "default", 50, "shared", "argon-weekly"),
+  row("agy-claude", "second", 60, "shared"),
+  row("agy-claude", "tie-low", 40), row("agy-gemini", "tie-low", 20),
+  row("agy-claude", "tie-high", 40), row("agy-gemini", "tie-high", 90),
+  row("agy-gemini", "tie-high", 39, undefined, "5h"), row("agy-claude", "tie-high", 40, undefined, "5h"),
+  row("agy", "-", "error"), row("agy-gemini", "signed-out", "not-logged-in", undefined, "-"),
+  ...["glm", "muse", "luna-relay", "deepseek", "unknown"].map(p => row(p, "-", "n/a")),
+  row("numbered", "-", 1), { ...row("balanced", "-", "n/a"), balance_usd: 2 }, row("broken", "-", "error")
+]);
+assert.deepEqual(additional[0].entries.map(e => e.title), ["Codex", "Claude · main", "Claude · !first", "Claude · other"]);
+const accounts = additional[1].entries;
+assert(accounts.some(e => e.title === "shared (second)"));
+const main = accounts.find(e => e.title === "shared (main)");
+assert.deepEqual(main.rows.map(r => [r.account, r.window]), [["main", "weekly"], ["default", "argon-weekly"]]);
+assert.equal(main.claude.remaining, 70);
+assert(accounts.findIndex(e => e.title === "tie-high") < accounts.findIndex(e => e.title === "tie-low"));
+assert.equal(accounts.find(e => e.title === "Antigravity").claude.remaining, "error");
+assert.equal(accounts.find(e => e.title === "signed-out").gemini.remaining, "not-logged-in");
+assert.deepEqual(agyLowFive(accounts.find(e => e.title === "tie-high").rows).map(r => r.remaining), [39]);
+assert.deepEqual(additional[2].entries.map(e => e.title), ["Numbered", "Balanced", "Broken"]);
+const reversed = buildQuota([row("agy-claude", "main", 90, "x"), row("agy-claude", "default", 10, "x")]);
+assert.deepEqual(reversed[1].entries[0].rows.map(r => r.account), ["main"]);
+
+const oldCliRows = ["default", "main", "acc2"].map(account => ({ pool: "agy-claude", account, window: "weekly", remaining: 50, reset: null }));
+assert.deepEqual(buildQuota(oldCliRows)[1].entries.map(e => e.title).sort(), ["acc2", "default", "main"]);
+const fiveAccounts = ["main", "acc2", "acc3", "acc4", "acc5"].map((account, i) => row("agy-claude", account, i * 10, `label${i}`));
+assert.equal(buildQuota(fiveAccounts)[1].entries.length, 5);
+
 import { quota, _test } from "./dist/server/agentkit.js";
 
 const countFile = process.env.FAKE_COUNT_FILE;
