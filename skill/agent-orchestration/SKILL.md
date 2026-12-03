@@ -16,7 +16,7 @@ For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer 
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
-agent-opencode <ID> [--resume SESSION] [--minutes N] [--role research|review] "<prompt>"        # read-only OpenCode via deploy.com, default 75 min
+agent-opencode <ID> [--resume SESSION] [--minutes N] [--role research|review] [--base REF] "<prompt>"        # read-only OpenCode via deploy.com, default 75 min
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 agent-claude   <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role review|coding] [--resume last|<session-id>] "<prompt>"   # read-only review by default; coding = jailed coder (Claude sandbox fallback); ask the user first
 agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high; exit 7 = stream interrupted after --auto-resume attempts, resumable
@@ -24,7 +24,7 @@ agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effor
 
 Codex writing workers use the shared jail when available and fall back to native workspace-write; read-only and cache-flag runs use the native sandbox.
 
-`agent-opencode` has no shell, edit or web tools. Before a direct review, write the diff and untracked file list to a file under `build/logs/` and name that path in the prompt; never ask it to run `git`. `agent-chain --reviewer opencode` does this itself.
+`agent-opencode` has no shell, edit or web tools. For a direct review, pass `--base <ref>`: it writes the diff and untracked file list to `build/logs/<ID>.diff` and appends that path to the prompt; never ask it to run `git`. `agent-chain --reviewer opencode` does this itself.
 
 `agent-codex` tier names and `--provider` gateway profiles (or `--providers a,b` for launch-time failover): see [resume.md](resume.md). Pass `--role review` for AI code reviews, `--role qc` for writing/running tests, `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab. Wrappers append callback footers for `agent-ask <ID> --inbox` and `agent-ask <ID> "<question>"`. Default cap 20 min; watchdog kills stuck runs.
 

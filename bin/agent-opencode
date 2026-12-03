@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 ID="${1:-}"; [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'agent-opencode: invalid ID' >&2; exit 2; }; shift
-MIN=75; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=
+MIN=75; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=; BASE_REF=
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
@@ -9,6 +9,7 @@ while [[ "${1:-}" == --* ]]; do
         --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
         --resume) RESUME=$2;;
+        --base) BASE_REF=$2;;
         *) echo "agent-opencode: unknown option $1" >&2; exit 2;;
     esac
     shift 2
@@ -20,6 +21,42 @@ SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"; [[ -f "$LIB/provider.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 cd "$ROOT" || exit 2
+PROMPT="$1"
+if [[ -n "$BASE_REF" ]]; then
+    [[ "$BASE_REF" != -* ]] || { echo "agent-opencode: invalid base ref: $BASE_REF" >&2; exit 2; }
+    TARGET_COMMIT=$(git rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null) || {
+        echo "agent-opencode: base ref does not resolve to a commit: $BASE_REF" >&2
+        exit 2
+    }
+    [[ -n "$TARGET_COMMIT" ]] || { echo "agent-opencode: base ref does not resolve to a commit: $BASE_REF" >&2; exit 2; }
+    MERGE_BASE=$(git merge-base HEAD "$TARGET_COMMIT" 2>/dev/null) || {
+        echo "agent-opencode: no merge base between HEAD and $BASE_REF" >&2
+        exit 2
+    }
+    [[ -n "$MERGE_BASE" ]] || { echo "agent-opencode: no merge base between HEAD and $BASE_REF" >&2; exit 2; }
+    has_diff=0
+    git diff --no-color --no-ext-diff --no-textconv --quiet "$MERGE_BASE" || {
+        rc=$?
+        [[ $rc == 1 ]] || { echo 'agent-opencode: git diff failed' >&2; exit "$rc"; }
+        has_diff=1
+    }
+    untracked=$(git ls-files --others --exclude-standard) || {
+        rc=$?
+        echo 'agent-opencode: git ls-files failed' >&2
+        exit "$rc"
+    }
+    if [[ $has_diff == 0 && -z "$untracked" ]]; then
+        echo "agent-opencode: no changes relative to $BASE_REF" >&2
+        exit 2
+    fi
+    (
+        git diff --no-color --no-ext-diff --no-textconv "$MERGE_BASE" &&
+        printf '\nUntracked files:\n' &&
+        git ls-files --others --exclude-standard
+    ) | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.diff" || exit $?
+    DIFF_PATH="$ROOT/build/logs/$ID.diff"
+    PROMPT="${PROMPT}"$'\n\n'"Read ${DIFF_PATH} (merge-base ${MERGE_BASE}): it holds the diff and untracked file list. Untracked files must be read with file tools; do not run git."
+fi
 if [[ -n "$RESUME" ]]; then
     carried=$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
 import json, os, sys
@@ -68,7 +105,7 @@ ARGS=("$ID" --role "$ROLE" --minutes "$MIN" --model "$MODEL" --provider "$PROVID
 [[ -n "$RESUME" ]] && ARGS+=(--append)
 CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "deploy/$MODEL")
 [[ -n "$RESUME" ]] && CMD+=(--session "$RESUME")
-agent-run "${ARGS[@]}" -- "${CMD[@]}" "$1"
+agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"
 status=$?
 [[ $status == 75 ]] && exit "$status"
 if [[ $ROLE == review ]]; then
