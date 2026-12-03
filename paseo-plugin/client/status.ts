@@ -38,7 +38,7 @@ export function resetText(reset: string | number | null): string {
   let ms = NaN;
   if (typeof reset === "number") ms = reset > 1e12 ? reset : reset * 1000;
   else if (/^\d{4}-\d\d-\d\d/.test(reset)) ms = Date.parse(reset);
-  if (!Number.isFinite(ms)) return "";
+  if (!Number.isFinite(ms) || ms <= 0) return "";
   const d = new Date(ms), now = new Date();
   const hm = clock(d.toISOString());
   const sameDay = d.toDateString() === now.toDateString();
@@ -47,7 +47,7 @@ export function resetText(reset: string | number | null): string {
 }
 
 export type QuotaLevel = "error" | "low" | "warn" | "ok" | "na";
-export type QRow = { pool: string; account: string; window: string; remaining: number | string | null; reset: string | number | null; balance_usd?: number };
+export type QRow = { pool: string; account: string; window: string; remaining: number | string | null; reset: string | number | null; balance_usd?: number; label?: string };
 export function quotaLevel(remaining: number | string | null, balance: number | undefined): QuotaLevel {
   if (balance !== undefined) return balance < 1 ? "warn" : "ok";
   if (remaining === "error") return "error";
@@ -55,34 +55,52 @@ export function quotaLevel(remaining: number | string | null, balance: number | 
   if (typeof remaining !== "number") return "ok";
   return remaining < 15 ? "low" : remaining < 40 ? "warn" : "ok";
 }
-const RANK: Record<QuotaLevel, number> = { low: 0, error: 1, warn: 2, ok: 3, na: 4 };
-const value = (r: QRow) => (r.balance_usd !== undefined ? r.balance_usd : typeof r.remaining === "number" ? r.remaining : 101);
-const resetMs = (r: QRow) => { const t = typeof r.reset === "number" ? (r.reset > 1e12 ? r.reset : r.reset * 1000) : Date.parse(String(r.reset)); return Number.isFinite(t) ? t : Infinity; };
-const levelOf = (r: QRow) => quotaLevel(r.remaining, r.balance_usd);
-/** One entry per row; all accounts of an agy pool collapse into one entry led by its best account. */
-export type QEntry = { row: QRow; members?: QRow[]; accounts?: number };
-export function buildQuota(rows: QRow[]): QEntry[] {
-  const entries: QEntry[] = [], groups = new Map<string, QRow[]>();
+export type QEntry = { title: string; rows: QRow[]; five?: QRow; week?: QRow; gemini?: QRow; claude?: QRow };
+export type QSection = { title: string; entries: QEntry[] };
+export const agyLowFive = (rows: QRow[]) => rows.filter(r => r.window === "5h" && typeof r.remaining === "number" && r.remaining < 40);
+export function buildQuota(rows: QRow[]): QSection[] {
+  const subscriptions = new Map<string, QEntry>(), agy = new Map<string, QEntry>(), pay = new Map<string, QEntry>();
   for (const r of rows) {
-    if (r.pool.startsWith("agy") && r.account && r.account !== "-" && typeof r.remaining === "number") {
-      const list = groups.get(r.pool) || [];
-      if (!list.length) entries.push({ row: r, members: list });
-      list.push(r);
-      groups.set(r.pool, list);
-    } else entries.push({ row: r });
-  }
-  for (const e of entries) {
-    if (!e.members) continue;
-    const byAccount = new Map<string, QRow>();
-    for (const r of e.members) { // an account is as full as its tightest window
-      const cur = byAccount.get(r.account);
-      if (!cur || value(r) < value(cur) || (value(r) === value(cur) && resetMs(r) < resetMs(cur))) byAccount.set(r.account, r);
+    if (r.pool === "codex" || r.pool === "claude") {
+      const key = `${r.pool}:${r.account}`;
+      const e = subscriptions.get(key) || { title: r.pool === "codex" ? "Codex" : `Claude · ${r.account === "-" ? "main" : r.account}`, rows: [] };
+      e.rows.push(r); if (r.window === "5h") e.five = r; if (r.window === "weekly") e.week = r;
+      subscriptions.set(key, e);
+    } else if (r.pool.startsWith("agy")) {
+      const e = agy.get(r.account) || { title: r.account === "-" ? "Antigravity" : r.label ? `${r.label} (${r.account})` : r.account, rows: [] };
+      e.rows.push(r);
+      agy.set(r.account, e);
+    } else {
+      if (r.pool !== "deploy" && !rows.some(x => x.pool === r.pool && (typeof x.remaining === "number" || x.balance_usd !== undefined || x.remaining === "error" || x.remaining === "not-logged-in"))) continue;
+      const key = `${r.pool}:${r.account}`;
+      const e = pay.get(key) || { title: r.pool === "deploy" ? "deploy.com · DeepSeek" : cap(r.pool), rows: [] };
+      e.rows.push(r); pay.set(key, e);
     }
-    const best = [...byAccount.values()].sort((a, b) => value(b) - value(a) || resetMs(a) - resetMs(b))[0];
-    e.row = best;
-    e.accounts = byAccount.size;
   }
-  return entries.sort((a, b) => RANK[levelOf(a.row)] - RANK[levelOf(b.row)] || value(a.row) - value(b.row));
+  const defaultEntry = agy.get("default");
+  const defaultLabel = defaultEntry?.rows.find(r => r.label)?.label;
+  if (defaultEntry && defaultLabel) {
+    const named = [...agy.entries()].find(([account, e]) => account !== "default" && account !== "-" && e.rows.some(r => r.label === defaultLabel));
+    if (named) {
+      const existing = named[1].rows;
+      named[1].rows = [...existing, ...defaultEntry.rows.filter(r => !existing.some(x => x.pool === r.pool && x.window === r.window))];
+      agy.delete("default");
+    }
+  }
+  for (const e of agy.values()) {
+    for (const r of e.rows) {
+      if (r.window === "weekly" || r.remaining === "error" || r.remaining === "not-logged-in") {
+        const field = r.pool === "agy-gemini" ? "gemini" : "claude";
+        if (!e[field]) e[field] = r;
+      }
+    }
+  }
+  const score = (r?: QRow) => typeof r?.remaining === "number" ? r.remaining : -Infinity;
+  return [
+    { title: "Subscriptions", entries: [...subscriptions.entries()].sort(([a], [b]) => (a.startsWith("codex:") ? 0 : a === "claude:-" ? 1 : 2) - (b.startsWith("codex:") ? 0 : b === "claude:-" ? 1 : 2) || a.localeCompare(b)).map(([, e]) => e) },
+    { title: "Antigravity (week left)", entries: [...agy.values()].sort ( (a, b) => score(b.claude) - score(a.claude) || score(b.gemini) - score(a.gemini) || a.title.localeCompare(b.title)) },
+    { title: "Pay as you go", entries: [...pay.values()] },
+  ];
 }
 export type Problem = { schema: boolean; line: string };
 // One line, at most 160 chars, never raw JSON. A parse failure means the host CLI is older than the plugin.

@@ -30,6 +30,44 @@ chmod +x "$T/bin/agy"
 export AGENT_QUOTA_AGY="$T/bin/agy"
 "$CLI" --pool agy-claude >"$T/agy"
 if grep -q '^agy-claude default weekly 90% ' "$T/agy" && grep -q '^agy-claude acc2 5h 100% ' "$T/agy" && grep -q '^agy-claude acc4 - not-logged-in -$' "$T/agy"; then echo 'ok agy rows per account'; else echo "FAIL agy rows per account: $(cat "$T/agy")"; FAIL=1; fi
+export AGENT_AGY_ACCOUNTS_DIR="$T/accounts" AGENT_AGY_LOG_DIR="$T/logs"
+mkdir -p "$AGENT_AGY_ACCOUNTS_DIR/acc2/.gemini/antigravity-cli" "$AGENT_AGY_LOG_DIR"
+printf '%s\n' 'authenticated successfully as default-user@example.test' > "$AGENT_AGY_LOG_DIR/log"
+printf '%s\n' '{"id_token_email":"named-user@example.test","secret":"fake-secret-value"}' > "$AGENT_AGY_ACCOUNTS_DIR/acc2/.gemini/antigravity-cli/antigravity-oauth-token"
+ln -s "$T/missing-log" "$AGENT_AGY_LOG_DIR/broken"
+"$CLI" --pool agy-claude --json > "$T/labels"
+"$CLI" --pool agy-claude > "$T/plain-labels"
+if python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert {x["account"]: x.get("label") for x in r} == {"default":"default-user", "acc2":"named-user", "acc4":None}' "$T/labels" && ! grep -qE 'example.test|fake-secret-value|default-user|named-user' "$T/plain-labels" && ! grep -qE 'example.test|fake-secret-value' "$T/labels" && ! grep -r -qE 'example.test|fake-secret-value' "$AGENT_KIT_CACHE"; then echo 'ok agy labels and privacy'; else echo 'FAIL agy labels and privacy'; FAIL=1; fi
+mkdir -p "$T/.gemini/antigravity-cli"
+printf '%s\n' '{"id_token_email":"escaped@example.test"}' > "$T/.gemini/antigravity-cli/antigravity-oauth-token"
+if python3 - "$HERE/lib/quota.py" <<'PYTEST'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("quota", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+assert module.agy_label(".") is None and module.agy_label("..") is None
+PYTEST
+then echo 'ok invalid account paths'; else echo 'FAIL invalid account paths'; FAIL=1; fi
+python3 - "$AGENT_AGY_LOG_DIR" <<'PYTEST'
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+(root / "log").unlink()
+for i in range(21):
+    p = root / ("log%02d" % i)
+    p.write_text("authenticated successfully as too-old@example.test\n" if i == 0 else "nothing\n")
+    os.utime(p, (1000 + i, 1000 + i))
+PYTEST
+"$CLI" --pool agy-claude --json > "$T/labels"
+if python3 -c 'import json,sys; assert all("label" not in x for x in json.load(open(sys.argv[1])) if x["account"] == "default")' "$T/labels"; then echo 'ok newest 20 logs only'; else echo 'FAIL newest 20 logs only'; FAIL=1; fi
+python3 - "$AGENT_AGY_LOG_DIR/log20" <<'PYTEST'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"authenticated successfully as too-far@example.test\n" + b"x" * (1024 * 1024))
+PYTEST
+"$CLI" --pool agy-claude --json > "$T/labels"
+if python3 -c 'import json,sys; assert all("label" not in x for x in json.load(open(sys.argv[1])) if x["account"] == "default")' "$T/labels"; then echo 'ok log tail limit'; else echo 'FAIL log tail limit'; FAIL=1; fi
+printf '%s' '{bad' > "$AGENT_AGY_ACCOUNTS_DIR/acc2/.gemini/antigravity-cli/antigravity-oauth-token"
+"$CLI" --pool agy-claude --json > "$T/labels"
+if python3 -c 'import json,sys; assert all("label" not in x for x in json.load(open(sys.argv[1])) if x["account"] == "acc2")' "$T/labels"; then echo 'ok malformed label'; else echo 'FAIL malformed label'; FAIL=1; fi
 write_session() { file=$1; provider=$2; used1=$3; reset1=$4; used2=$5; reset2=$6; mkdir -p "$(dirname "$file")"; cat >"$file" <<EOF
 {"timestamp":"2026-11-12T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"model_provider":"$provider"}}
 {"rate_limits":{"primary":{"used_percent":$used1,"window_minutes":300,"resets_at":$reset1},"secondary":{"used_percent":$used2,"window_minutes":10080,"resets_at":$reset2}}}
