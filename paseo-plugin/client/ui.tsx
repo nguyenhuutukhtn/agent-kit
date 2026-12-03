@@ -22,8 +22,11 @@ export function Card({ ui, children, border, onPress, gap = 10, label }: { ui: U
   const style = { backgroundColor: ui.theme.colors.surface1, borderWidth: 1, borderColor: border || ui.theme.colors.border, borderRadius: 14, padding: 14, gap };
   return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={style}>{children}</Pressable> : <View style={style}>{children}</View>;
 }
+const TAG_COLORS = [["#DBEAFE", "#1E40AF"], ["#FCE7F3", "#9D174D"], ["#DCFCE7", "#166534"], ["#FEF3C7", "#92400E"], ["#EDE9FE", "#5B21B6"], ["#CFFAFE", "#155E75"]];
 export function Tag({ ui, text }: { ui: UI; text: string }) {
-  return <View style={{ height: 22, paddingHorizontal: 8, borderRadius: 6, backgroundColor: ui.theme.colors.surface2, justifyContent: "center" }}><Text style={{ fontSize: TYPE.xs, fontWeight: "500", color: ui.theme.colors.foreground }}>{text}</Text></View>;
+  let h = 0; for (const ch of text) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const [bg, fg] = TAG_COLORS[h % TAG_COLORS.length];
+  return <View style={{ height: 22, paddingHorizontal: 8, borderRadius: 6, backgroundColor: bg, justifyContent: "center" }}><Text style={{ fontSize: TYPE.xs, fontWeight: "600", color: fg }}>{text}</Text></View>;
 }
 export function KindIcon({ kind, size = 28 }: { kind: Kind; size?: number }) {
   const s = STATUS[kind];

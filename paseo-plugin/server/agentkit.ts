@@ -1,5 +1,5 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import { snapshotRpc, detailRpc, quotaRpc, answerRpc } from "../shared/agentkit";
+import { snapshotRpc, detailRpc, quotaRpc, answerRpc, imageRpc, linksRpc } from "../shared/agentkit";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -74,6 +74,8 @@ export const quota = async ({ force }: { force?: boolean } = {}): Promise<QuotaR
   }
   return inFlight || startRefresh();
 };
+export const image = ({ id, name }: { id: string; name: string }) => invoke<RpcOutput<typeof imageRpc>>(["--image", id, name], undefined, 20000);
+export const links = ({ id }: { id: string }) => invoke<RpcOutput<typeof linksRpc>>(["--links", id], undefined, 60000);
 export const answer = ({ id, text }: { id: string; text: string }) => invoke<RpcOutput<typeof answerRpc>>(["--answer", id], text);
 
 export const _test = {
