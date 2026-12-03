@@ -29,7 +29,7 @@ accounting for rework risk.
 | Claude reviewer (ask the user first) | security/state/money changes only: `--reviewer claude:sonnet` or `claude:opus`; shares the PM's quota |
 | Mechanical application of precise findings | script or cheap tier |
 
-For a security, state, or contract change, take the first row of `agent-route pick --role review --risk high`; add `--review-effort high` for a Codex or DeepSeek reviewer. agy has no effort knob and runs as is. Other changes use the default effort. For a DeepSeek reviewer in a peak window, ask the user before a high-effort review (then pass `--allow-peak`); for low-effort review, use the next allowed reviewer from `agent-route pick --role review`. Minimax, agy and Claude refuse `--review-effort`; ask first before using `--effort max`. Review prompts forbid experiments
+For a security, state, or contract change, take the first row of `agent-route pick --role review --risk high`. An `agent-opencode` line means `--reviewer opencode` (DeepSeek via deploy.com; 75-minute default, no effort knob, no peak ask). Add `--review-effort high` only for Codex or `--reviewer deepseek`; opencode, agy, Minimax and Claude refuse it. Use `--reviewer deepseek` (official API) only when the pick prints `agent-deepseek`; in its peak window, ask the user first, then pass `--allow-peak`. Other changes use the default effort. Ask first before using `--effort max`. Review prompts forbid experiments
 and ask for findings plus PASS/FIX within 10 minutes; resume the session with `--resume` if the cap hits first.
 
 Model evidence: read [the model scorecard](models.md) before routing and add a row after every reviewed task.
@@ -49,7 +49,7 @@ P4-API-P, 2026-11-13). Use Codex or DeepSeek for that work.
 
 A `-fix` means the brief also failed: identify the missing expected value, real-path check, fixture, or constraint
 and repair the reusable brief guidance. Escalate one tier only when the worker missed or broke what the brief
-asked; when review findings are precise and name the fix, keep the tier or drop to low. For security, state, or contract changes, take the first row of `agent-route pick --role review --risk high` and add `--review-effort high` for Codex or DeepSeek; agy runs as is. Otherwise use the default effort. For a DeepSeek reviewer in a peak window, ask the user before a high-effort review (then pass `--allow-peak`); for low-effort review, use the next allowed reviewer from `agent-route pick --role review`.
+asked; when review findings are precise and name the fix, keep the tier or drop to low. Review of a fix follows the reviewer rule under Model per task.
 
 Precise `path:line` findings with a named fix go through `agent-review --route <ID> <findings-file>` and keep the
 tier. A design decision or tier escalation goes through a PM `-fix` brief instead.
