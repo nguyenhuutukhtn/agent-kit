@@ -47,4 +47,4 @@ A Codex worker exceeding three times the historical median uncached tokens for i
 
 DeepSeek and Codex reviewers use their registry row providers; DeepSeek and Codex reviewer resumes use those providers, and a down provider gets one fresh retry before or after the resume.
 
-`opencode` uses DeepSeek via deploy.com, no effort knob.
+`opencode` uses DeepSeek via deploy.com (75-minute default cap, no effort knob).

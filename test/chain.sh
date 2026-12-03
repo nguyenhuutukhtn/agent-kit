@@ -293,7 +293,8 @@ reset_case; REVIEWER=deepseek; EXTRA=(--review-effort high); run_chain; name='ch
 reset_case; REVIEWER=deepseek; EXTRA=(--review-minutes 15); run_chain; name='chain deepseek explicit review minutes'; check argv_ok 1 agent-deepseek task-review --role review --effort low --minutes 15; EXTRA=()
 # Enable the shipped paused row only inside this isolated registry override.
 printf '[model.opencode-deploy]\nstatus = "active"\n' > "$AGENT_KIT_MODELS"
-reset_case; REVIEWER=opencode; run_chain; name='chain opencode pass'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --role review --minutes 60; check contains build/logs/task.chain.md 'opencode'; check contains build/logs/task.chain.md 'State: READY'
+reset_case; REVIEWER=opencode; run_chain; name='chain opencode pass'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --role review --minutes 75; check contains build/logs/task.chain.md 'opencode'; check contains build/logs/task.chain.md 'State: READY'
+reset_case; REVIEWER=opencode; EXTRA=(--review-minutes 15); run_chain; name='chain opencode explicit review minutes'; check argv_ok 1 agent-opencode task-review --role review --minutes 15; EXTRA=()
 reset_case; REVIEWER=opencode REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain opencode fix'; check test "$code" -eq 0; check contains "$T/routed" 'a:1 — fix one'; check contains build/logs/task.chain.md 'READY (1 fix round)'
 reset_case; REVIEWER=opencode REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain opencode resume'; check test "$code" -eq 0; check resume_ok agent-opencode
 reset_case; REVIEWER=opencode REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run_chain; name='chain opencode no session'; check test "$code" -eq 6; check count_is agent-opencode 1; check contains build/logs/task.chain.md 'no reviewer verdict'

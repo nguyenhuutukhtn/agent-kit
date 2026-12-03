@@ -30,12 +30,33 @@ grep -qx "a:1 — fix one" build/logs/TEST.out
 grep -qx "VERDICT: FIX" build/logs/TEST.out
 python3 - "$AGENT_RUNS_DIR/TEST.run.json" <<'PY'
 import json,sys
-r=json.load(open(sys.argv[1])); assert r['provider']=='deploycom'; assert r['usage']['requests']==1; assert r['usage']['prompt']==13; assert r['usage']['cached']==3; assert r['usage']['output']==5
+r=json.load(open(sys.argv[1])); assert r['provider']=='deploycom'; assert r['capMinutes']==75; assert r['usage']['requests']==1; assert r['usage']['prompt']==13; assert r['usage']['cached']==3; assert r['usage']['output']==5
 PY
 ! grep -R 'SECRET_TEST_KEY' "$T/argv" "$T/repo/build" "$AGENT_RUNS_DIR"
 agent-opencode TEST --resume last hello >/dev/null
 grep -qx -- '--session' "$T/argv"; grep -qx ses_test "$T/argv"
 grep -qx "VERDICT: FIX" build/logs/TEST.out
+python3 - "$AGENT_RUNS_DIR/TEST.run.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1])); assert r['capMinutes']==75
+PY
+agent-opencode MIN5 --minutes 5 hello >/dev/null
+python3 - "$AGENT_RUNS_DIR/MIN5.run.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1])); assert r['capMinutes']==5
+PY
+agent-opencode MIN5 --resume last hello >/dev/null
+python3 - "$AGENT_RUNS_DIR/MIN5.run.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1])); assert r['capMinutes']==5
+PY
+env -u AGENT_KIT_MODELS python3 - "$HERE/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry
+row = load_registry()['model.opencode-deploy']
+assert row['minutes_S'] == 75 and row['minutes_M'] == 75 and row['minutes_L'] == 90, row
+PY
 chmod 644 "$AGENT_KIT_PROVIDERS/deploycom.json"
 if agent-opencode BAD hello >"$T/error" 2>&1; then exit 1; fi
 grep -q 'provider deploycom' "$T/error"
