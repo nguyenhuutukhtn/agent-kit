@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 ID="${1:-}"; [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'agent-opencode: invalid ID' >&2; exit 2; }; shift
-MIN=20; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=
+MIN=75; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
