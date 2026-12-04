@@ -788,7 +788,7 @@ PYREV
     ) || { STATE='NEEDS-PM: cannot determine review base'; finish; }
     REVIEW_SOURCE=$MULTI_SOURCE
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
-if [[ $REVIEWER == agy:* || $REVIEWER == claude:* ]]; then
+if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode ]]; then
     if [[ $MULTI == True ]]; then
         python3 - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { STATE='NEEDS-PM: cannot write review diff'; finish; }
 import json,subprocess,sys
@@ -809,6 +809,8 @@ PYDIFF
         if [[ -n $WORKSPACE_BASE ]]; then REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
     fi
 fi
+# opencode has no shell: it must not be told to run git.
+if [[ $REVIEWER == opencode ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
 PROMPT="Brief: $BRIEF
 $REVIEW_SOURCE; read-only, no experiments, no edits; finish within $REVIEW_TARGET minutes.
