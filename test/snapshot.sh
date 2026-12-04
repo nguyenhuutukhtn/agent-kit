@@ -30,6 +30,28 @@ def run(*args, data=None, env=None): return subprocess.run([binary,'snapshot',*a
 def check(name, condition):
  if not condition: raise AssertionError(name)
  print('ok '+name)
+# Token fixtures cover archived records, worktrees, normalization and week boundaries.
+repos=[tmp for tmp in (os.environ['TEST_TMP']+'/tokens-a', os.environ['TEST_TMP']+'/tokens-b', os.environ['TEST_TMP']+'/tokens-wt')]
+for path in repos: os.makedirs(path+'/build/logs')
+os.makedirs(repos[0]+'/.git/worktrees/wt')
+os.makedirs(repos[1]+'/.git')
+with open(repos[2]+'/.git','w') as f: f.write('gitdir: '+repos[0]+'/.git/worktrees/wt\n')
+os.makedirs(r+'/archive')
+for name,path in [('token-a',repos[0]),('token-wt',repos[2])]: put(name+'.run.json',dict(id=name,cwd=path))
+put('archive/token-b.run.json',dict(id='token-b',cwd=repos[1]))
+def ledger(path, lines):
+ with open(path+'/build/logs/test.usage.jsonl','w') as f:
+  for line in lines: f.write((json.dumps(line) if isinstance(line,dict) else line)+'\n')
+def entry(time,provider,prompt,cached,output): return dict(time=time,provider=provider,usage=dict(prompt=prompt,cached=cached,output=output,requests=1))
+ledger(repos[0],[entry('2026-11-29T12:00:00+00:00','google',100,400,20),'{',dict(time='2026-11-30T12:00:00+00:00',usage=None)])
+ledger(repos[1],[entry('2026-11-30T12:00:00+00:00','openai',500,400,10)])
+ledger(repos[2],[entry('2026-11-30T12:00:00+00:00','google',100,400,40)])
+tokens=json.loads(run('--tokens',env=dict(os.environ,AGENT_KIT_SNAPSHOT_NOW='2026-12-04T12:00:00+00:00',TZ='UTC')).stdout)
+check('token series and malformed', tokens['skipped']==1 and [len(tokens['series'][k]) for k in ('day','week','month')]==[14,8,6])
+weeks=tokens['series']['week']; check('token week boundary', weeks[-2]['input']==500 and weeks[-1]['input']==1000)
+projects=weeks[-1]['projects']; check('token worktree and sorting', [p['name'] for p in projects]==['tokens-a','tokens-b'] and [p['input'] for p in projects]==[500,500])
+for name in ('token-a','token-wt'): os.unlink(r+'/'+name+'.run.json')
+os.unlink(r+'/archive/token-b.run.json')
 base=dict(agent='codex',model='m',account='a',cwd=root,log=logs+'/live.log')
 put('live.run.json',dict(base,id='live',status='running',holder=os.getpid(),started=date(100)))
 put('recent.run.json',dict(base,id='recent',status='done',started=date(2),ended=date(1)))
