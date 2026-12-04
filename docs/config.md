@@ -23,6 +23,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | pm.max_workers | 1 | Worktree task limit: 1 or 2. `agent-task start --worktree` checks it now; `agent-chain` enforces the live cap later (AK-parallel-b). |
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
+| pr.body | "short" | PR/MR body format: short (default owner summary, <= 20 lines) or full (Goal, Acceptance, full worker report, check log tail, code map delta). |
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed agents (`codex`, `deepseek`, `glm`, `qwen`, `agy`, `claude`). `claude` enables the `agent-claude` launcher. Doctor finds it via `$CLAUDE_BIN`, `PATH`, or `~/.claude/local/claude`. |
 | agy.allow | [] | Additional agy command allow rules (array of strings; repo and workspace). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |

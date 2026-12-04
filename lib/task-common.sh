@@ -183,6 +183,412 @@ sys.stdout.buffer.write(selected)
 PY
 }
 
+pr_short_body() {
+    python3 - "$@" <<'PYCODE'
+import os, re, shlex, subprocess, sys
+
+(
+    brief_file,
+    brief_display,
+    task_id,
+    repo_dir,
+    base_ref,
+    body_mode,
+    report_file,
+    chain_file,
+    check_cmd,
+    check_file,
+    check_status_raw,
+    attribution,
+) = sys.argv[1:13]
+ws_version = sys.argv[13] if len(sys.argv) > 13 else ""
+ws_hotfix = sys.argv[14] if len(sys.argv) > 14 else "no"
+linked = sys.argv[15] if len(sys.argv) > 15 else "no"
+current_repo = sys.argv[16] if len(sys.argv) > 16 else ""
+linked_flat = sys.argv[17:] if len(sys.argv) > 17 else []
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+FIELD_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:\*\*)?(Result|Verified|Changed|Deviations|Needs user|Biggest consumer)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+CHAIN_FOOTER_HEADERS = {"Findings:", "Reviewer output:", "Fix round diff stat:"}
+
+
+def clean_worker_text(text: str, limit: int = 200) -> str:
+    text = CTRL_RE.sub("", text)
+    # Report links point at local files (file:///home/...): keep only the label.
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def is_none_val(text: str) -> bool:
+    return text.strip().rstrip(".").lower() in ("", "none", "n/a", "-")
+
+
+def read_text(path: str) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def extract_section(text: str, name: str) -> str:
+    heading = f"## {name}"
+    lines = []
+    inside = False
+    for line in text.splitlines():
+        if not inside:
+            if line.startswith(heading) and (len(line) == len(heading) or line[len(heading)].isspace()):
+                inside = True
+            continue
+        if line.startswith("## "):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def first_sentence(section_text: str) -> str:
+    para = []
+    for line in section_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if para:
+                break
+            continue
+        para.append(stripped)
+    if not para:
+        return ""
+    text = re.sub(r"\s+", " ", " ".join(para)).strip()
+    in_code = False
+    for idx, ch in enumerate(text):
+        if ch == "`":
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if ch in ".!?":
+            nxt = text[idx + 1] if idx + 1 < len(text) else ""
+            if nxt == "" or nxt.isspace():
+                prefix = text[: idx + 1].lower()
+                if prefix.endswith(("e.g.", "i.e.")):
+                    continue
+                return text[: idx + 1].strip()
+    return text
+
+
+def brief_device_check(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("## "):
+            break
+        if line.startswith("<!--"):
+            continue
+        for segment in line.rstrip("\r\n").split(" · "):
+            if ":" not in segment:
+                continue
+            key, value = segment.split(":", 1)
+            if key.strip() == "Device check":
+                val = value.strip()
+                if len(val) >= 2 and val.startswith("`") and val.endswith("`"):
+                    val = val[1:-1].strip()
+                val = re.sub(r"\s+", " ", val).strip()
+                return val or "none"
+    return "none"
+
+
+def parse_report(text: str) -> tuple[list[str], str, str]:
+    changed_items: list[str] = []
+    needs_user = ""
+    deviations = ""
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        raw = lines[idx]
+        m = FIELD_RE.match(raw)
+        if not m:
+            idx += 1
+            continue
+        key = m.group(1).lower()
+        val = m.group(2).strip()
+        if val.endswith("**") and not val.startswith("**"):
+            val = val[:-2].strip()
+        idx += 1
+        if key == "changed":
+            items: list[str] = []
+            if val:
+                for part in re.split(r"[,;]", val):
+                    part = re.sub(r"^\s*[-*]\s+", "", part).strip()
+                    cleaned = clean_worker_text(part, 200)
+                    if cleaned:
+                        items.append(cleaned)
+            else:
+                while idx < len(lines):
+                    nxt = lines[idx]
+                    if not nxt.strip() or FIELD_RE.match(nxt) or nxt.lstrip().lower().startswith("usage:"):
+                        break
+                    bm = re.match(r"^\s*[-*]\s+(.+)$", nxt)
+                    if not bm:
+                        break
+                    cleaned = clean_worker_text(bm.group(1), 200)
+                    if cleaned:
+                        items.append(cleaned)
+                    idx += 1
+            if len(items) == 1 and is_none_val(items[0]):
+                items = []
+            changed_items = items
+        elif key == "needs user":
+            needs_user = clean_worker_text(val, 200)
+        elif key == "deviations":
+            deviations = clean_worker_text(val, 200)
+    return changed_items, needs_user, deviations
+
+
+def git_diff_changes(repo: str, base: str, mode: str) -> list[str]:
+    if not repo or not base:
+        return []
+    specs = [f"origin/{base}...HEAD", f"{base}...HEAD"] if mode == "workspace" else [f"{base}...HEAD", f"origin/{base}...HEAD"]
+    for spec in specs:
+        res = subprocess.run(
+            ["git", "-C", repo, "diff", "--name-only", spec],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        if res.returncode == 0:
+            items = []
+            for line in res.stdout.splitlines():
+                cleaned = clean_worker_text(line, 200)
+                if cleaned:
+                    items.append(cleaned)
+            return items
+    return []
+
+
+def extract_failing_names(text: str) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        line = ANSI_RE.sub("", raw).rstrip("\r\n")
+        if not line.strip():
+            continue
+        name = None
+        m = re.match(r"^\s*---\s*FAIL:\s*(.+?)(?:\s+\([^)]*\))?\s*$", line)
+        if m:
+            name = m.group(1)
+        else:
+            m = re.match(r"^\s*FAIL(?:ED)?[:\s]+(.+?)\s*$", line)
+            if m:
+                name = m.group(1)
+            else:
+                m = re.match(r"^\s*not ok\s+(?:\d+\s*(?:-\s*)?)?(.+?)\s*$", line)
+                if m:
+                    name = m.group(1)
+                else:
+                    m = re.match(r"^\s*✖\s+(.+?)\s*$", line)
+                    if m:
+                        name = m.group(1)
+                    else:
+                        m = re.match(r"^\s*test\s+(\S+)\s+\.\.\.\s+FAILED\s*$", line)
+                        if m:
+                            name = m.group(1)
+                        else:
+                            m = re.match(r"^\s*failed:\s*(.+?)\s*$", line, re.IGNORECASE)
+                            if m:
+                                name = m.group(1)
+                            else:
+                                m = re.match(r"^\s*([A-Za-z0-9_./:-]+)\s+failed:\s*.*$", line, re.IGNORECASE)
+                                if m:
+                                    name = m.group(1)
+        if name:
+            cleaned = clean_worker_text(name, 200)
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+                if len(names) >= 10:
+                    break
+    return names
+
+
+def parse_chain_log(text: str) -> tuple[str, str, int, int]:
+    verdict = ""
+    reviewer_raw = ""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    seen_cmds: set[str] = set()
+    in_flaky_tail = False
+    flaky_tail_lines = 0
+
+    def close_block() -> None:
+        nonlocal current, seen_cmds, in_flaky_tail, flaky_tail_lines
+        if current:
+            blocks.append(current)
+            current = []
+            seen_cmds = set()
+        in_flaky_tail = False
+        flaky_tail_lines = 0
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r\n")
+        if line in CHAIN_FOOTER_HEADERS:
+            break
+        if not verdict and line.startswith("Verdict:"):
+            v = line[len("Verdict:") :].strip()
+            if v in ("PASS", "FIX"):
+                verdict = v
+            close_block()
+        elif not reviewer_raw and line.startswith("Reviewer:"):
+            reviewer_raw = line[len("Reviewer:") :].strip()
+            close_block()
+        elif line.startswith("Verify PASS:"):
+            cmd = line[len("Verify PASS:") :].strip()
+            if in_flaky_tail and cmd and cmd in seen_cmds:
+                close_block()
+            current.append("PASS")
+            if cmd:
+                seen_cmds.add(cmd)
+            in_flaky_tail = False
+            flaky_tail_lines = 0
+        elif line.startswith("Verify FLAKY:"):
+            cmd = line[len("Verify FLAKY:") :].strip()
+            if in_flaky_tail and cmd and cmd in seen_cmds:
+                close_block()
+            current.append("PASS")
+            if cmd:
+                seen_cmds.add(cmd)
+            in_flaky_tail = True
+            flaky_tail_lines = 0
+        elif line.startswith("Verify FAIL:"):
+            cmd = line[len("Verify FAIL:") :].strip()
+            if in_flaky_tail and cmd and cmd in seen_cmds:
+                close_block()
+            current.append("FAIL")
+            close_block()
+        elif in_flaky_tail:
+            flaky_tail_lines += 1
+            if line.startswith("Replacement:") or flaky_tail_lines > 20:
+                close_block()
+        else:
+            close_block()
+    close_block()
+
+    model = ""
+    if reviewer_raw:
+        r = reviewer_raw.strip()
+        if len(r) >= 2 and r.startswith("`") and r.endswith("`"):
+            r = r[1:-1].strip()
+        try:
+            tokens = shlex.split(r)
+        except ValueError:
+            tokens = r.split()
+        for idx, tok in enumerate(tokens):
+            if tok == "--model" and idx + 1 < len(tokens):
+                model = tokens[idx + 1]
+                break
+            if tok.startswith("--model=") and len(tok) > len("--model="):
+                model = tok[len("--model=") :]
+                break
+        if not model and tokens and tokens[0].lower() != "none":
+            model = os.path.basename(tokens[0])
+        model = clean_worker_text(model, 200)
+
+    v_pass = 0
+    v_fail = 0
+    if blocks:
+        last = blocks[-1]
+        v_pass = sum(1 for item in last if item == "PASS")
+        v_fail = sum(1 for item in last if item == "FAIL")
+    return model, verdict, v_pass, v_fail
+
+
+brief_text = read_text(brief_file)
+report_text = read_text(report_file)
+chain_text = read_text(chain_file)
+
+goal = first_sentence(extract_section(brief_text, "Goal"))
+owner_check = brief_device_check(brief_text)
+changes, needs_user, deviations = parse_report(report_text) if report_text else ([], "", "")
+if not changes:
+    changes = git_diff_changes(repo_dir, base_ref, body_mode)
+
+check_parts: list[str] = []
+if check_cmd:
+    status = int(check_status_raw or "0")
+    if status == 0:
+        check_parts.append("check PASS")
+    else:
+        failing = extract_failing_names(read_text(check_file))
+        if failing:
+            check_parts.append("check FAIL: " + ", ".join(failing))
+        else:
+            check_parts.append(f"check FAIL (exit {status})")
+
+if chain_text:
+    model, verdict, v_pass, v_fail = parse_chain_log(chain_text)
+    if verdict:
+        check_parts.append(f"review {model} {verdict}" if model else f"review {verdict}")
+    if v_pass and v_fail:
+        check_parts.append(f"Verify {v_pass} PASS, {v_fail} FAIL")
+    elif v_fail:
+        check_parts.append(f"Verify {v_fail} FAIL")
+    elif v_pass:
+        check_parts.append(f"Verify {v_pass} PASS")
+
+risks: list[str] = []
+if not is_none_val(needs_user):
+    risks.append(f"Needs user: {needs_user}")
+if not is_none_val(deviations):
+    risks.append(f"Deviations: {deviations}")
+
+blocks: list[list[str]] = []
+if goal:
+    blocks.append([goal])
+
+if changes:
+    change_lines = ["**Changes**"] + [f"- {item}" for item in changes[:5]]
+    if len(changes) > 5:
+        change_lines.append(f"- and {len(changes) - 5} more")
+    blocks.append(change_lines)
+
+meta: list[str] = []
+if check_parts:
+    meta.append("**Checks:** " + " · ".join(check_parts))
+meta.append(f"**Owner check:** {owner_check}")
+if risks:
+    meta.append("**Risks / follow-ups:** " + "; ".join(risks))
+if body_mode == "workspace":
+    ws_ver = re.sub(r"\s+", " ", ws_version).strip()
+    if ws_ver:
+        meta.append(f"**Version:** {ws_ver}")
+    if ws_hotfix == "yes":
+        meta.append("**Hotfix:** Back-merge/cherry-pick is the user's call.")
+if meta:
+    blocks.append(meta)
+
+blocks.append([f"Brief: {brief_display} · logs: build/logs/{task_id}.*"])
+
+if body_mode == "workspace" and linked == "yes" and len(linked_flat) >= 2:
+    linked_lines = ["## Linked MRs", ""]
+    for idx in range(0, len(linked_flat) - 1, 2):
+        repo_name, url = linked_flat[idx], linked_flat[idx + 1]
+        linked_lines.append(f"- {repo_name}: {url}")
+        if repo_name == current_repo:
+            linked_lines.append("  (this MR)")
+    blocks.append(linked_lines)
+
+if attribution == "default":
+    blocks.append(["🤖 Generated with [Claude Code](https://claude.com/claude-code)"])
+
+sys.stdout.write("\n\n".join("\n".join(block) for block in blocks) + "\n")
+PYCODE
+}
+
 inside_repo() {
     python3 - "$root" "$1" <<'PY'
 import os, sys

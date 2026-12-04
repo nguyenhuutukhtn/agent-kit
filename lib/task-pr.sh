@@ -46,7 +46,7 @@ workspace_pr_task() {
         fi
         body_file=$(mktemp)
         check_files+=("$check_file"); check_statuses+=("$check_status"); body_files+=("$body_file")
-        workspace_body_write "$body_file" "$check_file" "$check_status" no "${pr_repos[i]}"
+        workspace_body_write "$body_file" "$check_file" "$check_status" no "${pr_repos[i]}" "${pr_worktrees[i]}"
         if ! push_output=$(git -C "${pr_worktrees[i]}" push --quiet -u origin "$ws_branch" 2>&1); then printf '%s\n' "$push_output" >&2; return 1; fi
         if (cd "${pr_worktrees[i]}" && forge_pr_url "$ws_branch" >/dev/null 2>&1); then
             url=$(cd "${pr_worktrees[i]}" && forge_pr_edit "$ws_branch" "$title" "$body_file")
@@ -57,7 +57,7 @@ workspace_pr_task() {
     done
     if ((participant_count >= 2)); then
         for ((i=0; i<participant_count; i++)); do
-            workspace_body_write "${body_files[i]}" "${check_files[i]}" "${check_statuses[i]}" yes "${pr_repos[i]}"
+            workspace_body_write "${body_files[i]}" "${check_files[i]}" "${check_statuses[i]}" yes "${pr_repos[i]}" "${pr_worktrees[i]}"
             (cd "${pr_worktrees[i]}" && forge_pr_edit "$ws_branch" "$title" "${body_files[i]}") >/dev/null
         done
     fi
@@ -84,6 +84,7 @@ pr_task() {
     local in_repo rel brief_commit pr_state check_cmd check_file check_status=0
     local code_delta delta_status=0 delta_out body_file report title_text title url
     local report_file report_error report_status
+    local pr_body brief_tmp chain_file brief_display report_arg chain_arg
     local path allowed found
     in_repo=$(inside_repo "$brief_path")
     if [[ $in_repo == yes ]]; then
@@ -172,42 +173,62 @@ pr_task() {
 
     # Build the complete body before anything irreversible (brief removal, push):
     # check and code_delta failures are captured and shown in the body, never abort.
+    pr_body=$(config pr.body)
     body_file=$(mktemp)
     report_file=$(mktemp)
     report_error=$(mktemp)
-    trap "rm -f '$check_file' '$body_file' '$report_file' '$report_error'" EXIT
-    {
-        echo "## Goal"; section Goal
-        echo "## Acceptance"; section Acceptance
-        echo "## Worker report"; echo
-        report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
-        if [[ -n $report ]]; then
-            report_status=0
-            python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
-            if ((report_status == 0)); then
-                echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
-            elif ((report_status == 3)); then
-                echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
+    brief_tmp=$(mktemp)
+    chain_file=$(mktemp)
+    trap "rm -f '$check_file' '$body_file' '$report_file' '$report_error' '$brief_tmp' '$chain_file'" EXIT
+    if [[ $pr_body == full ]]; then
+        {
+            echo "## Goal"; section Goal
+            echo "## Acceptance"; section Acceptance
+            echo "## Worker report"; echo
+            report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
+            if [[ -n $report ]]; then
+                report_status=0
+                python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
+                if ((report_status == 0)); then
+                    echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
+                elif ((report_status == 3)); then
+                    echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
+                else
+                    echo "(no report file)"
+                fi
             else
                 echo "(no report file)"
             fi
-        else
-            echo "(no report file)"
+            code_delta=$(config repo.code_delta)
+            if [[ -n $code_delta ]]; then
+                echo; echo "## Code map delta"; echo
+                delta_out=$(bash -c "$code_delta" 2>&1) || delta_status=$?
+                if [[ -n $delta_out ]]; then printf '%s\n' "$delta_out"; fi
+                if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
+            fi
+            if [[ -n $check_cmd ]]; then
+                echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
+                if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
+                echo '```'
+            fi
+            if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
+        } >"$body_file"
+    else
+        printf '%s\n' "$brief" >"$brief_tmp"
+        brief_display=$brief_path
+        if [[ $in_repo == yes ]]; then brief_display=$rel; fi
+        report_arg=""
+        report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
+        if [[ -n $report ]] && python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
+            report_arg=$report_file
         fi
-        code_delta=$(config repo.code_delta)
-        if [[ -n $code_delta ]]; then
-            echo; echo "## Code map delta"; echo
-            delta_out=$(bash -c "$code_delta" 2>&1) || delta_status=$?
-            if [[ -n $delta_out ]]; then printf '%s\n' "$delta_out"; fi
-            if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
+        chain_arg=""
+        if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+            chain_arg=$chain_file
         fi
-        if [[ -n $check_cmd ]]; then
-            echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
-            if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
-            echo '```'
-        fi
-        if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
-    } >"$body_file"
+        pr_short_body "$brief_tmp" "$brief_display" "$id" "$root" "$base" repo \
+            "$report_arg" "$chain_arg" "$check_cmd" "$check_file" "$check_status" "$attribution" >"$body_file"
+    fi
     forge_body_cap body "$body_file"
     # Keep the historical, inspectable PR body in build/logs when it is safe;
     # the private file remains the forge input if a worker planted a link.

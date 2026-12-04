@@ -59,7 +59,9 @@ write_workspace_config() {
         "check = \"$check\"" \
         '[pm]' \
         'briefs_dir = "docs/tasks"' \
-        'attribution = "none"' >"$WS/.agent-kit.toml"
+        'attribution = "none"' \
+        '[pr]' \
+        'body = "full"' >"$WS/.agent-kit.toml"
 }
 write_workspace_config gitlab
 
@@ -218,7 +220,9 @@ write_setup_config() {
         'branch_prefix = "task/"' \
         '[pm]' \
         'briefs_dir = "docs/tasks"' \
-        'attribution = "none"' >"$WS/.agent-kit.toml"
+        'attribution = "none"' \
+        '[pr]' \
+        'body = "full"' >"$WS/.agent-kit.toml"
 }
 setup_log="$T/setup.log"
 setup_cmd='echo $PWD $AGENT_TASK_ID $AGENT_TASK_REPO $AGENT_TASK_BASE >> $SETUP_LOG; echo setup-noise'
@@ -644,5 +648,60 @@ if ! repo_override_ok; then
 fi
 result "repo-mode --base overrides the brief base for pr and done" repo_override_ok
 git -C "$R" switch -q dev
+
+# Workspace short body (default pr.body=short) keeps Version, Hotfix, Linked MRs, and omits Check/Acceptance.
+printf '%s\n' \
+    '[workspace]' \
+    'repos = ["apps/*", "old/*", "new/*", "wt/*"]' \
+    'worktrees_dir = "wt"' \
+    '[repo]' \
+    'forge = "github"' \
+    'base_branch = "main"' \
+    'branch_prefix = "task/"' \
+    'check = "echo WS-SHORT-NOISY"' \
+    '[pm]' \
+    'briefs_dir = "docs/tasks"' \
+    'attribution = "none"' >"$WS/.agent-kit.toml"
+printf '%s\n' \
+    '# WS1 — Short workspace body' \
+    'Repo: apps/a, old/appconfigs · Base: dev · Hotfix: yes · Version: Release 9 · Device check: user' \
+    '' \
+    '## Goal' \
+    'Deliver concise workspace MR descriptions. Second sentence omitted.' \
+    '' \
+    '## Acceptance' \
+    'Long acceptance omitted from short body.' >"$WS/docs/tasks/WS1.md"
+(cd "$WS" && agent-task start WS1 >/dev/null 2>"$T/ws1-start.err"); ws1_start=$?
+WSA="$WS/wt/apps.a@task-WS1"; WSB="$WS/wt/old.appconfigs@task-WS1"
+printf 'a\n' >"$WSA/a-short.txt"; git -C "$WSA" add a-short.txt; git -C "$WSA" commit -qm a-short
+printf 'b\n' >"$WSB/b-short.txt"; git -C "$WSB" add b-short.txt; git -C "$WSB" commit -qm b-short
+mkdir -p "$WS/build/logs"
+cat >"$WS/build/logs/WS1.chain.md" <<'CHAIN'
+# Chain WS1
+Reviewer: `agent-deepseek WS1-review`
+Verdict: PASS
+Verify PASS: bash test/task-ws.sh
+CHAIN
+: >"$GH_BODY_LOG"; export GH_STATE=OPEN GH_URL=https://example.test/pr/1; unset GH_HEAD
+(cd "$WS" && agent-task pr WS1 >"$T/ws1-pr.out" 2>"$T/ws1-pr.err"); ws1_pr=$?
+unset GH_STATE GH_URL
+ws_short_ok() {
+    [[ $ws1_start == 0 && $ws1_pr == 0 ]] &&
+    grep -Fq 'Deliver concise workspace MR descriptions.' "$GH_BODY_LOG" &&
+    ! grep -Fq 'Second sentence omitted.' "$GH_BODY_LOG" &&
+    grep -Fq '**Checks:** check PASS · review agent-deepseek PASS · Verify 1 PASS' "$GH_BODY_LOG" &&
+    grep -Fq '**Owner check:** user' "$GH_BODY_LOG" &&
+    grep -Fq '**Version:** Release 9' "$GH_BODY_LOG" &&
+    grep -Fq '**Hotfix:** Back-merge/cherry-pick is the user'\''s call.' "$GH_BODY_LOG" &&
+    grep -Fq 'Brief: docs/tasks/WS1.md · logs: build/logs/WS1.*' "$GH_BODY_LOG" &&
+    grep -Fq '## Linked MRs' "$GH_BODY_LOG" &&
+    grep -Fq -- '- apps/a: https://' "$GH_BODY_LOG" &&
+    grep -Fq -- '- old/appconfigs: https://' "$GH_BODY_LOG" &&
+    grep -Fxq '  (this MR)' "$GH_BODY_LOG" &&
+    ! grep -Fq 'WS-SHORT-NOISY' "$GH_BODY_LOG" &&
+    ! grep -Fq '## Check' "$GH_BODY_LOG" &&
+    ! grep -Fq '## Acceptance' "$GH_BODY_LOG"
+}
+result "workspace short PR body keeps Version, Hotfix, Linked MRs and omits Check/Acceptance" ws_short_ok
 
 exit "$FAIL"
