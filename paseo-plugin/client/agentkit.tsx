@@ -1,5 +1,5 @@
 import type { PluginScreenProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +10,9 @@ import { AnswerSheet } from "./answer";
 import { ICON, KIND_ICON as KIND_ICON_FOR } from "./icons";
 import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
 import { QuotaList } from "./quota";
+import { TeamBoard } from "./team";
+import { Shots } from "./shots";
+import { Links } from "./links";
 import { Banner, Btn, Card, Chip, Head, KindIcon, MONO, More, Row, Tag } from "./ui";
 import type { UI } from "./ui";
 
@@ -106,6 +109,8 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
       </ScrollView>
       {active && total === 0 && <Card ui={ui}><Text style={small(ui)}>No chains in <Text style={{ fontWeight: "700", color: c.foreground }}>{active}</Text> in the last 24 h.</Text></Card>}
 
+      <TeamBoard ui={ui} chains={chains.filter(inRepo)} runs={runs.filter(inRepo)} hours={data.data?.activity} now={now} open={open} stats={data.data?.stats} feed={data.data?.feed} />
+
       <View style={{ gap: 10 }}>
         <Head ui={ui} title="Needs your answer" count={waiting.length || undefined} kind="needs-answer" />
         {waiting.length === 0 && <Card ui={ui}><View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
@@ -175,7 +180,7 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
       </View>
 
       {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>
-        <Head ui={ui} title="Recent · today" right={!older && (finished.length > 5 || hiddenSub > 0) ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />
+        <Head ui={ui} title="Recent" right={!older && (finished.length > 5 || hiddenSub > 0) ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />
         {older && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: showSub }} onPress={() => setShowSub(!showSub)} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10 }}>
           <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: showSub ? c.accent : RING, backgroundColor: showSub ? c.accent : "transparent", alignItems: "center", justifyContent: "center" }}>{showSub && <Icon icon={ICON.check} size={14} color={c.accentForeground} />}</View>
           <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>Show Claude subagents</Text>
@@ -217,7 +222,7 @@ export function Detail({ theme, layout, params }: PluginScreenProps) {
   const detail = useRpc(detailRpc);
   const id = typeof params.id === "string" ? params.id : "";
   const data = useQuery({ queryKey: ["agentkit", "detail", id], queryFn: () => detail({ id }), enabled: !!id, refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
-  const [all, setAll] = useState(false), [full, setFull] = useState(false);
+  const [all, setAll] = useState(false), [full, setFull] = useState(false), [brief, setBrief] = useState(false), [doc, setDoc] = useState<null | "review" | "report">(null);
   const d = data.data;
   const row = d?.chain || d?.run || null;
   const kind: Kind = row?.kind || "running";
@@ -248,6 +253,47 @@ export function Detail({ theme, layout, params }: PluginScreenProps) {
           <Text style={{ fontFamily: MONO, fontSize: TYPE.xs, color: c.foregroundMuted }}>{d.chain?.state || d.run?.status}</Text>
         </View>
       </Card>
+
+      {d.brief && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="📋 Task file (brief)" />
+        <Pressable accessibilityRole="button" accessibilityLabel="Open task file" onPress={() => setBrief(true)} style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: "#C4B5FD", borderLeftWidth: 6, borderLeftColor: "#6D28D9", borderRadius: 14, padding: 14, gap: 8 }}>
+          <Text numberOfLines={8} style={{ fontSize: TYPE.sm, lineHeight: 20, color: c.foreground }}>{d.brief.split("\n").filter(l => l.trim()).slice(0, 8).join("\n")}</Text>
+          <Text style={{ fontSize: TYPE.sm, fontWeight: "700", color: "#6D28D9" }}>Open full task file ›</Text>
+        </Pressable>
+      </View>}
+
+      {d.route && <View style={{ backgroundColor: "#F5F3FF", borderWidth: 1, borderColor: "#C4B5FD", borderRadius: 14, padding: 14, gap: 6 }}>
+        <Text style={{ fontSize: TYPE.md, fontWeight: "700", color: "#5B21B6" }}>🧠 Why these agents</Text>
+        <Text style={{ fontSize: TYPE.sm, lineHeight: 20, color: c.foreground }}>{`💻 Developer: ${d.route.coder} (${d.route.coder_vendor})${d.route.size ? ` — size ${d.route.size}${d.route.lane === "quick" ? ", quick lane" : ""}: ${d.route.size === "S" ? "small task with an existing pattern → cheaper, fast model" : d.route.size === "L" ? "large task → strongest model" : "medium task → balanced model"}` : ""}`}</Text>
+        <Text style={{ fontSize: TYPE.sm, lineHeight: 20, color: c.foreground }}>{d.route.reviewer ? `🔍 Reviewer: ${d.route.reviewer} (${d.route.reviewer_vendor})${d.route.reviewer_vendor !== d.route.coder_vendor ? " — a different AI vendor checks the work" : ""}` : "🔍 No AI review: quick lane, checks + PM read the diff"}</Text>
+      </View>}
+      {(d.timing || d.cost || d.bug) && <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, padding: 14, gap: 10 }}>
+        {d.bug && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Pressable disabled={!d.bug.url} onPress={() => d.bug?.url?.startsWith("https://") && void openExternalUrl(d.bug.url)} style={{ height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: "#FEE2E2", justifyContent: "center" }}>
+            <Text style={{ fontSize: TYPE.sm, fontWeight: "700", color: "#991B1B" }}>{`🐞 Meegle bug ${d.bug.id ?? ""}${d.bug.url ? " ›" : ""}`}</Text></Pressable>
+          <Text style={{ fontSize: TYPE.sm, color: d.bug.qc_posted ? "#166534" : c.foregroundMuted }}>{d.bug.qc_posted ? "✅ Fix report sent to QC" : "bug → fix → merge request"}</Text>
+        </View>}
+        {d.timing && <View style={{ gap: 6 }}>
+          <Text style={{ fontSize: TYPE.sm, fontWeight: "700", color: c.foreground }}>{`⏱ ${Math.round(d.timing.total)} min from start to ready`}</Text>
+          <View style={{ flexDirection: "row", height: 22, borderRadius: 6, overflow: "hidden" }}>
+            {d.timing.steps.map(st => <View key={st.name} style={{ flex: Math.max(st.minutes, 0.5), backgroundColor: ({ Code: "#3B82F6", Verify: "#14B8A6", Review: "#F97316", Fix: "#6366F1" } as Record<string, string>)[st.name] || "#9CA3AF", justifyContent: "center", paddingHorizontal: 4 }}>
+              <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}>{`${st.name} ${Math.round(st.minutes)}m`}</Text></View>)}
+          </View>
+        </View>}
+        {d.cost && <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>{`💰 AI usage: ${d.cost}`}</Text>}
+      </View>}
+      {(d.review || d.report) && <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap" }}>
+        {d.review && <Pressable accessibilityRole="button" onPress={() => setDoc("review")} style={{ flexGrow: 1, flexBasis: 160, minHeight: 64, borderRadius: 14, padding: 12, gap: 2, backgroundColor: "#FFF7ED", borderWidth: 1, borderColor: "#FDBA74" }}>
+          <Text style={{ fontSize: TYPE.md, fontWeight: "700", color: "#C2410C" }}>🔍 Review report</Text>
+          <Text numberOfLines={1} style={{ fontSize: 12, color: "#9A3412" }}>{d.review.split("\n")[0].replace(/\*\*/g, "")}</Text>
+        </Pressable>}
+        {d.report && <Pressable accessibilityRole="button" onPress={() => setDoc("report")} style={{ flexGrow: 1, flexBasis: 160, minHeight: 64, borderRadius: 14, padding: 12, gap: 2, backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#93C5FD" }}>
+          <Text style={{ fontSize: TYPE.md, fontWeight: "700", color: "#1D4ED8" }}>💻 Developer report</Text>
+          <Text numberOfLines={1} style={{ fontSize: 12, color: "#1E40AF" }}>{(d.report.split("\n").find(l => l.startsWith("Result:")) || "What the coder did and verified").slice(0, 90)}</Text>
+        </Pressable>}
+      </View>}
+      {d.chain && <Links ui={ui} id={id} />}
+      {d.shots && d.shots.length > 0 && <Shots ui={ui} id={id} shots={d.shots} />}
 
       {d.chain && <View style={{ gap: 10 }}>
         <Head ui={ui} title="Pipeline" />
@@ -295,6 +341,12 @@ export function Detail({ theme, layout, params }: PluginScreenProps) {
       </View>}
     </>}
     {d && !row && <Banner ui={ui} text={`No run or chain named ${id}.`} />}
+    {doc && d && <Modal title={`${id} · ${doc === "review" ? "review report" : "developer report"}`} open onOpenChange={o => !o && setDoc(null)}>
+      <Modal.Content contentContainerStyle={{ padding: 16, gap: 16 }}><Markdown>{(doc === "review" ? d.review : d.report) || ""}</Markdown></Modal.Content>
+    </Modal>}
+    {brief && d?.brief && <Modal title={`${id} · task file`} open onOpenChange={setBrief}>
+      <Modal.Content contentContainerStyle={{ padding: 16, gap: 16 }}><Markdown>{d.brief}</Markdown></Modal.Content>
+    </Modal>}
     {full && d && <Modal title={id} open onOpenChange={setFull}>
       <Modal.Content contentContainerStyle={{ padding: 16, gap: 16 }}>
         {d.summary ? <Markdown>{d.summary}</Markdown> : null}

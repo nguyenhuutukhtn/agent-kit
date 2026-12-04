@@ -39,7 +39,7 @@ put('chains/dead.json',dict(id='dead',state='running',pid=99999999,pid_start='x'
 with open(logs+'/live.ask','w') as f: f.write('Question? --token secret')
 s=json.loads(run().stdout)
 check('snapshot running first', s['runs'][0]['id']=='live')
-check('snapshot 24h window', [x['id'] for x in s['runs']]==['live','recent'])
+check('snapshot weekly window', [x['id'] for x in s['runs']]==['live','recent','old'])
 check('snapshot skips malformed', s['skipped']==1)
 check('snapshot waiting question', s['runs'][0]['waiting'] and 'secret' not in s['runs'][0]['question'])
 with open(logs+'/live.answer','w') as f: f.write('yes')
@@ -192,4 +192,99 @@ check('run subagent flag', rr['claude-aaa']['subagent'] is True and rr['plain'][
 p=run('--quota',env=dict(os.environ,QUOTA_ERROR_ROW='1'))
 qr=json.loads(p.stdout)['quota']
 check('quota error row redacted one line', len(qr)==2 and 'secret' not in qr[0]['reset'] and '\n' not in qr[0]['reset'] and qr[1]['pool']=='test')
+
+# Isolate the weekly snapshot and detail fixtures from the presentation cases.
+for n in os.listdir(r):
+ if n.endswith('.run.json'): os.unlink(r+'/'+n)
+for n in os.listdir(r+'/chains'): os.unlink(r+'/chains/'+n)
+put('week.run.json',dict(base,id='week',status='done',started=date(2),ended=date(1)))
+put('ancient.run.json',dict(base,id='ancient',status='done',started=date(200),ended=date(199)))
+put('ongoing.run.json',dict(base,id='ongoing',status='running',holder=os.getpid(),started=date(200)))
+put('chains/shipped.json',dict(id='shipped',state='READY',started=date(2),phase_started=date(1),root=root))
+put('chains/ancient.json',dict(id='ancient',state='READY',started=date(201),phase_started=date(200),root=root))
+s=json.loads(run().stdout)
+check('weekly fields and old records', all(k in s for k in ('activity','stats','feed')) and s['stats']['shipped']==1 and 'shipped' in [e['id'] for e in s['feed']] and 'ancient' not in [e['id'] for e in s['feed']])
+check('old running record retained', 'ongoing' in [x['id'] for x in s['runs']])
+check('old running record not in 7-day feed', 'ongoing' not in [e['id'] for e in s['feed']])
+
+for sub in ('docs/archive/tasks','docs/reports','docs/archive/reports','build/scratch/demo/nested'):
+ os.makedirs(root+'/'+sub,exist_ok=True)
+brief=root+'/brief.md'
+with open(brief,'w') as f: f.write('Current brief')
+with open(root+'/docs/archive/tasks/demo.md','w') as f: f.write('Archived brief')
+with open(root+'/docs/reports/demo.md','w') as f: f.write('Current report')
+with open(root+'/docs/archive/reports/demo.md','w') as f: f.write('Archived report')
+put('chains/demo.json',dict(id='demo',state='READY',started=date(1),root=root,logs_root=root,brief=brief))
+shots=root+'/build/scratch/demo'
+with open(shots+'/nested/picture.png','wb') as f: f.write(b'picture')
+with open(shots+'/notes.txt','w') as f: f.write('not an image')
+with open(shots+'/large.png','wb') as f: f.truncate((8 << 20)+1)
+with open(tmp+'/outside.png','wb') as f: f.write(b'outside')
+os.symlink(tmp+'/outside.png',shots+'/escape.png')
+with open(shots+'/../outside.png','wb') as f: f.write(b'sibling')
+d=json.loads(run('--detail','demo').stdout)
+check('detail current brief report and shots', d['brief']=='Current brief' and d['report']=='Current report' and d['shots']==['nested/picture.png'])
+check('detail missing run timing and cost', d.get('timing') is None and d.get('cost') is None)
+os.unlink(brief); os.unlink(root+'/docs/reports/demo.md')
+d=json.loads(run('--detail','demo').stdout)
+check('detail archived brief and report', d['brief']=='Archived brief' and d['report']=='Archived report')
+p=run('--image','demo','nested/picture.png')
+check('image data url', p.returncode==0 and json.loads(p.stdout)['data']=='data:image/png;base64,cGljdHVyZQ==')
+for ident,name in (('demo','../outside.png'),('demo','escape.png'),('demo','notes.txt'),('../bad','nested/picture.png')):
+ p=run('--image',ident,name)
+ check('image rejects '+ident+' '+name, p.returncode in (1,2) and not p.stdout)
+
+# Containment, completion timestamps, cache recovery, and screenshot races.
+outside=tmp+'/outside.md'
+with open(outside,'w') as f: f.write('secret outside')
+rec=dict(id='escape',root=root,brief=outside,state='READY',started=date(192),phase_started=date(190),ended=date(1))
+check('outside brief and title rejected', snapshot.brief_file(rec) is None and snapshot.chain_title(rec) is None)
+os.symlink(tmp,root+'/build/scratch/escape')
+check('symlinked scratch rejected', snapshot.shots_dir(rec) is None)
+check('parent id scratch rejected', snapshot.shots_dir(dict(rec,id='..')) is None)
+put('chains/escape.json',rec)
+s=json.loads(run().stdout)
+check('old chain finished today in stats and feed', any(x['id']=='escape' for x in s['chains']) and s['stats']['shipped']>=2 and any(x['id']=='escape' for x in s['feed']))
+put('escape.run.json',dict(base,id='escape',status='done',started=date(192),ended=date(90)))
+timing=snapshot.chain_timing(rec)
+check('timing uses ended', timing is not None and timing['total']==11460.0)
+for value in (None, []):
+ with open(snapshot.TITLES,'w') as f: json.dump(value,f)
+ check('corrupt title cache '+str(value), snapshot.git_title(root,'missing.md','cache') is None)
+original=snapshot.os.path.getsize
+try:
+ def gone(path): raise OSError('gone')
+ snapshot.os.path.getsize=gone
+ check('screenshot size error skipped', snapshot.list_shots(dict(id='demo',root=root))==[])
+finally: snapshot.os.path.getsize=original
+check('evil bug host rejected', snapshot.chain_bug(rec,'https://evil.example/?x=meegle') is None)
+check('valid bug host accepted', snapshot.chain_bug(rec,'https://a.meegle.com/123456')['url']=='https://a.meegle.com/123456')
+
+# All remote discovery commands are fakes, including git itself.
+fake=tmp+'/remote-bin'; os.makedirs(fake)
+import shutil
+for command in ('bash','dirname','python3','ps'):
+ assert shutil.which(command), 'missing host command: '+command
+ os.symlink(shutil.which(command),fake+'/'+command)
+def stub(name, body):
+ path=fake+'/'+name
+ with open(path,'w') as f: f.write('#!/bin/sh\n'+body+'\n')
+ os.chmod(path,0o755)
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://github.com/example/repo.git; fi')
+stub('gh', 'printf %s ' + __import__('shlex').quote(json.dumps([dict(url='https://github.com/example/repo/pull/1',state='OPEN',title='Fix --token secret')])))
+stub('glab', 'printf %s ' + __import__('shlex').quote(json.dumps([dict(web_url='https://gitlab.example/repo/-/merge_requests/1',state='opened',title='Fix --token secret')])))
+remote_env=dict(os.environ,PATH=fake)
+p=run('--links','demo',env=remote_env); links=json.loads(p.stdout)['links']
+check('links github redacted', p.returncode==0 and len(links)==1 and links[0]['url']=='https://github.com/example/repo/pull/1' and links[0]['state']=='open' and 'secret' not in links[0]['title'])
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://gitlab.example/repo.git; fi')
+p=run('--links','demo',env=remote_env); links=json.loads(p.stdout)['links']
+check('links gitlab redacted', p.returncode==0 and len(links)==1 and links[0]['url']=='https://gitlab.example/repo/-/merge_requests/1' and links[0]['state']=='opened' and 'secret' not in links[0]['title'])
+stub('git', 'if [ "$3" = rev-parse ]; then echo true; else echo https://github.com/example/repo.git; fi')
+stub('gh', 'exit 1')
+p=run('--links','demo',env=remote_env)
+check('links failing gh', p.returncode==0 and json.loads(p.stdout)['links']==[])
+os.unlink(fake+'/gh')
+p=run('--links','demo',env=remote_env)
+check('links missing gh', p.returncode==0 and json.loads(p.stdout)['links']==[])
+
 PY

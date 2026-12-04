@@ -8,6 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
 
 import chain_registry
 import redact
@@ -26,6 +29,19 @@ def timestamp(value):
     except (ValueError, TypeError, AttributeError):
         return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 
+
+
+def inside(root, path):
+    try:
+        root, path = os.path.realpath(root), os.path.realpath(path)
+        return os.path.commonpath((root, path)) == root
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def chain_end(record):
+    state = record.get('state')
+    return record.get('ended') or (record.get('phase_started') if isinstance(state, str) and state.startswith(('READY', 'NEEDS-PM', 'FAILED')) else None)
 
 def logs_fd(root):
     """Open build/logs without creating components or following symlinks."""
@@ -176,6 +192,8 @@ def run_row(record):
 def chain_row(record):
     row = {k: record.get(k) for k in ('id', 'state', 'phase', 'phase_detail', 'started', 'phase_started', 'root',
                                       'review_target', 'review_cap', 'review_started', 'review_over_target')}
+    if chain_end(record):
+        row['phase_started'] = chain_end(record)
     attempts = record.get('review_attempts')
     row['review_attempts'] = len(attempts) if isinstance(attempts, list) else 0
     state = record.get('state')
@@ -183,7 +201,423 @@ def chain_row(record):
     phase = record.get('phase')
     step = 4 if isinstance(state, str) and state.startswith('READY') else STEPS.get(phase) or state_step(state)
     row.update(repo=repo_name(record.get('root')), kind=kind, label=label, detail=detail, step=step)
+    row.update(title=chain_title(record), coder=run_agent(record.get('id')), reviewer=run_agent(f"{record.get('id')}-review"))
     return row
+
+
+def run_agent(ident):
+    if not isinstance(ident, str) or not ID.fullmatch(ident):
+        return None
+    try:
+        with open(os.path.join(RUNS, ident + '.run.json'), encoding='utf-8') as f:
+            agent = json.load(f).get('agent')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return agent if isinstance(agent, str) else None
+
+
+def brief_file(record):
+    ident = record.get('id') or ''
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    paths = [record['brief']] if isinstance(record.get('brief'), str) else []
+    if isinstance(root, str) and ID.fullmatch(ident):
+        paths.append(os.path.join(root, 'docs', 'archive', 'tasks', ident + '.md'))
+    for path in paths:
+        if path.endswith('.md') and inside(root, path) and os.path.isfile(path):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    return redact.redact(f.read(65536), limit=None)
+            except OSError:
+                return None
+    brief = record.get('brief')
+    if isinstance(root, str) and isinstance(brief, str) and brief.endswith('.md') and inside(root, brief):
+        rel = os.path.relpath(brief, root)
+        if not rel.startswith('..'):
+            try:
+                out = subprocess.run(['git', '-C', root, 'log', '--all', '-1', '--format=%H', '--diff-filter=D', '--', rel],
+                                     capture_output=True, text=True, timeout=5).stdout.strip()
+                if out:
+                    text = subprocess.run(['git', '-C', root, 'show', f'{out}^:{rel}'], capture_output=True, text=True,
+                                          errors='replace', timeout=5).stdout
+                    return redact.redact(text[:65536], limit=None) or None
+            except (OSError, subprocess.SubprocessError):
+                return None
+    return None
+
+
+IMAGE_EXT = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif'}
+
+
+def shots_dir(record):
+    ident = record.get('id') or ''
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    if not isinstance(root, str) or not ID.fullmatch(ident) or ident in ('.', '..'):
+        return None
+    scratch = os.path.join(root, 'build', 'scratch')
+    path = os.path.join(scratch, ident)
+    return path if inside(root, scratch) and inside(scratch, path) and os.path.isdir(path) else None
+
+
+def list_shots(record):
+    base = shots_dir(record)
+    found = []
+    if not base:
+        return found
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in ('node_modules', '.git') and not d.startswith('.'))
+        if dirpath[len(base):].count(os.sep) > 3:
+            dirnames[:] = []
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            try:
+                if os.path.splitext(name)[1].lower() in IMAGE_EXT and not os.path.islink(full) and os.path.getsize(full) <= 8 << 20:
+                    found.append(os.path.relpath(full, base))
+            except OSError:
+                continue
+            if len(found) >= 24:
+                return found
+    return found
+
+
+def read_shot(record, name):
+    base = shots_dir(record)
+    if not base or os.path.splitext(name)[1].lower() not in IMAGE_EXT:
+        return None
+    full = os.path.realpath(os.path.join(base, name))
+    if os.path.commonpath((os.path.realpath(base), full)) != os.path.realpath(base) or not os.path.isfile(full) or os.path.getsize(full) > 8 << 20:
+        return None
+    import base64
+    with open(full, 'rb') as f:
+        return f'data:{IMAGE_EXT[os.path.splitext(name)[1].lower()]};base64,' + base64.b64encode(f.read()).decode()
+
+
+def repo_dirs(record):
+    dirs = []
+    roots = record.get('roots') if isinstance(record.get('roots'), list) else [record.get('root')]
+    for root in roots:
+        if not isinstance(root, str):
+            continue
+        if '/wt/' in root:
+            base, rest = root.split('/wt/', 1)
+            root = os.path.join(base, rest.split('@', 1)[0])
+        if not os.path.isdir(root):
+            root = record.get('repo') if isinstance(record.get('repo'), str) else None
+        if root and os.path.isdir(root):
+            root = os.path.realpath(root)
+            if root not in dirs:
+                dirs.append(root)
+    return dirs
+
+
+def find_links(record):
+    ident, links = record.get('id'), []
+    branch = f'task/{ident}'
+    deadline = time.monotonic() + 45
+    for path in repo_dirs(record):
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            check = subprocess.run(['git', '-C', path, 'rev-parse', '--is-inside-work-tree'], capture_output=True, text=True, timeout=min(5, remaining))
+            if check.returncode or check.stdout.strip() != 'true':
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            remote = subprocess.run(['git', '-C', path, 'remote', 'get-url', 'origin'], capture_output=True, text=True, timeout=min(5, remaining)).stdout.strip()
+            if not remote:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if 'github.com' in remote:
+                out = subprocess.run(['gh', 'pr', 'list', '--head', branch, '--state', 'all', '--json', 'url,state,title'],
+                                     cwd=path, capture_output=True, text=True, timeout=min(25, remaining)).stdout
+                items = [(m.get('url'), m.get('state'), m.get('title')) for m in json.loads(out or '[]')]
+            else:
+                out = subprocess.run(['glab', 'mr', 'list', '--source-branch', branch, '--all', '-F', 'json'],
+                                     cwd=path, capture_output=True, text=True, timeout=min(25, remaining)).stdout
+                items = [(m.get('web_url'), m.get('state'), m.get('title')) for m in json.loads(out or '[]')]
+        except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+            continue
+        for url, state, title in items:
+            if isinstance(url, str) and url.startswith('https://'):
+                links.append(dict(repo=os.path.basename(path), url=url, state=str(state or '').lower(), title=redact.redact(str(title or ''), limit=120)))
+    return links
+
+
+def report_file(record):
+    ident = record.get('id') or ''
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    if not isinstance(root, str) or not ID.fullmatch(ident):
+        return None
+    for rel in (os.path.join('docs', 'reports', ident + '.md'), os.path.join('docs', 'archive', 'reports', ident + '.md')):
+        path = os.path.join(root, rel)
+        if inside(root, path) and os.path.isfile(path):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    return redact.redact(f.read(65536), limit=None)
+            except OSError:
+                return None
+    return None
+
+
+def review_text(full):
+    if not full:
+        return None
+    checks, verdict, reviewer, out, grab = [], None, None, [], False
+    for line in full.splitlines():
+        if line.startswith(('Verify PASS:', 'Verify FAIL:', 'Verify FLAKY:')):
+            checks.append('- ' + ('\u2705 ' if 'PASS' in line[:12] else '\u274c ') + line.split(':', 1)[1].strip()[:160])
+        elif line.startswith('Verdict:') and verdict is None:
+            verdict = line[8:].strip()
+        elif line.startswith('Reviewer:') and reviewer is None:
+            reviewer = line[9:].strip().strip('`').split(' ')[0]
+        elif line.strip() == 'Reviewer output:':
+            grab = True
+        elif line.strip() == 'Fix round diff stat:':
+            grab = False
+        elif grab:
+            out.append(line)
+    parts = [f"**Verdict:** {verdict or 'none'} \u00b7 **Reviewer:** {reviewer or 'none'}"]
+    if checks:
+        parts.append('**Automatic checks (Verify)**\n' + '\n'.join(dict.fromkeys(checks)))
+    if any(l.strip() for l in out):
+        parts.append('**Reviewer report**\n\n' + '\n'.join(out).strip())
+    return redact.redact('\n\n'.join(parts)[:65536], limit=None)
+
+
+def run_record(ident):
+    try:
+        with open(os.path.join(RUNS, ident + '.run.json'), encoding='utf-8') as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def minutes(a, b):
+    ta, tb = timestamp(a), timestamp(b)
+    if ta.year < 2000 or tb.year < 2000 or tb < ta:
+        return None
+    return round((tb - ta).total_seconds() / 60, 1)
+
+
+def chain_timing(record):
+    ident = record.get('id') or ''
+    coder, review, fix = run_record(ident), run_record(ident + '-review'), run_record(ident + '-fix')
+    steps = []
+    if coder:
+        steps.append(('Code', minutes(coder.get('started'), coder.get('ended'))))
+    if coder and review:
+        steps.append(('Verify', minutes(coder.get('ended'), review.get('started'))))
+    if review:
+        steps.append(('Review', minutes(review.get('started'), review.get('ended'))))
+    if fix:
+        steps.append(('Fix', minutes(fix.get('started'), fix.get('ended'))))
+    end = chain_end(record) if record.get('state') != 'running' else NOW.isoformat()
+    total = minutes(record.get('started'), end)
+    steps = [dict(name=n, minutes=m) for n, m in steps if m is not None]
+    spent = sum(x['minutes'] for x in steps)
+    if not steps or not total or steps[0]['name'] != 'Code' or steps[0]['minutes'] < 1 or spent > total * 1.05 or spent < total * 0.5:
+        return None
+    if not any(x['name'] == 'Verify' for x in steps) and total - spent >= 0.5:
+        steps.insert(1, dict(name='Verify', minutes=round(total - spent, 1)))
+    return dict(steps=steps, total=total)
+
+
+def chain_cost(record):
+    ident = record.get('id') or ''
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    if not isinstance(root, str):
+        return None
+    path = os.path.join(root, 'docs', 'token_log.md')
+    if not inside(root, path):
+        return None
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            rows = [l for l in f if l.startswith('|') and f'| {ident} |' in l]
+    except OSError:
+        return None
+    if not rows:
+        return None
+    cells = [c.strip() for c in rows[-1].strip().strip('|').split('|')]
+    if len(cells) < 4:
+        return None
+    text = re.sub(r'\s*\([^)]*\)', '', cells[3])
+    return redact.redact(text, limit=140) or None
+
+
+def chain_bug(record, brief):
+    ident = record.get('id') or ''
+    text = brief or ''
+    url = None
+    for match in re.finditer(r'https://[^\s<>]+', text):
+        candidate = match.group(0).rstrip('>).,')
+        try:
+            host = (urlsplit(candidate).hostname or '').lower()
+        except ValueError:
+            continue
+        if any(host == domain or host.endswith('.' + domain) for domain in ('meegle.com', 'feishu.cn', 'larksuite.com', 'feishu.com')):
+            url = candidate
+            break
+    num = re.search(r'(?:Meegle|meegle)[ #:]*([0-9]{6,})', text) or (re.search(r'/([0-9]{6,})', url) if url else None)
+    if not num and not url:
+        return None
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    posted = False
+    path = os.path.join(root, 'build', 'logs', ident + '.tracker') if isinstance(root, str) else None
+    if path and inside(root, path):
+        try:
+            with open(path, encoding='utf-8') as f:
+                posted = any('done comment' in l for l in f)
+        except OSError:
+            pass
+    return dict(id=num.group(1) if num else None, url=url.rstrip('>).,') if url else None, qc_posted=posted)
+
+
+def week_stats(chains):
+    done = [c for c in chains if isinstance(c.get('state'), str) and c['state'].startswith('READY')]
+    first = [c for c in done if 'fix round' not in c['state']]
+    totals = [m for m in (minutes(c.get('started'), chain_end(c)) for c in done) if m]
+    return dict(shipped=len(done), first_pass=round(100 * len(first) / len(done)) if done else None,
+                avg_minutes=round(sum(totals) / len(totals)) if totals else None)
+
+
+VENDOR = {'codex': 'OpenAI', 'agy': 'Google', 'deepcode': 'DeepSeek', 'deepseek': 'DeepSeek', 'opencode': 'DeepSeek', 'claude': 'Anthropic', 'qwen': 'Alibaba'}
+
+
+def vendor(agent, model):
+    if isinstance(model, str) and model.startswith('claude'):
+        return 'Anthropic'
+    return VENDOR.get(agent or '', agent or '')
+
+
+def chain_route(record, brief, full):
+    head = {}
+    for line in (brief or '').splitlines()[:12]:
+        for part in line.split('\u00b7'):
+            if ':' in part:
+                k, v = part.split(':', 1)
+                head[k.strip().lower()] = v.strip()
+    def who(label):
+        m = re.search(r'^' + label + r': `agent-(\w+) \S+(?:.*?--model (\S+))?', full or '', re.M)
+        return (m.group(1), m.group(2)) if m else (None, None)
+    c_agent, c_model = who('Coder')
+    r_agent, r_model = who('Reviewer')
+    if not c_agent:
+        return None
+    return dict(size=head.get('size'), lane=head.get('lane'), coder=c_model or c_agent, coder_vendor=vendor(c_agent, c_model),
+                reviewer=(r_model or r_agent) if r_agent else None, reviewer_vendor=vendor(r_agent, r_model) if r_agent else None)
+
+
+def feed(runs, chains):
+    events = []
+    for r in runs:
+        ident = r.get('id') or ''
+        if is_subagent(r) or not isinstance(ident, str) or r.get('agent') not in VENDOR or 'smoke' in ident:
+            continue
+        role = 'review' if ident.endswith('-review') else 'fix' if ident.endswith('-fix') else 'code'
+        base = re.sub(r'-(review|fix)$', '', ident)
+        who = vendor(r.get('agent'), r.get('model'))
+        name = {'code': 'Developer', 'review': 'Reviewer', 'fix': 'Developer'}[role]
+        verb = {'code': 'started coding', 'review': 'started reviewing', 'fix': 'started a fix round on'}[role]
+        events.append((r.get('started'), role, f"{name} ({who}) {verb} {base}", base, repo_name(r.get('cwd'))))
+        status = str(r.get('status') or '')
+        if r.get('ended'):
+            ok = status in ('exit 0', 'done')
+            events.append((r.get('ended'), 'ok' if ok else 'warn', f"{name} finished {base}" if ok else f"{name} stopped on {base} ({status[:40]})", base, repo_name(r.get('cwd'))))
+    for c in chains:
+        st = str(c.get('state') or '')
+        if st.startswith('READY'):
+            events.append((chain_end(c), 'ready', f"{c.get('id')} passed all checks \u2192 ready for human merge", c.get('id'), repo_name(c.get('root'))))
+        elif st.startswith('NEEDS-PM'):
+            events.append((chain_end(c), 'pm', f"{c.get('id')} needs a PM decision: {st[9:].strip()[:50]}", c.get('id'), repo_name(c.get('root'))))
+    events = [e for e in events if timestamp(e[0]).year > 2000]
+    events.sort(key=lambda e: timestamp(e[0]), reverse=True)
+    return [dict(at=timestamp(t).isoformat(), kind=k, text=redact.redact(x, limit=140), id=i, repo=rp) for t, k, x, i, rp in events[:20]]
+
+
+def chain_title(record):
+    ident = record.get('id') or ''
+    brief = record.get('brief')
+    root = record.get('logs_root') or record.get('repo') or record.get('root')
+    briefs = [brief] if isinstance(brief, str) else []
+    if isinstance(root, str):
+        briefs.append(os.path.join(root, 'docs', 'archive', 'tasks', ident + '.md'))
+    try:
+        for brief in briefs:
+            if not brief.endswith('.md') or not inside(root, brief) or not os.path.isfile(brief):
+                continue
+            with open(brief, encoding='utf-8', errors='replace') as f:
+                line = f.readline().strip().lstrip('#').strip()
+            line = re.sub(r'^' + re.escape(ident) + r'\s*[\u2014\u2013:-]+\s*', '', line)
+            if line:
+                return redact.redact(line, limit=110)
+        brief = record.get('brief')
+        if isinstance(root, str):
+            report = os.path.join(root, 'docs', 'reports', ident + '.md')
+            if inside(root, report) and os.path.isfile(report):
+                with open(report, encoding='utf-8', errors='replace') as f:
+                    for line in f:
+                        if line.startswith('Changed:'):
+                            return redact.redact(line[8:].strip(), limit=110) or None
+        rel = os.path.relpath(brief, root) if isinstance(brief, str) and brief.endswith('.md') and inside(root, brief) else None
+        if rel and not rel.startswith('..'):
+            return git_title(root, rel, ident)
+    except Exception:
+        return None
+    return None
+
+
+TITLES = os.path.join(RUNS, '.titles.json')
+
+
+def git_title(root, rel, ident):
+    try:
+        with open(TITLES, encoding='utf-8') as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    if ident in cache:
+        return cache[ident] if isinstance(cache[ident], str) and cache[ident] else None
+    title = ''
+    try:
+        out = subprocess.run(['git', '-C', root, 'log', '--all', '-1', '--format=%H', '--diff-filter=D', '--', rel],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        if out:
+            text = subprocess.run(['git', '-C', root, 'show', f'{out}^:{rel}'], capture_output=True, text=True,
+                                  errors='replace', timeout=5).stdout
+            line = (text.splitlines() or [''])[0].strip().lstrip('#').strip()
+            line = re.sub(r'^' + re.escape(ident) + r'\s*[\u2014\u2013:-]+\s*', '', line)
+            title = redact.redact(line, limit=110) if line else ''
+    except (OSError, subprocess.SubprocessError):
+        return None
+    cache[ident] = title
+    try:
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=os.path.dirname(TITLES), delete=False) as f:
+                tmp = f.name
+                json.dump(cache, f)
+            os.replace(tmp, TITLES)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+    except OSError:
+        pass
+    return title or None
+
+
+def activity(runs):
+    hours = [0] * 24
+    for r in runs:
+        ts = timestamp(r.get('started'))
+        if ts >= NOW - datetime.timedelta(days=30):
+            hours[ts.astimezone().hour] += 1
+    return hours
 
 
 FINDING = re.compile(r'^(?P<where>\S+:\d+(?:-\d+)?)\s+[\u2014\u2013-]+\s+(?P<text>.+)$')
@@ -274,7 +708,7 @@ def records(subdir, suffix, chain=False):
 
 
 def recent(record, state):
-    return state == 'running' or timestamp(record.get('ended') or record.get('started')) >= NOW - datetime.timedelta(days=1)
+    return state == 'running' or timestamp(chain_end(record) or record.get('ended') or record.get('started')) >= NOW - datetime.timedelta(days=7)
 
 
 def main(args):
@@ -286,7 +720,7 @@ def main(args):
         rows.sort(key=lambda r: (r['status'] == 'running', timestamp(r['started'])), reverse=True)
         rows_chain = [chain_row(c) for c in chains if recent(c, c.get('state'))]
         rows_chain.sort(key=lambda c: (c['state'] == 'running', timestamp(c['started'])), reverse=True)
-        print(json.dumps(dict(generated=NOW.isoformat(), runs=rows[:50], chains=rows_chain[:50], skipped=skipped + bad)))
+        print(json.dumps(dict(generated=NOW.isoformat(), runs=rows[:50], chains=rows_chain[:50], skipped=skipped + bad, activity=activity(runs), stats=week_stats([c for c in chains if recent(c, c.get('state'))]), feed=feed([r for r in runs if recent(r, '')], [c for c in chains if recent(c, c.get('state'))]))))
         return 0
     if args == ['--quota']:
         result = dict(generated=NOW.isoformat(), quota=[])
@@ -306,6 +740,20 @@ def main(args):
                 error = error.decode('utf-8', 'replace')
             result['error'] = ' '.join(error.splitlines())
         print(json.dumps(result))
+        return 0
+    if len(args) == 2 and args[0] == '--links' and ID.fullmatch(args[1]):
+        chains, _ = records('chains', '.json', True)
+        chain = next((c for c in chains if c['id'] == args[1]), None)
+        print(json.dumps(dict(id=args[1], links=find_links(chain) if chain else [])))
+        return 0
+    if len(args) == 3 and args[0] == '--image' and ID.fullmatch(args[1]):
+        chains, _ = records('chains', '.json', True)
+        chain = next((c for c in chains if c['id'] == args[1]), None)
+        data = read_shot(chain, args[2]) if chain else None
+        if not data:
+            print('image not found', file=sys.stderr)
+            return 1
+        print(json.dumps(dict(id=args[1], name=args[2], data=data)))
         return 0
     if len(args) != 2 or args[0] not in ('--detail', '--answer') or not ID.fullmatch(args[1]):
         print('invalid arguments or id', file=sys.stderr)
@@ -345,7 +793,8 @@ def main(args):
             tail = safe_read(run['cwd'], os.path.basename(run['log']), True)
         elif os.path.commonpath((os.path.abspath(run['cwd']), os.path.abspath(run['log']))) != os.path.abspath(run['cwd']):
             log_note = 'log outside repo: ' + run['log']
-    print(json.dumps(dict(id=ident, run=run_row(run) if run else None, chain=chain_row(chain) if chain else None, summary=summary, log_tail=tail, log_note=log_note, verdict=verdict, findings=findings)))
+    brief_text = brief_file(chain) if chain else None
+    print(json.dumps(dict(id=ident, route=chain_route(chain, brief_text, full) if chain else None, timing=chain_timing(chain) if chain else None, cost=chain_cost(chain) if chain else None, bug=chain_bug(chain, brief_text) if chain else None, report=report_file(chain) if chain else None, review=review_text(full), brief=brief_text, shots=list_shots(chain) if chain else [], run=run_row(run) if run else None, chain=chain_row(chain) if chain else None, summary=summary, log_tail=tail, log_note=log_note, verdict=verdict, findings=findings)))
     return 0 if run or chain else 1
 
 

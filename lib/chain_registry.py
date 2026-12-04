@@ -631,7 +631,7 @@ def dispatch(args):
     if args[0] == 'finish':
         record = read(os.path.join(DIRECTORY, args[1] + '.json'))
         if record:
-            record['state'] = args[2]; record['phase'] = 'done'; write(record)
+            record['state'] = args[2]; record['phase'] = 'done'; record['ended'] = now().isoformat(); write(record)
         return 0
     if args[0] == 'phase':
         return phase(args[1:])
