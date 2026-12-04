@@ -20,18 +20,37 @@ python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" <<'PY'
 import json, os, sys
 p=sys.argv[1]; c=json.load(open(p))
 assert os.stat(p).st_mode & 0o777 == 0o600
-assert c['permission'] == {'edit':'deny','bash':'deny','webfetch':'deny'}
+assert c['permission'] == {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
+assert c['experimental']['continue_loop_on_deny'] is True
 assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
 assert c['provider']['deploy']['options']['baseURL'] == 'https://api.deploy.com/api/v1'
 PY
 [[ "${FAKE_SLOW:-}" != 1 ]] || sleep 30
-printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"a:1 — fix one\nVERDICT: FIX"}}'
+case "${FAKE_CASE:-}" in
+    deny)
+        printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"checking external path"}}'
+        printf '\033[93m\033[1m! \033[0mpermission requested: external_directory (/usr/bin/*); auto-rejecting\n'
+        ;;
+    empty)
+        ;;
+    *)
+        printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"a:1 — fix one\nVERDICT: FIX"}}'
+        ;;
+esac
 printf '%s\n' '{"type":"step_finish","sessionID":"ses_test","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
 SH
 chmod +x "$T/bin/opencode"
 agent-opencode TEST --role review hello >/dev/null
 grep -qx "a:1 — fix one" build/logs/TEST.out
 grep -qx "VERDICT: FIX" build/logs/TEST.out
+! grep -q '^NO VERDICT:' build/logs/TEST.out
+FAKE_CASE=deny agent-opencode DENY --role review hello >/dev/null
+grep -qx "checking external path" build/logs/DENY.out
+grep -qxF "NO VERDICT: session stopped after denied external_directory (/usr/bin/*)" build/logs/DENY.out
+FAKE_CASE=empty agent-opencode EMPTY --role review hello >/dev/null
+grep -qxF "NO VERDICT: session ended without a verdict" build/logs/EMPTY.out
+FAKE_CASE=empty agent-opencode RESEMPTY hello >/dev/null
+! grep -q '^NO VERDICT:' build/logs/RESEMPTY.out
 python3 - "$AGENT_RUNS_DIR/TEST.run.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1])); assert r['provider']=='deploycom'; assert r['capMinutes']==75; assert r['usage']['requests']==1; assert r['usage']['prompt']==13; assert r['usage']['cached']==3; assert r['usage']['output']==5

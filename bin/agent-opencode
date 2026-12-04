@@ -97,7 +97,24 @@ chmod 700 "$SCRATCH" "$SCRATCH/config" "$SCRATCH/config/opencode" "$SCRATCH/data
 python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" <<'PY'
 import json, sys
 p, base, model = sys.argv[1:]
-config = {'$schema':'https://opencode.ai/config.json', 'provider':{'deploy':{'npm':'@ai-sdk/openai-compatible','name':'Deploy','options':{'baseURL':base,'apiKey':'{env:DEPLOY_API_KEY}'},'models':{model:{'name':model}}}}, 'permission':{'edit':'deny','bash':'deny','webfetch':'deny'}}
+config = {
+    '$schema': 'https://opencode.ai/config.json',
+    'provider': {
+        'deploy': {
+            'npm': '@ai-sdk/openai-compatible',
+            'name': 'Deploy',
+            'options': {'baseURL': base, 'apiKey': '{env:DEPLOY_API_KEY}'},
+            'models': {model: {'name': model}},
+        }
+    },
+    'permission': {
+        'edit': 'deny',
+        'bash': 'deny',
+        'webfetch': 'deny',
+        'external_directory': 'deny',
+    },
+    'experimental': {'continue_loop_on_deny': True},
+}
 with open(p,'w') as f: json.dump(config,f)
 PY
 chmod 600 "$SCRATCH/config/opencode/opencode.json" || exit 2
@@ -121,6 +138,24 @@ for line in sys.stdin:
         if isinstance(part, dict) and isinstance(part.get("text"), str):
             print(part["text"])
 ' | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+    if ! python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.out" | python3 -c '
+import sys
+lines = {line.rstrip("\r\n") for line in sys.stdin}
+sys.exit(0 if ("VERDICT: PASS" in lines or "VERDICT: FIX" in lines) else 1)
+'; then
+        reason=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 -c '
+import re, sys
+ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+pat = re.compile(r"permission requested:\s*([^\s(]+)\s*\((.+?)\);\s*auto-rejecting")
+reason = "session ended without a verdict"
+for raw in sys.stdin.buffer:
+    m = pat.search(ansi.sub("", raw.decode("utf-8", "replace")))
+    if m:
+        reason = f"session stopped after denied {m.group(1)} ({m.group(2)})"
+print(reason)
+')
+        printf 'NO VERDICT: %s\n' "$reason" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out" || exit 3
+    fi
 else
     python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
 fi
