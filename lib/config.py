@@ -24,6 +24,7 @@ DEFAULTS = {
     "repo.check": "",
     "repo.code_delta": "",
     "repo.regen_paths": [],
+    "repo.check_ignore_paths": [],
     "pm.pm_dir": "docs",
     "pm.status_keep_days": 5,
     "pm.max_workers": 1,
@@ -54,7 +55,7 @@ DEFAULTS = {
     "tracker.deploy_check": "",
     "tracker.deploy_env": "",
 }
-ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed"}
+ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed"}
 BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},

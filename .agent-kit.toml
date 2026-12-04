@@ -3,6 +3,7 @@ forge = "github"
 base_branch = "main"
 branch_prefix = "task/"
 check = "bash test/all.sh"
+check_ignore_paths = ["docs/STATUS.md", "docs/token_log.md", "docs/HISTORY.md", "docs/tasks/*", "docs/reports/*"]
 
 [pm]
 pm_dir = "docs"
