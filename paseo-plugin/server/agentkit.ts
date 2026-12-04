@@ -1,5 +1,5 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import { snapshotRpc, detailRpc, quotaRpc, answerRpc, imageRpc, linksRpc } from "../shared/agentkit";
+import { snapshotRpc, detailRpc, quotaRpc, tokensRpc, answerRpc, imageRpc, linksRpc } from "../shared/agentkit";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +73,17 @@ export const quota = async ({ force }: { force?: boolean } = {}): Promise<QuotaR
     return lastResult;
   }
   return inFlight || startRefresh();
+};
+type TokensResult = RpcOutput<typeof tokensRpc>;
+let tokenCache: TokensResult | null = null;
+let tokenTime = 0;
+let tokenFlight: Promise<TokensResult> | null = null;
+export const tokens = async ({ force }: { force?: boolean } = {}): Promise<TokensResult> => {
+  if (!force && tokenCache && Date.now() - tokenTime < 60000) return tokenCache;
+  if (!tokenFlight) tokenFlight = invoke<TokensResult>(["--tokens"], undefined, 60000).then(value => {
+    tokenCache = value; tokenTime = Date.now(); return value;
+  }).finally(() => { tokenFlight = null; });
+  return tokenFlight;
 };
 export const image = ({ id, name }: { id: string; name: string }) => invoke<RpcOutput<typeof imageRpc>>(["--image", id, name], undefined, 20000);
 export const links = ({ id }: { id: string }) => invoke<RpcOutput<typeof linksRpc>>(["--links", id], undefined, 60000);

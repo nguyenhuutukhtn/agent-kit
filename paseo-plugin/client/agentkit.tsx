@@ -4,11 +4,12 @@ import { Icon, Markdown, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { snapshotRpc, detailRpc, quotaRpc } from "../shared/agentkit";
+import { snapshotRpc, detailRpc, quotaRpc, tokensRpc } from "../shared/agentkit";
 import type { Chain, Kind, Run } from "../shared/agentkit";
 import { AnswerSheet } from "./answer";
 import { ICON, KIND_ICON as KIND_ICON_FOR } from "./icons";
 import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
+import { TokensSection } from "./tokens";
 import { QuotaList } from "./quota";
 import { TeamBoard } from "./team";
 import { Shots } from "./shots";
@@ -41,7 +42,8 @@ function Track({ ui, step, kind }: { ui: UI; step: number; kind: Kind }) {
 
 export function Main({ theme, layout, openScreen }: PluginScreenProps & { openScreen: (input: PluginOpenScreenInput) => void }) {
   const ui: UI = { theme, compact: layout.compact }, c = theme.colors;
-  const snapshot = useRpc(snapshotRpc), quota = useRpc(quotaRpc);
+  const snapshot = useRpc(snapshotRpc), quota = useRpc(quotaRpc), tokens = useRpc(tokensRpc);
+  const tokenQuery = useQuery({ queryKey: ["agentkit", "tokens"], queryFn: () => tokens({}), refetchInterval: 60000, retry: 1 });
   const forceQuotaRef = useRef(false);
   const data = useQuery({ queryKey: ["agentkit", "snapshot"], queryFn: () => snapshot({}), refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
   const q = useQuery({
@@ -69,6 +71,7 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
   const runs = data.data?.runs ?? [], chains = data.data?.chains ?? [];
   const counts = new Map<string, number>();
   for (const r of [...runs, ...chains]) counts.set(r.repo || "unknown", (counts.get(r.repo || "unknown") || 0) + 1);
+  for (const bucket of tokenQuery.data?.series.month ?? []) for (const project of bucket.projects) if (!counts.has(project.name)) counts.set(project.name, 0);
   const repos = [...counts.keys()].sort();
   const active = repo && counts.has(repo) ? repo : null;
   const inRepo = (r: { repo: string | null }) => !active || (r.repo || "unknown") === active;
@@ -178,6 +181,8 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
         {q.isLoading && <Skeleton ui={ui} />}
         {entries.some(section => section.entries.length > 0) && <QuotaList ui={ui} entries={entries} onRetry={retryQuota} />}
       </View>
+
+      <TokensSection ui={ui} data={tokenQuery.data} loading={tokenQuery.isLoading} error={tokenQuery.error} retry={() => { void tokens({ force: true }).then(() => tokenQuery.refetch()); }} repo={active} selectRepo={setRepo} now={now} />
 
       {(finished.length > 0 || hiddenSub > 0) && <View style={{ gap: 10 }}>
         <Head ui={ui} title="Recent" right={!older && (finished.length > 5 || hiddenSub > 0) ? <Pressable accessibilityRole="button" onPress={() => setOlder(true)} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ fontSize: TYPE.sm, fontWeight: "500", color: c.accent }}>See all</Text></Pressable> : undefined} />

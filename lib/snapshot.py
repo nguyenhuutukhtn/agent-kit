@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 import chain_registry
+import close
 import redact
 import runstatus
 import safefile
@@ -711,7 +712,93 @@ def recent(record, state):
     return state == 'running' or timestamp(chain_end(record) or record.get('ended') or record.get('started')) >= NOW - datetime.timedelta(days=7)
 
 
+def token_snapshot():
+    now = datetime.datetime.now().astimezone()
+    override = os.environ.get('AGENT_KIT_SNAPSHOT_NOW')
+    if override:
+        now = datetime.datetime.fromisoformat(override.replace('Z', '+00:00')).astimezone()
+    today = now.date()
+    monday = today - datetime.timedelta(days=today.weekday())
+    def month_offset(offset):
+        n = today.year * 12 + today.month - 1 + offset
+        return datetime.date(n // 12, n % 12 + 1, 1)
+    starts = {'day': [today - datetime.timedelta(days=i) for i in range(13, -1, -1)],
+              'week': [monday - datetime.timedelta(weeks=i) for i in range(7, -1, -1)],
+              'month': [month_offset(-i) for i in range(5, -1, -1)]}
+    series = {}
+    for kind, dates in starts.items():
+        rows = []
+        for date in dates:
+            iso = date.isocalendar()
+            key = date.isoformat() if kind == 'day' else ('%04d-W%02d' % (iso[0], iso[1]) if kind == 'week' else date.strftime('%Y-%m'))
+            label = date.strftime('%a %-d %b') if kind == 'day' else (date.strftime('%-d %b') if kind == 'week' else date.strftime('%b %Y'))
+            rows.append(dict(key=key, label=label, start=date.isoformat(), input=0, cached=0, output=0, requests=0, projects=[]))
+        series[kind] = rows
+    runs, _ = records('', '.run.json')
+    archived, _ = records('archive', '.run.json')
+    roots = set()
+    for run in runs + archived:
+        path = run.get('cwd')
+        if not isinstance(path, str) or not os.path.isdir(path):
+            continue
+        path = os.path.abspath(path)
+        while not os.path.isdir(os.path.join(path, 'build', 'logs')) and not os.path.exists(os.path.join(path, '.git')):
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+        roots.add(path)
+    skipped = 0
+    for root in sorted(roots):
+        try:
+            directory = logs_fd(root)
+        except OSError:
+            continue
+        try:
+            names = [name for name in os.listdir(directory) if name.endswith('.usage.jsonl')]
+        finally:
+            os.close(directory)
+        for name in names:
+            try:
+                with os.fdopen(safe_file(root, name), 'rb') as handle:
+                    for line in handle:
+                        try:
+                            entry = json.loads(line.decode('utf-8'))
+                            if isinstance(entry, dict) and entry.get('usage') is None:
+                                continue
+                            if not isinstance(entry, dict) or not isinstance(entry.get('usage'), dict):
+                                raise ValueError('invalid entry')
+                            date = datetime.datetime.fromisoformat(entry['time'].replace('Z', '+00:00')).astimezone().date()
+                            usage = entry['usage']
+                            provider = entry.get('provider') or usage.get('provider') or '-'
+                            cached = close.ledger_number(usage, 'cached')
+                            values = dict(input=close.ledger_number(usage, 'prompt') + (cached if provider in close.CACHED_OUTSIDE_PROMPT else 0), cached=cached, output=close.ledger_number(usage, 'output'), requests=close.ledger_number(usage, 'requests'))
+                            keys = {'day': date.isoformat(), 'week': '%04d-W%02d' % date.isocalendar()[:2], 'month': date.strftime('%Y-%m')}
+                            for kind, rows in series.items():
+                                bucket = next((row for row in rows if row['key'] == keys[kind]), None)
+                                if bucket is None:
+                                    continue
+                                project = next ( (p for p in bucket['projects'] if p['name'] == repo_name(root)), None)
+                                if project is None:
+                                    project = dict(name=repo_name(root), input=0, cached=0, output=0, requests=0)
+                                    bucket['projects'].append(project)
+                                for key, value in values.items():
+                                    bucket[key] += value
+                                    project[key] += value
+                        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, UnicodeError, RecursionError):
+                            skipped += 1
+            except (OSError, ValueError, SystemExit):
+                skipped += 1
+    for rows in series.values():
+        for row in rows:
+            row['projects'].sort(key=lambda p: (-(p['input'] + p['output']), p['name']))
+    return dict(generated=now.isoformat(), skipped=skipped, series=series)
+
+
 def main(args):
+    if args == ['--tokens']:
+        print(json.dumps(token_snapshot()))
+        return 0
     if not args:
         runs, skipped = records('', '.run.json')
         chains, bad = records('chains', '.json', True)

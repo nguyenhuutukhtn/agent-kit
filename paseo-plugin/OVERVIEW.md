@@ -7,3 +7,5 @@ Open a chain or run for its status card, pipeline, reviewer findings and log tai
 The only write action answers a waiting worker. "Read and answer" opens a sheet with the question and the repo it belongs to; "Review and send" asks for one more confirmation ("Send to the <repo> worker?") before anything is sent. A failed send keeps your draft; an answer already given elsewhere sends nothing.
 
 The daemon runs `~/.local/bin/agent-kit` by default. Set `AGENT_KIT_BIN_DIR` in the daemon environment to use an agent-kit binary in another directory.
+
+The Tokens section shows worker usage by day, week, or month across projects.
