@@ -972,9 +972,9 @@ failed_verify_chain; touch "$T/verify-green"
 REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
 name='replacement after verify failed keeps one fix round'; check test "$swap_code" -eq 0; check count_is agent-route 1; check contains build/logs/task.chain.md 'READY (1 fix round)'
-failed_verify_chain; touch "$T/verify-green"; cp "$AGENT_RUNS_DIR/chains/task.json" "$T/failed-record"; printf changed >> tracked
+failed_verify_chain; touch "$T/verify-green"; printf changed >> tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
-name='replacement after verify failed refuses changed tree'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check test "$(cat "$T/check-count")" -eq 2; check count_is agent-deepseek 0; check cmp -s "$T/failed-record" "$AGENT_RUNS_DIR/chains/task.json"
+name='replacement after verify failed and hand fix reruns verify'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.log 'Replacement: rerunning Verify after PM fix (NEEDS-PM: verify failed:'; check contains build/logs/task.chain.md 'State: READY'; check count_is agent-deepseek 1; check entry_verified true
 git checkout -- tracked
 reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
 "$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1
