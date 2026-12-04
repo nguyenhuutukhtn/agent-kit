@@ -114,6 +114,9 @@ config = {
         'external_directory': 'deny',
     },
     'experimental': {'continue_loop_on_deny': True},
+    # Read-only worker: snapshots `git add --all` the work tree, including this scratch
+    # data dir when build/ is not ignored, and grow until the host runs out of memory.
+    'snapshot': False,
 }
 with open(p,'w') as f: json.dump(config,f)
 PY
