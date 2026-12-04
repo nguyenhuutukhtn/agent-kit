@@ -22,6 +22,7 @@ p=sys.argv[1]; c=json.load(open(p))
 assert os.stat(p).st_mode & 0o777 == 0o600
 assert c['permission'] == {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
 assert c['experimental']['continue_loop_on_deny'] is True
+assert c['snapshot'] is False
 assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
 assert c['provider']['deploy']['options']['baseURL'] == 'https://api.deploy.com/api/v1'
 PY
