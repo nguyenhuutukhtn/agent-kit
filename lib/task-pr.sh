@@ -12,7 +12,7 @@ workspace_pr_task() {
     # Nothing may be pushed until every repository passes the shared preflight.
     for ((i=0; i<${#ws_repos[@]}; i++)); do
         workspace_worktree_matches "${ws_repo_abss[i]}" "${ws_worktrees[i]}" "$ws_branch" || { echo "missing worktree for ${ws_repos[i]}: ${ws_worktrees[i]}" >&2; return 1; }
-        [[ -z $(git -C "${ws_worktrees[i]}" status --porcelain) ]] || { echo "refusing: working tree is dirty: ${ws_repos[i]}" >&2; return 1; }
+        check_tracked_clean "${ws_worktrees[i]}" all || { echo "refusing: working tree is dirty: ${ws_repos[i]}" >&2; return 1; }
         pr_state=$(cd "${ws_worktrees[i]}" && forge_pr_state "$ws_branch" || true)
         [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: MR for ${ws_repos[i]} is $pr_state" >&2; return 1; }
         pr_states+=("$pr_state")
@@ -27,18 +27,18 @@ workspace_pr_task() {
     for ((i=0; i<participant_count; i++)); do
         check_file=$(mktemp); check_status=0
         if [[ -n $check_cmd ]]; then
-            local stamp_name stamp_head
+            local stamp_name reuse_info reuse_sha reuse_skipped
             stamp_name="$id.${pr_repos[i]//\//__}.check.json"
-            stamp_head=$(git -C "${pr_worktrees[i]}" rev-parse HEAD)
-            if [[ -z $(git -C "${pr_worktrees[i]}" status --porcelain --untracked-files=no) && -z $(config repo.regen_paths) ]] &&
-                python3 "$safe_file" --root "$root" read "$stamp_name" 2>/dev/null | python3 -c '
-import json, sys
-try:
-    value=json.load(sys.stdin)
-    sys.exit(0 if type(value.get("status")) is int and value["status"] == 0 and value.get("head") == sys.argv[1] and value.get("command") == sys.argv[2] and value.get("repo") == sys.argv[3] else 1)
-except (ValueError, AttributeError): sys.exit(1)
-' "$stamp_head" "$check_cmd" "${pr_repos[i]}" && python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null; then
-                echo "agent-task: reusing check for ${pr_repos[i]} from ${stamp_head:0:7}" >&2
+            if reuse_info=$(check_stamp_reuse "${pr_worktrees[i]}" "$stamp_name" "$check_cmd" "${pr_repos[i]}") &&
+                python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null; then
+                reuse_sha=${reuse_info%%$'\t'*}
+                reuse_skipped=""
+                if [[ $reuse_info == *$'\t'* ]]; then reuse_skipped=${reuse_info#*$'\t'}; fi
+                if [[ -n $reuse_skipped ]]; then
+                    echo "agent-task: reusing check for ${pr_repos[i]} from $reuse_sha (ignored: $reuse_skipped)" >&2
+                else
+                    echo "agent-task: reusing check for ${pr_repos[i]} from $reuse_sha" >&2
+                fi
             else
                 run_check_log "${pr_worktrees[i]}" "$ws_base" "$check_cmd" "$id.${pr_repos[i]//\//__}.check.txt" "$stamp_name" "${pr_repos[i]}" "$id" >/dev/null || check_status=$?
                 python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null || true
@@ -78,7 +78,7 @@ section() {
 
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
-    [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "refusing: working tree is dirty" >&2; exit 1; }
+    check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
 
     local in_repo rel brief_commit pr_state check_cmd check_file check_status=0
@@ -112,7 +112,7 @@ pr_task() {
     while IFS= read -r -d '' entry; do
         path=${entry:3}
         case ${entry:0:2} in
-            R*|C*) IFS= read -r -d '' _ || true ;;
+            *R*|*C*) IFS= read -r -d '' original || true; [[ -n $original ]] && baseline+=("$original") ;;
         esac
         if [[ -n $path ]]; then baseline+=("$path"); fi
     done < <(git status --porcelain -z -uall)
@@ -120,15 +120,18 @@ pr_task() {
     check_cmd=$(config repo.check)
     check_file=$(mktemp); trap "rm -f '$check_file'" EXIT
     if [[ -n $check_cmd ]]; then
-        if ((${#regen_paths[@]} == 0)) && [[ -z $(git status --porcelain --untracked-files=no) ]] &&
-            python3 "$safe_file" --root "$root" read "$id.check.json" 2>/dev/null | python3 -c '
-import json, sys
-try:
-    stamp = json.load(sys.stdin)
-    sys.exit(0 if type(stamp.get("status")) is int and stamp["status"] == 0 and stamp.get("head") == sys.argv[1] and stamp.get("command") == sys.argv[2] else 1)
-except (ValueError, AttributeError): sys.exit(1)
-' "$(git rev-parse HEAD)" "$check_cmd" && python3 "$safe_file" --root "$root" read "$id.check.txt" >"$check_file" 2>/dev/null; then
-            echo "agent-task: reusing check from $(git rev-parse --short HEAD)" >&2
+        local reuse_info reuse_sha reuse_skipped
+        if ((${#regen_paths[@]} == 0)) &&
+            reuse_info=$(check_stamp_reuse "$root" "$id.check.json" "$check_cmd" "") &&
+            python3 "$safe_file" --root "$root" read "$id.check.txt" >"$check_file" 2>/dev/null; then
+            reuse_sha=${reuse_info%%$'\t'*}
+            reuse_skipped=""
+            if [[ $reuse_info == *$'\t'* ]]; then reuse_skipped=${reuse_info#*$'\t'}; fi
+            if [[ -n $reuse_skipped ]]; then
+                echo "agent-task: reusing check from $reuse_sha (ignored: $reuse_skipped)" >&2
+            else
+                echo "agent-task: reusing check from $reuse_sha" >&2
+            fi
         else
             run_repo_check "$root" "$base" "$check_cmd" "$id" >"$check_file" 2>&1 || check_status=$?
         fi
@@ -162,8 +165,8 @@ except (ValueError, AttributeError): sys.exit(1)
                 for allowed in "${regen_paths[@]}"; do [[ $path == "$allowed" ]] && found=true; done
                 [[ $found == true ]] || { echo "refusing: check changed non-regen path: $path" >&2; exit 1; }
             done
-            git add -- "${regen_paths[@]}"
-            commit_with_attribution "$id: regenerate configured paths" -- "${regen_paths[@]}"
+            git add -- "${generated[@]}"
+            commit_with_attribution "$id: regenerate configured paths" -- "${generated[@]}"
         fi
     fi
 
@@ -214,9 +217,12 @@ except (ValueError, AttributeError): sys.exit(1)
         removed=()
         while IFS= read -r path; do
             [[ -n $path ]] || continue
-            if git cat-file -e "HEAD:$path" 2>/dev/null; then git rm --quiet -- "$path"; removed+=("$path"); fi
+            seen=false
+            for prior in ${baseline[@]+"${baseline[@]}"}; do [[ $path == "$prior" ]] && seen=true; done
+            if [[ $seen == true ]]; then echo "agent-task: uncommitted changes, brief not removed: $path" >&2
+            elif git cat-file -e "HEAD:$path" 2>/dev/null; then git rm --quiet -- "$path"; removed+=("$path"); fi
         done < <(printf '%s\n' "$rel"; git ls-files "${rel%/*}/${id}-fix*.md")
-        if ((${#removed[@]})); then commit_with_attribution "$id: remove brief"; fi
+        if ((${#removed[@]})); then commit_with_attribution "$id: remove brief" -- "${removed[@]}"; fi
     fi
 
     if ! push_output=$(git push --quiet -u origin "$branch" 2>&1); then printf '%s\n' "$push_output" >&2; exit 1; fi

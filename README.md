@@ -110,7 +110,7 @@ Codex writing workers, DeepSeek, GLM, and Qwen use the shared jail when availabl
 ```
 bash test/all.sh
 ```
-Set `AGENT_TEST_JOBS` to change the default of 4 parallel jobs.
+Set `AGENT_TEST_JOBS` to change the default of 2 parallel jobs.
 
 Office 3D build-test prerequisite: `cd office3d && npm install`.
 Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).

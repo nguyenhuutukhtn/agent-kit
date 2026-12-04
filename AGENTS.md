@@ -2,7 +2,7 @@
 
 A PM session (pm-core loaded) follows pm-core; of these notes only the test, bash 3.2 and `timeout` rules apply to it.
 
-- Tests: `bash test/all.sh` (default 4 jobs; set `AGENT_TEST_JOBS` to change it). Each suite must finish within 60 s, except `test/run.sh` (about 120 s on the host) and `test/chain.sh` (120-245 s); a worker's sandbox cannot run the full check, so the PM runs it once on the host.
+- Tests: `bash test/all.sh` (default 2 jobs; set `AGENT_TEST_JOBS` to change it; `AGENT_TEST_ALL=1` forces the full list when `AGENT_TASK_BASE` is set). Each suite must finish within 60 s, except `test/run.sh` (about 120 s on the host) and `test/chain.sh` (120-245 s); a worker's sandbox cannot run the full check, so the PM runs it once on the host.
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - A new `test/*.sh` suite needs a line exactly `export AGENT_KIT_JAIL=off` (enforced by `test/jail-wrappers.sh`).
