@@ -228,37 +228,63 @@ workspace_section() {
 }
 
 workspace_body_write() {
-    local body_file=$1 check_file=$2 check_status=$3 linked=$4 current=$5 report report_file report_error report_status i
-    report_file=$(mktemp); report_error=$(mktemp)
-    {
-        echo "## Goal"; workspace_section Goal
-        echo "## Acceptance"; workspace_section Acceptance
-        if [[ -n $ws_version ]]; then echo; echo "## Version"; echo; echo "$ws_version"; fi
-        if [[ $ws_hotfix == yes ]]; then echo; echo "## Hotfix"; echo; echo "Back-merge/cherry-pick is the user's call."; fi
-        echo "## Worker report"; echo
-        report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
-        if [[ -n $report ]]; then
-            report_status=0
-            python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
-            if ((report_status == 0)); then echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
-            elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
+    local body_file=$1 check_file=$2 check_status=$3 linked=$4 current=$5 worktree=${6:-$root}
+    local pr_body report report_file report_error report_status i brief_tmp chain_file brief_display report_arg chain_arg
+    local linked_args=()
+    pr_body=$(config pr.body)
+    report_file=$(mktemp); report_error=$(mktemp); brief_tmp=$(mktemp); chain_file=$(mktemp)
+    if [[ $pr_body == full ]]; then
+        {
+            echo "## Goal"; workspace_section Goal
+            echo "## Acceptance"; workspace_section Acceptance
+            if [[ -n $ws_version ]]; then echo; echo "## Version"; echo; echo "$ws_version"; fi
+            if [[ $ws_hotfix == yes ]]; then echo; echo "## Hotfix"; echo; echo "Back-merge/cherry-pick is the user's call."; fi
+            echo "## Worker report"; echo
+            report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
+            if [[ -n $report ]]; then
+                report_status=0
+                python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
+                if ((report_status == 0)); then echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
+                elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
+                else echo "(no report file)"; fi
             else echo "(no report file)"; fi
-        else echo "(no report file)"; fi
-        if [[ -n $check_cmd ]]; then
-            echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
-            if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
-            echo '```'
+            if [[ -n $check_cmd ]]; then
+                echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
+                if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
+                echo '```'
+            fi
+            if [[ $linked == yes ]]; then
+                echo; echo "## Linked MRs"; echo
+                for ((i=0; i<${#pr_repos[@]}; i++)); do
+                    echo "- ${pr_repos[i]}: ${pr_urls[i]}"
+                    [[ ${pr_repos[i]} == "$current" ]] && echo "  (this MR)"
+                done
+            fi
+            if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
+        } >"$body_file"
+    else
+        printf '%s\n' "$brief" >"$brief_tmp"
+        brief_display=$brief_path
+        if [[ $(inside_repo "$brief_path") == yes ]]; then brief_display=${brief_path#"$root"/}; fi
+        report_arg=""
+        report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
+        if [[ -n $report ]] && python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
+            report_arg=$report_file
+        fi
+        chain_arg=""
+        if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+            chain_arg=$chain_file
         fi
         if [[ $linked == yes ]]; then
-            echo; echo "## Linked MRs"; echo
             for ((i=0; i<${#pr_repos[@]}; i++)); do
-                echo "- ${pr_repos[i]}: ${pr_urls[i]}"
-                [[ ${pr_repos[i]} == "$current" ]] && echo "  (this MR)"
+                linked_args+=("${pr_repos[i]}" "${pr_urls[i]}")
             done
         fi
-        if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
-    } >"$body_file"
+        pr_short_body "$brief_tmp" "$brief_display" "$id" "$worktree" "$ws_base" workspace \
+            "$report_arg" "$chain_arg" "$check_cmd" "$check_file" "$check_status" "$attribution" \
+            "$ws_version" "$ws_hotfix" "$linked" "$current" ${linked_args[@]+"${linked_args[@]}"} >"$body_file"
+    fi
     forge_body_cap body "$body_file"
-    rm -f "$report_file" "$report_error"
+    rm -f "$report_file" "$report_error" "$brief_tmp" "$chain_file"
 }
 

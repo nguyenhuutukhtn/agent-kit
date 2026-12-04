@@ -434,7 +434,7 @@ result "start on branch with commits hint" ec_onbranch_ok
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"
 printf '# E1 — External\n\n## Goal\nOutside goal text\n\n## Acceptance\nWorks\n' >"$PM/tasks/E1.md"
-printf '[repo]\ncheck = "echo CHECK-OK; echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' '$AGENT_TASK_BASE' "$PM" >"$R4/.agent-kit.toml"
+printf '[repo]\ncheck = "echo CHECK-OK; echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n\n[pr]\nbody = "full"\n' '$AGENT_TASK_BASE' "$PM" >"$R4/.agent-kit.toml"
 git -C "$R4" add .agent-kit.toml; git -C "$R4" commit -qm config; git -C "$R4" push -q
 before=$(git -C "$R4" rev-parse HEAD)
 (cd "$R4" && agent-task start E1 >/dev/null); start_external=$?
@@ -458,7 +458,7 @@ check_fixture() {
     CHECK_REPO=$(new_repo "$name")
     CHECK_PM="$T/$name-pm"; mkdir -p "$CHECK_PM/tasks"
     printf '# C1 — Check\n\n## Goal\nG\n' >"$CHECK_PM/tasks/C1.md"
-    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
+    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n\n[pr]\nbody = "full"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
     git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
     git -C "$CHECK_REPO" switch -qc task/C1
 }
@@ -609,7 +609,7 @@ result "check refuses wrong branch" test "$wrong_status" = 1
 R4M=$(new_repo missing-base)
 PM4M="$T/missing-base-pm"; mkdir -p "$PM4M/tasks"
 printf '# E2 — Missing base\n\n## Goal\nMissing base\n' >"$PM4M/tasks/E2.md"
-printf '[repo]\nbase_branch = "absent"\ncheck = "echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' '$AGENT_TASK_BASE' "$PM4M" >"$R4M/.agent-kit.toml"
+printf '[repo]\nbase_branch = "absent"\ncheck = "echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n\n[pr]\nbody = "full"\n' '$AGENT_TASK_BASE' "$PM4M" >"$R4M/.agent-kit.toml"
 git -C "$R4M" add .agent-kit.toml; git -C "$R4M" commit -qm config; git -C "$R4M" push -q
 git -C "$R4M" switch -qc task/E2
 : >"$GH_BODY_LOG"
@@ -753,7 +753,7 @@ result "untracked dir regen path" regendir_ok
 # 16. A failing code_delta is captured in the body before push and does not abort.
 R16=$(new_repo deltadelta)
 mkdir -p "$R16/docs/tasks"; printf '# D2 — Delta\n\n## Goal\nG\n' >"$R16/docs/tasks/D2.md"
-printf '[repo]\ncheck = "echo CHECK"\ncode_delta = "echo DELTA; exit 3"\n\n[pm]\nattribution = "none"\n' >"$R16/.agent-kit.toml"
+printf '[repo]\ncheck = "echo CHECK"\ncode_delta = "echo DELTA; exit 3"\n\n[pm]\nattribution = "none"\n\n[pr]\nbody = "full"\n' >"$R16/.agent-kit.toml"
 git -C "$R16" add .agent-kit.toml; git -C "$R16" commit -qm config; git -C "$R16" push -q
 (cd "$R16" && agent-task start D2 >/dev/null 2>"$T/deltadelta-start.err"); start16=$?
 unset GH_STATE GH_URL
@@ -880,6 +880,168 @@ cycle_ok() {
     bounded_nonzero 5 bash "$T/cycle-resolver.sh"
 }
 result "cyclic symlink hop limit" cycle_ok
+
+# 25. pr.body config validation and short PR body mode.
+RPB=$(new_repo prbody-cfg)
+pb_default=$(cd "$RPB" && agent-kit config pr.body)
+printf '[pr]\nbody = "full"\n' >"$RPB/.agent-kit.toml"
+pb_full=$(cd "$RPB" && agent-kit config pr.body)
+printf '[pr]\nbody = "verbose"\n' >"$RPB/.agent-kit.toml"
+(cd "$RPB" && agent-kit config pr.body >"$T/pb-bad.out" 2>"$T/pb-bad.err"); pb_bad=$?
+pb_cfg_ok() { [[ $pb_default == short && $pb_full == full && $pb_bad == 2 ]] && grep -q 'pr.body' "$T/pb-bad.err"; }
+result "config pr.body default, full, and invalid value" pb_cfg_ok
+
+# Short body with passing check, worker report (>5 changes, usage line, risks), chain log, default attribution.
+RS1=$(new_repo short-pass)
+mkdir -p "$RS1/docs/tasks"
+cat >"$RS1/.agent-kit.toml" <<TOML
+[repo]
+check = "echo noisy-pass-line-1; echo noisy-pass-line-2"
+code_delta = "touch $T/short-delta-ran; echo DELTA"
+TOML
+git -C "$RS1" add .agent-kit.toml; git -C "$RS1" commit -qm config; git -C "$RS1" push -q
+cat >"$RS1/docs/tasks/SH1.md" <<'MD'
+# SH1 — Short body pass
+Suggested agent: codex · Size: S · Device check: user
+
+## Goal
+Ship short owner PR body by default.
+Second sentence should not appear in short mode.
+
+## Acceptance
+- Should not be copied into the short PR body.
+MD
+(cd "$RS1" && agent-task start SH1 >/dev/null 2>"$T/sh1-start.err")
+printf 'changed\n' >>"$RS1/file.txt"
+git -C "$RS1" commit -qam work
+mkdir -p "$RS1/build/logs"
+cat >"$RS1/build/logs/SH1.out" <<'OUT'
+Result: PASS
+Verified: bash test/forge.sh
+Changed: [lib/a.sh](file:///home/u/r/lib/a.sh), lib/b.sh; lib/c.sh, lib/d.sh, lib/e.sh; lib/f.sh, lib/g.sh
+Deviations: kept fallback helper
+Needs user: confirm staging rollout
+Biggest consumer: test/forge.sh
+usage: 4 req, 1200 prompt, 150 out
+OUT
+cat >"$RS1/build/logs/SH1.chain.md" <<'CHAIN'
+# Chain SH1
+
+State: READY
+Coder: `agent-codex SH1 --model gpt-5.4`
+Coder exit: 0
+Reviewer: `agent-codex SH1-review --model gpt-5.4 --effort high`
+Verdict: PASS
+
+Verify PASS: bash -n lib/task-pr.sh
+Verify PASS: bash test/forge.sh
+
+Findings:
+CHAIN
+: >"$GH_BODY_LOG"; unset GH_STATE GH_URL
+(cd "$RS1" && agent-task pr SH1 >"$T/sh1-pr.out" 2>"$T/sh1-pr.err"); sh1_pr=$?
+short_pass_ok() {
+    local body="$RS1/build/logs/SH1.pr.md"
+    [[ $sh1_pr == 0 && -f $body && ! -e $T/short-delta-ran ]] &&
+    cmp -s "$body" "$GH_BODY_LOG" &&
+    [[ $(wc -l <"$body" | tr -d ' ') -le 20 ]] &&
+    grep -Fq 'Ship short owner PR body by default.' "$body" &&
+    ! grep -Fq 'Second sentence should not appear' "$body" &&
+    grep -Fq '**Changes**' "$body" &&
+    grep -Fxq -- '- lib/a.sh' "$body" && ! grep -Fq 'file://' "$body" &&
+    grep -Fxq -- '- lib/e.sh' "$body" &&
+    grep -Fxq -- '- and 2 more' "$body" &&
+    ! grep -Fq 'lib/f.sh' "$body" &&
+    grep -Fq '**Checks:** check PASS · review gpt-5.4 PASS · Verify 2 PASS' "$body" &&
+    grep -Fq '**Owner check:** user' "$body" &&
+    grep -Fq '**Risks / follow-ups:**' "$body" &&
+    grep -Fq 'confirm staging rollout' "$body" &&
+    grep -Fq 'kept fallback helper' "$body" &&
+    grep -Fq 'Brief: docs/tasks/SH1.md · logs: build/logs/SH1.*' "$body" &&
+    grep -Fq 'Claude Code' "$body" &&
+    ! grep -Fq 'usage:' "$body" &&
+    ! grep -Fq '## Check' "$body" &&
+    ! grep -Fq '## Acceptance' "$body" &&
+    ! grep -Fq 'noisy-pass-line' "$body"
+}
+result "short PR body passing check, report, chain log <= 20 lines" short_pass_ok
+
+# Short body with failing check (named failure + unrecognisable exit), attribution=none, omitted risks, and refused symlink report.
+RS2=$(new_repo short-fail)
+mkdir -p "$RS2/docs/tasks"
+cat >"$RS2/.agent-kit.toml" <<'TOML'
+[repo]
+check = "printf 'noisy log line\nFAIL suite-alpha\nnot ok 2 - test-beta\n'; exit 1"
+
+[pm]
+attribution = "none"
+TOML
+git -C "$RS2" add .agent-kit.toml; git -C "$RS2" commit -qm config; git -C "$RS2" push -q
+cat >"$RS2/docs/tasks/SH2.md" <<'MD'
+# SH2 — Short fail
+
+## Goal
+Report failing check names cleanly.
+
+## Acceptance
+Acceptance text omitted.
+MD
+(cd "$RS2" && agent-task start SH2 >/dev/null 2>"$T/sh2-start.err")
+printf 'changed2\n' >"$RS2/extra.txt"
+git -C "$RS2" add extra.txt; git -C "$RS2" commit -qm work2
+mkdir -p "$RS2/build/logs"
+printf 'Result: PASS\nChanged: extra.txt\nDeviations: none\nNeeds user: none\n' >"$T/secret-out"
+ln -s "$T/secret-out" "$RS2/build/logs/SH2.out"
+: >"$GH_BODY_LOG"; unset GH_STATE GH_URL
+(cd "$RS2" && agent-task pr SH2 >"$T/sh2-pr.out" 2>"$T/sh2-pr.err"); sh2_pr=$?
+short_fail_ok() {
+    local body="$RS2/build/logs/SH2.pr.md"
+    [[ $sh2_pr == 0 && -f $body ]] &&
+    [[ $(wc -l <"$body" | tr -d ' ') -le 20 ]] &&
+    grep -Fq '**Checks:** check FAIL: suite-alpha, test-beta' "$body" &&
+    grep -Fq '**Owner check:** none' "$body" &&
+    grep -Fxq -- '- extra.txt' "$body" &&
+    ! grep -Fq 'noisy log line' "$body" &&
+    ! grep -Fq 'Risks / follow-ups' "$body" &&
+    ! grep -Fq 'refused' "$body" &&
+    ! grep -Fq 'Claude Code' "$body"
+}
+result "short PR body failing check names, no tail, attribution none, symlink report omitted" short_fail_ok
+
+# Unrecognisable failure falls back to check FAIL (exit N); none risks omitted; long worker text trimmed to <= 200 chars.
+cat >"$RS2/.agent-kit.toml" <<'TOML'
+[repo]
+check = "echo mystery boom; exit 3"
+
+[pm]
+attribution = "none"
+TOML
+git -C "$RS2" commit -qam 'unrecognisable fail'
+rm -f "$RS2/build/logs/SH2.out"
+python3 - "$RS2/build/logs/SH2.out" <<'PYOUT'
+import sys
+with open(sys.argv[1], "w") as handle:
+    handle.write("Result: PASS\n")
+    handle.write("Changed: " + ("x" * 260) + "\n")
+    handle.write("Deviations: none\n")
+    handle.write("Needs user: None.\n")
+PYOUT
+export GH_STATE=OPEN GH_URL=https://example.test/pr/2
+(cd "$RS2" && agent-task pr SH2 >"$T/sh2b-pr.out" 2>"$T/sh2b-pr.err"); sh2b_pr=$?
+short_fail_exit_ok() {
+    local body="$RS2/build/logs/SH2.pr.md"
+    [[ $sh2b_pr == 0 ]] && grep -Fq '**Checks:** check FAIL (exit 3)' "$body" && ! grep -Fq 'mystery boom' "$body" &&
+    ! grep -Fq 'Risks / follow-ups' "$body" &&
+    python3 - "$body" <<'PYLEN'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+bullets = [line[2:] for line in lines if line.startswith("- ")]
+assert len(bullets) == 1 and len(bullets[0]) <= 200 and bullets[0].startswith("xxx")
+PYLEN
+}
+result "short PR body unrecognisable check failure shows exit code and trims long worker values" short_fail_exit_ok
+unset GH_STATE GH_URL
+
 result "forge suite does not leak temp user turns" test "$(real_user_turn_temp_leaks)" = "0"
 
 exit "$FAIL"

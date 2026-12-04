@@ -30,6 +30,7 @@ DEFAULTS = {
     "pm.max_workers": 1,
     "pm.briefs_dir": "",
     "pm.attribution": "default",
+    "pr.body": "short",
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
     "sandbox.net_checks": [],
     "sandbox.mise_dir": ".",
@@ -61,6 +62,7 @@ ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
     "pm.attribution": {"default", "none"},
+    "pr.body": {"short", "full"},
     "review.post": {"inline", "summary", "none"},
     "tracker.kind": {"", "meegle"},
 }

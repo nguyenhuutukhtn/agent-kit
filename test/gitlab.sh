@@ -93,6 +93,8 @@ attribution = "none"
 [review]
 post = "summary"
 label = "AI review"
+[pr]
+body = "full"
 CFG
 printf '%s\n' '# T1 — GitLab lifecycle' 'Repo: apps/a · Base: dev · Hotfix: no' '' '## Goal' 'Open a draft MR.' '' '## Acceptance' 'GitLab lifecycle works.' >"$WS/docs/tasks/T1.md"
 (cd "$WS" && agent-task start T1 >/dev/null)
