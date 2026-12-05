@@ -66,6 +66,12 @@ ENUMS = {
     "review.post": {"inline", "summary", "none"},
     "tracker.kind": {"", "meegle"},
 }
+ROUTING_ROLES = ("coding", "review", "research", "qc")
+ROUTING_KEYS = {
+    role + suffix
+    for role in ROUTING_ROLES
+    for suffix in ("", "_high", "_S", "_M", "_L")
+}
 SECTION = re.compile(r"^\[([A-Za-z0-9_-]+)\]$")
 ASSIGN = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$")
 CHECK_NAME = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
@@ -256,15 +262,18 @@ def validate_net_check(entry: str) -> None:
             raise ConfigError(f"bad sandbox.net_checks entry {label!r}: timeout must be 1..3600")
 
 
-def load(root: str, mode: str) -> dict:
+def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[str, int], str]:
     values = {key: value[:] if isinstance(value, list) else value for key, value in DEFAULTS.items()}
+    routing: dict[str, list[str]] = {}
+    routing_lines: dict[str, int] = {}
     path = os.path.join(root, ".agent-kit.toml")
     try:
         descriptor = open_regular_path(path, ".agent-kit.toml")
     except FileNotFoundError:
-        return effective_paths(values, root)
+        return effective_paths(values, root), routing, routing_lines, path
     section = ""
     seen = set()
+    allowed_sections = {key.split(".", 1)[0] for key in DEFAULTS} | {"routing"}
     with os.fdopen(descriptor, encoding="utf-8") as handle:
         for number, original in enumerate(handle, 1):
             try:
@@ -276,13 +285,32 @@ def load(root: str, mode: str) -> dict:
             match = SECTION.match(line)
             if match:
                 section = match.group(1)
-                if section not in {key.split(".", 1)[0] for key in DEFAULTS}:
+                if section not in allowed_sections:
                     raise ConfigError(f"{path}:{number}: unknown section {section}")
+                if section == "routing":
+                    routing_lines.setdefault("__section__", number)
                 continue
             match = ASSIGN.match(line)
             if not match or not section:
                 raise ConfigError(f"{path}:{number}: invalid syntax")
-            key = f"{section}.{match.group(1)}"
+            raw_key = match.group(1)
+            key = f"{section}.{raw_key}"
+            if section == "routing":
+                if raw_key not in ROUTING_KEYS:
+                    raise ConfigError(f"{path}:{number}: unknown key {key}")
+                if key in seen:
+                    raise ConfigError(f"{path}:{number}: duplicate key {key}")
+                raw_value = match.group(2)
+                if not (raw_value.startswith("[") and raw_value.endswith("]")):
+                    raise ConfigError(f"{path}:{number}: {key}: expected an array of strings")
+                try:
+                    value = split_array(raw_value)
+                except ConfigError as exc:
+                    raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
+                routing[raw_key] = value
+                routing_lines[raw_key] = number
+                seen.add(key)
+                continue
             if key not in DEFAULTS:
                 raise ConfigError(f"{path}:{number}: unknown key {key}")
             if key in seen:
@@ -346,7 +374,11 @@ def load(root: str, mode: str) -> dict:
             seen.add(key)
     if values['review.cap_minutes'] and values['review.target_minutes'] >= values['review.cap_minutes']:
         raise ConfigError(f"{path}: review.target_minutes must be below review.cap_minutes")
-    return effective_paths(values, root)
+    return effective_paths(values, root), routing, routing_lines, path
+
+
+def load(root: str, mode: str) -> dict:
+    return load_full(root, mode)[0]
 
 
 def workspace_repos(root: str, values: dict) -> list[str]:
@@ -745,6 +777,16 @@ def main() -> int:
                     print(f"{key} = {rendered}")
                 else:
                     print(f"{key} = {value}")
+        elif requested.startswith("routing."):
+            subkey = requested[len("routing."):]
+            if subkey not in ROUTING_KEYS:
+                raise ConfigError(f"unknown key {requested}")
+            import models
+            try:
+                registry = models.load_registry()
+            except models.RegistryError as exc:
+                raise ConfigError(str(exc)) from exc
+            emit(registry["routing"].get(subkey, []))
         elif requested not in values:
             raise ConfigError(f"unknown key {requested}")
         else:
