@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const SSH_VARS = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK"];
+const TOKEN_FILES = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const DEFAULT_ACCOUNT = "default";
+const LOOPBACK_SSH = "127.0.0.1 0 127.0.0.1 22";
+
+function realHome() {
+  return process.env.AGENT_REAL_HOME || process.env.HOME || os.homedir();
+}
+
+function accountsDir() {
+  return process.env.AGENT_AGY_ACCOUNTS_DIR || path.join(realHome(), ".config", "agent-kit", "agy-accounts");
+}
+
+function accountReady(account) {
+  if (account === DEFAULT_ACCOUNT) return true;
+  if (!ACCOUNT_NAME.test(account)) return false;
+  try {
+    if (!fs.statSync(path.join(accountsDir(), account)).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return TOKEN_FILES.some((file) => {
+    try {
+      const info = fs.statSync(path.join(accountsDir(), account, ".gemini", "antigravity-cli", file));
+      return info.isFile() && info.size > 0;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function listAccounts() {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(accountsDir(), { withFileTypes: true });
+  } catch {
+    entries = [];
+  }
+  const names = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === DEFAULT_ACCOUNT || !ACCOUNT_NAME.test(entry.name)) continue;
+    if (accountReady(entry.name)) names.push(entry.name);
+  }
+  names.sort();
+  return [DEFAULT_ACCOUNT, ...names];
+}
+
+function expandPath(value, home) {
+  return value
+    .split(path.delimiter)
+    .map((item) => {
+      if (item === "~") return home;
+      if (item.startsWith("~/")) return home + item.slice(1);
+      return item.replaceAll("${HOME}", home).replaceAll("$HOME", home);
+    })
+    .join(path.delimiter);
+}
+
+function accountEnv(account) {
+  const home = realHome();
+  const env = { ...process.env };
+  if (account === DEFAULT_ACCOUNT) {
+    env.HOME = home;
+    for (const key of SSH_VARS) delete env[key];
+    return env;
+  }
+  env.HOME = path.join(accountsDir(), account);
+  env.SSH_CONNECTION = process.env.SSH_CONNECTION || LOOPBACK_SSH;
+  env.AGENT_REAL_HOME = home;
+  env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig");
+  if (process.env.PATH) env.PATH = expandPath(process.env.PATH, home);
+  return env;
+}
+
+function findRealAgy() {
+  const configured = process.env.PASEO_AGY_REAL_BIN || process.env.AGY_REAL_BIN;
+  if (configured) return configured;
+  const self = (() => {
+    try {
+      return fs.realpathSync(process.argv[1]);
+    } catch {
+      return path.resolve(process.argv[1] || "");
+    }
+  })();
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, "agy");
+    try {
+      const real = fs.realpathSync(candidate);
+      if (real === self) continue;
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+    }
+  }
+  const fallback = path.join(realHome(), ".local", "bin", "agy");
+  try {
+    fs.accessSync(fallback, fs.constants.X_OK);
+    return fallback;
+  } catch {
+  }
+  throw new Error("agy binary not found");
+}
+
+function parseModelArg(args) {
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === "--model" && index + 1 < args.length) {
+      return { index: index + 1, equal: false, value: args[index + 1] };
+    }
+    if (args[index].startsWith("--model=")) {
+      return { index, equal: true, value: args[index].slice("--model=".length) };
+    }
+  }
+  return null;
+}
+
+function parseAccountModel(value) {
+  const separator = value.indexOf("/");
+  if (separator <= 0) return null;
+  const account = value.slice(0, separator);
+  if (!ACCOUNT_NAME.test(account)) return null;
+  return { account, model: value.slice(separator + 1) };
+}
+
+function runDirect(args, env = process.env) {
+  const agy = findRealAgy();
+  const child = spawn(agy, args, { cwd: process.cwd(), env, stdio: "inherit" });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      try {
+        child.kill(signal);
+      } catch {
+      }
+    });
+  }
+  child.on("error", (error) => {
+    console.error(`agy-wrapper: ${error.message}`);
+    process.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    if (signal) process.kill(process.pid, signal);
+    else process.exit(code === null ? 1 : code);
+  });
+}
+
+function listModels(account, agy) {
+  const timeoutMs = Number(process.env.PASEO_AGY_MODEL_TIMEOUT_MS) || 6000;
+  return new Promise((resolve) => {
+    const child = spawn(agy, ["models"], {
+      cwd: process.cwd(),
+      env: accountEnv(account),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok ? { account, stdout } : null);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+      finish(false);
+    }, timeoutMs);
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", () => {});
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
+  });
+}
+
+async function runCatalog() {
+  const agy = findRealAgy();
+  const results = await Promise.all(listAccounts().map((account) => listModels(account, agy)));
+  const lines = [];
+  let failed = 0;
+  for (const result of results) {
+    if (!result) {
+      failed += 1;
+      continue;
+    }
+    for (const line of result.stdout.trim().split(/\r?\n/)) {
+      if (!line) continue;
+      const fields = line.split("\t");
+      if (fields.length !== 2 || !fields[0] || !fields[1]) continue;
+      lines.push(`${result.account}/${fields[0]}\t${result.account} · ${fields[1]}`);
+    }
+  }
+  if (lines.length === 0) throw new Error("no Antigravity account returned models");
+  process.stdout.write(`${lines.join("\n")}\n`);
+  if (failed > 0) console.error(`agy-wrapper: ${failed} account(s) failed to list models`);
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "models") return runCatalog();
+  if (args.includes("--version")) return runDirect(args);
+  const parsed = parseModelArg(args);
+  let env = process.env;
+  if (parsed) {
+    const selected = parseAccountModel(parsed.value);
+    if (selected) {
+      if (!accountReady(selected.account)) {
+        console.error(`agy-wrapper: Antigravity account ${selected.account} is not logged in`);
+        process.exit(2);
+      }
+      env = accountEnv(selected.account);
+      args[parsed.index] = parsed.equal ? `--model=${selected.model}` : selected.model;
+    }
+  }
+  return runDirect(args, env);
+}
+
+Promise.resolve(main()).catch((error) => {
+  console.error(`agy-wrapper: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});

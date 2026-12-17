@@ -57,6 +57,7 @@ opencode	bash test/opencode.sh
 quota	bash test/quota.sh
 paseo-quota	bash test/paseo-quota.sh
 paseo-agy-accounts	bash test/paseo-agy-accounts.sh
+paseo-agy-wrapper	bash test/paseo-agy-wrapper.sh
 statusline	bash test/statusline.sh
 addendum	bash test/addendum.sh
 init-block	bash test/init-block.sh
