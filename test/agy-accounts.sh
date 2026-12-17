@@ -58,7 +58,7 @@ if len(args) >= 2 and args[0] == "-p" and args[1] == "/usage" and os.environ.get
         time.sleep(float(seconds))
 # A bare call is the interactive login of --account-add: write the token unless told not to.
 if not args and not os.environ.get("AGY_LOGIN_NO_TOKEN"):
-    token = os.path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+    token = os.path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token" + os.environ.get("AGY_TOKEN_SUFFIX", ""))
     os.makedirs(os.path.dirname(token), exist_ok=True)
     with open(token, "w", encoding="utf-8") as handle:
         handle.write("fake-token")
@@ -518,6 +518,12 @@ ok "accounts add rejects bad name" \
     "2|2|2|2|0|$ACC/fresh|0o700|bare|fresh|nodir"
 
 # ---- requested account readiness and add cases ----
+case_reset
+(cd "$REPO" && env AGY_TOKEN_SUFFIX=-unified AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add unified >"$T/unified.out" 2>"$T/unified.err"); st=$?
+ok "accounts add accepts unified token" "$st|$([[ -s "$ACC/unified/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]] && echo token)" "0|token"
+(cd "$REPO" && env AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --account-add unified >"$T/unified2.out" 2>"$T/unified2.err"); st=$?
+ok "accounts add preserves unified account" "$st|$([[ -s "$ACC/unified/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]] && echo token)" "2|token"
+
 case_reset
 mkdir -p "$ACC/ready/.gemini/antigravity-cli"
 printf token >"$ACC/ready/.gemini/antigravity-cli/antigravity-oauth-token"

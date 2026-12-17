@@ -57,7 +57,7 @@ RUNS="${AGENT_RUNS_DIR:-$REAL_HOME/.agent-runs}"
 AGY_ACCOUNTS_DIR="${AGENT_AGY_ACCOUNTS_DIR:-$REAL_HOME/.config/agent-kit/agy-accounts}"
 account_ready() {
     [[ "$1" == default ]] && return 0
-    [[ -s "$AGY_ACCOUNTS_DIR/$1/.gemini/antigravity-cli/antigravity-oauth-token" ]]
+    [[ -s "$AGY_ACCOUNTS_DIR/$1/.gemini/antigravity-cli/antigravity-oauth-token" || -s "$AGY_ACCOUNTS_DIR/$1/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]]
 }
 KIT_LIB="$SCRIPT_ROOT/lib"
 [[ -f "$KIT_LIB/models.py" ]] || KIT_LIB="${AGENT_KIT_LIB:-$REAL_HOME/.local/share/agent-kit/lib}"
