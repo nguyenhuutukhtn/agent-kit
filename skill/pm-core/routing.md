@@ -12,7 +12,8 @@ Before routing run `agent-route pick --role <role> --size <S|M|L> --risk <low|hi
 `--not-family <coder family>` only for security, money, state or contract changes and the wave-end quality review,
 user 2026-12-21); `agent-quota` for pool state; `agent-kit models --all` for every row with status;
 change routing by editing `share/models.toml` (shipped, via a task) or the user override
-`~/.config/agent-kit/models.toml` (dated user decisions, temporary routes); prompt addenda are applied by the launchers.
+`~/.config/agent-kit/models.toml` (dated user decisions, temporary routes), or `.agent-kit.toml` `[routing]` for
+per-repo orders (dated comment per key, not in overlay prose); prompt addenda are applied by the launchers.
 
 ## Model per task
 

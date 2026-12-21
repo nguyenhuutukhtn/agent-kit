@@ -316,7 +316,7 @@ ok "Claude coding ask order" "$(pick_names "$T/pick-coding-ask")" "luna-relay co
 pick --role coding --size M --no-quota >"$T/pick-coding"
 if grep -q '^skip claude-sonnet-code ask' "$T/pick-coding" && grep -q '^skip claude-opus-code ask' "$T/pick-coding"; then echo 'ok Claude coding skipped without ask'; else echo 'FAIL Claude coding skipped without ask'; FAIL=1; fi
 ok "pick coding order" "$(pick_names "$T/pick-coding")" "luna-relay codex-terra deepseek-flash agy-hydrogen-high codex-sol"
-if grep -q '^pick role=coding size=M risk=low order=coding min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
+if grep -q '^pick role=coding size=M risk=low order=coding (shipped) min-quota=off$' "$T/pick-coding"; then echo 'ok pick quota off header'; else echo 'FAIL pick quota off header'; FAIL=1; fi
 pick --role coding --size M --risk high --no-quota >"$T/pick-high"
 pick --role review --size M --risk high --no-quota >"$T/pick-review-high"
 if [[ "$(pick_names "$T/pick-high")" == "codex-sol codex-terra deepseek-flash luna-relay" ]] &&
@@ -376,7 +376,7 @@ write_session "$AGENT_QUOTA_CODEX_DIR/2026/11/12/rollout-low.jsonl" 92 179460720
 AGENT_QUOTA_AGY="$T/bin/agy-low" pick --role coding --size M >"$T/pick-gate"
 if grep -qE '^[0-9]+ codex-terra .* quota=8% ' "$T/pick-gate" &&
    grep -q '^skip agy-hydrogen-high quota agy-gemini 8% < 10%$' "$T/pick-gate" &&
-   grep -q '^pick role=coding size=M risk=low order=coding min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
+   grep -q '^pick role=coding size=M risk=low order=coding (shipped) min-quota=floor(default=10%,codex=0%)$' "$T/pick-gate"; then
     echo 'ok pick pool floors'
 else
     echo "FAIL pick pool floors: $(cat "$T/pick-gate")"; FAIL=1
@@ -397,7 +397,7 @@ else
 fi
 pick --role coding --size M --min-quota 20 >"$T/pick-explicit"
 if grep -q '^skip codex-terra quota codex 8% < 20%$' "$T/pick-explicit" &&
-   grep -q '^pick role=coding size=M risk=low order=coding min-quota=20%$' "$T/pick-explicit"; then
+   grep -q '^pick role=coding size=M risk=low order=coding (shipped) min-quota=20%$' "$T/pick-explicit"; then
     echo 'ok pick explicit floor'
 else
     echo "FAIL pick explicit floor: $(cat "$T/pick-explicit")"; FAIL=1
@@ -451,10 +451,10 @@ python3 - "$T/pick.json" "$T/pick-account" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 text = open(sys.argv[2]).read().splitlines()
-assert set(data) == {"role", "size", "risk", "order", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
+assert set(data) == {"role", "size", "risk", "order", "order_source", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
 keys = {"rank", "name", "tool", "id", "family", "cost_class", "quota_pool", "quota", "effort", "minutes",
         "ask", "launch", "note"}
-assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["order"] == "coding" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
+assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["order"] == "coding" and data["order_source"] == "shipped" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
 assert all(set(c) == keys for c in data["candidates"]), data["candidates"][0]
 numbered = [l.split()[1] for l in text if l[:1].isdigit()]
 skips = [l.split()[1] for l in text if l.startswith("skip ")]
@@ -665,5 +665,134 @@ ok "peak deepseek outside window" "$peak_out|$peak_out_rc" "|1"
 peak_sat=$(AGENT_KIT_NOW=2026-11-28T07:00:00Z run peak --tool deepseek); peak_sat_rc=$?
 ok "peak deepseek Saturday outside window" "$peak_sat|$peak_sat_rc" "|1"
 expect_bad "peak malformed override exits 2" "unknown key 'bad_key'" env AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" peak --tool deepseek
+
+# ---- AK-repo-routing: per-repo [routing] override and agents.allowed filter ----
+mkdir -p "$T/repo" "$T/outside"
+git init -q "$T/repo"
+repo_real=$(cd "$T/repo" && pwd -P)
+cat >"$T/user-routing.toml" <<'EOF'
+[routing]
+coding_S = ["deepseek-flash", "codex-terra"]
+coding = ["codex-terra", "deepseek-flash"]
+EOF
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[agents]
+allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude"]
+
+[routing]
+coding_S = ["codex-sol", "codex-terra"]
+EOF
+(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" pick --role coding --size S --no-quota) >"$T/repo-coding-s"
+(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" pick --role coding --size S --no-quota --json) >"$T/repo-coding-s.json"
+if grep -q '^pick role=coding size=S risk=low order=coding_S (repo) min-quota=off$' "$T/repo-coding-s" &&
+   [[ "$(pick_names "$T/repo-coding-s")" == "codex-sol codex-terra" ]]; then
+    echo 'ok repo routing coding_S wins over user'
+else
+    echo "FAIL repo routing coding_S wins over user: $(cat "$T/repo-coding-s")"; FAIL=1
+fi
+python3 - "$T/repo-coding-s.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["order"] == "coding_S" and data["order_source"] == "repo", data
+assert [c["name"] for c in data["candidates"]] == ["codex-sol", "codex-terra"]
+PY
+if [[ $? -eq 0 ]]; then echo 'ok repo routing json order_source'; else echo 'FAIL repo routing json order_source'; FAIL=1; fi
+
+(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" pick --role coding --size M --no-quota) >"$T/repo-coding-m"
+(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" pick --role review --size M --no-quota) >"$T/repo-review"
+if grep -q '^pick role=coding size=M risk=low order=coding (user) min-quota=off$' "$T/repo-coding-m" &&
+   [[ "$(pick_names "$T/repo-coding-m")" == "codex-terra deepseek-flash" ]] &&
+   grep -q '^pick role=review size=M risk=low order=review (shipped) min-quota=off$' "$T/repo-review"; then
+    echo 'ok repo omitted keys fall through to user and shipped'
+else
+    echo "FAIL repo omitted keys fall through: m=$(cat "$T/repo-coding-m") r=$(cat "$T/repo-review")"; FAIL=1
+fi
+
+cfg_s=$(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" "$HERE/bin/agent-kit" config routing.coding_S | paste -sd' ')
+cfg_m=$(cd "$T/repo" && AGENT_KIT_MODELS="$T/user-routing.toml" "$HERE/bin/agent-kit" config routing.coding | paste -sd' ')
+ok 'config routing.coding_S prints repo order' "$cfg_s" 'codex-sol codex-terra'
+ok 'config routing.coding prints user order' "$cfg_m" 'codex-terra deepseek-flash'
+cfg_nope=$(cd "$T/repo" && "$HERE/bin/agent-kit" config routing.nope 2>&1); cfg_nope_rc=$?
+if [[ $cfg_nope_rc -eq 2 && "$cfg_nope" == *"unknown key routing.nope"* ]]; then
+    echo 'ok config routing.nope exits 2'
+else
+    echo "FAIL config routing.nope exits 2: got '$cfg_nope_rc $cfg_nope'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[routing]
+coding_S = ["ghost-model"]
+EOF
+bad_repo_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); bad_repo_rc=$?
+if [[ $bad_repo_rc -eq 2 && "$bad_repo_out" == *"$repo_real/.agent-kit.toml:2:"* && "$bad_repo_out" == *"unknown model 'ghost-model'"* ]]; then
+    echo 'ok repo routing unknown model fails with repo path'
+else
+    echo "FAIL repo routing unknown model: got '$bad_repo_rc $bad_repo_out'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[routing]
+coding_S = ["claude-sonnet"]
+EOF
+bad_role_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); bad_role_rc=$?
+if [[ $bad_role_rc -eq 2 && "$bad_role_out" == *"$repo_real/.agent-kit.toml:2:"* && "$bad_role_out" == *"lacks role coding"* ]]; then
+    echo 'ok repo routing bad role fails with repo path'
+else
+    echo "FAIL repo routing bad role: got '$bad_role_rc $bad_role_out'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[routing]
+bad_key = ["codex-terra"]
+EOF
+bad_key_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); bad_key_rc=$?
+if [[ $bad_key_rc -eq 2 && "$bad_key_out" == *"$repo_real/.agent-kit.toml:2: unknown key routing.bad_key"* ]]; then
+    echo 'ok repo routing unknown key refused'
+else
+    echo "FAIL repo routing unknown key refused: got '$bad_key_rc $bad_key_out'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[routing]
+coding_S = "codex-terra"
+EOF
+bad_arr_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); bad_arr_rc=$?
+if [[ $bad_arr_rc -eq 2 && "$bad_arr_out" == *"$repo_real/.agent-kit.toml:2: routing.coding_S: expected an array of strings"* ]]; then
+    echo 'ok repo routing non-array refused'
+else
+    echo "FAIL repo routing non-array refused: got '$bad_arr_rc $bad_arr_out'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[routing]
+coding_S = ["codex-terra"]
+coding_S = ["codex-sol"]
+EOF
+dup_key_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); dup_key_rc=$?
+if [[ $dup_key_rc -eq 2 && "$dup_key_out" == *"$repo_real/.agent-kit.toml:3: duplicate key routing.coding_S"* ]]; then
+    echo 'ok repo routing duplicate key refused'
+else
+    echo "FAIL repo routing duplicate key refused: got '$dup_key_rc $dup_key_out'"; FAIL=1
+fi
+
+cat >"$T/repo/.agent-kit.toml" <<'EOF'
+[agents]
+allowed = ["codex", "deepseek", "qwen", "claude"]
+EOF
+(cd "$T/repo" && pick --role coding --size S --no-quota) >"$T/repo-no-agy"
+if grep -q '^skip agy-hydrogen-high not-allowed$' "$T/repo-no-agy" &&
+   ! grep -qE '^[0-9]+ agy-' "$T/repo-no-agy"; then
+    echo 'ok repo agents.allowed excludes disallowed tool'
+else
+    echo "FAIL repo agents.allowed excludes disallowed tool: $(cat "$T/repo-no-agy")"; FAIL=1
+fi
+
+(cd "$T/outside" && pick --role coding --size S --no-quota) >"$T/outside-coding-s"
+if grep -q '^1 agy-hydrogen-high ' "$T/outside-coding-s" &&
+   ! grep -q ' not-allowed$' "$T/outside-coding-s"; then
+    echo 'ok outside repo applies no allowed filter'
+else
+    echo "FAIL outside repo applies no allowed filter: $(cat "$T/outside-coding-s")"; FAIL=1
+fi
 
 exit "$FAIL"
