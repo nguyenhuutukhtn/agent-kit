@@ -11,7 +11,7 @@
 #   family      model family for cross-family review: gpt | deepseek | minimax | glm | gemini | claude | qwen | muse
 #   roles       subset of coding, review, research, qc
 #   cost_class  subscription | pay-per-use | free-temp | scarce
-#   quota_pool  pool name agent-quota reports: codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse | claude
+#   quota_pool  pool name agent-quota reports: deploy | opencode-free | codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse | claude
 #   effort      default effort ("" = launcher default)
 #   minutes_S / minutes_M / minutes_L   wall-clock caps per task size
 #   launch      command template; {ID} {effort} {minutes} are filled in
@@ -380,6 +380,7 @@ family = "deepseek"
 roles = ["coding", "research", "review"]
 cost_class = "subscription"
 quota_pool = "deploy"
+tool_default = true
 effort = ""
 minutes_S = 75
 minutes_M = 75
@@ -392,3 +393,23 @@ ask_first = false
 status = "paused"
 until = ""
 note = "Deploy rejects deepcode extra_body; OpenCode completed a tool loop against Deploy on 2026-12-02."
+
+[model.opencode-free]
+tool = "opencode"
+id = "opencode/deepseek-v4.1-flash-free"
+family = "deepseek"
+roles = ["coding", "research"]
+cost_class = "free-temp"
+quota_pool = "opencode-free"
+effort = ""
+minutes_S = 45
+minutes_M = 60
+minutes_L = 90
+launch = "agent-opencode {ID} --role coding --model opencode/deepseek-v4.1-flash-free --minutes {minutes}"
+prompt_addendum = ""
+prompt_addendum_review = ""
+constraints = []
+ask_first = false
+status = "active"
+until = ""
+note = "2026-12-21: OpenCode built-in free DeepSeek model (cost 0, no API key)."

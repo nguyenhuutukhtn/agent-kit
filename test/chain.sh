@@ -314,6 +314,17 @@ name='opencode coder accepts opencode reviewer'; check test "$code" -eq 0; check
 reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
 name='opencode coder fix minutes 60'; check test "$code" -eq 0; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"; check contains build/logs/task.chain.md 'READY (1 fix round)'
 rm -f "$AGENT_KIT_MODELS"
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding --model opencode/deepseek-v4.1-flash-free 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+opencode_free_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/task.json")
+name='opencode-free coder resolves opencode-free pool'; check test "$code" -eq 0; check test "$opencode_free_pool" = "opencode-free"; check grep -q $'^agent-opencode\ttask\t--role\tcoding\t--model\topencode/deepseek-v4.1-flash-free\tprompt$' "$T/calls"; check contains build/logs/task.chain.md 'State: READY'
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding --model opencode/deepseek-v4.1-flash-free 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+opencode_free_fix_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/task.json")
+name='opencode-free coder fix round routes with 60m cap'; check test "$code" -eq 0; check test "$opencode_free_fix_pool" = "opencode-free"; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"; check contains build/logs/task.chain.md 'READY (1 fix round)'
+reset_case; mkdir -p "$AGENT_RUNS_DIR"; printf '{"cwd":"%s","model":"opencode/deepseek-v4.1-flash-free","provider":"opencode"}\n' "$T/repo" > "$AGENT_RUNS_DIR/task.run.json"
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding --resume last 'continue' >"$T/stdout" 2>"$T/stderr"; code=$?
+opencode_free_resume_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool") or "")' "$AGENT_RUNS_DIR/chains/task.json")
+name='opencode-free resumed coder resolves opencode-free pool'; check test "$code" -eq 0; check test "$opencode_free_resume_pool" = "opencode-free"
+rm -f "$AGENT_RUNS_DIR/task.run.json"
 # Installed layout with a registry predating the opencode row.
 mkdir -p "$T/old-install/bin" "$T/old-install/lib" "$T/old-install/share"
 cp "$SOURCE/bin/agent-chain" "$T/old-install/bin/agent-chain"

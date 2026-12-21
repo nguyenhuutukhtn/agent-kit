@@ -14,7 +14,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "18"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "19"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
@@ -28,6 +28,10 @@ pool=$(run pool --tool deepseek); ok "pool deepseek" "$pool" "deepseek"
 pool=$(run pool --tool agy); ok "pool agy uses tool_default" "$pool" "agy-gemini"
 pool=$(run pool --tool codex --model unknown); status=$?; ok "pool unknown model" "$pool|$status" "|1"
 pool=$(run pool --tool claude --model sonnet); ok "pool claude shared by review and coding rows" "$pool" "claude"
+pool=$(run pool --tool opencode --model opencode/deepseek-v4.1-flash-free --provider opencode); ok "pool opencode-free explicit provider" "$pool" "opencode-free"
+pool=$(run pool --tool opencode --model opencode/deepseek-v4.1-flash-free); ok "pool opencode-free model only" "$pool" "opencode-free"
+pool=$(run pool --tool opencode); ok "pool opencode default uses tool_default" "$pool" "deploy"
+pool=$(run pool --tool opencode --model opencode/deepseek-v4.1-flash-free --provider deploycom); status=$?; ok "pool opencode-free rejects deploycom provider" "$pool|$status" "|1"
 resolve_a=$(run resolve --tool codex --name gpt-6.1-terra); ok "resolve rule a id match" "$resolve_a" "gpt-6.1-terra"
 resolve_b=$(run resolve --tool codex --name codex-terra); ok "resolve rule b key match" "$resolve_b" "gpt-6.1-terra"
 resolve_c=$(run resolve --tool codex --name terra); ok "resolve rule c T-N match" "$resolve_c" "gpt-6.1-terra"
@@ -794,5 +798,36 @@ if grep -q '^1 agy-hydrogen-high ' "$T/outside-coding-s" &&
 else
     echo "FAIL outside repo applies no allowed filter: $(cat "$T/outside-coding-s")"; FAIL=1
 fi
+
+# ---- AK-opencode-provider: opencode-free quota n/a and pick ----
+quota_free=$(python3 "$HERE/lib/quota.py" --pool opencode-free); quota_free_rc=$?
+ok "quota opencode-free is n/a" "$quota_free|$quota_free_rc" "opencode-free - - n/a -|0"
+gate_free=$(python3 "$HERE/lib/quota.py" --gate opencode-free 90); gate_free_rc=$?
+ok "quota gate opencode-free never filtered" "$gate_free|$gate_free_rc" "opencode-free - - n/a -|0"
+cat >"$T/opencode-free-pick.toml" <<'EOF'
+[routing]
+coding_S = ["opencode-free", "agy-hydrogen-high"]
+EOF
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/opencode-free-pick.toml" pick --role coding --size S) >"$T/pick-opencode-free"
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/opencode-free-pick.toml" pick --role coding --size S --min-quota 100) >"$T/pick-opencode-free-100"
+if grep -q '^1 opencode-free deepseek free-temp quota=n/a effort=- minutes=45 ask=no$' "$T/pick-opencode-free" &&
+   grep -q '^  agent-opencode <ID> --role coding --model opencode/deepseek-v4.1-flash-free --minutes 45$' "$T/pick-opencode-free" &&
+   grep -q '^1 opencode-free deepseek free-temp quota=n/a effort=- minutes=45 ask=no$' "$T/pick-opencode-free-100"; then
+    echo 'ok pick opencode-free first in coding_S'
+else
+    echo "FAIL pick opencode-free first in coding_S: $(cat "$T/pick-opencode-free")"; FAIL=1
+fi
+python3 - "$HERE/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry
+data = load_registry()
+for key, names in data["routing"].items():
+    assert "opencode-free" not in names, (key, names)
+row = data["model.opencode-free"]
+assert row["status"] == "active" and row["minutes_S"] == 45 and row["minutes_M"] == 60 and row["minutes_L"] == 90, row
+assert row["roles"] == ["coding", "research"], row
+PY
+if [[ $? -eq 0 ]]; then echo 'ok opencode-free not in shipped routing'; else echo 'FAIL opencode-free not in shipped routing'; FAIL=1; fi
 
 exit "$FAIL"
