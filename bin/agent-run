@@ -949,9 +949,19 @@ disown "$NETWATCH" 2>/dev/null
     fi
     watchdog_interval=${AGENT_RUN_WATCHDOG_INTERVAL:-1}
     [[ "$MINUTES" == 0 ]] && watchdog_interval=1
+    prev_ts=$run_started
     while kill -0 "$PID" 2>/dev/null; do
         sleep "$watchdog_interval"; n=$((n + 1))
-        elapsed=$(( $(date +%s) - run_started ))
+        cur_ts=$(date +%s)
+        dt=$(( cur_ts - prev_ts ))
+        prev_ts=$cur_ts
+        # Pause the wall-clock cap while the worker is HELD waiting for a PM answer.
+        if [[ -f "$LOGS/$ID.ask" && ! -L "$LOGS/$ID.ask" && -s "$LOGS/$ID.ask" ]] && [[ ! -f "$LOGS/$ID.answer" || "$LOGS/$ID.ask" -nt "$LOGS/$ID.answer" ]]; then
+            deadline=$(( deadline + dt ))
+            run_started=$(( run_started + dt ))
+            continue
+        fi
+        elapsed=$(( cur_ts - run_started ))
         if (( soft_sent == 0 && cap_seconds >= 10 && elapsed < cap_seconds && elapsed * 10 >= cap_seconds * 7 )); then
             left=$(( cap_seconds - elapsed ))
             if (( cap_seconds < 120 )); then

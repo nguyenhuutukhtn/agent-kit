@@ -19,6 +19,7 @@ import time
 
 from brief_lint import header_segment, owns_paths
 import models
+import pipeline
 import runstatus
 import safefile
 
@@ -56,24 +57,38 @@ def live_replacement(ident):
         return False
 
 
+def is_chain_record_file(name):
+    return name.endswith('.json') and not name.endswith(('.pipeline.json', '.check.json'))
+
+
 def read(path, check_live=True, persist_dead=False):
     try:
         with open(path, encoding='utf-8') as f:
             record = json.load(f)
         if check_live and record['state'] == 'running':
+            dead = False
             try:
                 os.kill(int(record['pid']), 0)
             except ProcessLookupError:
-                record['state'] = 'NEEDS-PM: chain died'
+                dead = True
             except PermissionError:
                 pass
             if not record.get('pid_start') or process_start(record['pid']) != record['pid_start']:
-                record['state'] = 'NEEDS-PM: chain died'
-            if persist_dead and record['state'] == 'NEEDS-PM: chain died':
-                try:
-                    write(record)
-                except OSError:
-                    pass
+                dead = True
+            if dead:
+                rec_dir = os.path.dirname(path) or DIRECTORY
+                stage = pipeline.running_stage(record['id'], directory=rec_dir) if isinstance(record.get('id'), str) else None
+                dead_state = ('NEEDS-PM: chain died in ' + stage) if stage else 'NEEDS-PM: chain died'
+                record['state'] = dead_state
+                if persist_dead:
+                    try:
+                        write(record)
+                    except OSError:
+                        pass
+                    try:
+                        pipeline.mark_dead(record['id'], dead_state, directory=rec_dir)
+                    except OSError:
+                        pass
         return record
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -92,8 +107,16 @@ def write(record):
 
 
 def review_verdict_state(state):
-    return state in ('NEEDS-PM: design finding', 'NEEDS-PM: FIX without precise findings',
-                     'NEEDS-PM: FIX after one fix round')
+    state = state or ''
+    return state.startswith((
+        'NEEDS-PM: design finding',
+        'NEEDS-PM: FIX without precise findings',
+        'NEEDS-PM: FIX after one fix round',
+        'NEEDS-PM: FIX after 2 fix rounds',
+        'NEEDS-PM: FIX findings did not decrease',
+        'NEEDS-PM: no higher coder available for round 2',
+        'NEEDS-PM: tester FAIL after ',
+    ))
 
 
 def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
@@ -103,9 +126,10 @@ def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
         return True
     if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
         return True
-    if review_verdict_state(state) or state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'NEEDS-PM: review input missing'):
+    if review_verdict_state(state) or state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'READY (2 fix rounds)', 'NEEDS-PM: review input missing'):
         return True
-    if state.startswith('NEEDS-PM: stopped by agent-stop') or state.startswith('NEEDS-PM: no reviewer verdict') or state == 'NEEDS-PM: chain died':
+    if state.startswith(('NEEDS-PM: stopped by agent-stop', 'NEEDS-PM: no reviewer verdict',
+                         'NEEDS-PM: no tester verdict', 'NEEDS-PM: chain died')):
         return True
     # Only a chain that already ran its fix round may be replaced after a failed fix, route or
     # post-fix Verify: the replacement reruns Verify on the post-fix tree and reviews it.
@@ -124,7 +148,7 @@ def entry_flags(ident):
 
 def owned_run_ids(ident):
     """Run IDs that agent-chain itself launches for a chain ID."""
-    return (ident, ident + '-review')
+    return (ident, ident + '-review', ident + '-test')
 
 
 def record_account(record):
@@ -153,7 +177,7 @@ def admit(args):
         parts = parts[:next((i for i, part in enumerate(parts) if re.search(r'[*?\[]', part)), len(parts))]
         owns.append('/'.join(parts))
     os.makedirs(DIRECTORY, exist_ok=True)
-    all_live = [r for name in sorted(os.listdir(DIRECTORY)) if name.endswith('.json') for r in [read(os.path.join(DIRECTORY, name))] if r and r.get('state') == 'running']
+    all_live = [r for name in sorted(os.listdir(DIRECTORY)) if is_chain_record_file(name) for r in [read(os.path.join(DIRECTORY, name))] if r and r.get('state') == 'running']
     repo_live = [r for r in all_live if r.get('repo') == repo]
     same = [r for r in all_live if r['id'] == ident]
     def refuse(message):
@@ -198,7 +222,7 @@ def admit(args):
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
-    old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] == 'replace' else None
+    old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] in ('replace', 'rerun') else None
     record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
     if account:
         record['account'] = account
@@ -470,7 +494,13 @@ def wait(args):
             time.sleep(min(poll_seconds, max(0, register_deadline - time.monotonic())))
             continue
         crossed = [r for r in records if r.get('state') == 'running' and r.get('phase') == 'review' and r.get('review_over_target') and (r['id'] not in seen_over or seen_over[r['id']] != r.get('review_started'))]
-        asking = [x for x in args if (r := runstatus.read_record(x)) and runstatus.line(r).endswith(' asking')]
+        held_questions = {}
+        for ident, rec in zip(args, records):
+            if rec and rec.get('state') == 'running':
+                q = pipeline.held_question(ident, directory=DIRECTORY)
+                if q is not None:
+                    held_questions[ident] = q
+        asking = [x for x in args if x in held_questions or ((r := runstatus.read_record(x)) and runstatus.line(r).endswith(' asking'))]
         states = [r['state'] for r in records]
         # A replacement owns this marker from before stopping until readmission. Avoid
         # reporting the intentional stopped state in the handoff window.
@@ -487,18 +517,21 @@ def wait(args):
                     if r['state'] != 'running':
                         print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
-                run = runstatus.read_record(asking[0])
-                try:
-                    directory = safefile.logs_fd(os.path.abspath(run['cwd']))
+                if asking[0] in held_questions:
+                    question = held_questions[asking[0]]
+                else:
+                    run = runstatus.read_record(asking[0])
                     try:
-                        fd = safefile.open_file(directory, asking[0] + '.ask', os.O_RDONLY)
-                        with os.fdopen(fd, 'rb') as f:
-                            question = f.read(4096).decode('utf-8', 'replace')
-                    finally:
-                        os.close(directory)
-                    question = ''.join(' ' if c == '\n' else c for c in question if c in '\n\t' or 32 <= ord(c) < 127 or ord(c) > 127).strip()[:300]
-                except (OSError, SystemExit, KeyError):
-                    question = '(unavailable: unsafe or unreadable ask file)'
+                        directory = safefile.logs_fd(os.path.abspath(run['cwd']))
+                        try:
+                            fd = safefile.open_file(directory, asking[0] + '.ask', os.O_RDONLY)
+                            with os.fdopen(fd, 'rb') as f:
+                                question = f.read(4096).decode('utf-8', 'replace')
+                        finally:
+                            os.close(directory)
+                        question = ''.join(' ' if c == '\n' else c for c in question if c in '\n\t' or 32 <= ord(c) < 127 or ord(c) > 127).strip()[:300]
+                    except (OSError, SystemExit, KeyError):
+                        question = '(unavailable: unsafe or unreadable ask file)'
                 print('question: ' + (question or '(empty ask file)'))
             if code == 5:
                 r = crossed[0]
@@ -513,7 +546,7 @@ def live_records():
         names = sorted(os.listdir(DIRECTORY))
     except FileNotFoundError:
         return []
-    return [r for name in names if name.endswith('.json')
+    return [r for name in names if is_chain_record_file(name)
             for r in [read(os.path.join(DIRECTORY, name))]
             if r and r.get('state') == 'running']
 
@@ -621,6 +654,10 @@ def stop(args):
                 attempts[-1].update(end=now().isoformat(), elapsed=elapsed(attempts[-1].get('start')), end_reason='stopped')
             record.update(state=state, phase='done')
             write(record)
+            try:
+                pipeline.mark_dead(ident, state, directory=DIRECTORY)
+            except OSError:
+                pass
             directory = safefile.logs_fd(os.path.abspath(record.get('logs_root', record['root'])))
             try:
                 name = ident + '.chain.md'
