@@ -1,7 +1,11 @@
 # Brief depth
 
-- Specify outcome, contracts (CLI flags, output formats, state, config), Owns, Acceptance and Verify; name entry
-  files and one or two existing patterns. The worker reads the code and decides the implementation: PM reading is
+- Main flow (user 2026-12-21, all repos): a brief is Input (the problem, user decisions, constraints, contracts)
+  and Output (acceptance the worker checks itself), not a work plan. No `Read only` file maps, no numbered
+  per-file Do steps, no line ranges. Models are strong enough to find the code; the PM's job is a precise problem and
+  a precise finish line.
+
+- Specify outcome, contracts (CLI flags, output formats, state, config), Owns, Acceptance and Verify. The worker reads the code and decides the implementation: PM reading is
   Claude quota, worker reading is cheap (PM in-tokens matched or exceeded the coder's on S/M tasks, 2026-11).
 - Draft from the issue or spec plus at most one or two greps (entry file, pattern suite); the PM does not read code
   to draft. A fact still missing goes into the brief as a worker step ("find X in Y") and sizes the task up one step,
