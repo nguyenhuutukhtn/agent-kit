@@ -6,7 +6,7 @@ while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
         --minutes) MIN=$2; MIN_SET=1;;
-        --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
+        --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review || "$ROLE" == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
         --resume) RESUME=$2;;
         --base) BASE_REF=$2;;
@@ -21,6 +21,26 @@ SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"; [[ -f "$LIB/provider.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 cd "$ROOT" || exit 2
+footer() {
+    printf "\n\nCheck the PM inbox only by prefixing a command you already run: agent-ask %s --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
+    printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
+    printf "\nDo not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
+    printf "\nReading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB."
+    printf "\nBefore writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests."
+}
+registry_addendum() {
+    [[ "${AGENT_KIT_NO_ADDENDUM:-}" == 1 ]] && return 0
+    local lib output status text name result marker rest
+    lib="$SCRIPT_ROOT/lib"; [[ -f "$lib/models.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+    command -v python3 >/dev/null 2>&1 || { echo "agent-opencode: registry addendum skipped: python3 unavailable" >&2; return 0; }
+    marker=$'\034AK_ADDENDUM_STREAM\034'
+    result="$( { text="$(python3 "$lib/models.py" addendum --tool opencode --role "$ROLE" 2>&1 1>&3)"; status=$?; printf '%s%s%s%d' "$marker" "$text" "$marker" "$status"; } 3>&1 )"
+    output=${result%%"$marker"*}; rest=${result#*"$marker"}; text=${rest%%"$marker"*}; status=${rest#*"$marker"}
+    output=${output%$'\n'}
+    if ((status != 0)); then IFS= read -r text <<< "$text" || text="registry helper failed"; echo "agent-opencode: registry addendum skipped: $text" >&2; return 0; fi
+    IFS= read -r name <<< "$text" || name=""
+    if [[ -n "$output" ]]; then local chars; chars="$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.read()))')"; printf 'agent-opencode: addendum %s (%s chars)\n' "${name#addendum: }" "$chars" >&2; printf '%s' "$output"; fi
+}
 PROMPT="$1"
 if [[ -n "$BASE_REF" ]]; then
     [[ "$BASE_REF" != -* ]] || { echo "agent-opencode: invalid base ref: $BASE_REF" >&2; exit 2; }
@@ -69,7 +89,7 @@ PY
 )
     { IFS= read -r old_provider; IFS= read -r old_cap; IFS= read -r old_role; } <<< "$carried"
     [[ -n "$PROVIDER" ]] || PROVIDER=${old_provider:-}
-    if [[ -z "$ROLE_SET" && ( ${old_role:-} == review || ${old_role:-} == research ) ]]; then ROLE=$old_role; fi
+    if [[ -z "$ROLE_SET" && ( "${old_role:-}" == review || "${old_role:-}" == research || "${old_role:-}" == coding ) ]]; then ROLE=$old_role; fi
     if [[ -z "$MIN_SET" && "${old_cap:-}" =~ ^[0-9]+$ && "$old_cap" != 0 ]]; then MIN=$old_cap; fi
     if [[ "$RESUME" == last ]]; then
         RESUME=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c 'import json,sys
@@ -94,9 +114,24 @@ umask 077
 SCRATCH="$ROOT/build/scratch/$ID/opencode"
 mkdir -p "$SCRATCH/config/opencode" "$SCRATCH/data" "$SCRATCH/cache" "$SCRATCH/home" || exit 2
 chmod 700 "$SCRATCH" "$SCRATCH/config" "$SCRATCH/config/opencode" "$SCRATCH/data" "$SCRATCH/cache" "$SCRATCH/home" || exit 2
-python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" <<'PY'
+python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" "$ROLE" <<'PY'
 import json, sys
-p, base, model = sys.argv[1:]
+p, base, model, role = sys.argv[1:]
+permission = (
+    {
+        'edit': 'allow',
+        'bash': 'allow',
+        'webfetch': 'deny',
+        'external_directory': 'deny',
+    }
+    if role == 'coding'
+    else {
+        'edit': 'deny',
+        'bash': 'deny',
+        'webfetch': 'deny',
+        'external_directory': 'deny',
+    }
+)
 config = {
     '$schema': 'https://opencode.ai/config.json',
     'provider': {
@@ -107,12 +142,7 @@ config = {
             'models': {model: {'name': model}},
         }
     },
-    'permission': {
-        'edit': 'deny',
-        'bash': 'deny',
-        'webfetch': 'deny',
-        'external_directory': 'deny',
-    },
+    'permission': permission,
     'experimental': {'continue_loop_on_deny': True},
     # Read-only worker: snapshots `git add --all` the work tree, including this scratch
     # data dir when build/ is not ignored, and grow until the host runs out of memory.
@@ -121,8 +151,16 @@ config = {
 with open(p,'w') as f: json.dump(config,f)
 PY
 chmod 600 "$SCRATCH/config/opencode/opencode.json" || exit 2
+if [[ "$ROLE" == coding ]]; then
+    if [[ -z "$RESUME" ]]; then
+        ADDENDUM="$(registry_addendum)"
+        [[ -n "$ADDENDUM" ]] && PROMPT="$PROMPT"$'\n\n'"$ADDENDUM"
+    fi
+    PROMPT="$PROMPT$(footer "$ID")"
+fi
 ARGS=("$ID" --role "$ROLE" --minutes "$MIN" --model "$MODEL" --provider "$PROVIDER" --launcher agent-opencode)
 [[ -n "$RESUME" ]] && ARGS+=(--append)
+[[ "$ROLE" == coding ]] && ARGS+=(--jail)
 CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "deploy/$MODEL")
 [[ -n "$RESUME" ]] && CMD+=(--session "$RESUME")
 agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"

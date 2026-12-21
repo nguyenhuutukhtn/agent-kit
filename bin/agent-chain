@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude ID [options] prompt' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] prompt' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -77,17 +77,18 @@ else
     [[ $# -ge 3 && $1 == -- ]] || usage
     shift
 fi
-case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude) ;; *) usage ;; esac
+case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode) ;; *) usage ;; esac
 [[ $2 == "$ID" && -n $BRIEF ]] || usage
-if [[ $1 == agent-claude ]]; then
-    CLAUDE_ROLE=review
-    CLAUDE_ARGS=("$@")
+if [[ $1 == agent-claude || $1 == agent-opencode ]]; then
+    CODER_ROLE=review
+    [[ $1 == agent-opencode ]] && CODER_ROLE=research
+    CODER_ARGS=("$@")
     i=2
-    while (( i + 1 < ${#CLAUDE_ARGS[@]} )) && [[ ${CLAUDE_ARGS[$i]} == --* ]]; do
-        [[ ${CLAUDE_ARGS[$i]} != --role ]] || CLAUDE_ROLE=${CLAUDE_ARGS[$((i+1))]}
+    while (( i + 1 < ${#CODER_ARGS[@]} )) && [[ ${CODER_ARGS[$i]} == --* ]]; do
+        [[ ${CODER_ARGS[$i]} != --role ]] || CODER_ROLE=${CODER_ARGS[$((i+1))]}
         i=$((i+2))
     done
-    [[ $CLAUDE_ROLE == coding ]] || { echo 'agent-chain: agent-claude coder requires --role coding' >&2; exit 2; }
+    [[ $CODER_ROLE == coding ]] || { echo "agent-chain: $1 coder requires --role coding" >&2; exit 2; }
 fi
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
@@ -182,7 +183,7 @@ if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
     fi
     rm -f "$PEAK_ERR"
 fi
-# OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek coder fix rounds get 60 minutes.
+# OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 review_config() { if [[ $REPLACE == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
 CONFIG_REVIEW=$(review_config --review-settings 2>/dev/null) || exit 2
 read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
@@ -190,7 +191,7 @@ read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 [[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
 [[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
-[[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
+[[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek || $1 == agent-opencode ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
 for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
 (( REVIEW_MIN >= 4 )) || usage
 (( REVIEW_TARGET < REVIEW_MIN )) || { echo 'agent-chain: review target must be below review cap' >&2; exit 2; }

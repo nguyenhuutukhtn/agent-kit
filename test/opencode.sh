@@ -5,22 +5,31 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)
 export HOME="$T/home" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_PROVIDERS="$T/providers" AGENT_NOTIFY=0 AGENT_NOTIFY_CHILD_TIMEOUT=0.2
-export AGENT_RUN_WATCHDOG_INTERVAL=0.05 AGENT_RUN_NETWATCH_INTERVAL=0.02 ORIG_PATH="$PATH" PATH="$T/bin:$HERE/bin:$PATH" FAKE_ROOT="$T"
+export AGENT_RUN_WATCHDOG_INTERVAL=0.05 AGENT_RUN_NETWATCH_INTERVAL=0.02 ORIG_PATH="$PATH" PATH="$T/bin:$HERE/bin:$PATH" FAKE_ROOT="$T" HERE
 mkdir -p "$HOME" "$T/bin" "$T/repo" "$AGENT_KIT_PROVIDERS"; chmod 700 "$AGENT_KIT_PROVIDERS"
 git -C "$T/repo" init -q; cd "$T/repo"
 printf '{"base_url":"https://api.deploy.com/api/v1","api_key":"SECRET_TEST_KEY","model":"fake-model"}' > "$AGENT_KIT_PROVIDERS/deploycom.json"; chmod 600 "$AGENT_KIT_PROVIDERS/deploycom.json"
+cat > "$T/bin/agent-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FAKE_ROOT/agent-run.argv"
+exec "$HERE/bin/agent-run" "$@"
+SH
+chmod +x "$T/bin/agent-run"
 cat > "$T/bin/opencode" <<'SH'
 #!/usr/bin/env bash
 touch "$FAKE_ROOT/started"
 printf '%s\n' "$@" > "$FAKE_ROOT/argv"
 printf '%s\n' "$#" > "$FAKE_ROOT/argc"
 printf '%s' "${!#}" > "$FAKE_ROOT/prompt"
+cp "$XDG_CONFIG_HOME/opencode/opencode.json" "$FAKE_ROOT/opencode.json"
 [[ "$DEPLOY_API_KEY" == SECRET_TEST_KEY && "$OPENCODE_DISABLE_MODELS_FETCH" == 1 ]] || exit 9
-python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" <<'PY'
+python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" <<'PY'
 import json, os, sys
-p=sys.argv[1]; c=json.load(open(p))
+p, coding = sys.argv[1], sys.argv[2] == '1'
+c=json.load(open(p))
 assert os.stat(p).st_mode & 0o777 == 0o600
-assert c['permission'] == {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
+expected_perm = {'edit':'allow','bash':'allow','webfetch':'deny','external_directory':'deny'} if coding else {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
+assert c['permission'] == expected_perm, c['permission']
 assert c['experimental']['continue_loop_on_deny'] is True
 assert c['snapshot'] is False
 assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
@@ -42,6 +51,14 @@ printf '%s\n' '{"type":"step_finish","sessionID":"ses_test","part":{"tokens":{"i
 SH
 chmod +x "$T/bin/opencode"
 agent-opencode TEST --role review hello >/dev/null
+python3 - "$T/opencode.json" "$T/agent-run.argv" <<'PY'
+import sys
+raw = open(sys.argv[1], encoding='utf-8').read()
+assert '"permission": {"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny"}' in raw, raw
+args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
+assert '--jail' not in args, args
+assert args[args.index('--role') + 1] == 'review', args
+PY
 grep -qx "a:1 — fix one" build/logs/TEST.out
 grep -qx "VERDICT: FIX" build/logs/TEST.out
 ! grep -q '^NO VERDICT:' build/logs/TEST.out
@@ -80,7 +97,56 @@ sys.path.insert(0, sys.argv[1])
 from models import load_registry
 row = load_registry()['model.opencode-deploy']
 assert row['minutes_S'] == 75 and row['minutes_M'] == 75 and row['minutes_L'] == 90, row
+assert 'coding' in row['roles'], row['roles']
 PY
+# Coding role: edit/bash allow, --jail, --role coding, registry addendum, footer, resume carries coding, no NO VERDICT.
+printf '[model.opencode-deploy]\nprompt_addendum = "TEST_OPENCODE_ADDENDUM"\n' > "$T/coding-models.toml"
+EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_MODELS="$T/coding-models.toml" agent-opencode CODE1 --role coding --minutes 1 "coding prompt" >/dev/null 2>"$T/coding.err"
+python3 - "$T/opencode.json" "$T/agent-run.argv" "$T/prompt" "$AGENT_RUNS_DIR/CODE1.run.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c['permission'] == {'edit': 'allow', 'bash': 'allow', 'webfetch': 'deny', 'external_directory': 'deny'}, c['permission']
+assert c['experimental']['continue_loop_on_deny'] is True
+assert c['snapshot'] is False
+args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
+sep = args.index('--')
+head = args[:sep]
+assert '--jail' in head, head
+assert head[head.index('--role') + 1] == 'coding', head
+assert head[head.index('--minutes') + 1] == '1', head
+prompt = open(sys.argv[3], encoding='utf-8').read()
+assert prompt.startswith('coding prompt\n\nTEST_OPENCODE_ADDENDUM\n\nCheck the PM inbox'), repr(prompt)
+assert 'agent-ask CODE1 --inbox' in prompt, prompt
+assert 'Before writing new code, reuse what the repo' in prompt, prompt
+run = json.load(open(sys.argv[4]))
+assert run['role'] == 'coding', run
+assert run['capMinutes'] == 1, run
+PY
+! grep -q '^NO VERDICT:' build/logs/CODE1.out
+grep -q 'agent-opencode: addendum opencode-deploy' "$T/coding.err"
+EXPECT_CODING=1 AGENT_KIT_MODELS="$T/coding-models.toml" agent-opencode CODE1 --resume last "resume coding" >/dev/null
+python3 - "$T/agent-run.argv" "$T/prompt" "$AGENT_RUNS_DIR/CODE1.run.json" <<'PY'
+import json, sys
+args = open(sys.argv[1], 'rb').read().decode().split('\0')[:-1]
+head = args[:args.index('--')]
+assert '--jail' in head, head
+assert '--append' in head, head
+assert head[head.index('--role') + 1] == 'coding', head
+prompt = open(sys.argv[2], encoding='utf-8').read()
+assert prompt.startswith('resume coding\n\nCheck the PM inbox'), repr(prompt)
+assert 'TEST_OPENCODE_ADDENDUM' not in prompt, prompt
+assert 'agent-ask CODE1 --inbox' in prompt, prompt
+assert json.load(open(sys.argv[3]))['role'] == 'coding'
+PY
+rm -f "$T/started"
+set +e
+agent-opencode BADROLE --role bogus hello >"$T/badrole.err" 2>&1
+rc_badrole=$?
+set -e
+[[ $rc_badrole == 2 ]]
+grep -q 'invalid role' "$T/badrole.err"
+[[ ! -e "$T/started" ]]
+printf 'ok coding-role\n'
 chmod 644 "$AGENT_KIT_PROVIDERS/deploycom.json"
 if agent-opencode BAD hello >"$T/error" 2>&1; then exit 1; fi
 grep -q 'provider deploycom' "$T/error"
