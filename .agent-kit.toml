@@ -11,4 +11,4 @@ briefs_dir = "docs/tasks"
 max_workers = 2
 
 [agents]
-allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude"]
+allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude", "opencode"]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 export AGENT_KIT_JAIL=off
-unset AGENT_TASK_BASE AGENT_TEST_ALL AGENT_TEST_DRY AGENT_TEST_JOBS
+unset AGENT_TASK_BASE AGENT_TEST_ALL AGENT_TEST_DRY AGENT_TEST_JOBS AGENT_TEST_CHECK_MAP
 cd "$(dirname "$0")/.."
 t=$(mktemp -d "${TMPDIR:-/tmp}/all-selftest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
@@ -51,24 +51,55 @@ max_active=$(python3 -c 'import glob, sys; vals = [int(open(p).read().strip()) f
 [ "$max_active" = 2 ] || fail "default jobs expected max concurrency 2, got $max_active"
 ! grep -q '^SELECT ' "$t/defjobs" || fail 'unexpected SELECT without AGENT_TASK_BASE'
 
+# Real-repo guard: every tracked file under bin/, lib/, share/, test/ is mapped and every map suite exists.
+AGENT_TEST_CHECK_MAP=1 bash test/all.sh || fail 'repo suite-map guard'
+
+# Real map: changing test/suite-map.txt selects the built-in all-selftest suite (not SELECT all).
+realmap="$t/realmap"
+mkdir -p "$realmap/test" "$realmap/lib"
+cp test/all.sh "$realmap/test/all.sh"
+cp test/suite-map.txt "$realmap/test/suite-map.txt"
+cp lib/config.py "$realmap/lib/config.py"
+cp .agent-kit.toml "$realmap/.agent-kit.toml"
+git -C "$realmap" init -q -b main
+git -C "$realmap" config user.email test@example.com
+git -C "$realmap" config user.name Test
+git -C "$realmap" add .
+git -C "$realmap" commit -qm init
+realmap_base=$(git -C "$realmap" rev-parse HEAD)
+printf '\n# map tweak\n' >>"$realmap/test/suite-map.txt"
+AGENT_TASK_BASE="$realmap_base" AGENT_TEST_DRY=1 bash "$realmap/test/all.sh" >"$t/sel-realmap" || fail 'real suite-map change run'
+grep -q '^SELECT 1/[0-9][0-9]* suites .*: all-selftest$' "$t/sel-realmap" || fail 'real suite-map change output'
+
 # Changed-path selection in an isolated git repository.
 repo="$t/selrepo"
-mkdir -p "$repo/test/fixtures" "$repo/lib" "$repo/bin" "$repo/docs"
+mkdir -p "$repo/test/fixtures" "$repo/lib" "$repo/bin" "$repo/share" "$repo/docs"
 cp test/all.sh "$repo/test/all.sh"
 cp lib/config.py "$repo/lib/config.py"
 cat >"$repo/.agent-kit.toml" <<'TOML'
 [repo]
 check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*"]
 TOML
+cat >"$repo/test/suite-map.txt" <<'MAP'
+test/all.sh all
+test/fake_agent.sh all
+test/fixtures/* all
+test/suite-map.txt alpha
+test/*.test.js node
+test/*.sh @self
+lib/config.py alpha
+lib/helperlib.py beta
+bin/agent-task beta gamma delta
+share/data.toml delta
+docs/tested.md gamma
+docs/*.md none
+MAP
 printf 'status\n' >"$repo/docs/STATUS.md"
 printf 'readme\n' >"$repo/docs/README.md"
+printf 'tested\n' >"$repo/docs/tested.md"
 printf '# helper\n' >"$repo/lib/helperlib.py"
-printf '# python module\n' >"$repo/lib/pymod.py"
-printf '# task helper\n' >"$repo/lib/task-sample.sh"
-printf '#!/usr/bin/env bash\n# calls helperlib.py\n' >"$repo/bin/my-tool"
-printf '#!/usr/bin/env bash\n# invokes my-tool\n' >"$repo/bin/outer-tool"
-printf '#!/usr/bin/env python3\nfrom pymod import fn\n' >"$repo/bin/py-tool"
-printf '#!/usr/bin/env bash\n# bare pymod comment and ahelperlib.py must not match\n' >"$repo/bin/decoy-tool"
+printf '#!/usr/bin/env bash\n# hub\n' >"$repo/bin/agent-task"
+printf 'k = "v"\n' >"$repo/share/data.toml"
 cat >"$repo/test/alpha.sh" <<'SH'
 #!/usr/bin/env bash
 touch "$TMPDIR/alpha-marker"
@@ -76,17 +107,14 @@ echo alpha-ran
 SH
 cat >"$repo/test/beta.sh" <<'SH'
 #!/usr/bin/env bash
-# tests my-tool
 echo beta-ran
 SH
 cat >"$repo/test/gamma.sh" <<'SH'
 #!/usr/bin/env bash
-# tests outer-tool and decoy-tool
 echo gamma-ran
 SH
 cat >"$repo/test/delta.sh" <<'SH'
 #!/usr/bin/env bash
-# tests py-tool and agent-task
 echo delta-ran
 SH
 printf '// node test\n' >"$repo/test/sample.test.js"
@@ -126,41 +154,47 @@ AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" AGENT_TEST_ALL=1 bas
 grep -q '^SELECT all (AGENT_TEST_ALL=1)$' "$t/sel-force-all" && grep -q '^ALL PASS 5 suites ' "$t/sel-force-all" || fail 'AGENT_TEST_ALL output'
 git -C "$repo" checkout -q -- test/alpha.sh
 
-# 3. One-hop rule: lib/helperlib.py -> bin/my-tool -> beta; second hop (bin/outer-tool -> gamma) and ahelperlib.py decoy do NOT match.
+# 3. Explicit source mapping selects only mapped suites without transitive fan-out.
 printf '# change\n' >>"$repo/lib/helperlib.py"
-AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-onehop" || fail 'one-hop run'
-grep -q '^SELECT 1/5 suites .*: beta$' "$t/sel-onehop" && grep -q '^PASS beta ' "$t/sel-onehop" && ! grep -q '^PASS gamma ' "$t/sel-onehop" && ! grep -q '^PASS alpha ' "$t/sel-onehop" || fail 'one-hop output'
+AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-mapped" || fail 'mapped source run'
+grep -q '^SELECT 1/5 suites .*: beta$' "$t/sel-mapped" && grep -q '^PASS beta ' "$t/sel-mapped" && ! grep -q '^PASS gamma ' "$t/sel-mapped" && ! grep -q '^PASS alpha ' "$t/sel-mapped" || fail 'mapped source output'
 git -C "$repo" checkout -q -- lib/helperlib.py
 
-# 3b. Python import/from rule matches stem on import lines, not bare stem comments.
-printf '# change\n' >>"$repo/lib/pymod.py"
-AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-pyimp" || fail 'py import run'
-grep -q '^SELECT 1/5 suites .*: delta$' "$t/sel-pyimp" && grep -q '^PASS delta ' "$t/sel-pyimp" && ! grep -q '^PASS gamma ' "$t/sel-pyimp" || fail 'py import output'
-git -C "$repo" checkout -q -- lib/pymod.py
+# 3b. Hub mapping (bin/agent-task) selects all listed suites.
+printf '# hub change\n' >>"$repo/bin/agent-task"
+AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-hub" || fail 'hub run'
+grep -q '^SELECT 3/5 suites .*: beta gamma delta$' "$t/sel-hub" && grep -q '^ALL PASS 3 suites ' "$t/sel-hub" || fail 'hub output'
+git -C "$repo" checkout -q -- bin/agent-task
 
-# 3c. lib/task-*.sh adds bin/agent-task to match set.
-printf '# change\n' >>"$repo/lib/task-sample.sh"
-AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-tasklib" || fail 'task lib run'
-grep -q '^SELECT 1/5 suites .*: delta$' "$t/sel-tasklib" && grep -q '^PASS delta ' "$t/sel-tasklib" || fail 'task lib output'
-git -C "$repo" checkout -q -- lib/task-sample.sh
-
-# 4. Changed *.js selects node suite.
-printf 'export const x = 1;\n' >"$repo/app.js"
+# 4. Changed test/*.test.js selects node suite.
+printf '// change\n' >>"$repo/test/sample.test.js"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-js" || fail 'js run'
 grep -q '^SELECT 1/5 suites .*: node$' "$t/sel-js" && grep -q '^PASS node ' "$t/sel-js" || fail 'js output'
-rm -f "$repo/app.js"
+git -C "$repo" checkout -q -- test/sample.test.js
 
-# 5. Changed .md that selects no suite contributes nothing.
+# 5. Changed Markdown under docs/ selects no suite unless named in the map.
 printf 'more docs\n' >>"$repo/docs/README.md"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-md" || fail 'md run'
 grep -q '^SELECT 0/5 suites ' "$t/sel-md" && grep -q '^ALL PASS 0 suites (no affected suites)$' "$t/sel-md" || fail 'md output'
 git -C "$repo" checkout -q -- docs/README.md
 
-# 6. Unmapped non-.md file triggers SELECT all.
+# 5b. Named doc in map selects its suite.
+printf 'more tested doc\n' >>"$repo/docs/tested.md"
+AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-doc-mapped" || fail 'mapped doc run'
+grep -q '^SELECT 1/5 suites .*: gamma$' "$t/sel-doc-mapped" && grep -q '^PASS gamma ' "$t/sel-doc-mapped" || fail 'mapped doc output'
+git -C "$repo" checkout -q -- docs/tested.md
+
+# 6. Unmapped path triggers SELECT all (unmapped: <path>).
 printf 'target:\n' >>"$repo/Makefile"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-unmapped" || fail 'unmapped run'
-grep -q '^SELECT all (unmapped file: Makefile)$' "$t/sel-unmapped" && grep -q '^ALL PASS 5 suites ' "$t/sel-unmapped" || fail 'unmapped output'
+grep -q '^SELECT all (unmapped: Makefile)$' "$t/sel-unmapped" && grep -q '^ALL PASS 5 suites ' "$t/sel-unmapped" || fail 'unmapped output'
 git -C "$repo" checkout -q -- Makefile
+
+# 6b. Non-suite script under test/ does not match @self and triggers unmapped.
+printf '#!/usr/bin/env bash\n' >"$repo/test/helper.sh"
+AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-test-helper" || fail 'unmapped test helper run'
+grep -q '^SELECT all (unmapped: test/helper.sh)$' "$t/sel-test-helper" || fail 'unmapped test helper output'
+rm -f "$repo/test/helper.sh"
 
 # 7. test/all.sh changed -> SELECT all.
 printf '# comment\n' >>"$repo/test/all.sh"
@@ -187,5 +221,29 @@ grep -q '^SELECT all (invalid AGENT_TASK_BASE)$' "$t/sel-badbase" && grep -q '^A
 status=0
 AGENT_TEST_SUITES="" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-empty" || status=$?
 [ "$status" = 1 ] && grep -q 'FAIL suites exit 1 (log: empty suite list)' "$t/sel-empty" || fail 'empty suites with base'
+
+# 11. Map guard passes on clean isolated repo, fails listing paths for unmapped bin/lib/share/test, and fails on unknown suites.
+AGENT_TEST_SUITES="$sel_suites" AGENT_TEST_CHECK_MAP=1 bash "$repo/test/all.sh" || fail 'clean repo map guard'
+
+printf '#!/usr/bin/env bash\n' >"$repo/bin/unmapped-bin"
+printf '# lib\n' >"$repo/lib/unmapped-lib.py"
+printf 'x = 1\n' >"$repo/share/unmapped.toml"
+printf '#!/usr/bin/env bash\n' >"$repo/test/unmapped-helper.sh"
+git -C "$repo" add bin/unmapped-bin lib/unmapped-lib.py share/unmapped.toml test/unmapped-helper.sh
+status=0
+AGENT_TEST_SUITES="$sel_suites" AGENT_TEST_CHECK_MAP=1 bash "$repo/test/all.sh" 2>"$t/guard-unmapped" || status=$?
+[ "$status" = 1 ] \
+    && grep -q 'bin/unmapped-bin' "$t/guard-unmapped" \
+    && grep -q 'lib/unmapped-lib.py' "$t/guard-unmapped" \
+    && grep -q 'share/unmapped.toml' "$t/guard-unmapped" \
+    && grep -q 'test/unmapped-helper.sh' "$t/guard-unmapped" \
+    || fail 'map guard unmapped paths'
+git -C "$repo" rm -qf bin/unmapped-bin lib/unmapped-lib.py share/unmapped.toml test/unmapped-helper.sh
+
+printf 'bin/agent-task nonexistent-suite\n' >>"$repo/test/suite-map.txt"
+status=0
+AGENT_TEST_SUITES="$sel_suites" AGENT_TEST_CHECK_MAP=1 bash "$repo/test/all.sh" 2>"$t/guard-badsuite" || status=$?
+[ "$status" = 1 ] && grep -q 'nonexistent-suite' "$t/guard-badsuite" || fail 'map guard unknown suite'
+git -C "$repo" checkout -q -- test/suite-map.txt
 
 echo 'PASS all-selftest'
