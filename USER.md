@@ -30,7 +30,10 @@
 - Use high review effort only for security, state, or contract changes; otherwise low (the chain default).
 - Run every task that can run in parallel at once, with no worker-count limit (user 2026-12-21); only overlapping
   `Owns` or a dependency serializes tasks. Plan waves and review at dependency/contract checkpoints and wave end.
-- The PM defines features, writes self-contained briefs, launches workers, and reviews evidence before verdicts.
+- Main flow for every agent-kit repo (user 2026-12-21): the PM spends tokens on clarifying input with the user and on
+  acceptance criteria, not on reading code or diffs. Briefs are Input/Output, not step-by-step file instructions;
+  workers verify themselves against the acceptance; an independent tester (M/L and risky tasks), a smoke run and a
+  wave-end quality review replace PM diff review.
 - Stage exact owned paths only; never use `git add -A`, `git commit -a`, or broad path staging.
 - The PM may push task branches and `develop` without asking; never push or merge `main`, never merge PRs, no force-push.
 - The user handles subjective visual/device checks and reviews/merges the final PR or MR unless a brief says otherwise.

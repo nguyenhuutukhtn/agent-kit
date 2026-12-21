@@ -1,22 +1,33 @@
 # Waves, checkpoints and review
 
+## Main flow: tester, smoke, quality round (user 2026-12-21, all repos)
+
+- Every M/L task and every state/contract/security/money task gets an independent tester in parallel with the coder:
+  a fresh session (cheapest free route) that reads only the brief, writes acceptance tests or scenarios in its own
+  Owns (never the coder's files), then runs them on the coder's branch after the chain is READY. S tasks skip it.
+- After READY, one real smoke run where the repo has one (a real worker run, a dev deploy + e2e, a CLI run); UI tasks
+  add screenshots for the user.
+- The PM does not read diffs. Risky changes get a high-effort different-family chain reviewer instead. Tester or smoke
+  failures go back as a short follow-up brief (finding + acceptance).
+- Wave end: one code-quality review by a different family over the whole wave diff (duplication, extensibility, dead
+  code, stale comments, test gaps); its findings become follow-up briefs.
+
 ## Waves and checkpoints
 
 Plan three to six ordered tasks in a WAVE file created from [the wave template](templates/wave.md). Each task
-names `Owns`, `Depends on`, and `Checkpoint after`. Run one coding worker at a time so ownership, monitoring, and quota
-deltas stay clear. Exception: once the PM has reviewed task N and only its cross-model review is pending, task N+1
-may start if its `Owns` is disjoint from N's; a FIX verdict on N is handled before N+1 is reviewed.
+names `Owns`, `Depends on`, and `Checkpoint after`. Run every task whose `Owns` are disjoint and whose
+dependencies are met at once; only overlap, a dependency or a pool limit serializes tasks.
 
 Checkpoint immediately after a contract or schema change and after any task that later work depends on; also
 checkpoint at wave end. At a checkpoint:
 
 1. Use Codex in a fresh session on a different suitable tier from the author when allowed and quota permits.
 2. Take the final worker reviewer from `agent-route pick --role review --risk high` and launch it per [routing.md](routing.md) § Model per task.
-3. PM reruns each brief's Verify, runs the repository check once for the whole checkpoint, maps every Acceptance
-   bullet to a test or other evidence, reads risk hunks, and decides pass or fix. Reviewer order skips any
+3. PM reruns each brief's Verify, runs the repository check once for the whole checkpoint, checks that every Acceptance
+   bullet maps to a test or other evidence (report + tester), and decides pass or fix. Reviewer order skips any
    unavailable or disallowed reviewer.
 
-At checkpoints, review the worker report and `git diff --stat` before opening risk hunks. Review risky changes directly: state/timing, deletion, money-bearing operations, secrets, and contracts. Silent
+At checkpoints, read the worker report, tester result and `git diff --stat`; risky changes (state/timing, deletion, money, secrets, contracts) are covered by the high-effort reviewer, not by PM diff reading. Silent
 output is not proof; checks must establish that the intended tests actually ran. PM-authored fixes receive the
 same review. Post findings according to `review.post`.
 
