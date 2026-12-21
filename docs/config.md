@@ -480,7 +480,7 @@ result to `build/logs/<ID>.pm`. `AGENT_NOTIFY=0` silences the push, but not the 
 Any pinned-file, pinned-directory, or entry change requires `approve-check` again and a new worker run.
 Checks execute from the external snapshot tree, never the worker repository, with output limited to
 the last 200 lines. The exact environment is `PATH`, `HOME`, `LANG`, `TERM`, `AGENT_NETCHECK=1`, and
-`AGENT_NETCHECK_REPO`. See README for filesystem reach and residual risks.
+`AGENT_NETCHECK_REPO`. See [the command reference](commands.md#network-checks) for filesystem reach and residual risks.
 
 With `agent-codex --gradle`, the worker uses `GRADLE_USER_HOME=<repo>/build/gradle-home` and reads shared
 dependencies from `GRADLE_RO_DEP_CACHE=$HOME/.gradle/caches`; the user cache is not writable in the

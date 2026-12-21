@@ -8,6 +8,7 @@ check_ignore_paths = ["docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jso
 [pm]
 pm_dir = "docs"
 briefs_dir = "docs/tasks"
+max_workers = 2
 
 [agents]
 allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude"]

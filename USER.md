@@ -8,28 +8,37 @@
 ## Agent routing
 
 - Optimize for quota first: Claude and ChatGPT are monthly subscriptions, DeepSeek is pay-per-use, and Qwen uses a monthly token plan.
-- Use expiring subscription quota when it fits; use DeepSeek for economical overflow and cross-model verification.
+- Use expiring subscription quota when it fits; use DeepSeek for economical overflow and verification.
 - Reserve Qwen quota for content work, not code review or tool testing.
 - Routing order, caps and temporary routes live in the model registry: run `agent-route pick --role R --size S|M|L`;
   dated user decisions go in `~/.config/agent-kit/models.toml`.
-- The PM chooses models/reviewers and launches coding tasks through `agent-chain` (coder, Verify, cross-family review)
+- The PM chooses models/reviewers and launches coding tasks through `agent-chain` (coder, Verify, fresh-session review)
   autonomously, then gives the verdict from the chain summary; summarize each launch in one line.
 - Cheap tiers may be launched without approval.
+- Model choice is approved once per batch, not per task (user 2026-12-21): after intake the PM shows one plan table
+  (task, size, risk, FE/BE coder, reviewer, parallel groups); the user accepts or edits it. Ask per task only for
+  expensive tiers, a deviation from the route table, or a high-risk change.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
 - Always ask before spawning Claude subagents (Sonnet/Opus via the Agent tool); "sub agent" means agent-kit
   workers (DeepSeek/Codex) by default.
 - Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
 - After a `-fix` caused by the worker missing or breaking the brief, escalate one tier instead of retrying the same route;
   precise review findings keep the tier or drop to low. Also repair the brief guidance that failed.
+- Review independence = a fresh session that does not share the coder's context; the same model family is fine
+  (user 2026-12-21). A different-family reviewer is required only for security, money, state or contract changes
+  and for the wave-end quality review.
 - Use high review effort only for security, state, or contract changes; otherwise low (the chain default).
-- Run one coding worker at a time; the next task may start while the previous one is in cross-model review if
-  their `Owns` do not overlap. Plan waves and review at dependency/contract checkpoints and wave end.
-
-## Working style
-
+- Run every task that can run in parallel at once, with no worker-count limit (user 2026-12-21); only overlapping
+  `Owns` or a dependency serializes tasks. Plan waves and review at dependency/contract checkpoints and wave end.
 - The PM defines features, writes self-contained briefs, launches workers, and reviews evidence before verdicts.
-- Never launch the next task while the current task is still running, awaiting PM review, or in a `-fix`;
-  overlap with a cross-model review only when `Owns` are disjoint.
 - Stage exact owned paths only; never use `git add -A`, `git commit -a`, or broad path staging.
 - The PM may push task branches and `develop` without asking; never push or merge `main`, never merge PRs, no force-push.
 - The user handles subjective visual/device checks and reviews/merges the final PR or MR unless a brief says otherwise.
+
+## Where knowledge lives
+
+- Project logic, state, plans, backlog, decisions, investigation results and dated rechecks go in the project's
+  repo files (`AGENTS.md`, `docs/STATUS.md`, `docs/`), not in Claude memory.
+- Claude memory keeps only what no repo holds: the user's working preferences and corrections, and machine/account
+  facts outside repos. Never copy rules that live in USER.md, `models.toml` or repo docs into memory.
+- When asked to "remember" project logic, write it to the repo file that owns it and say where.

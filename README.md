@@ -1,133 +1,123 @@
 # agent-kit
 
-- `agent-task ci <ID>` summarizes CI failures and saves full job logs under `build/logs`.
+**A control plane for running a team of AI coding agents.** One PM agent plans the work, routes each task to the
+cheapest model likely to finish it, runs the code through verification and a review by a *different* model family,
+and records what every run cost and how good it was. That evidence decides the next routing choice.
 
-`agent-task check <ID>` prints a verdict and red case names while saving full output under `build/logs`; pass `--verbose` to stream the full output.
+<!-- Demo GIF goes here: PM launches a task -> worker tab opens -> cross-family review -> PR. -->
 
-Launch worker agents (codex, deepcode/DeepSeek, qwen, agy) from any repo and watch them live in VSCode/Cursor.
-A PM session starts a worker in the background, a tab opens by itself, the user can message the PM from the tab,
-and the PM corrects the worker (`agent-tell`, `agent-answer`, stop + resume).
+## Why
 
-## Install
+Coding agents are cheap to start and expensive to trust. Running several of them in practice raises four problems:
+
+- **Cost.** Subscriptions, pay-per-use APIs and token plans have different prices and quota windows. Picking a
+  model by habit wastes the cheap quota and burns the expensive one.
+- **Quality.** A model reviewing its own family's code tends to miss the same mistakes. Tests written by the same
+  worker can pass without checking anything.
+- **Safety.** A worker with shell access and network access can read credentials and send them out.
+- **Visibility.** Background agents fail silently, loop, or stop to ask a question nobody sees.
+
+agent-kit treats model choice as a measurement problem and the worker as untrusted code.
+
+## How it works
+
+```mermaid
+flowchart LR
+    U[User / product owner] --> PM[PM agent<br/>Claude Code]
+    PM -->|self-contained brief| R[agent-route<br/>model registry]
+    R -->|cheapest fit by role,<br/>size, risk, quota| C[agent-chain]
+    subgraph C[agent-chain]
+        direction LR
+        W[Coder worker<br/>sandboxed] --> V[Verify<br/>brief checks]
+        V --> X[Cross-family<br/>review]
+        X -->|precise findings| F[One routed fix]
+    end
+    C -->|READY / NEEDS-PM| PM
+    PM -->|verdict| PR[GitHub PR /<br/>GitLab MR]
+    PM -->|agent-task close| S[(Scorecard<br/>cost + outcome)]
+    S --> R
 ```
-bash install.sh      # bin/* copied to ~/.local/bin (re-run after changes), extension -> ~/.vscode|.cursor/extensions, skill -> ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills
+
+1. **Brief.** The PM writes a self-contained task brief with owned paths, acceptance checks and Verify commands.
+   A linter flags briefs that should be split before launch.
+2. **Route.** `agent-route pick --role coding --size M` reads the model registry (`share/models.toml`) and returns
+   the first model that fits the role, task size, risk level, remaining quota and cost class.
+3. **Chain.** `agent-chain` runs the coder, re-runs the brief's Verify commands, sends the diff to a reviewer from
+   another model family, and routes at most one round of precise findings back to the worker.
+4. **Verdict.** The PM reads the chain summary and the evidence, never the worker's report alone, and opens the PR.
+5. **Measure.** `agent-task close` records tokens, cache hit rate, wall time and outcome (pass or needed a fix) per
+   model. Routing order and per-model token caps are tuned from this record.
+
+## Highlights
+
+**Evaluation-driven routing**
+- Model registry with roles, families, cost classes, quota pools, effort and wall-clock caps per task size.
+- Cross-family review is enforced: the reviewer must come from a different model family than the coder.
+- Every run ends with one normalized `usage:` line (requests, prompt, cached, output, reasoning tokens) across
+  all providers, so cost and quality are comparable between models.
+- Used on its own development: 110 tasks scored across 14 models, each with cost, outcome and lessons for the
+  next brief.
+
+**Workers as untrusted code**
+- Writing workers run in a shared filesystem jail with no network access.
+- Network checks (for example a browser test) must be approved by the PM first. Approval snapshots every pinned
+  file with a SHA-256 manifest; the worker can only run the snapshot, in a scrubbed environment.
+- PM-side tools refuse symlinks and hardlinks planted in log directories; logs are redacted before display.
+- Wall-clock caps, loop watchdog and orphan-process cleanup for every run.
+
+**Live supervision**
+- A VS Code / Cursor panel opens for each run and streams the worker's session.
+- Two-way callback channel: a worker asks with `agent-ask`, the PM answers or corrects it mid-run with
+  `agent-tell`, and a stopped run resumes with its session intact.
+- A 3D "office" view and a mobile plugin show running agents, quota and pending questions.
+
+**Delivery**
+- Task branches, worktrees, GitHub PRs and GitLab Draft MRs, including one task that spans several repositories.
+- CI failures are summarized and routed back to the worker once before the PM steps in.
+
+**Engineering**
+- Bash 3.2 compatible (stock macOS) and Linux; Python 3 and plain JavaScript, no framework.
+- 50+ test suites using real recorded agent sessions as fixtures; the PM mutation-checks worker-written tests.
+
+## Supported agents
+
+| Launcher | Agent | Typical use |
+| --- | --- | --- |
+| `agent-codex` | OpenAI Codex CLI | coding, review |
+| `agent-deepseek` | DeepSeek (DeepCode CLI) | economical coding, cross-model review |
+| `agent-agy` | Google Antigravity CLI (Gemini) | small coding tasks, docs review |
+| `agent-claude` | Claude Code | review, coding |
+| `agent-qwen`, `agent-glm`, `agent-opencode` | Qwen, GLM, OpenCode | content work, auxiliary review |
+
+Any OpenAI-compatible endpoint can be added as a provider profile; its key reaches the worker through the
+environment only, never through argv or logs.
+
+## Quick start
+
+Requirements: bash, git, Python 3, and at least one of the agent CLIs above. `gh` or `glab` for PRs.
+
+```bash
+bash install.sh              # CLIs to ~/.local/bin, editor extension, PM skills
+cd your-repo && agent-kit init
+agent-fake DEMO-1            # 15-second fake worker, no quota: watch the panel open
+agent-route pick --role coding --size S
 ```
-Then reload the editor window. Make sure `~/.local/bin` is on PATH (the installer prints the line if not).
-Run `agent-kit install-user` once to include the installed `USER.md` preferences in `~/.claude/CLAUDE.md`;
-it creates a `.bak-agent-kit` backup and is safe to repeat. Use `--claude-md P` to target another file.
-In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs/` in .gitignore). Use
-`agent-kit init --workspace` to explicitly create a workspace at a non-git root.
 
-## Commands
-- `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](docs/config.md).
-- Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
-- `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.
-- `agent-task start <ID> [--worktree] [--dry-run] | pr|done <ID> [--base <branch>]`: start a configured task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), create/update its GitHub PR or GitLab Draft MR, or clean up after merge. `--base` overrides the brief/recorded base for that call (workspace mode also records it) and names the branch a stacked MR must be retargeted to once its base MR was merged and deleted. In workspace mode, one task ID can span multiple repositories with one worktree and linked MR per repository. GitLab MRs target the brief Base, request source-branch removal, and preserve Draft/readiness on updates; inline reviews fall back to summary notes. Stacked MRs get no CI until they are retargeted to the branch their base landed in.
-- `agent-review <PR> <findings-file> --reviewer NAME`: post configured inline or summary review findings.
-- `agent-review --route <ID> <findings-file> [--minutes N]`: send precise review findings to a running worker or resume its last session.
-- `agent-quota [--pool POOL] [--json] [--gate POOL PCT]`: show pool quotas and gate routing. Claude's 5-hour and weekly limits come from a live read per account every 10 min when the token is valid (`AGENT_KIT_CLAUDE_ACCOUNTS`, `AGENT_KIT_CLAUDE_USAGE_URL`), otherwise the last cache; values are kept with age until the window resets. Vercel's USD balance comes from AI Gateway credits. Cache files are per-account `claude-rate.<hash>.json` snapshots (with legacy `claude-rate.json` retained for the default config directory) and `vercel-credits.json` under `AGENT_KIT_CACHE` (default `${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit`). `AGENT_KIT_VERCEL_CREDITS_URL` overrides the credits endpoint. Vercel passes the gate at $0.20 or more.
-- `agent-route <ID> <findings-file> [--minutes N]`: route precise review findings without posting a review.
-- `agent-deepseek <ID> [--resume SESSION|last] [--effort low|high|max] [--model M] "<prompt>"`: launch or resume DeepSeek via `agent-run`; `--resume last` reuses the newest `session:` id from `build/logs/<ID>.log` and exits 2 when there is none.
-- `agent-glm <ID> [--model M] "<prompt>"`: launch GLM Flash (the later `--model` flag overrides the preset).
-- `agent-codex|agent-qwen <ID> [opts] "<prompt>"`: launch an allowed agent via `agent-run` with the callback footer.
-- `agent-agy [--quota [--account NAME|all]] | --account-add NAME | <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] "<prompt>"`: launch or resume the Antigravity CLI (`agy`) via `agent-run` on the Google AI plan quota (default `gemini-4-argon-medium`, plus `gemini-3.8-flash-*` and `gpt-oss-120b-medium`; `claude-*` models are refused unless `--allow-claude` with pool quota check; `agent-agy --quota` prints pool quotas); publishes `result.response` and `usage: model=<m> provider=google requests=<n> prompt=… cached=… output=… reasoning=…` to `build/logs/<ID>.out`. Denials resume automatically up to twice by default (`--auto-resume 0` disables this), and `agy.allow` adds project command rules.
-- `agent-agy --account-add work` creates an isolated Antigravity account (one `HOME` under `~/.config/agent-kit/agy-accounts/`, logged in interactively); runs then use `--account auto` by default to pick the eligible account whose weekly quota resets soonest (`--account-min N`, default 30%), or `--account <name>` to pin one.
-- `agent-codex <ID> [--resume <session-id>|last] [opts] "<prompt>"`: resume Codex under the same task ID, registry, log, and wall-clock cap; `--resume last` reuses the `thread_id` from `build/logs/<ID>.log` and exits 2 when there is none.
-- Every deepseek/glm and codex run ends with one `usage: model=… provider=… requests=… prompt=… cached=… hit=…% miss=… output=… reasoning=…` line in `build/logs/<ID>.out` (a resume reports only its delta) and the same numbers as a `usage` object in `<ID>.run.json`; errors print `usage: unavailable (<reason>)` and never change the exit status.
-- Codex writing workers use the shared jail with full access when available; if unavailable, they fall back to the native workspace-write sandbox. Read-only and cache-flag runs use the native sandbox.
-- A resume appends to the existing `<ID>.log` (one `--- agent-run resume <time> ---` marker, old lines kept) and keeps the first run's model, effort, wall-clock cap, brief and role, plus the Codex sandbox and cache flags, unless this call overrides them. A refused resume (run still alive, unsafe log) exits 75 and changes no log, output or registry entry. Because the registry is keyed by `<ID>` alone, a record whose `cwd` is another repo is ignored (one `<launcher>: ignoring registry of <ID> from another repo (<cwd>)` stderr line) and nothing is carried; records without `cwd` still carry as before.
-- `agent-codex <ID> --gradle [opts] "<prompt>"`: use repository-local `build/gradle-home`, seed its wrapper distribution from the read-only user cache, and run Gradle offline. Other sandbox modes are refused.
-- `agent-deepseek|agent-codex <ID> --provider NAME "<prompt>"`: run the worker against the named provider profile (`${AGENT_KIT_PROVIDERS:-$HOME/.config/agent-kit/providers}/<name>.json`); the profile name must match `^[a-z0-9][a-z0-9_-]*$` and may not be the reserved name `openai`, `ollama` or `lmstudio`. The profile's key reaches the worker through the environment only, never through argv, the log, the registry or `.out`. A resume keeps the provider of the first run. See [docs/config.md](docs/config.md).
-- `agent-run <ID> [--append] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] -- <cmd…>`: generic launcher (log, wall-clock cap, loop watchdog, registry); `--append` keeps the existing log instead of truncating it.
-- `agent-run --provider P`: record the provider name in the registry so the run shows which endpoint it used; omitted when not passed.
-- `agent-claude <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role review|coding] [--resume last|<session-id>] "<prompt>"`: Claude Code review by default (read-only git and `agent-ask`); `--role coding` enables a jailed coder, with Claude Code sandbox fallback when the jail is unavailable (including off Linux); final message, `KILLED:` and `usage:` lines in `build/logs/<ID>.out`. Both roles need `claude` in `agents.allowed`; shares the PM's Claude subscription quota.
-- `agent-run --launcher NAME`: record the wrapper that launched the worker (`agent-codex`, `agent-deepseek`, `agent-qwen`, `agent-agy`, or `agent-claude`). The monitor labels a modeled run as `launcher/model` (for example `agent-codex/minimax-m3.1`); without a model it uses `launcher`, adding `@provider` only for a non-default provider.
-- `agent-run --model M`: record the model in the registry so the Office tag shows it; omitted when not passed.
-- `agent-run --sandbox S` / `--flags go,pnpm`: record the worker's sandbox and cache flags; omitted when not passed.
-- `agent-run --effort E`: record the reasoning effort in the registry; omitted when not passed.
-- `agent-run --minutes N` also records `capMinutes`, which the Office prints as `<elapsed> / <cap>m`.
-- `agent-kit approve-check <name>`: PM-side snapshot approval of a configured network check and every pinned file/directory.
-- `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
-- `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
-- `agent-status <ID> [--wait [--minutes N]]`: print the derived run status, or wait for it to leave `running` (including detecting a stale launcher).
-- `agent-watch <ID>`, `agent-stop`, `agent-port-stop <port>` (kill a dev server left listening on a port), `agent-fake <ID>` (quota-free test run), `agent-kit init`.
+Then start a Claude Code session in the repository and ask it to act as PM.
 
-## Layout
-- Registry `~/.agent-runs/<ID>.run.json` (override dir: `AGENT_RUNS_DIR`); logs in `<repo>/build/logs/`. Each launch moves up to 100 records ended over seven days ago into the registry’s `archive/` directory.
-- The tab shows the brief (`docs/tasks/<ID>.md`, snapshot in `build/logs/<ID>.brief.md`).
-- `extension/`: plain-JS VSCode extension; the panel opens only in the window containing the run's repo.
-  `format.js` (codex), `format_deepcode.js` (session file), `format_qwen.js` (untested).
-- `skill/agent-orchestration/SKILL.md`: how a Claude PM session uses all this.
+## Documentation
 
-PM-side tools never follow symlinks or hardlinks planted in `build/logs`; read worker output only through these tools.
-
-OS notifications cover PR-ready and PM decision reminders; worker completion is shown in Cursor’s status bar and
-popups only for asks, failures, and kills. Notifications appear on the machine running agent-kit; with Remote-SSH that
-is the remote machine. Configure `notify.os` / `notify.sound`, or set
-`AGENT_NOTIFY=0` for a quiet test.
-
-## Network checks
-
-Worker sessions never receive network access. A repository may declare fixed checks in
-`[sandbox].net_checks`; the PM reviews one, runs `agent-kit approve-check <name>` outside the
-sandbox, and then launches the worker. At least one pin is required. Approval copies every pinned
-file or directory, refuses symlinks, special files, and hardlinked files, preserves modes, and binds
-the complete entry plus a recursive SHA-256 manifest. Snapshots live outside the worker's
-writable repository under `${AGENT_RUNS_DIR:-~/.agent-runs}/net-approvals/<repo-key>/<name>/tree/`.
-
-When the worker runs `agent-netcheck <ID> <name>`, its `agent-run` parent uses the approval state
-snapshotted before worker launch, compares the worker tree to the manifest, and refuses unknown,
-unapproved, entry-changed, or content-changed checks. Accepted commands run only from the approval
-snapshot, never from the worker tree. Their environment contains exactly `PATH`, `HOME`, `LANG`,
-`TERM`, `AGENT_NETCHECK=1`, and read-only information `AGENT_NETCHECK_REPO=<repo>`. Output is limited
-to its last 200 lines. Changing a pinned file or directory requires re-approval and a new worker run.
-
-`HOME` is `${AGENT_RUNS_DIR:-~/.agent-runs}/netcheck-home` (mode 0700). It starts with only
-`.cache/ms-playwright` and `.gradle` symlinked to the real caches when those caches exist. The command
-can reach its snapshot cwd, programs on `PATH`, those two caches, and the original repository path in
-`AGENT_NETCHECK_REPO`. This is not an OS filesystem sandbox: approved code is unsandboxed and can use
-absolute paths to reach anything allowed to the user account. The snapshot prevents worker-edited code
-from becoming that approved code; the synthetic HOME reduces accidental credential discovery.
-Because `.gradle` links to the real user cache, an approved check can also read files such as
-`~/.gradle/gradle.properties`, which often contain tokens. Keep secrets out of that file or do not
-approve Gradle checks.
-
-This boundary matters because an unsandboxed networked process could otherwise read credentials
-outside the repository and exfiltrate them. Pin every repository file a command executes, including
-scripts and relevant manifests. A browser check script may read `AGENT_NETCHECK_CHROME_ARGS` for
-extra launch flags when the PM or user runs that same script directly; ambient values are deliberately
-not passed through `agent-netcheck`'s scrubbed environment. Real Chrome checks are performed by the PM
-on Zorin and by the user on macOS, not in the worker sandbox.
-
-Approving a check means the PM has read every pinned file; approved code can still read absolute paths
-the user can read. Approval warns when pinned text contains the repository's absolute path, but the PM
-must review any absolute path and every dependency the command can load.
-
-Residual risks: approved code that daemonizes into a new session can outlive the process-group timeout.
-Codex writing workers, DeepSeek, GLM, and Qwen use the shared jail when available. Antigravity (`agy`) remains unsandboxed and can write anywhere allowed to the user.
+- [Command reference](docs/commands.md)
+- [Repository configuration](docs/config.md)
+- [PM process](skill/pm-core/SKILL.md) and [worker orchestration](skill/agent-orchestration/SKILL.md)
+- [Model scorecard](skill/pm-core/models.md): per-task evidence behind the routing order
 
 ## Tests
+
+```bash
+bash test/all.sh             # AGENT_TEST_JOBS=N to change parallelism (default 2)
 ```
-bash test/all.sh
-```
-Set `AGENT_TEST_JOBS` to change the default of 2 parallel jobs.
 
-Office 3D build-test prerequisite: `cd office3d && npm install`.
-Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode session minus system rows).
+## Status
 
-## Claude subagent tabs (read-only)
-`agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges hooks
-into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`. The PreToolUse Read guard denies unbounded text Reads over 16 KB and Reads of `build/logs/*.log` in an agent-kit root. Set `AGENT_KIT_READ_GUARD=0` to disable it or `AGENT_KIT_READ_GUARD_BYTES` to change the size threshold.
-Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.
-The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
-`agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one. It also fetches the install source checkout (5 s cap; skipped offline) and warns when it is behind its upstream or `origin/HEAD`, printing the installed commit; set `AGENT_KIT_DOCTOR_FETCH=0` to compare without fetching.
-
-`agent-chain ID --brief path --reviewer deepseek -- agent-codex ID "prompt"` runs the coder, brief verification, one read-only cross review and at most one routed fix. Reviewers include `deepseek`, `minimax`, `codex:<model>`, `agy:<model>`, and `claude:<model>` (`agent-claude`, read-only `claude -p`; ask the user first). The agy and claude reviewers read a saved diff and untracked file list. Workspace mode runs verification and review diffs in the task worktree; a multi-repo task runs each Verify group in its own worktree, guards and diffs every worktree, and asks findings to use `wt/<repo>@<branch>/path:line`. It writes a summary and wakes the PM, who still gives the final verdict.
-
-## Paseo plugin
-
-The Paseo plugin shows recent agent-kit runs and chains, provider quota, and worker questions; you can answer a waiting worker from the app. Turn on **Settings → Plugins → Enable plugins**, then install it with `paseo plugin install <repo>/paseo-plugin`. Make the daemon reachable only over Tailscale and protect it with a password. Launch tasks through agent-kit rather than Paseo's New agent.
-
-### Claude accounts plugin
-
-`paseo-claude-accounts/` switches the Claude login that Paseo Claude agents run on (`/account b` in the composer reloads the agent and resumes the same session on account `b`). One-time setup per extra account on the daemon host: `paseo-claude-accounts/scripts/setup-account.sh b`, then `CLAUDE_CONFIG_DIR=~/.claude-b claude auth login`; install with `paseo plugin install <repo>/paseo-claude-accounts`. Details: [OVERVIEW.md](paseo-claude-accounts/OVERVIEW.md).
+Personal project, used daily to build itself and other repositories. Interfaces may change.
