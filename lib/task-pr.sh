@@ -1,9 +1,9 @@
 # Task pr functions.
 workspace_pr_task() {
-    local check_cmd check_file check_status body_file pr_state title_text title url ahead i
+    local body_file pr_state title_text title url i
     local push_output participant_count=0
-    local pr_repos=() pr_worktrees=() pr_states=() pr_urls=() check_files=() check_statuses=() body_files=()
-    trap 'rm -f ${check_files[@]+"${check_files[@]}"} ${body_files[@]+"${body_files[@]}"}' EXIT
+    local pr_repos=() pr_worktrees=() pr_states=() pr_urls=() body_files=()
+    trap 'rm -f ${body_files[@]+"${body_files[@]}"}' EXIT
     workspace_load_state || return $?
     [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; return 1; }
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
@@ -21,32 +21,12 @@ workspace_pr_task() {
     pr_repos=("${ws_participant_repos[@]}"); pr_worktrees=("${ws_participant_worktrees[@]}")
     participant_count=${#pr_repos[@]}
 
-    check_cmd=$(config repo.check)
     heading=${brief%%$'\n'*}; title_text=${heading#* — }; [[ $title_text != "$heading" ]] || title_text=${heading#* - }
     title="$id — $title_text"
     for ((i=0; i<participant_count; i++)); do
-        check_file=$(mktemp); check_status=0
-        if [[ -n $check_cmd ]]; then
-            local stamp_name reuse_info reuse_sha reuse_skipped
-            stamp_name="$id.${pr_repos[i]//\//__}.check.json"
-            if reuse_info=$(check_stamp_reuse "${pr_worktrees[i]}" "$stamp_name" "$check_cmd" "${pr_repos[i]}") &&
-                python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null; then
-                reuse_sha=${reuse_info%%$'\t'*}
-                reuse_skipped=""
-                if [[ $reuse_info == *$'\t'* ]]; then reuse_skipped=${reuse_info#*$'\t'}; fi
-                if [[ -n $reuse_skipped ]]; then
-                    echo "agent-task: reusing check for ${pr_repos[i]} from $reuse_sha (ignored: $reuse_skipped)" >&2
-                else
-                    echo "agent-task: reusing check for ${pr_repos[i]} from $reuse_sha" >&2
-                fi
-            else
-                run_check_log "${pr_worktrees[i]}" "$ws_base" "$check_cmd" "$id.${pr_repos[i]//\//__}.check.txt" "$stamp_name" "${pr_repos[i]}" "$id" >/dev/null || check_status=$?
-                python3 "$safe_file" --root "$root" read "$id.${pr_repos[i]//\//__}.check.txt" >"$check_file" 2>/dev/null || true
-            fi
-        fi
         body_file=$(mktemp)
-        check_files+=("$check_file"); check_statuses+=("$check_status"); body_files+=("$body_file")
-        workspace_body_write "$body_file" "$check_file" "$check_status" no "${pr_repos[i]}" "${pr_worktrees[i]}"
+        body_files+=("$body_file")
+        workspace_body_write "$body_file" no "${pr_repos[i]}" "${pr_worktrees[i]}"
         if ! push_output=$(git -C "${pr_worktrees[i]}" push --quiet -u origin "$ws_branch" 2>&1); then printf '%s\n' "$push_output" >&2; return 1; fi
         if (cd "${pr_worktrees[i]}" && forge_pr_url "$ws_branch" >/dev/null 2>&1); then
             url=$(cd "${pr_worktrees[i]}" && forge_pr_edit "$ws_branch" "$title" "$body_file")
@@ -57,13 +37,13 @@ workspace_pr_task() {
     done
     if ((participant_count >= 2)); then
         for ((i=0; i<participant_count; i++)); do
-            workspace_body_write "${body_files[i]}" "${check_files[i]}" "${check_statuses[i]}" yes "${pr_repos[i]}" "${pr_worktrees[i]}"
+            workspace_body_write "${body_files[i]}" yes "${pr_repos[i]}" "${pr_worktrees[i]}"
             (cd "${pr_worktrees[i]}" && forge_pr_edit "$ws_branch" "$title" "${body_files[i]}") >/dev/null
         done
     fi
     "$script_root/bin/agent-notify" "PR ready for review: $id" "${pr_urls[0]}" --url "${pr_urls[0]}" --level ok >/dev/null 2>&1 || true
     printf '%s\n' "${pr_urls[@]}"
-    rm -f "${check_files[@]}" "${body_files[@]}"
+    rm -f "${body_files[@]}"
     trap - EXIT
 }
 
@@ -81,11 +61,11 @@ pr_task() {
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
 
-    local in_repo rel brief_commit pr_state check_cmd check_file check_status=0
+    local in_repo rel brief_commit pr_state
     local code_delta delta_status=0 delta_out body_file report title_text title url
     local report_file report_error report_status
     local pr_body brief_tmp chain_file brief_display report_arg chain_arg
-    local path allowed found
+    local path
     in_repo=$(inside_repo "$brief_path")
     if [[ $in_repo == yes ]]; then
         # Never require the brief on disk: it may already be removed from the
@@ -104,11 +84,8 @@ pr_task() {
     pr_state=$(forge_pr_state "$branch" || true)
     [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
 
-    regen_paths=(); while IFS= read -r path; do [[ -n $path ]] && regen_paths+=("$path"); done < <(config repo.regen_paths)
-
-    # Snapshot paths that are already dirty before the check runs. An untracked
-    # build/ from an earlier `pr`, or a future brief in briefs_dir, must not be
-    # mistaken for output of this check.
+    # Snapshot already-dirty paths before building the body or removing the brief,
+    # so a brief with uncommitted edits is not removed.
     baseline=()
     while IFS= read -r -d '' entry; do
         path=${entry:3}
@@ -118,68 +95,15 @@ pr_task() {
         if [[ -n $path ]]; then baseline+=("$path"); fi
     done < <(git status --porcelain -z -uall)
 
-    check_cmd=$(config repo.check)
-    check_file=$(mktemp); trap "rm -f '$check_file'" EXIT
-    if [[ -n $check_cmd ]]; then
-        local reuse_info reuse_sha reuse_skipped
-        if ((${#regen_paths[@]} == 0)) &&
-            reuse_info=$(check_stamp_reuse "$root" "$id.check.json" "$check_cmd" "") &&
-            python3 "$safe_file" --root "$root" read "$id.check.txt" >"$check_file" 2>/dev/null; then
-            reuse_sha=${reuse_info%%$'\t'*}
-            reuse_skipped=""
-            if [[ $reuse_info == *$'\t'* ]]; then reuse_skipped=${reuse_info#*$'\t'}; fi
-            if [[ -n $reuse_skipped ]]; then
-                echo "agent-task: reusing check from $reuse_sha (ignored: $reuse_skipped)" >&2
-            else
-                echo "agent-task: reusing check from $reuse_sha" >&2
-            fi
-        else
-            run_repo_check "$root" "$base" "$check_cmd" "$id" >"$check_file" 2>&1 || check_status=$?
-        fi
-    fi
-
-    # NUL-delimited and -uall: keep non-ASCII/space paths intact and expand a
-    # wholly untracked directory into its files so regen_paths can match.
-    changed=()
-    while IFS= read -r -d '' entry; do
-        path=${entry:3}
-        case ${entry:0:2} in
-            R*|C*) IFS= read -r -d '' _ || true ;;
-        esac
-        if [[ -n $path ]]; then changed+=("$path"); fi
-    done < <(git status --porcelain -z -uall)
-    if ((${#changed[@]})); then
-        generated=()
-        for path in "${changed[@]}"; do
-            seen=false
-            if ((${#baseline[@]})); then
-                for prior in "${baseline[@]}"; do
-                    if [[ $path == "$prior" ]]; then seen=true; break; fi
-                done
-            fi
-            if [[ $seen == false ]]; then generated+=("$path"); fi
-        done
-        if ((${#generated[@]})); then
-            ((${#regen_paths[@]})) || { echo "refusing: check changed paths but repo.regen_paths is empty" >&2; exit 1; }
-            for path in "${generated[@]}"; do
-                found=false
-                for allowed in "${regen_paths[@]}"; do [[ $path == "$allowed" ]] && found=true; done
-                [[ $found == true ]] || { echo "refusing: check changed non-regen path: $path" >&2; exit 1; }
-            done
-            git add -- "${generated[@]}"
-            commit_with_attribution "$id: regenerate configured paths" -- "${generated[@]}"
-        fi
-    fi
-
     # Build the complete body before anything irreversible (brief removal, push):
-    # check and code_delta failures are captured and shown in the body, never abort.
+    # code_delta failures are captured and shown in the body, never abort.
     pr_body=$(config pr.body)
     body_file=$(mktemp)
     report_file=$(mktemp)
     report_error=$(mktemp)
     brief_tmp=$(mktemp)
     chain_file=$(mktemp)
-    trap "rm -f '$check_file' '$body_file' '$report_file' '$report_error' '$brief_tmp' '$chain_file'" EXIT
+    trap "rm -f '$body_file' '$report_file' '$report_error' '$brief_tmp' '$chain_file'" EXIT
     if [[ $pr_body == full ]]; then
         {
             echo "## Goal"; section Goal
@@ -206,11 +130,6 @@ pr_task() {
                 if [[ -n $delta_out ]]; then printf '%s\n' "$delta_out"; fi
                 if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
             fi
-            if [[ -n $check_cmd ]]; then
-                echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
-                if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
-                echo '```'
-            fi
             if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
         } >"$body_file"
     else
@@ -227,7 +146,7 @@ pr_task() {
             chain_arg=$chain_file
         fi
         pr_short_body "$brief_tmp" "$brief_display" "$id" "$root" "$base" repo \
-            "$report_arg" "$chain_arg" "$check_cmd" "$check_file" "$check_status" "$attribution" >"$body_file"
+            "$report_arg" "$chain_arg" "$attribution" >"$body_file"
     fi
     forge_body_cap body "$body_file"
     # Keep the historical, inspectable PR body in build/logs when it is safe;

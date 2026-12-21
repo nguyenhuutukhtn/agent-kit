@@ -147,40 +147,16 @@ else:
         footer = b"\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n"
         suffix = footer if data.endswith(footer) else b""
         content = data[:-len(suffix)] if suffix else data
-        check_start = content.find(b"\n## Check\n")
-        check = b""
-        if check_start >= 0:
-            check = content[check_start:]
-            content = content[:check_start]
-            # Linked MRs may follow Check in workspace bodies; retain them when they fit.
-            linked = check.find(b"\n## Linked MRs\n")
-            if linked >= 0 and len(check) + len(suffix) + 100 > 60000:
-                check = check[:linked]
+        tail = b""
+        linked_start = content.find(b"\n## Linked MRs\n")
+        if linked_start >= 0 and len(content) - linked_start + len(suffix) + 100 <= 60000:
+            tail = content[linked_start:]
+            content = content[:linked_start]
         notice = b"\n(PR body truncated: byte limit)\n"
-        data = head_lines(content, 60000 - len(check) - len(suffix) - len(notice)) + notice + check + suffix
+        data = head_lines(content, 60000 - len(tail) - len(suffix) - len(notice)) + notice + tail + suffix
         with open(path, "wb") as out:
             out.write(data)
 PYCODE
-}
-
-check_body() {
-    python3 - "$1" "$2" <<'PY'
-import sys
-path, status = sys.argv[1], int(sys.argv[2])
-data = open(path, 'rb').read()
-lines = data.splitlines(keepends=True)
-if len(lines) <= 150:
-    selected = data
-else:
-    limit = 200 if status else 60
-    selected = (f"(output truncated: showing the last {limit} of {len(lines)} lines)\n".encode()
-                + b''.join(lines[-limit:]))
-cap = 50000
-if len(selected) > cap:
-    notice = b"(output truncated by byte limit)\n"
-    selected = notice + selected[-(cap-len(notice)):]
-sys.stdout.buffer.write(selected)
-PY
 }
 
 pr_short_body() {
@@ -196,18 +172,14 @@ import os, re, shlex, subprocess, sys
     body_mode,
     report_file,
     chain_file,
-    check_cmd,
-    check_file,
-    check_status_raw,
     attribution,
-) = sys.argv[1:13]
-ws_version = sys.argv[13] if len(sys.argv) > 13 else ""
-ws_hotfix = sys.argv[14] if len(sys.argv) > 14 else "no"
-linked = sys.argv[15] if len(sys.argv) > 15 else "no"
-current_repo = sys.argv[16] if len(sys.argv) > 16 else ""
-linked_flat = sys.argv[17:] if len(sys.argv) > 17 else []
+) = sys.argv[1:10]
+ws_version = sys.argv[10] if len(sys.argv) > 10 else ""
+ws_hotfix = sys.argv[11] if len(sys.argv) > 11 else "no"
+linked = sys.argv[12] if len(sys.argv) > 12 else "no"
+current_repo = sys.argv[13] if len(sys.argv) > 13 else ""
+linked_flat = sys.argv[14:] if len(sys.argv) > 14 else []
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 FIELD_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?(Result|Verified|Changed|Deviations|Needs user|Biggest consumer)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$",
@@ -371,51 +343,6 @@ def git_diff_changes(repo: str, base: str, mode: str) -> list[str]:
     return []
 
 
-def extract_failing_names(text: str) -> list[str]:
-    names: list[str] = []
-    seen: set[str] = set()
-    for raw in text.splitlines():
-        line = ANSI_RE.sub("", raw).rstrip("\r\n")
-        if not line.strip():
-            continue
-        name = None
-        m = re.match(r"^\s*---\s*FAIL:\s*(.+?)(?:\s+\([^)]*\))?\s*$", line)
-        if m:
-            name = m.group(1)
-        else:
-            m = re.match(r"^\s*FAIL(?:ED)?[:\s]+(.+?)\s*$", line)
-            if m:
-                name = m.group(1)
-            else:
-                m = re.match(r"^\s*not ok\s+(?:\d+\s*(?:-\s*)?)?(.+?)\s*$", line)
-                if m:
-                    name = m.group(1)
-                else:
-                    m = re.match(r"^\s*✖\s+(.+?)\s*$", line)
-                    if m:
-                        name = m.group(1)
-                    else:
-                        m = re.match(r"^\s*test\s+(\S+)\s+\.\.\.\s+FAILED\s*$", line)
-                        if m:
-                            name = m.group(1)
-                        else:
-                            m = re.match(r"^\s*failed:\s*(.+?)\s*$", line, re.IGNORECASE)
-                            if m:
-                                name = m.group(1)
-                            else:
-                                m = re.match(r"^\s*([A-Za-z0-9_./:-]+)\s+failed:\s*.*$", line, re.IGNORECASE)
-                                if m:
-                                    name = m.group(1)
-        if name:
-            cleaned = clean_worker_text(name, 200)
-            if cleaned and cleaned not in seen:
-                seen.add(cleaned)
-                names.append(cleaned)
-                if len(names) >= 10:
-                    break
-    return names
-
-
 def parse_chain_log(text: str) -> tuple[str, str, int, int]:
     verdict = ""
     reviewer_raw = ""
@@ -518,17 +445,6 @@ if not changes:
     changes = git_diff_changes(repo_dir, base_ref, body_mode)
 
 check_parts: list[str] = []
-if check_cmd:
-    status = int(check_status_raw or "0")
-    if status == 0:
-        check_parts.append("check PASS")
-    else:
-        failing = extract_failing_names(read_text(check_file))
-        if failing:
-            check_parts.append("check FAIL: " + ", ".join(failing))
-        else:
-            check_parts.append(f"check FAIL (exit {status})")
-
 if chain_text:
     model, verdict, v_pass, v_fail = parse_chain_log(chain_text)
     if verdict:

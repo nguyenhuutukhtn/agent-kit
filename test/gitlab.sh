@@ -78,6 +78,7 @@ git clone -q -b dev "$BARE" "$REPO"
 git clone -q -b dev "$BARE_B" "$REPO_B"
 git -C "$REPO" config user.email test@example.com; git -C "$REPO" config user.name Test
 git -C "$REPO_B" config user.email test@example.com; git -C "$REPO_B" config user.name Test
+export GITLAB_CHECK_MARKER="$T/gitlab-check-ran"
 cat >"$WS/.agent-kit.toml" <<'CFG'
 [workspace]
 repos = ["apps/*", "wt/*"]
@@ -86,7 +87,7 @@ worktrees_dir = "wt"
 forge = "gitlab"
 base_branch = "main"
 branch_prefix = "task/"
-check = "printf GITLAB-CHECK"
+check = "touch $GITLAB_CHECK_MARKER; printf GITLAB-CHECK"
 [pm]
 briefs_dir = "docs/tasks"
 attribution = "none"
@@ -106,7 +107,7 @@ printf 'two\n' >>"$WT/change.txt"; git -C "$WT" commit -qam two
 (cd "$WS" && agent-task pr T1 >"$T/pr2.out" 2>"$T/pr2.err"); pr2=$?
 
 create_update_ok() {
-    [[ $pr1 == 0 && $pr2 == 0 ]] &&
+    [[ $pr1 == 0 && $pr2 == 0 && ! -e $GITLAB_CHECK_MARKER ]] &&
     [[ $(grep -c $'\tmr create ' "$GLAB_LOG") == 1 ]] && [[ $(grep -c $'\tmr update ' "$GLAB_LOG") == 1 ]] &&
     grep -q -- 'mr create --draft --source-branch task/T1 --target-branch dev' "$GLAB_LOG" &&
     grep -q -- '--remove-source-branch --yes' "$GLAB_LOG" &&
@@ -114,6 +115,8 @@ create_update_ok() {
     ! grep -Eq -- '--ready|mr update .*--draft' "$GLAB_LOG" &&
     ! grep -q 'retried as plain text' "$T/pr1.err" &&
     ! grep -q 'retried as plain text' "$T/pr2.err" &&
+    ! grep -q GITLAB-CHECK "$GLAB_BODY_LOG" &&
+    ! grep -q '^## Check$' "$GLAB_BODY_LOG" &&
     grep -q 'https://git.example.org/group/project/-/merge_requests/7' "$T/pr1.out"
 }
 result "workspace pr creates Draft MR then updates title and description" create_update_ok
@@ -150,7 +153,7 @@ result "workspace done keeps opened MR and accepts squash-merged head sha" done_
 
 # WAF retry: GitLab WAF rejecting fenced code blocks retries with sanitized plain-text body.
 rm -f "$GLAB_MR_FILE" "$GLAB_SHA_FILE"
-printf '%s\n' '# W1 — WAF retry' 'Repo: apps/a · Base: dev · Hotfix: no' '' '## Goal' 'Verify WAF plain-text retry with `inline code`.' '' '## Acceptance' 'MR retry succeeds without fences or backticks.' >"$WS/docs/tasks/W1.md"
+printf '%s\n' '# W1 — WAF retry' 'Repo: apps/a · Base: dev · Hotfix: no' '' '## Goal' 'Verify WAF plain-text retry with `inline code`.' '' '## Acceptance' 'MR retry succeeds without fences or backticks.' '```sh' 'echo fenced' '```' >"$WS/docs/tasks/W1.md"
 (cd "$WS" && agent-task start W1 >/dev/null)
 WWT="$WS/wt/apps.a@task-W1"
 printf 'waf-one\n' >"$WWT/waf.txt"; git -C "$WWT" add waf.txt; git -C "$WWT" commit -qm waf-one
@@ -159,14 +162,14 @@ printf 'waf-one\n' >"$WWT/waf.txt"; git -C "$WWT" add waf.txt; git -C "$WWT" com
 w1_body="$GLAB_BODY_DIR/${WWT//\//_}"
 
 waf_create_ok() {
-    [[ $w1_pr1 == 0 ]] &&
+    [[ $w1_pr1 == 0 && ! -e $GITLAB_CHECK_MARKER ]] &&
     [[ $(grep -c $'\tmr create ' "$GLAB_LOG") == 2 ]] &&
     grep -q '^forge: GitLab rejected the MR body (.*); retried as plain text$' "$T/w1-pr1.err" &&
     ! grep -q '```' "$w1_body" &&
     ! grep -q '`' "$w1_body" &&
     grep -q '(code block omitted)' "$w1_body" &&
     grep -q 'Verify WAF plain-text retry with inline code' "$w1_body" &&
-    grep -q '^## Check$' "$w1_body" &&
+    ! grep -q '^## Check$' "$w1_body" &&
     grep -q 'https://git.example.org/group/project/-/merge_requests/7' "$T/w1-pr1.out"
 }
 result "workspace pr creates Draft MR retrying with fence-free and backtick-free plain text" waf_create_ok

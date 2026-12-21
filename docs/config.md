@@ -14,16 +14,16 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.forge_host | "" | GitLab hostname passed to `glab auth status`; empty uses the glab default. |
 | repo.base_branch | "main" | Branch from which tasks start and into which PRs merge. |
 | repo.branch_prefix | "task/" | Prefix placed before the task ID. |
-| repo.check | "" | Check command for `agent-task check` and `agent-task pr`; output goes in the PR body. A successful `check` is reused by `pr` when the command matches, tracked dirty paths (if any) match `repo.check_ignore_paths` (untracked files are ignored), HEAD matches or has only ignored-path commits since the stamp, and `repo.regen_paths` is empty. Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
+| repo.check | "" | Check command for manual `agent-task check <ID>` (`agent-task pr` does not run or reuse it; CI runs the full check). Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
-| repo.regen_paths | [] | Paths the check may regenerate and commit when they are its only changes. |
-| repo.check_ignore_paths | [] | `fnmatch` globs of paths ignored by changed-path test selection and check stamp reuse (dirty tracked files and commits touching only matching paths do not block stamping or reuse). |
+| repo.regen_paths | [] | Legacy config key (retained for compatibility; `agent-task pr` no longer runs `repo.check` or commits regenerated paths). |
+| repo.check_ignore_paths | [] | `fnmatch` globs of paths ignored by changed-path test selection and `agent-task pr` dirty-tree checks. |
 | pm.pm_dir | "docs" | Directory containing PM state; relative values are resolved from the repo root. |
 | pm.status_keep_days | 5 | Age in days after which `agent-task done` archives closed STATUS entries. |
 | pm.max_workers | 1 | Worktree task limit: 1 or 2. `agent-task start --worktree` checks it now; `agent-chain` enforces the live cap later (AK-parallel-b). |
 | pm.briefs_dir | "" | Brief directory; empty means pm_dir/tasks. |
 | pm.attribution | "default" | default adds generated commit trailers and the Claude Code PR footer; none omits them. |
-| pr.body | "short" | PR/MR body format: short (default owner summary, <= 20 lines) or full (Goal, Acceptance, full worker report, check log tail, code map delta). |
+| pr.body | "short" | PR/MR body format: short (default owner summary, <= 20 lines) or full (Goal, Acceptance, full worker report, code map delta). |
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed agents (`codex`, `deepseek`, `glm`, `qwen`, `agy`, `claude`). `claude` enables the `agent-claude` launcher. Doctor finds it via `$CLAUDE_BIN`, `PATH`, or `~/.claude/local/claude`. |
 | agy.allow | [] | Additional agy command allow rules (array of strings; repo and workspace). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
@@ -229,7 +229,7 @@ branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to th
 `no` (default `no`), and `Version` is free text. In repository mode, `Base` overrides `repo.base_branch`, while
 `Repo` is rejected.
 
-In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), while `agent-task check <ID>` runs `repo.check` and records a reusable result when all dirty tracked paths match `repo.check_ignore_paths`; `agent-task pr <ID>` reuses a successful result when the command matches and HEAD is unchanged or only ignored paths changed since the stamp. Never reused with `repo.regen_paths`, because `pr` must rerun the check to commit regenerated files.
+In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), `agent-task check <ID>` runs `repo.check` as a separate manual command, and `agent-task pr <ID>` pushes the branch and opens or updates the PR without running or reusing `repo.check`.
 
 In both repo and workspace modes, `agent-task start <ID> --bug <meegle-url>` fetches a Meegle bug via the `meegle` CLI in memory (no raw JSON on disk), masks secrets and `goapi` file URLs, downloads attachments and inline images to `build/scratch/<ID>/`, and writes a `bug` brief stub at `<pm.briefs_dir>/<ID>.md` without creating a branch, worktree, or commit (`--dry-run --bug` prints the stub to stdout and writes nothing; refuses an existing brief or `--worktree`). Complete `Owns`, `Cause`, `Fix`, and `Verify`, then run `agent-task start <ID>`.
 
@@ -253,10 +253,10 @@ Lifecycle state is stored at `ROOT/build/tasks/<ID>.json` with `id`, normalized 
 `branch`, `created`, and an ordered `repos` array of `{repo, worktree}` entries. Readers also accept the older
 top-level `repo`/`worktree` shape. Before any push, `agent-task pr` requires every worktree to be clean and every
 existing MR to be open. A repository with no commits ahead of `origin/<Base>` is skipped; if all are skipped the
-command refuses. For each participant it runs `repo.check` in that worktree and creates or updates a Draft PR/MR.
+command refuses. For each participant it pushes the branch and creates or updates a Draft PR/MR without running or reusing `repo.check`.
 When two or more participate, every description gets a `Linked MRs` section containing all participating
 repositories and URLs. The workspace brief stays outside the repositories and is never committed or removed. Workspace
-`pr` sets `AGENT_TASK_BASE` to each worktree's merge-base SHA with `origin/<Base>` while running `repo.check`.
+`agent-task check` sets `AGENT_TASK_BASE` to each worktree's merge-base SHA with `origin/<Base>` while running `repo.check`.
 
 `agent-task done` preflights every repository and removes nothing unless each task tip is contained by its fetched
 base or the forge reports that exact tip merged, and no task branch is checked out elsewhere. It then removes all
