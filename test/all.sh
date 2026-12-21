@@ -68,6 +68,95 @@ SUITES
 )
 fi
 printf '%s\n' "$suites" >"$rundir/suites.in"
+if [ "${AGENT_TEST_CHECK_MAP:-}" = 1 ]; then
+    check_status=0
+    python3 - "$rundir/suites.in" "test/suite-map.txt" <<'PYCHECK' || check_status=$?
+import fnmatch, shlex, subprocess, sys
+
+in_path, map_path = sys.argv[1:3]
+SPECIAL = {"all", "none", "@self"}
+suites = []
+with open(in_path, encoding="utf-8") as fh:
+    for raw in fh:
+        line = raw.rstrip("\r\n")
+        if not line:
+            continue
+        name, cmd = line.split("\t", 1) if "\t" in line else (line, "")
+        if name:
+            suites.append((name, cmd))
+suite_names = {name for name, _ in suites}
+sh_to_suites = {}
+for name, cmd in suites:
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        args = list(lex)
+    except ValueError:
+        args = cmd.split()
+    for arg in args:
+        norm = arg[2:] if arg.startswith("./") else arg
+        if norm.startswith("test/") and norm.endswith(".sh") and not any(c in norm for c in "*?["):
+            sh_to_suites.setdefault(norm, []).append(name)
+
+errors = []
+rules = []
+try:
+    with open(map_path, encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                errors.append(f"{map_path}:{lineno}: missing suite target for {parts[0]}")
+                continue
+            pat, targets = parts[0], parts[1:]
+            if any(t in SPECIAL for t in targets) and len(targets) != 1:
+                errors.append(f"{map_path}:{lineno}: special target must stand alone: {line}")
+                continue
+            for t in targets:
+                if t not in SPECIAL and t not in suite_names:
+                    errors.append(f"{map_path}:{lineno}: unknown suite '{t}' for pattern '{pat}'")
+            rules.append((pat, targets))
+except OSError as exc:
+    errors.append(f"cannot read {map_path}: {exc}")
+
+ls = subprocess.run(
+    ["git", "ls-files", "-z", "--", "bin/", "lib/", "share/", "test/"],
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+)
+if ls.returncode != 0:
+    errors.append("git ls-files failed")
+else:
+    unmapped = []
+    for item in ls.stdout.split(b"\0"):
+        if not item:
+            continue
+        p = item.decode("utf-8", "surrogateescape")
+        matched = False
+        for pat, targets in rules:
+            if not fnmatch.fnmatchcase(p, pat):
+                continue
+            if targets == ["@self"]:
+                if sh_to_suites.get(p):
+                    matched = True
+                    break
+                continue
+            matched = True
+            break
+        if not matched:
+            unmapped.append(p)
+    if unmapped:
+        errors.append("unmapped tracked paths:\n  " + "\n  ".join(sorted(unmapped)))
+
+if errors:
+    for msg in errors:
+        sys.stderr.write(f"FAIL suite-map: {msg}\n")
+    sys.exit(1)
+PYCHECK
+    rm -rf "$rundir"
+    exit "$check_status"
+fi
 if grep -q '[^[:space:]]' "$rundir/suites.in"; then
     if [ "${AGENT_TEST_ALL:-}" = 1 ]; then
         echo 'SELECT all (AGENT_TEST_ALL=1)'
@@ -76,10 +165,14 @@ if grep -q '[^[:space:]]' "$rundir/suites.in"; then
             exit 0
         fi
     elif [ -n "${AGENT_TASK_BASE:-}" ]; then
-        if python3 - "$AGENT_TASK_BASE" "$rundir/suites.in" "$rundir/suites.out" <<'PYSELECT'
-import fnmatch, glob, os, re, shlex, subprocess, sys
+        custom_suites=0
+        [ "${AGENT_TEST_SUITES+x}" ] && custom_suites=1
+        if python3 - "$AGENT_TASK_BASE" "$rundir/suites.in" "$rundir/suites.out" "test/suite-map.txt" "$custom_suites" <<'PYSELECT'
+import fnmatch, shlex, subprocess, sys
 
-base_ref, in_path, out_path = sys.argv[1:4]
+base_ref, in_path, out_path, map_path, custom_flag = sys.argv[1:6]
+custom_suites = custom_flag == "1"
+SPECIAL = {"all", "none", "@self"}
 suites = []
 with open(in_path, encoding="utf-8") as fh:
     for raw in fh:
@@ -142,17 +235,25 @@ changed = sorted(
     if not any(fnmatch.fnmatchcase(p, pat) for pat in ignore_pats)
 )
 
-for p in changed:
-    if p == "test/all.sh":
-        select_all("test/all.sh changed")
-    if p == "test/fake_agent.sh":
-        select_all("test/fake_agent.sh changed")
-    if p.startswith("test/fixtures/"):
-        select_all("test/fixtures/ changed")
+rules = []
+try:
+    with open(map_path, encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                select_all(f"invalid map line {lineno}")
+            pat, targets = parts[0], parts[1:]
+            if any(t in SPECIAL for t in targets) and len(targets) != 1:
+                select_all(f"invalid map line {lineno}")
+            rules.append((pat, targets))
+except OSError:
+    select_all(f"map missing: {map_path}")
 
 suite_names = {name for name, _ in suites}
 sh_to_suites = {}
-suite_files = {}
 for name, cmd in suites:
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
@@ -160,108 +261,52 @@ for name, cmd in suites:
         args = list(lex)
     except ValueError:
         args = cmd.split()
-    files = []
     for arg in args:
         norm = arg[2:] if arg.startswith("./") else arg
-        if norm.startswith("test/"):
-            if any(ch in norm for ch in "*?["):
-                for match in sorted(glob.glob(norm)):
-                    if os.path.isfile(match):
-                        files.append(match)
-            elif norm.endswith(".sh"):
-                files.append(norm)
-                sh_to_suites.setdefault(norm, []).append(name)
-            elif os.path.isfile(norm):
-                files.append(norm)
-    suite_files[name] = files
+        if norm.startswith("test/") and norm.endswith(".sh") and not any(c in norm for c in "*?["):
+            sh_to_suites.setdefault(norm, []).append(name)
 
-tracked_sources = None
-suite_contents = None
-
-def load_sources():
-    global tracked_sources, suite_contents
-    if tracked_sources is not None:
-        return
-    tracked_sources = []
-    ls = subprocess.run(
-        ["git", "ls-files", "-z", "--", "bin/", "lib/", "hooks/", "share/"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    )
-    if ls.returncode == 0:
-        for item in ls.stdout.split(b"\0"):
-            if not item:
-                continue
-            sp = item.decode("utf-8", "surrogateescape")
-            if not os.path.isfile(sp):
-                continue
-            try:
-                with open(sp, encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-            except OSError:
-                continue
-            tracked_sources.append((sp, content))
-    suite_contents = []
-    for name, _ in suites:
-        chunks = []
-        for sf in suite_files.get(name, ()):
-            if os.path.isfile(sf):
-                try:
-                    with open(sf, encoding="utf-8", errors="ignore") as f:
-                        chunks.append(f.read())
-                except OSError:
-                    pass
-        suite_contents.append((name, "\n".join(chunks)))
-
-def ref_patterns(path):
-    base = os.path.basename(path)
-    pats = []
-    if base:
-        pats.append(re.compile(r"(?<![A-Za-z0-9_.-])" + re.escape(base) + r"(?![A-Za-z0-9_.-])"))
-    if path.endswith(".py"):
-        stem = os.path.splitext(base)[0]
-        if stem and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", stem):
-            s = re.escape(stem)
-            pats.append(re.compile(
-                r"^[ \t]*(?:from[ \t]+\.*(?:[A-Za-z0-9_]+\.)*" + s + r"[ \t]+import\b"
-                r"|import[ \t]+(?:[A-Za-z0-9_.]+(?:[ \t]+as[ \t]+[A-Za-z0-9_]+)?[ \t]*,[ \t]*)*(?:[A-Za-z0-9_]+\.)*" + s + r"(?![A-Za-z0-9_]))",
-                re.MULTILINE,
-            ))
-    return pats
-
-def references_any(content, pats):
-    return any(pat.search(content) for pat in pats)
-
+all_reason = None
+unmapped_path = None
+unknown_suite = None
 selected = set()
+
 for p in changed:
-    if p in sh_to_suites:
-        selected.update(sh_to_suites[p])
-        continue
-    file_selected = set()
-    base = os.path.basename(p)
-    if base.endswith((".js", ".mjs", ".ts")) or fnmatch.fnmatchcase(base, "package*.json"):
-        if "node" in suite_names:
-            file_selected.add("node")
-    load_sources()
-    direct_pats = ref_patterns(p)
-    match_set = {p}
-    if direct_pats:
-        for sp, content in tracked_sources:
-            if references_any(content, direct_pats):
-                match_set.add(sp)
-    if any(fnmatch.fnmatchcase(m, "lib/task-*.sh") or fnmatch.fnmatchcase(m, "lib/forge-*.sh") for m in match_set):
-        match_set.add("bin/agent-task")
-    all_pats = []
-    for m in sorted(match_set):
-        all_pats.extend(ref_patterns(m))
-    if all_pats:
-        for name, content in suite_contents:
-            if content and references_any(content, all_pats):
-                file_selected.add(name)
-    if not file_selected:
-        if p.endswith(".md"):
+    matched = False
+    for pat, targets in rules:
+        if not fnmatch.fnmatchcase(p, pat):
             continue
-        select_all(f"unmapped file: {p}")
-    selected.update(file_selected)
+        if targets == ["all"]:
+            if all_reason is None:
+                all_reason = f"{pat[:-1]} changed" if pat.endswith("/*") else f"{p} changed"
+            matched = True
+            break
+        if targets == ["none"]:
+            matched = True
+            break
+        if targets == ["@self"]:
+            own = sh_to_suites.get(p)
+            if own:
+                selected.update(own)
+                matched = True
+                break
+            continue
+        if not custom_suites:
+            for t in targets:
+                if t not in suite_names and unknown_suite is None:
+                    unknown_suite = t
+        selected.update(t for t in targets if t in suite_names)
+        matched = True
+        break
+    if not matched and unmapped_path is None:
+        unmapped_path = p
+
+if all_reason is not None:
+    select_all(all_reason)
+if unmapped_path is not None:
+    select_all(f"unmapped: {unmapped_path}")
+if unknown_suite is not None:
+    select_all(f"unknown suite: {unknown_suite}")
 
 chosen = [(name, cmd) for name, cmd in suites if name in selected]
 with open(out_path, "w", encoding="utf-8") as out:

@@ -1,0 +1,124 @@
+# Explicit source-path glob -> test suite map for test/all.sh.
+#
+# Format: <glob> <target> [<target> ...]
+# Rules are evaluated top-to-bottom (first match wins, fnmatchcase).
+# Special single targets:
+#   all    - select every suite (fail-safe for shared test harness/fixtures)
+#   none   - select no suite (docs/metadata with no test coverage)
+#   @self  - select the suite whose command runs this test/<suite>.sh file;
+#            if no suite runs the file, it stays unmapped (fail-safe)
+# Any changed path matching no entry triggers: SELECT all (unmapped: <path>).
+
+# --- Test harness, fixtures, and test files ---
+test/all.sh                         all
+test/fake_agent.sh                  all
+test/fixtures/*                     all
+test/suite-map.txt                  all-selftest
+test/jail.sh                        jail-wrappers
+test/*.test.js                      node
+test/*.sh                           @self
+
+# --- Binaries (bin/) ---
+bin/agent-agy                       addendum agy-accounts agy-edit-only agy-interrupt agy-status close jail-wrappers run
+bin/agent-answer                    lifecycle run snapshot
+bin/agent-ask                       lifecycle run
+bin/agent-asking                    lifecycle run
+bin/agent-brief                     brief-lint bugbrief
+bin/agent-chain                     chain agy-interrupt
+bin/agent-claude                    claude run
+bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run
+bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap
+bin/agent-fake                      forge
+bin/agent-glm                       run
+bin/agent-kit                       cache check-reuse ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker
+bin/agent-netcheck                  run
+bin/agent-notify                    run
+bin/agent-opencode                  opencode
+bin/agent-port-stop                 run
+bin/agent-quota                     quota
+bin/agent-qwen                      addendum jail-wrappers run
+bin/agent-review                    forge gitlab run
+bin/agent-route                     claude models run
+bin/agent-run                       agy-accounts agy-interrupt agy-status cache chain close forge lifecycle log-rotate provider-failover run tokencap
+bin/agent-status                    agy-status lifecycle run
+bin/agent-stop                      chain run
+bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
+bin/agent-tell                      run
+bin/agent-watch                     run
+
+# --- Libraries (lib/) ---
+lib/agy_ask_mcp.py                  agy-edit-only
+lib/brief.py                        brief-lint task-ws chain bugbrief
+lib/brief_lint.py                   brief-lint chain bugbrief
+lib/bugbrief.py                     bugbrief tracker
+lib/chain_registry.py               chain snapshot
+lib/ci.py                           ci
+lib/claude_procs.py                 agy-status node run
+lib/close.py                        close agy-status snapshot
+lib/codex_proxy.py                  codex-proxy
+lib/config.py                       addendum all-selftest chain check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker
+lib/flutter-sdk.sh                  cache
+lib/forge-github.sh                 forge prcomments ci check-reuse
+lib/forge-gitlab.sh                 gitlab
+lib/hostlock.py                     chain forge
+lib/jail.py                         jail-wrappers run
+lib/ledger.py                       close run
+lib/models.py                       addendum chain models opencode provider-failover quota
+lib/prcomments.py                   prcomments
+lib/provider.py                     chain close opencode provider-failover run
+lib/quota.py                        agy-accounts models paseo-quota quota statusline
+lib/redact.py                       redact bugbrief run snapshot
+lib/review.py                       forge gitlab run
+lib/run-root.sh                     lifecycle run snapshot
+lib/runstatus.py                    agy-status chain close lifecycle node run snapshot
+lib/safefile.py                     chain check-reuse node run
+lib/snapshot.py                     snapshot agy-status run
+lib/status_archive.py               status-archive
+lib/task-check.sh                   check-reuse forge task-ws
+lib/task-ci.sh                      ci tracker
+lib/task-close.sh                   close
+lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
+lib/task-done.sh                    status-archive forge gitlab task-ws tracker
+lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse
+lib/task-start.sh                   run ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
+lib/task-ws.sh                      task-ws forge gitlab check-reuse run
+lib/tokencap.py                     tokencap
+lib/toolpick.sh                     cache
+lib/tracker.py                      tracker
+lib/usage.py                        close agy-accounts agy-interrupt run opencode claude
+
+# --- Shared data (share/) ---
+share/models.toml                   addendum chain models opencode provider-failover
+
+# --- Hooks (hooks/) ---
+hooks/claude-pm-guard.sh            pm-guard
+hooks/claude-pm.sh                  node
+hooks/claude-read-guard.sh          node
+hooks/claude-statusline.sh          statusline
+hooks/claude-subagent.sh            node
+hooks/codex-read-guard.sh           node
+hooks/dump-sample.sh                node
+hooks/install_hooks.py              node statusline
+
+# --- Extension, 3D office, Paseo plugins ---
+extension/package.json              node run
+extension/*                         node
+office3d/*                          node
+paseo-plugin/*.md                   none
+paseo-plugin/*                      paseo-quota
+paseo-agy-accounts/*.md             none
+paseo-agy-accounts/bin/agy-wrapper  paseo-agy-wrapper
+paseo-agy-accounts/package.json     paseo-agy-accounts paseo-agy-wrapper
+paseo-agy-accounts/*                paseo-agy-accounts
+paseo-claude-accounts/*.md          none
+
+# --- Installer, config, templates, and docs ---
+install.sh                          run
+USER.md                             run
+.agent-kit.toml                     all-selftest check-reuse models
+.gitignore                          none
+skill/pm-core/templates/brief.md    task-ws
+skill/*.md                          none
+docs/*.md                           none
+AGENTS.md                           none
+README.md                           none
