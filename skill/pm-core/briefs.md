@@ -4,6 +4,11 @@
   and Output (acceptance the worker checks itself), not a work plan. No `Read only` file maps, no numbered
   per-file Do steps, no line ranges. Models are strong enough to find the code; the PM's job is a precise problem and
   a precise finish line.
+- Outcome, not design (user 2026-12-21, AK-test-time): Output states observable behaviour and the command that
+  proves it. It names no mechanism (e.g. "a map file"), no location for new code and no exact message text unless
+  another tool or a user already reads that text (a contract). Input gives symptoms and evidence, not a code-level
+  diagnosis. Owns may be a backticked directory or glob when exact files are unknown (overlap checks still need paths).
+  When research comes back thin, send a cheap worker for an as-is report; the PM does not probe code to fill the gap.
 
 - Specify outcome, contracts (CLI flags, output formats, state, config), Owns, Acceptance and Verify. The worker reads the code and decides the implementation: PM reading is
   Claude quota, worker reading is cheap (PM in-tokens matched or exceeded the coder's on S/M tasks, 2026-11).
