@@ -13,6 +13,10 @@ Work in this order:
 
 1. Clarify input with the user: outcomes, contracts, state, tradeoffs, decisions before code. This is where PM
    tokens go, not into reading code.
+   For M/L, state/contract tasks or an unclear current state, first get an as-is report from a cheap worker
+   (`opencode-free` research or a Haiku subagent; user 2026-12-21): current behaviour, existing tests, conflicts with
+   the request, edge cases, open questions; at most 60 lines. The PM reads only that report, then clarifies. Skip it
+   for S tasks that follow an existing pattern.
 2. Define output: an acceptance list the worker can check itself (concrete values, commands, scenarios). Route to the
    cheapest worker likely to finish once; the worker reads the code and decides the implementation.
 3. Judge by evidence, not by reading code: chain verdict, Verify, the independent tester's result and the report's

@@ -19,7 +19,8 @@
   (task, size, risk, FE/BE coder, reviewer, parallel groups); the user accepts or edits it. Ask per task only for
   expensive tiers, a deviation from the route table, or a high-risk change.
 - Ask before launch only for expensive tiers such as astra, raised effort, or paid extras.
-- Always ask before spawning Claude subagents (Sonnet/Opus via the Agent tool); "sub agent" means agent-kit
+- Always ask before spawning Sonnet/Opus subagents via the Agent tool; Haiku subagents need no approval (user
+  2026-12-21: cheap); "sub agent" means agent-kit
   workers (DeepSeek/Codex) by default.
 - Route by rework risk, not task size. Loud verification plus an existing pattern favors a cheap tier.
 - After a `-fix` caused by the worker missing or breaking the brief, escalate one tier instead of retrying the same route;
