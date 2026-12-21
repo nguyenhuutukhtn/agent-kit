@@ -32,12 +32,19 @@ script = os.path.abspath(sys.argv[1])
 arguments = sys.argv[2:]
 try:
     source = os.path.realpath(script)
-    config = os.path.join(os.path.dirname(os.path.dirname(source)), "lib", "config.py")
-    if not os.path.isfile(config):
-        config = os.path.join(os.environ.get("AGENT_KIT_LIB", os.path.expanduser("~/.local/share/agent-kit/lib")), "config.py")
-    root = subprocess.check_output([sys.executable, config, "--root"], text=True).strip()
-except (OSError, subprocess.CalledProcessError) as exc:
-    raise SystemExit(exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 2)
+    config_path = os.path.join(os.path.dirname(os.path.dirname(source)), "lib", "config.py")
+    if not os.path.isfile(config_path):
+        config_path = os.path.join(os.environ.get("AGENT_KIT_LIB", os.path.expanduser("~/.local/share/agent-kit/lib")), "config.py")
+    sys.path.insert(0, os.path.dirname(config_path))
+    import config as kit_config
+    try:
+        root, mode = kit_config.resolve_root()
+        kit_config.load(root, mode)
+    except kit_config.ConfigError as exc:
+        print(f"agent-kit: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+except (OSError, ImportError):
+    raise SystemExit(2)
 flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 descriptor = os.open(root, flags)
 try:

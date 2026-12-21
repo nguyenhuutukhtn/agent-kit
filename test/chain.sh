@@ -26,7 +26,7 @@ git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
 if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
-case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-1}"; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -607,8 +607,12 @@ c = brief('pc', 'other/file')
 def clear():
  import shutil
  shutil.rmtree(os.path.join(runs, 'chains'), ignore_errors=True)
-def admit(ident, root, pool, path, maximum=2):
- return subprocess.run([sys.executable, lock, 'run', 'chains', '--', sys.executable, registry, 'admit', ident, '/repo', root, str(os.getpid()), pool, path, str(maximum)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def admit(ident, root, pool, path, maximum=0, repo='/repo', account='', extra_env=None):
+ cmd = [sys.executable, lock, 'run', 'chains', '--', sys.executable, registry, 'admit', ident, repo, root, str(os.getpid()), pool, path, str(maximum)]
+ if account:
+  cmd += [root, json.dumps([root]), 'normal', 'deepseek', account]
+ run_env = dict(env, **(extra_env or {}))
+ return subprocess.run(cmd, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 def check(name, condition):
  print(('ok   ' if condition else 'FAIL ') + name, flush=True)
  if not condition: failures.append(name)
@@ -617,7 +621,46 @@ clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c,1); check('parallel re
 clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); del data['roots']; json.dump(data,open(path,'w')); r=admit('B','/a','b',c); check('parallel refuses legacy same root', r.returncode == 2 and b'A' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',b); check('parallel refuses owns overlap', r.returncode == 2 and b'test/chain.sh' in r.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','b',c); check('parallel allows disjoint owns', r.returncode == 0)
-clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: A same quota pool (a)')
+clear(); admit('A', '/a', 'a', a); r=admit('B','/b','a',c); check('parallel refuses same pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: pool a limit 1 reached: A')
+d = brief('pd', 'third/file')
+e = brief('pe', 'fourth/file')
+f = brief('pf', 'fifth/file')
+g = brief('pg', 'sixth/file')
+clear()
+r1=admit('A','/a','codex',a); r2=admit('B','/b','deepseek',c); r3=admit('C','/c','claude',d)
+check('default config admits three chains on different pools', r1.returncode == 0 and r2.returncode == 0 and r3.returncode == 0)
+clear()
+r1=admit('O1','/o1','opencode-free',a); r2=admit('O2','/o2','opencode-free',c); r3=admit('O3','/o3','opencode-free',d); r4=admit('O4','/o4','opencode-free',e)
+check('opencode-free admits three and refuses fourth', r1.returncode == 0 and r2.returncode == 0 and r3.returncode == 0 and r4.returncode == 2 and b'opencode-free' in r4.stderr and b'limit 3' in r4.stderr and b'O1' in r4.stderr and b'O2' in r4.stderr and b'O3' in r4.stderr)
+clear()
+r1=admit('C1','/c1','codex',a,repo='/repo1'); r2=admit('C2','/c2','codex',c,repo='/repo1')
+check('codex refuses second with pool limit and running id', r1.returncode == 0 and r2.returncode == 2 and b'codex' in r2.stderr and b'limit 1' in r2.stderr and b'C1' in r2.stderr)
+r3=admit('C3','/c3','codex',a,repo='/repo2')
+check('codex limit counts running chain in another repo', r3.returncode == 2 and b'codex' in r3.stderr and b'limit 1' in r3.stderr and b'C1' in r3.stderr)
+codex_two = os.path.join(tmp, 'codex-two.toml')
+open(codex_two, 'w').write('[pool_limits]\ncodex = 2\n')
+r4=admit('C4','/c4','codex',c,repo='/repo2',extra_env={'AGENT_KIT_MODELS': codex_two})
+r5=admit('C5','/c5','codex',d,repo='/repo3',extra_env={'AGENT_KIT_MODELS': codex_two})
+check('user pool_limits codex = 2 admits second and refuses third', r4.returncode == 0 and r5.returncode == 2 and b'limit 2' in r5.stderr)
+agy_accounts = os.path.join(tmp, 'agy-accounts.toml')
+open(agy_accounts, 'w').write('[model.agy-hydrogen-high]\naccounts = ["acc1", "acc2", "acc3", "acc4", "acc5"]\n[model.agy-neon-high]\naccounts = ["acc9"]\n')
+clear()
+ag1=admit('G1','/g1','agy-gemini',a,account='acc1',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+ag_dup=admit('GD','/gd','agy-gemini',c,account='acc1',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+check('agy-gemini refuses second chain on same account', ag1.returncode == 0 and ag_dup.returncode == 2 and b'acc1' in ag_dup.stderr and b'G1' in ag_dup.stderr)
+ag2=admit('G2','/g2','agy-gemini',c,account='acc2',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+ag3=admit('G3','/g3','agy-gemini',d,account='acc3',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+ag4=admit('G4','/g4','agy-gemini',e,account='acc4',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+ag5=admit('G5','/g5','agy-gemini',f,account='acc5',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+ag6=admit('G6','/g6','agy-gemini',g,account='acc6',extra_env={'AGENT_KIT_MODELS': agy_accounts})
+check('agy-gemini admits five distinct active accounts and refuses sixth', all(r.returncode == 0 for r in (ag2, ag3, ag4, ag5)) and ag6.returncode == 2 and b'agy-gemini' in ag6.stderr and b'limit 5' in ag6.stderr)
+agy_override = os.path.join(tmp, 'agy-override.toml')
+open(agy_override, 'w').write('[pool_limits]\nagy-gemini = 2\n[model.agy-hydrogen-high]\naccounts = ["acc1", "acc2", "acc3", "acc4", "acc5"]\n')
+clear()
+ao1=admit('O1','/o1','agy-gemini',a,account='acc1',extra_env={'AGENT_KIT_MODELS': agy_override})
+ao2=admit('O2','/o2','agy-gemini',c,account='acc2',extra_env={'AGENT_KIT_MODELS': agy_override})
+ao3=admit('O3','/o3','agy-gemini',d,account='acc3',extra_env={'AGENT_KIT_MODELS': agy_override})
+check('explicit pool_limits overrides account count', ao1.returncode == 0 and ao2.returncode == 0 and ao3.returncode == 2 and b'limit 2' in ao3.stderr)
 clear(); admit('A', '/a', 'a', a); r=admit('B','/b','',c); check('parallel refuses this chain unknown pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: B has unknown quota pool (coder line has no resolvable --model)')
 clear(); admit('A', '/a', '', a); r=admit('B','/b','b',c); check('parallel refuses other chain unknown pool', r.returncode == 2 and r.stderr.strip() == b'agent-chain: A has unknown quota pool' and b'(coder line' not in r.stderr)
 clear(); admit('A', '/a', 'a', a); path=os.path.join(runs,'chains','A.json'); data=json.load(open(path)); data['pid']=99999999; json.dump(data,open(path,'w')); r=admit('B','/b','a',a,1); check('parallel ignores dead record', r.returncode == 0)
@@ -757,26 +800,29 @@ name='missing review registry is infrastructure failure'; check test "$code" -eq
 reset_case; CODER_SLEEP=15; export CODER_SLEEP
 "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stop-chain.out" 2>&1 & chain_pid=$!
 tries=0; while [[ ! -f $AGENT_RUNS_DIR/chains/task.json || ! -s $T/calls ]] && [[ $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
-for run_id in task task-p1; do
+for run_id in task task-review; do
  "$SOURCE/bin/agent-run" "$run_id" -- true >"$T/owner.out" 2>&1; owner_code=$?
  name='live chain refuses manual run'; check test "$owner_code" -eq 75; check contains "$T/owner.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/$run_id.run.json"
 done
+"$SOURCE/bin/agent-run" task-e2e -- true >"$T/owner-e2e.out" 2>&1; e2e_code=$?
+name='live chain allows unrelated hyphenated run'; check test "$e2e_code" -eq 0; check test -e "$AGENT_RUNS_DIR/task-e2e.run.json"
+rm -f "$AGENT_RUNS_DIR/task-e2e.run.json"
 for mode in fresh resume; do
  args=(); [[ $mode == resume ]] && args=(--resume session123)
- "$SOURCE/bin/agent-codex" task-p2 "${args[@]+"${args[@]}"}" prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
- name='codex launch and resume obey chain owner'; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/task-p2.run.json"
+ "$SOURCE/bin/agent-codex" task-review "${args[@]+"${args[@]}"}" prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
+ name='codex launch and resume obey chain owner'; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'agent-chain task is running'; check test ! -e "$AGENT_RUNS_DIR/task-review.run.json"
 done
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
-printf 'keep output\n' > build/logs/task-p3.out
-printf 'keep log\n' > build/logs/task-p3.log
-cp build/logs/task-p3.out "$T/owner-expected.out"; cp build/logs/task-p3.log "$T/owner-expected.log"
+printf 'keep output\n' > build/logs/task-review.out
+printf 'keep log\n' > build/logs/task-review.log
+cp build/logs/task-review.out "$T/owner-expected.out"; cp build/logs/task-review.log "$T/owner-expected.log"
 for wrapper in agent-claude agent-codex; do
- "$SOURCE/bin/$wrapper" task-p3 prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
- name="chain owner refusal leaves outputs $wrapper"; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'is running (phase'; check cmp -s "$T/owner-expected.out" build/logs/task-p3.out; check cmp -s "$T/owner-expected.log" build/logs/task-p3.log
+ "$SOURCE/bin/$wrapper" task-review prompt >"$T/owner-wrapper.out" 2>&1; owner_code=$?
+ name="chain owner refusal leaves outputs $wrapper"; check test "$owner_code" -eq 75; check contains "$T/owner-wrapper.out" 'is running (phase'; check cmp -s "$T/owner-expected.out" build/logs/task-review.out; check cmp -s "$T/owner-expected.log" build/logs/task-review.log
 done
-for run_id in task2 taskX-review; do
+for run_id in task2 taskX-review task-e2e; do
  python3 "$SOURCE/lib/chain_registry.py" owner "$run_id"; owner_code=$?
- name='chain owner respects hyphen boundary'; check test "$owner_code" -eq 0
+ name='chain owner respects owned run ids'; check test "$owner_code" -eq 0
 done
 AGENT_CHAIN_OWNER=task python3 "$SOURCE/lib/chain_registry.py" owner task-review; owner_code=$?
 name='chain owner permits its launches'; check test "$owner_code" -eq 0
@@ -1162,5 +1208,23 @@ reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
 AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --allow-peak --detach --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
 name='detach accepts allow-peak before detach'; check test "$code" -eq 0
 "$SOURCE/bin/agent-chain" --wait task --new >/dev/null 2>&1; check test "$?" -eq 0
+
+# ---- AK-parallel-chains: agent-chain extracts --account and enforces per-account admission ----
+reset_case
+cat > "$T/agy-acc.toml" <<'EOF'
+[model.agy-hydrogen-high]
+accounts = ["acc1", "acc2", "acc3", "acc4", "acc5"]
+EOF
+printf 'Owns: `a.txt`\nLane: quick\n\n## Verify\n- true\n' > "$T/brief-acc1.md"
+printf 'Owns: `b.txt`\nLane: quick\n\n## Verify\n- true\n' > "$T/brief-acc2.md"
+mkdir -p "$T/wt-acc2"
+git worktree add -q -b task/acc2 "$T/wt-acc2" HEAD
+CODER_SLEEP=15 AGENT_KIT_MODELS="$T/agy-acc.toml" "$SOURCE/bin/agent-chain" acc-task1 --brief "$T/brief-acc1.md" --no-review -- agent-agy acc-task1 --model gemini-4-hydrogen-high --account acc2 prompt >"$T/acc1.out" 2>"$T/acc1.err" & acc1_pid=$!
+tries=0; while [[ ! -f $AGENT_RUNS_DIR/chains/acc-task1.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
+(cd "$T/wt-acc2" && AGENT_KIT_MODELS="$T/agy-acc.toml" "$SOURCE/bin/agent-chain" acc-task2 --brief "$T/brief-acc2.md" --no-review -- agent-agy acc-task2 --model gemini-4-hydrogen-high --account acc2 prompt >"$T/acc2.out" 2>"$T/acc2.err"); acc2_rc=$?
+name='agent-chain refuses second live chain on same agy account'; check test "$acc2_rc" -eq 2; check contains "$T/acc2.err" 'acc2'; check contains "$T/acc2.err" 'acc-task1'
+"$SOURCE/bin/agent-stop" acc-task1 >/dev/null 2>&1 || true
+wait "$acc1_pid" 2>/dev/null || true
+git worktree remove --force "$T/wt-acc2" >/dev/null 2>&1 || true
 
 exit "$failed"

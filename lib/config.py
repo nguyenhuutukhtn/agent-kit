@@ -27,7 +27,7 @@ DEFAULTS = {
     "repo.check_ignore_paths": [],
     "pm.pm_dir": "docs",
     "pm.status_keep_days": 5,
-    "pm.max_workers": 1,
+    "pm.max_workers": 0,
     "pm.briefs_dir": "",
     "pm.attribution": "default",
     "pr.body": "short",
@@ -93,18 +93,47 @@ def git_toplevel(cwd: str) -> str | None:
         return None
 
 
-def workspace_header(path: str) -> bool:
-    """Return whether a regular config file declares [workspace]."""
+def workspace_header_info(path: str) -> tuple[bool, list[str] | None, bool]:
+    """Return (has_workspace_section, parsed_repos_or_none, repos_parse_error) for a regular config file."""
     try:
         descriptor = open_regular_path(path, ".agent-kit.toml")
     except FileNotFoundError:
-        return False
+        return False, None, False
+    has_workspace = False
+    in_workspace = False
+    repos: list[str] | None = None
+    repos_error = False
     with os.fdopen(descriptor, encoding="utf-8") as handle:
         for original in handle:
-            line = strip_comment(original)
-            if SECTION.match(line) and line == "[workspace]":
-                return True
-    return False
+            try:
+                line = strip_comment(original)
+            except ConfigError:
+                continue
+            if not line:
+                continue
+            match = SECTION.match(line)
+            if match:
+                in_workspace = match.group(1) == "workspace"
+                if in_workspace:
+                    has_workspace = True
+                continue
+            if in_workspace:
+                assign = ASSIGN.match(line)
+                if assign and assign.group(1) == "repos":
+                    raw_value = assign.group(2)
+                    if raw_value.startswith("[") and raw_value.endswith("]"):
+                        try:
+                            repos = split_array(raw_value)
+                        except ConfigError:
+                            repos_error = True
+                    else:
+                        repos_error = True
+    return has_workspace, repos, repos_error
+
+
+def workspace_header(path: str) -> bool:
+    """Return whether a regular config file declares [workspace]."""
+    return workspace_header_info(path)[0]
 
 
 def workspace_claims(root: str, git: str, values: dict) -> bool:
@@ -125,22 +154,25 @@ def resolve_root(cwd: str | None = None) -> tuple[str, str]:
         config = os.path.join(candidate, ".agent-kit.toml")
         if os.path.isfile(config):
             try:
-                is_workspace = workspace_header(config)
+                is_workspace, repos, repos_error = workspace_header_info(config)
             except (ConfigError, OSError, UnicodeError):
                 if git == candidate:
                     return candidate, "repo"
-                is_workspace = False
+                is_workspace, repos, repos_error = False, None, False
             if git == candidate:
                 return candidate, "workspace" if is_workspace else "repo"
             if is_workspace:
+                if not git:
+                    return candidate, "workspace"
                 try:
                     values = load(candidate, "workspace")
                 except (ConfigError, OSError, UnicodeError):
-                    pass
-                else:
-                    if git and not workspace_claims(candidate, git, values):
-                        return git, "repo"
-                    return candidate, "workspace"
+                    if repos_error or (repos is not None and workspace_claims(candidate, git, {"workspace.repos": repos})):
+                        return candidate, "workspace"
+                    return git, "repo"
+                if not workspace_claims(candidate, git, values):
+                    return git, "repo"
+                return candidate, "workspace"
         parent = os.path.dirname(candidate)
         if parent == candidate:
             break
@@ -317,7 +349,11 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
             try:
                 raw_value = match.group(2)
-                if key in ("pm.status_keep_days", "pm.max_workers", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
+                if key == "pm.max_workers":
+                    if not re.fullmatch(r"-?[0-9]+", raw_value):
+                        raise ConfigError("expected an integer >= 0")
+                    value = int(raw_value)
+                elif key in ("pm.status_keep_days", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
                     except ValueError as exc:
@@ -335,8 +371,8 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                 if type(value) is not int or value < 0:
                     raise ConfigError(f"{path}:{number}: {key}: expected a nonnegative integer")
             elif key == "pm.max_workers":
-                if not isinstance(value, int) or isinstance(value, bool) or value not in (1, 2):
-                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected integer 1 or 2")
+                if type(value) is not int or value < 0:
+                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected an integer >= 0")
             elif key == "providers.down_minutes":
                 if type(value) is not int or value < 1:
                     raise ConfigError(f"{path}:{number}: {key}: expected positive integer")

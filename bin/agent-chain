@@ -185,7 +185,7 @@ if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
 fi
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 review_config() { if [[ $REPLACE == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
-CONFIG_REVIEW=$(review_config --review-settings 2>/dev/null) || exit 2
+CONFIG_REVIEW=$(review_config --review-settings) || exit 2
 read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 [[ $CONFIG_CAP =~ ^[0-9]+$ ]] || CONFIG_CAP=0
 [[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
@@ -288,7 +288,7 @@ else
     ADMISSION_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
     ADMISSION_ROOTS=$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
 fi
-MODEL= PROVIDER= RESUME= ALLOW_CLAUDE=0 TOOL=${1#agent-}
+MODEL= PROVIDER= RESUME= ACCOUNT= ALLOW_CLAUDE=0 TOOL=${1#agent-}
 CODER_ID=${2:-}
 args=("$@")
 i=0
@@ -300,6 +300,12 @@ while (( i < ${#args[@]} )); do
                 printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
             fi
             if [[ $option == --model ]]; then MODEL=${args[i]}; elif [[ $option == --provider ]]; then PROVIDER=${args[i]}; fi ;;
+        --account)
+            option=${args[i]}; ((i+=1))
+            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+            fi
+            ACCOUNT=${args[i]} ;;
         --resume)
             option=${args[i]}; ((i+=1))
             if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
@@ -338,14 +344,18 @@ def text(key):
 
 print(text("model"))
 print(text("provider"))
+print(text("account"))
 PYCARRIED
     ) || CARRIED=""
-    CARRIED_MODEL= CARRIED_PROVIDER=
+    CARRIED_MODEL= CARRIED_PROVIDER= CARRIED_ACCOUNT=
     if [[ -n $CARRIED ]]; then
-        { IFS= read -r CARRIED_MODEL || true; IFS= read -r CARRIED_PROVIDER || true; } <<<"$CARRIED"
+        { IFS= read -r CARRIED_MODEL || true; IFS= read -r CARRIED_PROVIDER || true; IFS= read -r CARRIED_ACCOUNT || true; } <<<"$CARRIED"
     fi
     if [[ -z $PROVIDER && -n $CARRIED_PROVIDER ]]; then
         if [[ $CARRIED_PROVIDER =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then PROVIDER=$CARRIED_PROVIDER; fi
+    fi
+    if [[ $TOOL == agy && -z $ACCOUNT && -n $CARRIED_ACCOUNT ]]; then
+        if [[ $CARRIED_ACCOUNT =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then ACCOUNT=$CARRIED_ACCOUNT; fi
     fi
     if [[ -z $MODEL && -n $CARRIED_MODEL ]]; then
         if [[ $TOOL == agy ]]; then
@@ -363,12 +373,13 @@ PYCARRIED
         fi
     fi
 fi
+if [[ $ACCOUNT == auto ]]; then ACCOUNT=; fi
 if [[ $TOOL == opencode && $MODEL == opencode/* && -z $PROVIDER ]]; then
     PROVIDER=opencode
 fi
 POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
-[[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1
+[[ $MAX_WORKERS =~ ^[0-9]+$ ]] || MAX_WORKERS=0
 finish() {
     if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then python3 "$LIB/chain_registry.py" review-end "$ID" cap "${VERDICT:-none}" || true; REVIEW_ACTIVE=0; fi
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
@@ -619,7 +630,7 @@ PYWAITSTOP
     python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
     ADMIT_MODE=replace
 fi
-if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" 2>"$PRIVATE/admission.err"; then
+if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" "$ACCOUNT" 2>"$PRIVATE/admission.err"; then
     admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
     if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
     else cat "$PRIVATE/admission.err" >&2; fi
