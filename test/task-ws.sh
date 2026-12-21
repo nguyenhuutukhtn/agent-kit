@@ -294,7 +294,8 @@ write_brief H1 old/appconfigs ' · Version: Patch' yes
 (cd "$WS" && agent-task start H1 >"$T/hotfix.out" 2>"$T/hotfix.err"); hotfix_start=$?
 result "workspace hotfix start prints the back-merge choice" sh -c 'test "$1" = 0 && grep -q "hotfix: back-merge/cherry-pick is the user.s call" "$2"' sh "$hotfix_start" "$T/hotfix.out"
 
-# PR refuses dirty/no-ahead worktrees, then pushes and targets the brief Base.
+# PR refuses dirty/no-ahead worktrees, skips repo.check, and pushes targeting the brief Base; check sets AGENT_TASK_BASE.
+write_workspace_config github "touch $T/ws-t1-check-ran; echo WORKSPACE-CHECK BASE=\$AGENT_TASK_BASE"
 printf 'dirty\n' >"$worktree/untracked.txt"
 dirty_pr=$(status_of bash -c 'cd "$1" && agent-task pr T1' sh "$WS")
 rm "$worktree/untracked.txt"
@@ -303,35 +304,31 @@ printf 'task change\n' >"$worktree/change.txt"
 git -C "$worktree" add change.txt; git -C "$worktree" commit -qm change
 : >"$GH_LOG"; : >"$GH_BODY_LOG"; unset GH_STATE GH_URL GH_HEAD
 (cd "$WS" && agent-task pr T1 >"$T/pr.out" 2>"$T/pr.err"); pr_status=$?
+ws_pr_ran_check=no; [[ -e "$T/ws-t1-check-ran" ]] && ws_pr_ran_check=yes
+(cd "$WS" && agent-task check T1 >"$T/t1-check.out" 2>"$T/t1-check.err"); t1_check_status=$?
 pr_ok() {
-    [[ $dirty_pr == 1 && $no_ahead == 1 && $pr_status == 0 ]] &&
+    [[ $dirty_pr == 1 && $no_ahead == 1 && $pr_status == 0 && $ws_pr_ran_check == no && $t1_check_status == 0 && -e "$T/ws-t1-check-ran" ]] &&
     grep -q -- '--base dev --head task/T1' "$GH_LOG" && grep -q 'Ship workspace support' "$GH_BODY_LOG" &&
-    grep -q 'Row 7' "$GH_BODY_LOG" && grep -q WORKSPACE-CHECK "$GH_BODY_LOG" &&
-    grep -q "BASE=$fork_point" "$GH_BODY_LOG" && ! grep -q "BASE=$origin_tip" "$GH_BODY_LOG" &&
+    grep -q 'Row 7' "$GH_BODY_LOG" && ! grep -q WORKSPACE-CHECK "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" &&
+    grep -q WORKSPACE-CHECK "$WS/build/logs/T1.apps__a.check.txt" &&
+    grep -q "BASE=$fork_point" "$WS/build/logs/T1.apps__a.check.txt" && ! grep -q "BASE=$origin_tip" "$WS/build/logs/T1.apps__a.check.txt" &&
     git --git-dir="$WS/origins/apps-a.git" show-ref --verify --quiet refs/heads/task/T1
 }
-result "workspace pr enforces clean/ahead and pushes with Goal, Version, check, Base" pr_ok
+result "workspace pr enforces clean/ahead, skips check, and check sets AGENT_TASK_BASE" pr_ok
 
-# A long passing check must not be streamed whole into the PR body.
-write_workspace_config github 'i=1; while ((i <= 3000)); do echo ws-cap-line-$i; i=$((i + 1)); done'
-: >"$GH_BODY_LOG"
-(cd "$WS" && agent-task pr T1 >"$T/ws-cap-pr.out" 2>"$T/ws-cap-pr.err"); ws_cap_status=$?
-ws_cap_ok() { [[ $ws_cap_status == 0 ]] && grep -q 'showing the last 60 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^ws-cap-line-' "$GH_BODY_LOG") == 60 ]] && grep -q '^ws-cap-line-3000$' "$GH_BODY_LOG"; }
-result "workspace PR check body caps passing output to last 60" ws_cap_ok
-
-# A long failing check keeps the last 200 lines instead.
-write_workspace_config github 'i=1; while ((i <= 3000)); do echo ws-fail-line-$i; i=$((i + 1)); done; exit 1'
+# Workspace pr skips repo.check even when the configured check would fail.
+write_workspace_config github "touch $T/ws-fail-ran; echo ws-fail-line; exit 1"
 : >"$GH_BODY_LOG"
 (cd "$WS" && agent-task pr T1 >"$T/ws-fail-pr.out" 2>"$T/ws-fail-pr.err"); ws_fail_status=$?
-ws_fail_ok() { [[ $ws_fail_status == 0 ]] && grep -q 'showing the last 200 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^ws-fail-line-' "$GH_BODY_LOG") == 200 ]] && grep -q '^ws-fail-line-3000$' "$GH_BODY_LOG"; }
-result "workspace PR body keeps last 200 failing check lines" ws_fail_ok
+ws_fail_ok() { [[ $ws_fail_status == 0 && ! -e $T/ws-fail-ran ]] && ! grep -q 'ws-fail-line' "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG"; }
+result "workspace pr skips failing repo.check and omits Check section" ws_fail_ok
 
 # Restore the shared check command: the L1/D1 cases below expect the plain one.
 write_workspace_config github
 restored_check=$(cd "$WS" && python3 "$HERE/lib/config.py" repo.check); restored_status=$?
-result "workspace check command restored after the cap cases" test "$restored_status|$restored_check" = "0|echo WORKSPACE-CHECK BASE=\$AGENT_TASK_BASE"
+result "workspace check command restored after the skip-check case" test "$restored_status|$restored_check" = "0|echo WORKSPACE-CHECK BASE=\$AGENT_TASK_BASE"
 
-# Workspace check reuse, failure, stale heads, selection, and dirty trees.
+# Workspace check runs manually; pr always skips check, failure, stale heads, selection, and dirty trees.
 export GH_STATE=OPEN GH_URL=https://example.test/pr/1
 export WS_CHECK_COUNTER="$T/ws-check-counter"
 ws_check_cmd='echo run >> $WS_CHECK_COUNTER; echo CHECK-OUTPUT; if test -f fail-marker; then exit 3; fi'
@@ -353,25 +350,24 @@ ws_fixture C1
 c1_ok() {
     [[ $c1check == 0 && $c1pr == 0 ]] &&
     grep -q '^CHECK PASS C1 apps/a ' "$T/C1.check" && grep -q '^CHECK PASS C1 old/appconfigs ' "$T/C1.check" &&
-    [[ -f $WS/build/logs/C1.apps__a.check.json && -f $WS/build/logs/C1.old__appconfigs.check.json ]] &&
-    [[ $(grep -c 'reusing check for' "$T/C1.pr.err") == 2 && $(wc -l <"$WS_CHECK_COUNTER") == 2 ]] && grep -q CHECK-OUTPUT "$GH_BODY_LOG"
+    [[ ! -e $WS/build/logs/C1.apps__a.check.json && ! -e $WS/build/logs/C1.old__appconfigs.check.json ]] &&
+    [[ $(grep -c 'reusing check' "$T/C1.pr.err") == 0 && $(wc -l <"$WS_CHECK_COUNTER" | tr -d ' ') == 2 ]] &&
+    ! grep -q CHECK-OUTPUT "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG"
 }
-result "workspace check prints one verdict per repo and pr reuses both" c1_ok
+result "workspace check prints one verdict per repo and pr skips check" c1_ok
 
 ws_fixture C2
 c2a="$WS/wt/apps.a@task-C2"
 touch "$c2a/fail-marker"; git -C "$c2a" add fail-marker; git -C "$c2a" commit -qm marker
 : >"$WS_CHECK_COUNTER"
 (cd "$WS" && agent-task check C2 >"$T/C2.check" 2>"$T/C2.check.err"); c2check=$?
-c2_missing=no; [[ ! -e $WS/build/logs/C2.apps__a.check.json ]] && c2_missing=yes
 (cd "$WS" && agent-task pr C2 >"$T/C2.pr" 2>"$T/C2.pr.err"); c2pr=$?
 c2_ok() {
-    [[ $c2check != 0 && $c2pr == 0 && $c2_missing == yes ]] &&
+    [[ $c2check != 0 && $c2pr == 0 ]] &&
     grep -q '^CHECK FAIL C2 apps/a exit 3 ' "$T/C2.check" && grep -q '^CHECK PASS C2 old/appconfigs ' "$T/C2.check" &&
-    [[ $(wc -l <"$WS_CHECK_COUNTER") == 3 && $(grep -c 'reusing check for' "$T/C2.pr.err") == 1 ]] &&
-    grep -q 'reusing check for old/appconfigs' "$T/C2.pr.err"
+    [[ $(wc -l <"$WS_CHECK_COUNTER" | tr -d ' ') == 2 && $(grep -c 'reusing check' "$T/C2.pr.err") == 0 ]]
 }
-result "workspace check failure in one repo exits non-zero and pr reruns it" c2_ok
+result "workspace check failure in one repo exits non-zero and pr skips check" c2_ok
 
 ws_fixture C3
 : >"$WS_CHECK_COUNTER"
@@ -379,8 +375,8 @@ ws_fixture C3
 printf 'new\n' >>"$WS/wt/apps.a@task-C3/task-change"
 git -C "$WS/wt/apps.a@task-C3" commit -qam newer
 (cd "$WS" && agent-task pr C3 >"$T/C3.pr" 2>"$T/C3.pr.err"); c3pr=$?
-c3_ok() { [[ $c3check == 0 && $c3pr == 0 && $(wc -l <"$WS_CHECK_COUNTER") == 3 && $(grep -c 'reusing check for' "$T/C3.pr.err") == 1 ]] && grep -q 'reusing check for old/appconfigs' "$T/C3.pr.err"; }
-result "workspace check stamp goes stale after a new commit" c3_ok
+c3_ok() { [[ $c3check == 0 && $c3pr == 0 && $(wc -l <"$WS_CHECK_COUNTER" | tr -d ' ') == 2 && $(grep -c 'reusing check' "$T/C3.pr.err") == 0 ]]; }
+result "workspace pr skips check even after a new commit" c3_ok
 
 write_brief C4 'apps/a, old/appconfigs' ''
 (cd "$WS" && agent-task start C4 >/dev/null 2>"$T/C4.start.err")
@@ -396,8 +392,8 @@ result "workspace check skips repos without commits and refuses when none" c4_ok
 ws_fixture C6
 printf 'dirty\n' >>"$WS/wt/apps.a@task-C6/task-change"
 (cd "$WS" && agent-task check C6 >"$T/C6.check" 2>"$T/C6.check.err"); c6check=$?
-c6_ok() { [[ $c6check == 0 && ! -e $WS/build/logs/C6.apps__a.check.json && -f $WS/build/logs/C6.old__appconfigs.check.json ]] && grep -q 'apps/a tree not clean; check not reusable' "$T/C6.check.err"; }
-result "workspace check on a dirty worktree is not reusable" c6_ok
+c6_ok() { [[ $c6check == 0 && ! -e $WS/build/logs/C6.apps__a.check.json && ! -e $WS/build/logs/C6.old__appconfigs.check.json ]] && grep -q '^CHECK PASS C6 apps/a ' "$T/C6.check" && grep -q '^CHECK PASS C6 old/appconfigs ' "$T/C6.check" && ! grep -q 'not reusable' "$T/C6.check.err"; }
+result "workspace check runs on a dirty worktree without reuse warning or stamp" c6_ok
 unset GH_STATE GH_URL
 write_workspace_config github
 
@@ -658,7 +654,7 @@ printf '%s\n' \
     'forge = "github"' \
     'base_branch = "main"' \
     'branch_prefix = "task/"' \
-    'check = "echo WS-SHORT-NOISY"' \
+    "check = \"touch $T/ws-short-check-ran; echo WS-SHORT-NOISY\"" \
     '[pm]' \
     'briefs_dir = "docs/tasks"' \
     'attribution = "none"' >"$WS/.agent-kit.toml"
@@ -686,10 +682,11 @@ CHAIN
 (cd "$WS" && agent-task pr WS1 >"$T/ws1-pr.out" 2>"$T/ws1-pr.err"); ws1_pr=$?
 unset GH_STATE GH_URL
 ws_short_ok() {
-    [[ $ws1_start == 0 && $ws1_pr == 0 ]] &&
+    [[ $ws1_start == 0 && $ws1_pr == 0 && ! -e $T/ws-short-check-ran ]] &&
     grep -Fq 'Deliver concise workspace MR descriptions.' "$GH_BODY_LOG" &&
     ! grep -Fq 'Second sentence omitted.' "$GH_BODY_LOG" &&
-    grep -Fq '**Checks:** check PASS · review agent-deepseek PASS · Verify 1 PASS' "$GH_BODY_LOG" &&
+    grep -Fq '**Checks:** review agent-deepseek PASS · Verify 1 PASS' "$GH_BODY_LOG" &&
+    ! grep -Fq 'check PASS' "$GH_BODY_LOG" &&
     grep -Fq '**Owner check:** user' "$GH_BODY_LOG" &&
     grep -Fq '**Version:** Release 9' "$GH_BODY_LOG" &&
     grep -Fq '**Hotfix:** Back-merge/cherry-pick is the user'\''s call.' "$GH_BODY_LOG" &&

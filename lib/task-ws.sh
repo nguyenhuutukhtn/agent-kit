@@ -228,7 +228,7 @@ workspace_section() {
 }
 
 workspace_body_write() {
-    local body_file=$1 check_file=$2 check_status=$3 linked=$4 current=$5 worktree=${6:-$root}
+    local body_file=$1 linked=$2 current=$3 worktree=${4:-$root}
     local pr_body report report_file report_error report_status i brief_tmp chain_file brief_display report_arg chain_arg
     local linked_args=()
     pr_body=$(config pr.body)
@@ -248,11 +248,6 @@ workspace_body_write() {
                 elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
                 else echo "(no report file)"; fi
             else echo "(no report file)"; fi
-            if [[ -n $check_cmd ]]; then
-                echo; echo "## Check"; echo; echo '```'; check_body "$check_file" "$check_status"
-                if ((check_status != 0)); then echo; echo "(check failed: exit $check_status)"; fi
-                echo '```'
-            fi
             if [[ $linked == yes ]]; then
                 echo; echo "## Linked MRs"; echo
                 for ((i=0; i<${#pr_repos[@]}; i++)); do
@@ -281,7 +276,7 @@ workspace_body_write() {
             done
         fi
         pr_short_body "$brief_tmp" "$brief_display" "$id" "$worktree" "$ws_base" workspace \
-            "$report_arg" "$chain_arg" "$check_cmd" "$check_file" "$check_status" "$attribution" \
+            "$report_arg" "$chain_arg" "$attribution" \
             "$ws_version" "$ws_hotfix" "$linked" "$current" ${linked_args[@]+"${linked_args[@]}"} >"$body_file"
     fi
     forge_body_cap body "$body_file"

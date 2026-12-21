@@ -425,11 +425,11 @@ ec_onbranch_ok() {
 }
 result "start on branch with commits hint" ec_onbranch_ok
 
-# 4/5. External brief, check output and attribution none.
+# 4/5. External brief, pr skips check, check sets AGENT_TASK_BASE, and attribution none.
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"
 printf '# E1 — External\n\n## Goal\nOutside goal text\n\n## Acceptance\nWorks\n' >"$PM/tasks/E1.md"
-printf '[repo]\ncheck = "echo CHECK-OK; echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n\n[pr]\nbody = "full"\n' '$AGENT_TASK_BASE' "$PM" >"$R4/.agent-kit.toml"
+printf '[repo]\ncheck = "touch %s/r4-check-ran; echo CHECK-OK; echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n\n[pr]\nbody = "full"\n' "$T" '$AGENT_TASK_BASE' "$PM" >"$R4/.agent-kit.toml"
 git -C "$R4" add .agent-kit.toml; git -C "$R4" commit -qm config; git -C "$R4" push -q
 before=$(git -C "$R4" rev-parse HEAD)
 (cd "$R4" && agent-task start E1 >/dev/null); start_external=$?
@@ -442,12 +442,14 @@ origin_tip=$(git -C "$R4" rev-parse origin/main)
 after=$(git -C "$R4" rev-parse HEAD)
 : >"$GH_BODY_LOG"; unset GH_STATE GH_URL
 (cd "$R4" && agent-task pr E1 >"$T/external-pr.out"); pr_external=$?
+pr_ran_check=no; [[ -e "$T/r4-check-ran" ]] && pr_ran_check=yes
+(cd "$R4" && agent-task check E1 >"$T/external-check.out"); check_external=$?
 external_ok() { [[ $start_external == 0 && $before == "$after" && $pr_external == 0 && -f "$PM/tasks/E1.md" ]] && grep -q 'Outside goal text' "$GH_BODY_LOG"; }
-body_ok() { grep -q CHECK-OK "$GH_BODY_LOG" && grep -q "BASE=$fork_point" "$GH_BODY_LOG" && ! grep -q "BASE=$origin_tip" "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG"; }
+body_ok() { [[ $pr_ran_check == no && $check_external == 0 && -e "$T/r4-check-ran" ]] && ! grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG" && grep -q CHECK-OK "$R4/build/logs/E1.check.txt" && grep -q "BASE=$fork_point" "$R4/build/logs/E1.check.txt" && ! grep -q "BASE=$origin_tip" "$R4/build/logs/E1.check.txt"; }
 result "outside brief is neither committed nor removed and supplies Goal" external_ok
-result "PR body includes check output and honors attribution none" body_ok
+result "PR skips check and honors attribution none while check sets AGENT_TASK_BASE" body_ok
 
-# Check stamps: independent repos keep the counter outside each working tree.
+# Check fixtures: independent repos keep counters outside each working tree.
 check_fixture() {
     local name=$1 command=$2 attribution_setting=${3:-none}
     CHECK_REPO=$(new_repo "$name")
@@ -458,12 +460,13 @@ check_fixture() {
     git -C "$CHECK_REPO" switch -qc task/C1
 }
 
-check_fixture cap-pass 'i=1; while ((i <= 3000)); do echo cap-line-$i; i=$((i + 1)); done' default
+check_fixture skip-fail "touch $T/skip-fail.ran; echo SHOULD-NOT-RUN; exit 1" default
 : >"$GH_BODY_LOG"
-(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-pass-pr.out" 2>"$T/cap-pass-pr.err"); cap_pass_status=$?
-cap_pass_ok() { [[ $cap_pass_status == 0 ]] && grep -q 'showing the last 60 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^cap-line-' "$GH_BODY_LOG") == 60 ]] && grep -q '^cap-line-3000$' "$GH_BODY_LOG"; }
-result "PR body keeps last 60 lines of long passing check" cap_pass_ok
+(cd "$CHECK_REPO" && agent-task pr C1 >"$T/skip-fail-pr.out" 2>"$T/skip-fail-pr.err"); skip_fail_status=$?
+skip_fail_ok() { [[ $skip_fail_status == 0 && ! -e $T/skip-fail.ran ]] && ! grep -q SHOULD-NOT-RUN "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG"; }
+result "pr skips repo.check even when check would fail" skip_fail_ok
 
+mkdir -p "$CHECK_REPO/build/logs"
 python3 -c 'print("w" * 30000, end="")' >"$CHECK_REPO/build/logs/C1.out"
 (cd "$CHECK_REPO" && agent-task pr C1 >"$T/report-cap.out" 2>&1); report_cap_status=$?
 result "PR body caps huge worker report" python3 - "$report_cap_status" "$CHECK_REPO/build/logs/C1.pr.md" <<'PYBODY'
@@ -484,28 +487,15 @@ import sys
 body = open(sys.argv[2], 'rb').read()
 assert sys.argv[1] == '0' and len(body) <= 60000
 assert b'(PR body truncated: byte limit)' in body
-assert b'## Check\n\n```\n(output truncated: showing the last 60 of 3000 lines)\n' in body
-assert b'cap-line-2941\n' in body and b'cap-line-3000\n```\n' in body
+assert b'## Check' not in body
 assert body.endswith('🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'.encode())
 PYBODY
-
-check_fixture cap-fail 'i=1; while ((i <= 3000)); do echo fail-line-$i; i=$((i + 1)); done; exit 1'
-: >"$GH_BODY_LOG"
-(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-fail-pr.out" 2>"$T/cap-fail-pr.err"); cap_fail_status=$?
-cap_fail_ok() { [[ $cap_fail_status == 0 ]] && grep -q 'showing the last 200 of 3000 lines' "$GH_BODY_LOG" && [[ $(grep -c '^fail-line-' "$GH_BODY_LOG") == 200 ]] && grep -q '^fail-line-3000$' "$GH_BODY_LOG"; }
-result "PR body keeps last 200 lines of long failing check" cap_fail_ok
-
-check_fixture cap-bytes 's=$(printf %2000s x); s=${s// /y}; i=0; while ((i < 30)); do echo $s; i=$((i + 1)); done' default
-: >"$GH_BODY_LOG"
-(cd "$CHECK_REPO" && agent-task pr C1 >"$T/cap-bytes-pr.out" 2>"$T/cap-bytes-pr.err"); cap_bytes_status=$?
-cap_bytes_ok() { [[ $cap_bytes_status == 0 ]] && [[ $(wc -c <"$CHECK_REPO/build/logs/C1.pr.md" | tr -d ' ') -lt 60000 ]] && grep -q 'truncated by byte limit' "$CHECK_REPO/build/logs/C1.pr.md"; }
-result "PR body stays under byte cap with long lines" cap_bytes_ok
 
 check_fixture once "echo run >> $T/once.count; echo CHECK-ONCE"
 : >"$GH_BODY_LOG"
 (cd "$CHECK_REPO" && agent-task check C1 >"$T/once.out" && agent-task pr C1 >"$T/once-pr.out" 2>"$T/once.err"); once_status=$?
-once_ok() { [[ $once_status == 0 && $(wc -l <"$T/once.count") == 1 ]] && grep -q CHECK-ONCE "$GH_BODY_LOG" && grep -q 'reusing check' "$T/once.err"; }
-result "check then pr runs check once" once_ok
+once_ok() { [[ $once_status == 0 && $(wc -l <"$T/once.count" | tr -d ' ') == 1 ]] && ! grep -q CHECK-ONCE "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && ! grep -q 'reusing check' "$T/once.err"; }
+result "check runs once and pr skips check without reuse message" once_ok
 
 check_fixture notify "printf '%s' \\\"\${AGENT_NOTIFY-unset}\\\" > $T/check-notify"
 (cd "$CHECK_REPO" && AGENT_NOTIFY=1 agent-task check C1 >"$T/notify-check.out"); notify_check_status=$?
@@ -557,12 +547,12 @@ check_fixture newcommit "echo run >> $T/newcommit.count"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
 printf 'new\n' >"$CHECK_REPO/new"; git -C "$CHECK_REPO" add new; git -C "$CHECK_REPO" commit -qm new
 (cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); commit_status=$?
-result "pr reruns check after new commit" test "$commit_status|$(wc -l <"$T/newcommit.count" | tr -d ' ')" = '0|2'
+result "pr skips check after new commit" test "$commit_status|$(wc -l <"$T/newcommit.count" | tr -d ' ')" = '0|1'
 
 check_fixture failed "echo run >> $T/failed.count; exit 1"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null); failed_status=$?
 (cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); failed_pr=$?
-result "pr reruns check after failed check" test "$failed_status|$failed_pr|$(wc -l <"$T/failed.count" | tr -d ' ')" = '1|0|2'
+result "pr skips check after failed check" test "$failed_status|$failed_pr|$(wc -l <"$T/failed.count" | tr -d ' ')" = '1|0|1'
 
 check_fixture dirty "echo run >> $T/dirty.count"
 echo "# dirty" >>"$CHECK_REPO/.agent-kit.toml"
@@ -570,12 +560,12 @@ echo "# dirty" >>"$CHECK_REPO/.agent-kit.toml"
 [[ ! -e $CHECK_REPO/build/logs/C1.check.json ]]; no_stamp=$?
 git -C "$CHECK_REPO" checkout -q -- .agent-kit.toml
 (cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); dirty_pr=$?
-result "check on dirty tree writes no stamp" test "$dirty_status|$no_stamp|$dirty_pr|$(wc -l <"$T/dirty.count" | tr -d ' ')" = '0|0|0|2'
+result "check on dirty tree writes no stamp and pr skips check" test "$dirty_status|$no_stamp|$dirty_pr|$(wc -l <"$T/dirty.count" | tr -d ' ')|$(grep -c 'not reusable' "$T/dirty.err")" = '0|0|0|1|0'
 
 check_fixture untracked "echo run >> $T/untracked.count"
 touch "$CHECK_REPO/untracked-cache"
-(cd "$CHECK_REPO" && agent-task check C1 >/dev/null && agent-task pr C1 >/dev/null 2>"$T/untracked.err"); untracked_status=$?
-result "check reuse ignores untracked files" test "$untracked_status|$(wc -l <"$T/untracked.count" | tr -d ' ')|$(grep -c 'reusing check' "$T/untracked.err")" = '0|1|1'
+(cd "$CHECK_REPO" && agent-task pr C1 >/dev/null 2>"$T/untracked.err"); untracked_status=$?
+result "pr skips check with untracked file present" test "$untracked_status|$([[ -e $T/untracked.count ]] && wc -l <"$T/untracked.count" | tr -d ' ' || echo 0)|$(grep -c 'reusing check' "$T/untracked.err")" = '0|0|0'
 
 check_fixture regen "echo run >> $T/regen.count"
 python3 - "$CHECK_REPO/.agent-kit.toml" <<'PYREGEN'
@@ -585,16 +575,14 @@ open(p, 'w').write(t.replace('[repo]\n', '[repo]\nregen_paths = ["gen.txt"]\n', 
 PYREGEN
 git -C "$CHECK_REPO" commit -qam regen
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null && agent-task pr C1 >/dev/null 2>&1); regen_status=$?
-result "check with regen_paths is never reused" test "$regen_status|$([[ -e $CHECK_REPO/build/logs/C1.check.json ]] && echo stamp || echo none)|$(wc -l <"$T/regen.count" | tr -d ' ')" = '0|none|2'
-
-
+result "pr skips check even when regen_paths is set" test "$regen_status|$([[ -e $CHECK_REPO/build/logs/C1.check.json ]] && echo stamp || echo none)|$(wc -l <"$T/regen.count" | tr -d ' ')" = '0|none|1'
 
 check_fixture changed "echo run >> $T/changed.count"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
 git -C "$CHECK_REPO" update-index --assume-unchanged .agent-kit.toml
 printf '[repo]\ncheck = "echo run >> %s/changed.count; echo changed"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n' "$T" "$CHECK_PM" >"$CHECK_REPO/.agent-kit.toml"
 (cd "$CHECK_REPO" && agent-task pr C1 >/dev/null); changed_status=$?
-result "pr reruns check when command changed" test "$changed_status|$(wc -l <"$T/changed.count" | tr -d ' ')" = '0|2'
+result "pr skips check even when command changed" test "$changed_status|$(wc -l <"$T/changed.count" | tr -d ' ')" = '0|1'
 
 check_fixture wrongbranch "echo run >> $T/wrongbranch.count"
 git -C "$CHECK_REPO" switch -q main
@@ -607,12 +595,11 @@ printf '# E2 — Missing base\n\n## Goal\nMissing base\n' >"$PM4M/tasks/E2.md"
 printf '[repo]\nbase_branch = "absent"\ncheck = "echo BASE=%s"\n\n[pm]\npm_dir = "%s"\nattribution = "none"\n\n[pr]\nbody = "full"\n' '$AGENT_TASK_BASE' "$PM4M" >"$R4M/.agent-kit.toml"
 git -C "$R4M" add .agent-kit.toml; git -C "$R4M" commit -qm config; git -C "$R4M" push -q
 git -C "$R4M" switch -qc task/E2
-: >"$GH_BODY_LOG"
 unset AGENT_TASK_BASE GH_STATE GH_URL
 export AGENT_TASK_BASE=sentinel
-(cd "$R4M" && agent-task pr E2 >/dev/null); pr_missing_base=$?
+(cd "$R4M" && agent-task check E2 >/dev/null); check_missing_base=$?
 unset AGENT_TASK_BASE
-missing_base_ok() { [[ $pr_missing_base == 0 ]] && grep -q '^BASE=$' "$GH_BODY_LOG" && ! grep -q sentinel "$GH_BODY_LOG"; }
+missing_base_ok() { [[ $check_missing_base == 0 ]] && grep -q '^BASE=$' "$R4M/build/logs/E2.check.txt" && ! grep -q sentinel "$R4M/build/logs/E2.check.txt"; }
 result "missing repo base leaves AGENT_TASK_BASE unset" missing_base_ok
 
 # 6. Done refuses before merge and removes branch after merge.
@@ -723,7 +710,7 @@ after13=$(git -C "$R13" rev-parse HEAD)
 committed_ok() { [[ $start13 == 0 && $before13 == "$after13" && $(git -C "$R13" branch --show-current) == task/C1 ]]; }
 result "start with brief already committed" committed_ok
 
-# 14. Non-ASCII (and space-containing) regenerated paths pass through --porcelain -z.
+# 14/15. pr does not run repo.check even when regen_paths are configured.
 R14=$(new_repo cafe)
 mkdir -p "$R14/docs/tasks"; printf '# R1 — Cafe\n\n## Goal\nG\n' >"$R14/docs/tasks/R1.md"
 printf '[repo]\ncheck = "printf x > café.txt"\nregen_paths = ["café.txt"]\n' >"$R14/.agent-kit.toml"
@@ -731,10 +718,9 @@ git -C "$R14" add .agent-kit.toml; git -C "$R14" commit -qm config; git -C "$R14
 (cd "$R14" && agent-task start R1 >/dev/null 2>"$T/cafe-start.err"); start14=$?
 unset GH_STATE GH_URL
 (cd "$R14" && agent-task pr R1 >/dev/null 2>"$T/cafe-pr.err"); pr14=$?
-cafe_ok() { [[ $start14 == 0 && $pr14 == 0 ]] && git -C "$R14" cat-file -e HEAD:café.txt 2>/dev/null; }
-result "café.txt regen path" cafe_ok
+cafe_ok() { [[ $start14 == 0 && $pr14 == 0 && ! -e "$R14/café.txt" ]] && ! git -C "$R14" cat-file -e HEAD:café.txt 2>/dev/null; }
+result "pr skips check with café.txt regen_paths configured" cafe_ok
 
-# 15. A wholly untracked directory must expand to its files for regen matching.
 R15=$(new_repo regendir)
 mkdir -p "$R15/docs/tasks"; printf '# R2 — Dir\n\n## Goal\nG\n' >"$R15/docs/tasks/R2.md"
 printf '[repo]\ncheck = "mkdir -p gen && echo x > gen/a.txt"\nregen_paths = ["gen/a.txt"]\n' >"$R15/.agent-kit.toml"
@@ -742,8 +728,8 @@ git -C "$R15" add .agent-kit.toml; git -C "$R15" commit -qm config; git -C "$R15
 (cd "$R15" && agent-task start R2 >/dev/null 2>"$T/regendir-start.err"); start15=$?
 unset GH_STATE GH_URL
 (cd "$R15" && agent-task pr R2 >/dev/null 2>"$T/regendir-pr.err"); pr15=$?
-regendir_ok() { [[ $start15 == 0 && $pr15 == 0 ]] && git -C "$R15" cat-file -e HEAD:gen/a.txt 2>/dev/null; }
-result "untracked dir regen path" regendir_ok
+regendir_ok() { [[ $start15 == 0 && $pr15 == 0 && ! -e "$R15/gen/a.txt" ]] && ! git -C "$R15" cat-file -e HEAD:gen/a.txt 2>/dev/null; }
+result "pr skips check with untracked dir regen_paths configured" regendir_ok
 
 # 16. A failing code_delta is captured in the body before push and does not abort.
 R16=$(new_repo deltadelta)
@@ -754,7 +740,7 @@ git -C "$R16" add .agent-kit.toml; git -C "$R16" commit -qm config; git -C "$R16
 unset GH_STATE GH_URL
 : >"$GH_BODY_LOG"; : >"$GH_LOG"
 (cd "$R16" && agent-task pr D2 >/dev/null 2>"$T/deltadelta-pr.err"); pr16=$?
-deltadelta_ok() { [[ $start16 == 0 && $pr16 == 0 ]] && grep -q DELTA "$GH_BODY_LOG" && grep -q 'code_delta failed' "$GH_BODY_LOG" && grep -q '^pr create' "$GH_LOG"; }
+deltadelta_ok() { [[ $start16 == 0 && $pr16 == 0 ]] && grep -q DELTA "$GH_BODY_LOG" && grep -q 'code_delta failed' "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && grep -q '^pr create' "$GH_LOG"; }
 result "code_delta failure before push" deltadelta_ok
 
 # 17. Unescaped interior quotes are rejected (strings and arrays).
@@ -886,12 +872,12 @@ printf '[pr]\nbody = "verbose"\n' >"$RPB/.agent-kit.toml"
 pb_cfg_ok() { [[ $pb_default == short && $pb_full == full && $pb_bad == 2 ]] && grep -q 'pr.body' "$T/pb-bad.err"; }
 result "config pr.body default, full, and invalid value" pb_cfg_ok
 
-# Short body with passing check, worker report (>5 changes, usage line, risks), chain log, default attribution.
+# Short body skips repo.check, includes worker report (>5 changes, usage line, risks), chain log, default attribution.
 RS1=$(new_repo short-pass)
 mkdir -p "$RS1/docs/tasks"
 cat >"$RS1/.agent-kit.toml" <<TOML
 [repo]
-check = "echo noisy-pass-line-1; echo noisy-pass-line-2"
+check = "touch $T/short-check-ran; echo noisy-pass-line-1; echo noisy-pass-line-2"
 code_delta = "touch $T/short-delta-ran; echo DELTA"
 TOML
 git -C "$RS1" add .agent-kit.toml; git -C "$RS1" commit -qm config; git -C "$RS1" push -q
@@ -937,7 +923,7 @@ CHAIN
 (cd "$RS1" && agent-task pr SH1 >"$T/sh1-pr.out" 2>"$T/sh1-pr.err"); sh1_pr=$?
 short_pass_ok() {
     local body="$RS1/build/logs/SH1.pr.md"
-    [[ $sh1_pr == 0 && -f $body && ! -e $T/short-delta-ran ]] &&
+    [[ $sh1_pr == 0 && -f $body && ! -e $T/short-check-ran && ! -e $T/short-delta-ran ]] &&
     cmp -s "$body" "$GH_BODY_LOG" &&
     [[ $(wc -l <"$body" | tr -d ' ') -le 20 ]] &&
     grep -Fq 'Ship short owner PR body by default.' "$body" &&
@@ -947,7 +933,8 @@ short_pass_ok() {
     grep -Fxq -- '- lib/e.sh' "$body" &&
     grep -Fxq -- '- and 2 more' "$body" &&
     ! grep -Fq 'lib/f.sh' "$body" &&
-    grep -Fq '**Checks:** check PASS · review gpt-5.4 PASS · Verify 2 PASS' "$body" &&
+    grep -Fq '**Checks:** review gpt-5.4 PASS · Verify 2 PASS' "$body" &&
+    ! grep -Fq 'check PASS' "$body" &&
     grep -Fq '**Owner check:** user' "$body" &&
     grep -Fq '**Risks / follow-ups:**' "$body" &&
     grep -Fq 'confirm staging rollout' "$body" &&
@@ -959,14 +946,14 @@ short_pass_ok() {
     ! grep -Fq '## Acceptance' "$body" &&
     ! grep -Fq 'noisy-pass-line' "$body"
 }
-result "short PR body passing check, report, chain log <= 20 lines" short_pass_ok
+result "short PR body skips repo.check, includes report and chain log <= 20 lines" short_pass_ok
 
-# Short body with failing check (named failure + unrecognisable exit), attribution=none, omitted risks, and refused symlink report.
+# Short body skips failing repo.check, omits Checks when no chain log, honors attribution=none, omits risks and refused symlink report.
 RS2=$(new_repo short-fail)
 mkdir -p "$RS2/docs/tasks"
-cat >"$RS2/.agent-kit.toml" <<'TOML'
+cat >"$RS2/.agent-kit.toml" <<TOML
 [repo]
-check = "printf 'noisy log line\nFAIL suite-alpha\nnot ok 2 - test-beta\n'; exit 1"
+check = "touch $T/sh2-check-ran; printf 'noisy log line\nFAIL suite-alpha\nnot ok 2 - test-beta\n'; exit 1"
 
 [pm]
 attribution = "none"
@@ -991,9 +978,10 @@ ln -s "$T/secret-out" "$RS2/build/logs/SH2.out"
 (cd "$RS2" && agent-task pr SH2 >"$T/sh2-pr.out" 2>"$T/sh2-pr.err"); sh2_pr=$?
 short_fail_ok() {
     local body="$RS2/build/logs/SH2.pr.md"
-    [[ $sh2_pr == 0 && -f $body ]] &&
+    [[ $sh2_pr == 0 && -f $body && ! -e $T/sh2-check-ran ]] &&
     [[ $(wc -l <"$body" | tr -d ' ') -le 20 ]] &&
-    grep -Fq '**Checks:** check FAIL: suite-alpha, test-beta' "$body" &&
+    ! grep -Fq '**Checks:**' "$body" &&
+    ! grep -Fq 'check FAIL' "$body" &&
     grep -Fq '**Owner check:** none' "$body" &&
     grep -Fxq -- '- extra.txt' "$body" &&
     ! grep -Fq 'noisy log line' "$body" &&
@@ -1001,12 +989,12 @@ short_fail_ok() {
     ! grep -Fq 'refused' "$body" &&
     ! grep -Fq 'Claude Code' "$body"
 }
-result "short PR body failing check names, no tail, attribution none, symlink report omitted" short_fail_ok
+result "short PR body skips failing check, attribution none, symlink report omitted" short_fail_ok
 
-# Unrecognisable failure falls back to check FAIL (exit N); none risks omitted; long worker text trimmed to <= 200 chars.
-cat >"$RS2/.agent-kit.toml" <<'TOML'
+# Short body trims long worker text to <= 200 chars, omits none risks, and still skips check on update.
+cat >"$RS2/.agent-kit.toml" <<TOML
 [repo]
-check = "echo mystery boom; exit 3"
+check = "touch $T/sh2b-check-ran; echo mystery boom; exit 3"
 
 [pm]
 attribution = "none"
@@ -1025,7 +1013,7 @@ export GH_STATE=OPEN GH_URL=https://example.test/pr/2
 (cd "$RS2" && agent-task pr SH2 >"$T/sh2b-pr.out" 2>"$T/sh2b-pr.err"); sh2b_pr=$?
 short_fail_exit_ok() {
     local body="$RS2/build/logs/SH2.pr.md"
-    [[ $sh2b_pr == 0 ]] && grep -Fq '**Checks:** check FAIL (exit 3)' "$body" && ! grep -Fq 'mystery boom' "$body" &&
+    [[ $sh2b_pr == 0 && ! -e $T/sh2b-check-ran ]] && ! grep -Fq '**Checks:**' "$body" && ! grep -Fq 'mystery boom' "$body" &&
     ! grep -Fq 'Risks / follow-ups' "$body" &&
     python3 - "$body" <<'PYLEN'
 import sys
@@ -1034,7 +1022,7 @@ bullets = [line[2:] for line in lines if line.startswith("- ")]
 assert len(bullets) == 1 and len(bullets[0]) <= 200 and bullets[0].startswith("xxx")
 PYLEN
 }
-result "short PR body unrecognisable check failure shows exit code and trims long worker values" short_fail_exit_ok
+result "short PR body skips check on update and trims long worker values" short_fail_exit_ok
 unset GH_STATE GH_URL
 
 result "forge suite does not leak temp user turns" test "$(real_user_turn_temp_leaks)" = "0"
