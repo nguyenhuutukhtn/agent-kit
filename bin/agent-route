@@ -53,7 +53,8 @@ if not valid:
     print("findings need path:line — text; write a -fix brief instead", file=sys.stderr)
     raise SystemExit(3)
 print(derive(record))
-print(record.get("agent", ""))
+# agent-opencode runs `env ... opencode`, so the recorded agent is env; the launcher names it.
+print("opencode" if record.get("launcher") == "agent-opencode" else record.get("agent", ""))
 print(record.get("cwd", ""))
 print(record.get("model", "") if isinstance(record.get("model"), str) else "")
 PY
@@ -70,6 +71,7 @@ case "$AGENT" in
     deepcode) WRAPPER=agent-deepseek ;;
     agy) WRAPPER=agent-agy ;;
     claude) WRAPPER=agent-claude ;;
+    opencode) WRAPPER=agent-opencode ;;
     *) echo "cannot route to $AGENT" >&2; exit 4 ;;
 esac
 TEXT=$(<"$FINDINGS")

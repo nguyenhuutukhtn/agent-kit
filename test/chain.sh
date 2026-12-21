@@ -41,7 +41,7 @@ for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 case $name in
  agent-agy|agent-deepseek|agent-codex|agent-claude|agent-opencode)
-  if [[ ( $name == agent-agy || $name == agent-claude ) && $1 != task-review ]]; then
+  if [[ ( $name == agent-agy || $name == agent-claude || $name == agent-opencode ) && $1 != task-review ]]; then
     if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
     if [[ -n ${REMOVE_CODER_DIR:-} ]]; then mv "$REMOVE_CODER_DIR" "$REMOVE_CODER_DIR.gone"; fi
@@ -302,6 +302,18 @@ reset_case; REVIEWER=opencode; EXTRA=(--review-effort high); run_chain; name='ch
 reset_case; REVIEWER=opencode:x; run_chain; name='chain opencode model refused'; check test "$code" -eq 2; check test ! -s "$T/calls"
 rm -f "$AGENT_KIT_MODELS"
 reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='opencode coder reaches review'; check test "$code" -eq 0; check count_is agent-opencode 1; check count_is agent-deepseek 1; check contains build/logs/task.chain.md 'State: READY'
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='opencode coder requires coding role'; check test "$code" -eq 2; check test ! -s "$T/calls"; check contains "$T/stderr" 'agent-opencode coder requires --role coding'
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role review 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='opencode coder rejects review role'; check test "$code" -eq 2; check test ! -s "$T/calls"; check contains "$T/stderr" 'agent-opencode coder requires --role coding'
+printf '[model.opencode-deploy]\nstatus = "active"\n' > "$AGENT_KIT_MODELS"
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='opencode coder accepts opencode reviewer'; check test "$code" -eq 0; check count_is agent-opencode 2; check contains build/logs/task.chain.md 'State: READY'
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
+name='opencode coder fix minutes 60'; check test "$code" -eq 0; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"; check contains build/logs/task.chain.md 'READY (1 fix round)'
+rm -f "$AGENT_KIT_MODELS"
 # Installed layout with a registry predating the opencode row.
 mkdir -p "$T/old-install/bin" "$T/old-install/lib" "$T/old-install/share"
 cp "$SOURCE/bin/agent-chain" "$T/old-install/bin/agent-chain"
