@@ -363,6 +363,9 @@ PYCARRIED
         fi
     fi
 fi
+if [[ $TOOL == opencode && $MODEL == opencode/* && -z $PROVIDER ]]; then
+    PROVIDER=opencode
+fi
 POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || MAX_WORKERS=1

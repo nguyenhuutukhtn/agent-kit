@@ -22,18 +22,25 @@ printf '%s\n' "$@" > "$FAKE_ROOT/argv"
 printf '%s\n' "$#" > "$FAKE_ROOT/argc"
 printf '%s' "${!#}" > "$FAKE_ROOT/prompt"
 cp "$XDG_CONFIG_HOME/opencode/opencode.json" "$FAKE_ROOT/opencode.json"
-[[ "$DEPLOY_API_KEY" == SECRET_TEST_KEY && "$OPENCODE_DISABLE_MODELS_FETCH" == 1 ]] || exit 9
-python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" <<'PY'
+if [[ "${EXPECT_BUILTIN:-0}" == 1 ]]; then
+    [[ -z "${DEPLOY_API_KEY:-}" && "$OPENCODE_DISABLE_MODELS_FETCH" == 1 ]] || exit 9
+else
+    [[ "$DEPLOY_API_KEY" == SECRET_TEST_KEY && "$OPENCODE_DISABLE_MODELS_FETCH" == 1 ]] || exit 9
+fi
+python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" "${EXPECT_BUILTIN:-0}" <<'PY'
 import json, os, sys
-p, coding = sys.argv[1], sys.argv[2] == '1'
+p, coding, builtin = sys.argv[1], sys.argv[2] == '1', sys.argv[3] == '1'
 c=json.load(open(p))
 assert os.stat(p).st_mode & 0o777 == 0o600
 expected_perm = {'edit':'allow','bash':'allow','webfetch':'deny','external_directory':'deny'} if coding else {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
 assert c['permission'] == expected_perm, c['permission']
 assert c['experimental']['continue_loop_on_deny'] is True
 assert c['snapshot'] is False
-assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
-assert c['provider']['deploy']['options']['baseURL'] == 'https://api.deploy.com/api/v1'
+if builtin:
+    assert 'provider' not in c, c
+else:
+    assert c['provider']['deploy']['options']['apiKey'] == '{env:DEPLOY_API_KEY}'
+    assert c['provider']['deploy']['options']['baseURL'] == 'https://api.deploy.com/api/v1'
 PY
 [[ "${FAKE_SLOW:-}" != 1 ]] || sleep 30
 case "${FAKE_CASE:-}" in
@@ -51,13 +58,15 @@ printf '%s\n' '{"type":"step_finish","sessionID":"ses_test","part":{"tokens":{"i
 SH
 chmod +x "$T/bin/opencode"
 agent-opencode TEST --role review hello >/dev/null
-python3 - "$T/opencode.json" "$T/agent-run.argv" <<'PY'
+python3 - "$T/opencode.json" "$T/agent-run.argv" "$T/argv" <<'PY'
 import sys
 raw = open(sys.argv[1], encoding='utf-8').read()
 assert '"permission": {"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny"}' in raw, raw
 args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
 assert '--jail' not in args, args
 assert args[args.index('--role') + 1] == 'review', args
+oc_argv = open(sys.argv[3], encoding='utf-8').read().splitlines()
+assert oc_argv[oc_argv.index('--model') + 1] == 'deploy/fake-model', oc_argv
 PY
 grep -qx "a:1 — fix one" build/logs/TEST.out
 grep -qx "VERDICT: FIX" build/logs/TEST.out
@@ -272,5 +281,99 @@ grep -q '+committed_change' "$T/repo-base/build/logs/BASEINST.diff"
 grep -qF "$T/repo-base/build/logs/BASEINST.diff" "$T/prompt"
 grep -qF "$MB_SHA" "$T/prompt"
 printf 'ok base-installed\n'
+
+mkdir -p "$T/spy/bin" "$T/spy/lib" "$T/empty-providers"
+cp "$HERE/bin/agent-opencode" "$T/spy/bin/agent-opencode"
+chmod +x "$T/spy/bin/agent-opencode"
+cp "$HERE/lib/"*.py "$T/spy/lib/"
+cat > "$T/spy/lib/provider.py" <<'PY'
+import os, sys
+open(os.path.join(os.environ['FAKE_ROOT'], 'provider-called'), 'w').write(' '.join(sys.argv[1:]))
+sys.exit(99)
+PY
+rm -f "$T/provider-called"
+EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
+    "$T/spy/bin/agent-opencode" FREE1 --role coding --model opencode/deepseek-v4.1-flash-free --minutes 45 "free coding prompt" >/dev/null
+[[ ! -e "$T/provider-called" ]]
+python3 - "$T/opencode.json" "$T/argv" "$T/agent-run.argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert 'provider' not in c, c
+assert c['permission'] == {'edit': 'allow', 'bash': 'allow', 'webfetch': 'deny', 'external_directory': 'deny'}, c['permission']
+assert c['experimental']['continue_loop_on_deny'] is True
+assert c['snapshot'] is False
+oc_argv = open(sys.argv[2], encoding='utf-8').read().splitlines()
+assert oc_argv[oc_argv.index('--model') + 1] == 'opencode/deepseek-v4.1-flash-free', oc_argv
+args = open(sys.argv[3], 'rb').read().decode().split('\0')[:-1]
+head = args[:args.index('--')]
+assert '--jail' in head, head
+assert head[head.index('--role') + 1] == 'coding', head
+assert head[head.index('--model') + 1] == 'opencode/deepseek-v4.1-flash-free', head
+assert head[head.index('--provider') + 1] == 'opencode', head
+assert head[head.index('--minutes') + 1] == '45', head
+run = json.load(open(sys.argv[4]))
+assert run['model'] == 'opencode/deepseek-v4.1-flash-free', run
+assert run['provider'] == 'opencode', run
+assert run['role'] == 'coding', run
+assert run['capMinutes'] == 45, run
+PY
+# Resume / fix-round carries model, provider, role, and cap without calling provider.py.
+EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
+    "$T/spy/bin/agent-opencode" FREE1 --resume last "resume free coding" >/dev/null
+[[ ! -e "$T/provider-called" ]]
+python3 - "$T/opencode.json" "$T/argv" "$T/agent-run.argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert 'provider' not in c, c
+oc_argv = open(sys.argv[2], encoding='utf-8').read().splitlines()
+assert oc_argv[oc_argv.index('--model') + 1] == 'opencode/deepseek-v4.1-flash-free', oc_argv
+assert oc_argv[oc_argv.index('--session') + 1] == 'ses_test', oc_argv
+args = open(sys.argv[3], 'rb').read().decode().split('\0')[:-1]
+head = args[:args.index('--')]
+assert '--jail' in head and '--append' in head, head
+assert head[head.index('--model') + 1] == 'opencode/deepseek-v4.1-flash-free', head
+assert head[head.index('--provider') + 1] == 'opencode', head
+run = json.load(open(sys.argv[4]))
+assert run['model'] == 'opencode/deepseek-v4.1-flash-free', run
+assert run['provider'] == 'opencode', run
+assert run['role'] == 'coding', run
+assert run['capMinutes'] == 45, run
+PY
+EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
+    "$T/spy/bin/agent-opencode" FREE1 --resume last --minutes 60 "fix round prompt" >/dev/null
+[[ ! -e "$T/provider-called" ]]
+python3 - "$T/argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
+import json, sys
+oc_argv = open(sys.argv[1], encoding='utf-8').read().splitlines()
+assert oc_argv[oc_argv.index('--model') + 1] == 'opencode/deepseek-v4.1-flash-free', oc_argv
+assert oc_argv[oc_argv.index('--session') + 1] == 'ses_test', oc_argv
+run = json.load(open(sys.argv[2]))
+assert run['model'] == 'opencode/deepseek-v4.1-flash-free', run
+assert run['provider'] == 'opencode', run
+assert run['capMinutes'] == 60, run
+PY
+EXPECT_BUILTIN=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
+    "$T/spy/bin/agent-opencode" FREERES --role research --model opencode/deepseek-v4.1-flash-free "free research" >/dev/null
+[[ ! -e "$T/provider-called" ]]
+python3 - "$T/opencode.json" "$T/agent-run.argv" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert 'provider' not in c, c
+assert c['permission'] == {'edit': 'deny', 'bash': 'deny', 'webfetch': 'deny', 'external_directory': 'deny'}, c['permission']
+args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
+assert '--jail' not in args[:args.index('--')], args
+PY
+for bad_case in '--model deploy/x' '--model foo' '--model opencode/' '--model opencode/x --provider deploycom' '--provider deploycom --model opencode/x'; do
+    rm -f "$T/started"
+    set +e
+    # shellcheck disable=SC2086
+    agent-opencode BADMODEL $bad_case hello >"$T/badmodel.err" 2>&1
+    rc_bad=$?
+    set -e
+    [[ $rc_bad == 2 ]]
+    grep -q '^agent-opencode:' "$T/badmodel.err"
+    [[ ! -e "$T/started" ]]
+done
+printf 'ok opencode-builtin-model\n'
 
 if command -v opencode >/dev/null 2>&1 && [[ -f "$HOME/.config/agent-kit/providers/deploycom.json" ]]; then :; else echo 'real smoke skipped: opencode or deploycom profile missing'; fi

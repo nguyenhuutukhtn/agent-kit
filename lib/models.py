@@ -28,7 +28,7 @@ ENUMS = {
     "tool": {"opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
     "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},
     "cost_class": {"subscription", "pay-per-use", "free-temp", "scarce"},
-    "quota_pool": {"deploy", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
+    "quota_pool": {"deploy", "opencode-free", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
     "status": {"active", "paused", "removed"},
 }
 
@@ -678,6 +678,8 @@ def provider_matches(row, provider):
     providers = row.get("providers", [])
     if providers:
         return provider in providers if provider else True
+    if row.get("tool") == "opencode" and row.get("id", "").startswith("opencode/"):
+        return provider in ("", "opencode")
     match = re.search(r"(?:^|\s)--provider\s+(\S+)", row["launch"])
     if provider:
         return bool(match and match.group(1) == provider)
@@ -694,11 +696,11 @@ def addendum_main(argv):
     try:
         data = load_registry()
         rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row["tool"] == args.tool]
+        rows = [(name, row) for name, row in rows if provider_matches(row, args.provider)]
         if args.model:
             rows = [(name, row) for name, row in rows if row["id"] == args.model]
-        elif len(rows) != 1:
-            rows = []
-        rows = [(name, row) for name, row in rows if provider_matches(row, args.provider)]
+        elif len(rows) > 1:
+            rows = [(name, row) for name, row in rows if row.get("tool_default")]
         if not rows:
             return 0
         name, row = rows[0]

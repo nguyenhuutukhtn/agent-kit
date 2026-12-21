@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -uo pipefail
 ID="${1:-}"; [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'agent-opencode: invalid ID' >&2; exit 2; }; shift
-MIN=75; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; RESUME=; BASE_REF=
+MIN=75; MIN_SET=; ROLE=research; ROLE_SET=; PROVIDER=; MODEL_OPT=; RESUME=; BASE_REF=
 while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
         --minutes) MIN=$2; MIN_SET=1;;
         --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review || "$ROLE" == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
+        --model) MODEL_OPT=$2; [[ "$MODEL_OPT" == opencode/?* && "$MODEL_OPT" != *[[:space:]]* ]] || { echo "agent-opencode: invalid --model $MODEL_OPT (only opencode/<id> is supported)" >&2; exit 2; };;
         --resume) RESUME=$2;;
         --base) BASE_REF=$2;;
         *) echo "agent-opencode: unknown option $1" >&2; exit 2;;
     esac
     shift 2
 done
+[[ -z "$MODEL_OPT" || -z "$PROVIDER" ]] || { echo 'agent-opencode: --model cannot be combined with --provider' >&2; exit 2; }
 [[ $# == 1 ]] || { echo 'agent-opencode: expected one prompt' >&2; exit 2; }
 command -v opencode >/dev/null 2>&1 || { echo 'agent-opencode: opencode not found on PATH' >&2; exit 2; }
 ROOT=$(agent-kit root) || exit $?
@@ -34,7 +36,11 @@ registry_addendum() {
     lib="$SCRIPT_ROOT/lib"; [[ -f "$lib/models.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
     command -v python3 >/dev/null 2>&1 || { echo "agent-opencode: registry addendum skipped: python3 unavailable" >&2; return 0; }
     marker=$'\034AK_ADDENDUM_STREAM\034'
-    result="$( { text="$(python3 "$lib/models.py" addendum --tool opencode --role "$ROLE" 2>&1 1>&3)"; status=$?; printf '%s%s%s%d' "$marker" "$text" "$marker" "$status"; } 3>&1 )"
+    local addendum_args=(addendum --tool opencode --role "$ROLE")
+    if [[ -n "$MODEL_OPT" ]]; then
+        addendum_args+=(--model "$MODEL_OPT" --provider "$PROVIDER")
+    fi
+    result="$( { text="$(python3 "$lib/models.py" "${addendum_args[@]}" 2>&1 1>&3)"; status=$?; printf '%s%s%s%d' "$marker" "$text" "$marker" "$status"; } 3>&1 )"
     output=${result%%"$marker"*}; rest=${result#*"$marker"}; text=${rest%%"$marker"*}; status=${rest#*"$marker"}
     output=${output%$'\n'}
     if ((status != 0)); then IFS= read -r text <<< "$text" || text="registry helper failed"; echo "agent-opencode: registry addendum skipped: $text" >&2; return 0; fi
@@ -83,12 +89,18 @@ import json, os, sys
 try:
     with open(sys.argv[1]) as f: r = json.load(f)
     if r.get('cwd') and os.path.realpath(r['cwd']) != os.path.realpath(sys.argv[2]): r = {}
-    print(r.get('provider', '')); print(r.get('capMinutes', '')); print(r.get('role', ''))
-except (OSError, ValueError, AttributeError): print('\n\n')
+    print(r.get('provider') or ''); print(r.get('capMinutes') or ''); print(r.get('role') or ''); print(r.get('model') or '')
+except (OSError, ValueError, AttributeError): print('\n\n\n')
 PY
 )
-    { IFS= read -r old_provider; IFS= read -r old_cap; IFS= read -r old_role; } <<< "$carried"
-    [[ -n "$PROVIDER" ]] || PROVIDER=${old_provider:-}
+    { IFS= read -r old_provider; IFS= read -r old_cap; IFS= read -r old_role; IFS= read -r old_model; } <<< "$carried"
+    if [[ -z "$MODEL_OPT" && -z "$PROVIDER" ]]; then
+        if [[ "${old_model:-}" == opencode/?* && "${old_model:-}" != *[[:space:]]* ]]; then
+            MODEL_OPT=$old_model
+        else
+            PROVIDER=${old_provider:-}
+        fi
+    fi
     if [[ -z "$ROLE_SET" && ( "${old_role:-}" == review || "${old_role:-}" == research || "${old_role:-}" == coding ) ]]; then ROLE=$old_role; fi
     if [[ -z "$MIN_SET" && "${old_cap:-}" =~ ^[0-9]+$ && "$old_cap" != 0 ]]; then MIN=$old_cap; fi
     if [[ "$RESUME" == last ]]; then
@@ -102,14 +114,22 @@ print(s if isinstance(s,str) else "")')
         [[ -n "$RESUME" ]] || { echo "agent-opencode: no session recorded for $ID" >&2; exit 2; }
     fi
 fi
-PROVIDER=${PROVIDER:-deploycom}
-python3 "$LIB/provider.py" allowed --name "$PROVIDER" || { echo "agent-opencode: provider $PROVIDER: not allowed in this repo" >&2; exit 2; }
-{ set +x; } 2>/dev/null
-provider_env=$(python3 "$LIB/provider.py" env --name "$PROVIDER" --kind deepseek --label agent-opencode) || exit 2
-eval "$provider_env"
-export DEPLOY_API_KEY="$AGENT_KIT_PROVIDER_KEY"
-BASE=$AGENT_KIT_PROVIDER_BASE_URL; MODEL=${AGENT_KIT_PROVIDER_MODEL:-deepseek-ai/deepseek-v4.1-flash-1017}
-unset provider_env AGENT_KIT_PROVIDER_KEY AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL
+BASE=
+if [[ -n "$MODEL_OPT" ]]; then
+    PROVIDER=opencode
+    MODEL=$MODEL_OPT
+    OPENCODE_MODEL=$MODEL_OPT
+else
+    PROVIDER=${PROVIDER:-deploycom}
+    python3 "$LIB/provider.py" allowed --name "$PROVIDER" || { echo "agent-opencode: provider $PROVIDER: not allowed in this repo" >&2; exit 2; }
+    { set +x; } 2>/dev/null
+    provider_env=$(python3 "$LIB/provider.py" env --name "$PROVIDER" --kind deepseek --label agent-opencode) || exit 2
+    eval "$provider_env"
+    export DEPLOY_API_KEY="$AGENT_KIT_PROVIDER_KEY"
+    BASE=$AGENT_KIT_PROVIDER_BASE_URL; MODEL=${AGENT_KIT_PROVIDER_MODEL:-deepseek-ai/deepseek-v4.1-flash-1017}
+    unset provider_env AGENT_KIT_PROVIDER_KEY AGENT_KIT_PROVIDER_BASE_URL AGENT_KIT_PROVIDER_MODEL
+    OPENCODE_MODEL="deploy/$MODEL"
+fi
 umask 077
 SCRATCH="$ROOT/build/scratch/$ID/opencode"
 mkdir -p "$SCRATCH/config/opencode" "$SCRATCH/data" "$SCRATCH/cache" "$SCRATCH/home" || exit 2
@@ -134,20 +154,23 @@ permission = (
 )
 config = {
     '$schema': 'https://opencode.ai/config.json',
-    'provider': {
+}
+if base:
+    config['provider'] = {
         'deploy': {
             'npm': '@ai-sdk/openai-compatible',
             'name': 'Deploy',
             'options': {'baseURL': base, 'apiKey': '{env:DEPLOY_API_KEY}'},
             'models': {model: {'name': model}},
         }
-    },
+    }
+config.update({
     'permission': permission,
     'experimental': {'continue_loop_on_deny': True},
     # Read-only worker: snapshots `git add --all` the work tree, including this scratch
     # data dir when build/ is not ignored, and grow until the host runs out of memory.
     'snapshot': False,
-}
+})
 with open(p,'w') as f: json.dump(config,f)
 PY
 chmod 600 "$SCRATCH/config/opencode/opencode.json" || exit 2
@@ -161,7 +184,7 @@ fi
 ARGS=("$ID" --role "$ROLE" --minutes "$MIN" --model "$MODEL" --provider "$PROVIDER" --launcher agent-opencode)
 [[ -n "$RESUME" ]] && ARGS+=(--append)
 [[ "$ROLE" == coding ]] && ARGS+=(--jail)
-CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "deploy/$MODEL")
+CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "$OPENCODE_MODEL")
 [[ -n "$RESUME" ]] && CMD+=(--session "$RESUME")
 agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"
 status=$?
