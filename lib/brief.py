@@ -10,7 +10,7 @@ import stat
 import sys
 
 
-KEYS = ("Repo", "Base", "Hotfix", "Version")
+KEYS = ("Repo", "Base", "Hotfix", "Version", "Parent")
 
 
 class BriefError(Exception):
@@ -73,12 +73,16 @@ def read_header(path: str, strict_hotfix: bool = True) -> dict[str, object]:
         if os.path.isabs(item) or ".." in item.split("/"):
             raise BriefError(f"invalid Repo path: {item}")
         repos.append(item)
-    return {
+    result: dict[str, object] = {
         "repo": repos,
         "base": base,
         "hotfix": hotfix,
         "version": found.get("Version", ""),
     }
+    parent = found.get("Parent", "").strip()
+    if parent:
+        result["parent"] = parent
+    return result
 
 
 VERIFY_HEADING = re.compile(r"^## Verify[ \t\r]*$", re.M)
@@ -190,7 +194,7 @@ def verify_spec(text: str, worktree: str | dict[str, str], must_exist: bool = Tr
 def main() -> int:
     arguments = sys.argv[1:]
     if not arguments:
-        print("usage: brief.py <brief-file> [--repo-mode] [--json | Repo | Base | Hotfix | Version]", file=sys.stderr)
+        print("usage: brief.py <brief-file> [--repo-mode] [--json | Repo | Base | Hotfix | Version | Parent]", file=sys.stderr)
         return 2
     if arguments[0] == "verify-json":
         arguments.pop(0)
@@ -236,7 +240,7 @@ def main() -> int:
         arguments.pop(0)
     selector = arguments.pop(0) if arguments else "--json"
     if arguments or (selector != "--json" and selector not in KEYS):
-        print("usage: brief.py <brief-file> [--repo-mode] [--json | Repo | Base | Hotfix | Version]", file=sys.stderr)
+        print("usage: brief.py <brief-file> [--repo-mode] [--json | Repo | Base | Hotfix | Version | Parent]", file=sys.stderr)
         return 2
     try:
         values = read_header(path, strict_hotfix=not repo_mode)
@@ -246,7 +250,7 @@ def main() -> int:
     if selector == "--json":
         print(json.dumps(values, ensure_ascii=False, sort_keys=True))
     else:
-        value = values[selector.lower()]
+        value = values.get(selector.lower(), "")
         if isinstance(value, list):
             for item in value:
                 print(item)

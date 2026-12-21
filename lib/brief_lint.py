@@ -354,6 +354,8 @@ class Linter:
             self.repos = [args.root]
             self.repo_rel = [""]
         self.refs: list[Ref] = []
+        self.parent_refs: list[Ref] = []
+        self.parent_id = ""
         self.owns: list[str] = []
         self.size_reason = ""
         self.reported = False
@@ -400,6 +402,8 @@ class Linter:
         self.size_reason = self.size_warning(text)
         base = self.check_base(text)
         if base is None:
+            return self.report()
+        if not self.check_parent(text):
             return self.report()
         self.check_owns(text)
         self.check_read_only(text)
@@ -474,6 +478,49 @@ class Linter:
                 label = os.path.basename(ref.repo) if not self.workspace else ref.repo[len(self.args.root):].lstrip("/")
                 self.error("Base", f"{ref.name} does not exist in {label}")
 
+    def check_parent(self, text: str) -> bool:
+        raw = header_segment(text, "Parent")
+        if raw is None:
+            return True
+        if not any(ref.valid for ref in self.refs):
+            return True
+        value = unwrap_backticks(raw)
+        if not value:
+            self.error("Parent", "Parent header is empty")
+            return False
+        if value.lower() == "none":
+            return True
+        if not BASE_RE.match(value) or ".." in value.split("/"):
+            self.error("Parent", f"{value} is not a valid parent task ID")
+            return False
+        self.parent_id = value
+        parent_branch = self.args.branch_prefix + value
+        self.parent_refs = []
+        for repo in self.repos:
+            pref = Ref(repo, "", name="refs/heads/" + parent_branch)
+            pref.resolve()
+            if not pref.valid:
+                remotes = git(repo, "remote").stdout.split()
+                if "origin" in remotes:
+                    remote_pref = Ref(repo, "", name="refs/remotes/origin/" + parent_branch)
+                    remote_pref.resolve()
+                    if remote_pref.valid:
+                        pref = remote_pref
+            self.parent_refs.append(pref)
+        if not any(pref.valid for pref in self.parent_refs):
+            self.error("Parent", f"branch {parent_branch} does not exist")
+            return False
+        return True
+
+    def refs_for_repo(self, index: int) -> list[Ref]:
+        """Refs to search for repository index: parent branch first (if set and valid), then base."""
+        ordered: list[Ref] = []
+        if index < len(self.parent_refs) and self.parent_refs[index].valid:
+            ordered.append(self.parent_refs[index])
+        if self.refs[index].valid:
+            ordered.append(self.refs[index])
+        return ordered
+
     def check_owns(self, text: str) -> None:
         if not any(ref.valid for ref in self.refs):
             return  # no base ref to judge against: the Base error already says why
@@ -487,28 +534,33 @@ class Linter:
             return
         for path, is_new in owns:
             state = self.path_state(path)
-            valid = (state == "ok" or self.nearest_existing_ancestor_is_tree(path)) if is_new else bool(state)
-            if not valid:
+            if state:
+                continue
+            if is_new and self.has_existing_ancestor_dir(path, allow_root=True):
+                continue
+            if self.has_existing_ancestor_dir(path):
+                self.warn("Owns", f"{path} will be created")
+            else:
                 self.error("Owns", f"{path} does not exist (and neither does its parent)")
 
-    def nearest_existing_ancestor_is_tree(self, path: str) -> bool:
-        """New paths are allowed when an ancestor directory exists on the base ref."""
+    def has_existing_ancestor_dir(self, path: str, allow_root: bool = False) -> bool:
+        """True when an ancestor directory of path exists on a ref."""
         if not path or path.startswith("/") or ".." in path.split("/"):
             return False
         for index, candidate in self.stripped_forms(path):
             if not candidate or candidate.startswith("/") or ".." in candidate.split("/"):
                 continue
-            ref = self.refs[index]
-            parent = posixpath.dirname(candidate)
-            while parent not in ("", "."):
-                if ref.kind(parent) == "tree":
-                    return True
-                next_parent = posixpath.dirname(parent)
-                if next_parent == parent:
-                    break
-                parent = next_parent
-            if ref.valid:
-                return True  # repository root always exists
+            for ref in self.refs_for_repo(index):
+                parent = posixpath.dirname(candidate)
+                while parent not in ("", "."):
+                    if ref.kind(parent) == "tree":
+                        return True
+                    next_parent = posixpath.dirname(parent)
+                    if next_parent == parent:
+                        break
+                    parent = next_parent
+                if allow_root and ref.valid:
+                    return True  # repository root always exists
         return False
 
     def stripped_forms(self, path: str) -> list[tuple[int, str]]:
@@ -529,29 +581,30 @@ class Linter:
         return forms
 
     def path_state(self, path: str):
-        """Return 'ok' if the path exists on a base ref, 'parent' if only its parent does."""
+        """Return 'ok' if the path exists on a ref, 'parent' if only its parent does."""
         state = ""
         for index, candidate in self.stripped_forms(path):
-            ref = self.refs[index]
-            if ref.kind(candidate) in ("blob", "tree"):
-                return "ok"
-            parent = posixpath.dirname(candidate) or "."
-            if parent == "." and ref.valid:
-                state = "parent"  # the repository root always exists
-            elif ref.kind(parent) == "tree":
-                state = "parent"
+            for ref in self.refs_for_repo(index):
+                if ref.kind(candidate) in ("blob", "tree"):
+                    return "ok"
+                parent = posixpath.dirname(candidate) or "."
+                if parent == ".":
+                    state = "parent"  # the repository root always exists
+                elif ref.kind(parent) == "tree":
+                    state = "parent"
         return state
 
     def path_exists(self, path: str, kind: str | None = None) -> bool:
-        """True when the path exists on a base ref (optionally as a specific kind)."""
+        """True when the path exists on a ref (optionally as a specific kind)."""
         if path in ("", "."):
             return kind in (None, "tree")
         for index, candidate in self.stripped_forms(path):
-            if candidate == "." and self.refs[index].valid and kind in (None, "tree"):
-                return True
-            found = self.refs[index].kind(candidate)
-            if found and (kind is None or found == kind):
-                return True
+            for ref in self.refs_for_repo(index):
+                if candidate == "." and kind in (None, "tree"):
+                    return True
+                found = ref.kind(candidate)
+                if found and (kind is None or found == kind):
+                    return True
         return False
 
     def workspace_root_path(self, path: str) -> bool:
@@ -596,7 +649,10 @@ class Linter:
                 continue
             content = None
             for index, candidate in self.stripped_forms(path):
-                content = self.refs[index].show(candidate)
+                for ref in self.refs_for_repo(index):
+                    content = ref.show(candidate)
+                    if content is not None:
+                        break
                 if content is not None:
                     break
             if content is None:
@@ -661,23 +717,24 @@ class Linter:
             return
         task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
         task_branch = self.args.branch_prefix + task_id
-        verify_refs = []
-        for base_ref in self.refs:
+        verify_ref_groups: list[list[Ref]] = []
+        for index, base_ref in enumerate(self.refs):
+            refs = self.refs_for_repo(index) if self.parent_id else [base_ref]
             branch = git(base_ref.repo, "symbolic-ref", "--quiet", "--short", "HEAD")
             if base_ref.valid and branch.returncode == 0 and branch.stdout.strip() == task_branch:
                 head = Ref(base_ref.repo, "", name="HEAD")
                 head.resolve()
-                verify_refs.append(head if head.valid else base_ref)
-            else:
-                verify_refs.append(base_ref)
+                if head.valid:
+                    refs = [head] + (refs if self.parent_id else [])
+            verify_ref_groups.append(refs)
         for command, cwd in pairs:
-            self.verify_ref = verify_refs[0]
+            self.verify_refs = verify_ref_groups[0]
             if self.workspace and len(self.repo_rel) > 1:
                 repo = next((name for name in sorted(self.repo_rel, key=len, reverse=True)
                              if cwd == name or cwd.startswith(name + "/")), None)
                 relative = cwd[len(repo):].lstrip("/") or "." if repo else cwd
                 if repo is not None:
-                    self.verify_ref = verify_refs[self.repo_rel.index(repo)]
+                    self.verify_refs = verify_ref_groups[self.repo_rel.index(repo)]
                 if repo is None or not self.verify_path_exists(relative, kind="tree"):
                     self.error("Verify", "Verify cwd must be a relative existing directory: " + cwd)
                     continue
@@ -699,20 +756,22 @@ class Linter:
 
     def verify_path_exists(self, path: str, kind: str | None = None) -> bool:
         if path in ("", "."):
-            return self.verify_ref.valid and kind in (None, "tree")
-        found = self.verify_ref.kind(path)
-        if found and (kind is None or found == kind):
-            return True
-        if not self.verify_ref.valid or path.startswith("/") or ".." in path.split("/"):
+            return any(ref.valid for ref in self.verify_refs) and kind in (None, "tree")
+        for ref in self.verify_refs:
+            found = ref.kind(path)
+            if found and (kind is None or found == kind):
+                return True
+        primary = self.verify_refs[0] if self.verify_refs else None
+        if primary is None or not primary.valid or path.startswith("/") or ".." in path.split("/"):
             return False
-        disk_path = os.path.join(self.verify_ref.repo, *path.split("/"))
+        disk_path = os.path.join(primary.repo, *path.split("/"))
         if kind == "tree":
             exists = os.path.isdir(disk_path)
         else:
             exists = os.path.exists(disk_path)
         if not exists:
             return False
-        ignored = git(self.verify_ref.repo, "check-ignore", "-q", "--", path)
+        ignored = git(primary.repo, "check-ignore", "-q", "--", path)
         return ignored.returncode == 0
 
     def tokens(self, segment: str) -> list[str]:
@@ -776,7 +835,11 @@ class Linter:
 
     def package_scripts(self, cwd: str) -> dict | None:
         path = posixpath.join(cwd, "package.json") if cwd not in ("", ".") else "package.json"
-        text = self.verify_ref.show(path)
+        text = None
+        for ref in self.verify_refs:
+            text = ref.show(path)
+            if text is not None:
+                break
         if text is None:
             return None
         try:

@@ -514,7 +514,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo ORIGIN)
-ok "lint follows origin not local branch" "$(has "$out" 'error: Owns: src/local-only/deep.ts')|$(has "$out" 'error: Read only: src/local-only.ts does not exist')|$(has "$out" 'Owns: src/local-only.ts does not')" "yes|yes|no"
+ok "lint follows origin not local branch" "$(has "$out" 'warn: Owns: src/local-only/deep.ts will be created')|$(has "$out" 'error: Read only: src/local-only.ts does not exist')|$(has "$out" 'Owns: src/local-only.ts does not')" "yes|yes|no"
 
 # A Read only file committed on the matching task branch is visible by ID and --brief.
 git -C "$R" branch task/TASKREAD refs/remotes/origin/main
@@ -676,7 +676,7 @@ ok "verify workspace repo isolation" "$(has "$ws_out" 'checks/scaffold.sh does n
 
 printf '%s\n' '# W2 — workspace missing' 'Repo: app/a, lib/b · Base: dev' 'Owns: `src/ghost/deep/never.ts`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'npm run absent' '```' >"$W/docs/tasks/W2.md"
 ws_bad_out=$(ws_lint W2)
-ok "lint workspace missing parent" "$(has "$ws_bad_out" 'error: Owns: src/ghost/deep/never.ts')|$(has "$ws_bad_out" 'package.json has no script absent')|$(status_of "$ws_bad_out")" "yes|yes|1"
+ok "lint workspace missing parent" "$(has "$ws_bad_out" 'warn: Owns: src/ghost/deep/never.ts will be created')|$(has "$ws_bad_out" 'package.json has no script absent')|$(status_of "$ws_bad_out")" "yes|yes|1"
 
 printf '%s\n' '# W3 — one repo only' 'Repo: app/a, lib/b · Base: dev' 'Owns: `lib/b/src/only-b.txt`, `src/only-a.txt`' '' '## Verify' '' 'Verify cwd: app/a' '' '```sh' 'npm test' '```' >"$W/docs/tasks/W3.md"
 ws_one_out=$(ws_lint W3)
@@ -1009,5 +1009,152 @@ Steps.
 '
 out=$(lint_repo BUG_BAD_OWNS)
 ok "bug brief keeps Owns and Lane checks" "$(has "$out" 'error: Lane: quick lane requires Size S or M')|$(has "$out" 'error: Owns: ghost/nope/x.ts')|$(status_of "$out")" "yes|yes|1"
+
+# ---- follow-up briefs (Parent: header segment) and new template form ----
+p1_wt="$T/p1-wt"
+git -C "$R" worktree add -q -b task/P1 "$p1_wt" refs/remotes/origin/main
+mkdir -p "$p1_wt/p1only"
+printf 'export const p1 = 1\n' >"$p1_wt/p1only/only-on-p1.ts"
+printf 'true\n' >"$p1_wt/test/p1-check.sh"
+git -C "$p1_wt" add p1only/only-on-p1.ts test/p1-check.sh
+git -C "$p1_wt" commit -qm 'parent branch files'
+git -C "$R" worktree remove -f "$p1_wt"
+
+base_brief P1-quality 'Suggested agent: agy · Session: new · Size: S · Lane: chain · Parent: P1
+Wave: none · Owns: `p1only/only-on-p1.ts` · Depends on: none · Tester: none · Checkpoint after: no' '## Input
+
+Follow-up quality round on parent branch.
+
+## Output
+
+- Parent-only paths resolve without error.
+
+## Read only
+
+- `p1only/only-on-p1.ts`
+
+## Verify
+
+```sh
+bash test/p1-check.sh
+bash test/ok.sh
+```
+
+## Out of scope
+
+Nothing else.
+'
+out=$(lint_repo P1-quality)
+ok "follow-up brief lints against Parent task branch then base" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+ok "brief.py reads Parent header" "$(python3 "$HERE/lib/brief.py" "$R/docs/tasks/P1-quality.md" Parent)|$(python3 "$HERE/lib/brief.py" "$R/docs/tasks/CLEAN.md" Parent)" "P1|"
+
+p1_own_wt="$T/p1-own-wt"
+git -C "$R" worktree add -q -b task/P1-own "$p1_own_wt" refs/heads/task/P1
+mkdir -p "$p1_own_wt/docs/tasks"
+printf 'true\n' >"$p1_own_wt/test/own-check.sh"
+git -C "$p1_own_wt" add test/own-check.sh
+git -C "$p1_own_wt" commit -qm 'own follow-up verify script'
+printf '# P1-own — fixture\nSuggested agent: agy · Size: S · Lane: chain · Parent: P1\nOwns: `p1only/only-on-p1.ts`\n\n## Verify\n\n```sh\nbash test/own-check.sh\nbash test/p1-check.sh\n```\n' >"$p1_own_wt/docs/tasks/P1-own.md"
+out=$(lint_at "$p1_own_wt" P1-own)
+ok "follow-up brief on own task branch uses HEAD then Parent then base" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+git -C "$R" worktree remove -f "$p1_own_wt"
+git -C "$R" branch -D -q task/P1-own
+
+git -C "$R" update-ref refs/heads/custom/P1 refs/heads/task/P1
+out=$(AGENT_KIT_FAKE_PREFIX=custom/ lint_repo P1-quality)
+ok "follow-up brief uses repo task branch prefix" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+git -C "$R" update-ref -d refs/heads/custom/P1
+
+base_brief P1-no-parent 'Suggested agent: agy · Session: new · Size: S · Lane: chain
+Wave: none · Owns: `p1only/only-on-p1.ts` · Depends on: none · Tester: none · Checkpoint after: no' '## Read only
+
+- `p1only/only-on-p1.ts`
+
+## Verify
+
+```sh
+bash test/p1-check.sh
+```
+'
+out=$(lint_repo P1-no-parent)
+ok "same brief without Parent behaves as today" "$(has "$out" 'error: Owns: p1only/only-on-p1.ts')|$(has "$out" 'error: Read only: p1only/only-on-p1.ts does not exist')|$(has "$out" 'error: Verify: test/p1-check.sh does not exist')|$(status_of "$out")" "yes|yes|yes|1"
+
+base_brief P1-nope 'Suggested agent: agy · Session: new · Size: S · Lane: chain · Parent: NOPE
+Wave: none · Owns: `p1only/only-on-p1.ts` · Depends on: none · Tester: none · Checkpoint after: no' '## Verify
+
+```sh
+bash test/p1-check.sh
+```
+'
+out=$(lint_repo P1-nope)
+ok "missing Parent branch produces one lint error naming the branch" "$(has "$out" 'task/NOPE')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
+
+base_brief NEW_TEMPLATE 'Suggested agent: agy · Session: new · Size: S · Lane: chain · Device check: user
+Wave: none · Owns: `src/app.ts` · Depends on: none · Tester: none · Checkpoint after: no' '## Input
+
+Short input section.
+
+## Output
+
+- Short output bullet.
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+
+## Out of scope
+
+Other work.
+'
+out=$(lint_repo NEW_TEMPLATE)
+ok "new template form lints with 0 errors and 0 warnings" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+# Owns ancestor rules (with and without Parent:)
+base_brief OWNS_ANCESTOR_BASE 'Owns: `src/newsub/deep/out.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_ANCESTOR_BASE)
+ok "absent Owns path with existing non-root ancestor warns" "$(has "$out" 'warn: Owns: src/newsub/deep/out.ts will be created')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
+
+base_brief OWNS_NO_ANCESTOR_BASE 'Owns: `nowhere/deep/out.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_NO_ANCESTOR_BASE)
+ok "absent Owns path with no non-root ancestor errors" "$(has "$out" 'error: Owns: nowhere/deep/out.ts does not exist (and neither does its parent)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
+
+base_brief OWNS_PARENT_IMMEDIATE 'Parent: P1 · Owns: `p1only/fresh-on-p1.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_PARENT_IMMEDIATE)
+ok "Parent Owns path with immediate parent on task branch gives 0 warnings" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief OWNS_PARENT_ANCESTOR 'Parent: P1 · Owns: `p1only/newsub/out.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_PARENT_ANCESTOR)
+ok "Parent Owns path with non-root ancestor on task branch warns" "$(has "$out" 'warn: Owns: p1only/newsub/out.ts will be created')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
+
+base_brief OWNS_PARENT_NO_ANCESTOR 'Parent: P1 · Owns: `nowhere/deep/out.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo OWNS_PARENT_NO_ANCESTOR)
+ok "Parent Owns path with no non-root ancestor errors" "$(has "$out" 'error: Owns: nowhere/deep/out.ts does not exist (and neither does its parent)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
 
 exit "$FAIL"
