@@ -1,18 +1,19 @@
 # <ID> — <title>
 Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Lane: <chain (default) or quick> · Device check: <user (default) or agent (one scripted command)>
-Wave: <name or none> · Owns: <exact files/directories; write "do not edit STATUS.md or token_log.md"> · Depends on: <IDs or none> · Tester: <ID or none> · Checkpoint after: <yes/no>
+Wave: <name or none> · Owns: <backticked files, directories or globs (area level is fine); write "do not edit STATUS.md or token_log.md"> · Depends on: <IDs or none> · Tester: <ID or none> · Checkpoint after: <yes/no>
 <!-- workspace mode only: Repo: <path>[, <path>…] · Base: <branch> · Hotfix: no · Version: <row> — remove the comment markers to use -->
 
 ## Input
 
 <The problem or feature in the user's terms, user decisions ("do not propose against these"), constraints and
-contracts (flags, formats, state, config) that are decided. Facts the PM already knows (an observed failure, a probe
-result). No file maps, no implementation steps: the worker finds the code.>
+contracts (flags, formats, state, config) that are decided. Facts the PM already knows (an observed failure, a
+reproduce command; symptoms, not a code diagnosis). No file maps, no implementation steps: the worker finds the code.>
 
 ## Output
 
-<What exists when done, as acceptance the worker checks itself: concrete values, commands and their expected output,
-scenarios (given/when/then). Each bullet maps to a test or a Verify line.>
+<Observable behaviour when done, as acceptance the worker checks itself: concrete values, commands and their
+expected output, scenarios (given/when/then). Each bullet maps to a test or a Verify line. No mechanism, code location
+or message text unless it is a contract.>
 
 ## Verify
 
