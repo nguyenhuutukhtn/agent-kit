@@ -51,6 +51,8 @@ agy-edit-only	bash test/agy-edit-only.sh
 agy-status	bash test/agy-status.sh
 agy-interrupt	bash test/agy-interrupt.sh
 models	bash test/models.sh
+config	bash test/config.sh
+parallel-acceptance	bash test/parallel-acceptance.sh
 orient	bash test/orient.sh
 provider-failover	bash test/provider-failover.sh
 opencode	bash test/opencode.sh
