@@ -18,6 +18,7 @@ import tempfile
 import time
 
 from brief_lint import header_segment, owns_paths
+import models
 import runstatus
 import safefile
 
@@ -121,10 +122,28 @@ def entry_flags(ident):
         return False, True, False
 
 
+def owned_run_ids(ident):
+    """Run IDs that agent-chain itself launches for a chain ID."""
+    return (ident, ident + '-review')
+
+
+def record_account(record):
+    account = record.get('account')
+    if isinstance(account, str) and account:
+        return account
+    run = runstatus.read_record(record['id'])
+    if isinstance(run, dict) and runstatus.derive(run) == 'running' and isinstance(run.get('account'), str):
+        return run['account']
+    return ''
+
+
 def admit(args):
     ident, repo, root, pid, pool, brief, maximum = args[:7]
     logs_root = args[7] if len(args) > 7 else root
     roots = json.loads(args[8]) if len(args) > 8 else [root]
+    account = args[11] if len(args) > 11 else ''
+    if account == 'auto':
+        account = ''
     with open(brief, encoding='utf-8') as f:
         segment = header_segment(f.read(), 'Owns') or ''
     owns = []
@@ -134,16 +153,18 @@ def admit(args):
         parts = parts[:next((i for i, part in enumerate(parts) if re.search(r'[*?\[]', part)), len(parts))]
         owns.append('/'.join(parts))
     os.makedirs(DIRECTORY, exist_ok=True)
-    live = [r for name in os.listdir(DIRECTORY) if name.endswith('.json') for r in [read(os.path.join(DIRECTORY, name))] if r and r.get('state') == 'running' and r.get('repo') == repo]
-    same = [r for r in live if r['id'] == ident]
+    all_live = [r for name in sorted(os.listdir(DIRECTORY)) if name.endswith('.json') for r in [read(os.path.join(DIRECTORY, name))] if r and r.get('state') == 'running']
+    repo_live = [r for r in all_live if r.get('repo') == repo]
+    same = [r for r in all_live if r['id'] == ident]
     def refuse(message):
         print('agent-chain: ' + message, file=sys.stderr)
         return 2
     if same:
         return refuse(ident + ' already running')
-    if len(live) >= int(maximum):
-        return refuse('pm.max_workers=%s reached: %s' % (maximum, ', '.join(r['id'] for r in live)))
-    for other in live:
+    max_workers = int(maximum)
+    if max_workers > 0 and len(repo_live) >= max_workers:
+        return refuse('pm.max_workers=%s reached: %s' % (max_workers, ', '.join(r['id'] for r in repo_live)))
+    for other in repo_live:
         name = other['id']
         if {os.path.realpath(path) for path in other.get('roots', [other['root']])} & set(roots):
             return refuse(name + ' needs its own worktree: agent-task start ' + ident + ' --worktree')
@@ -153,17 +174,34 @@ def admit(args):
             for b in other['owns']:
                 if not a or not b or a == b or a.startswith(b + '/') or b.startswith(a + '/'):
                     return refuse('%s Owns overlap: %s and %s' % (name, a, b))
+    if all_live:
         if not pool:
             return refuse('%s has unknown quota pool (coder line has no resolvable --model)' % ident)
-        if not other.get('pool'):
-            return refuse('%s has unknown quota pool' % name)
-        if pool == other['pool']:
-            return refuse('%s same quota pool (%s)' % (name, pool))
+        for other in all_live:
+            if not other.get('pool'):
+                return refuse('%s has unknown quota pool' % other['id'])
+        same_pool = [r for r in all_live if r.get('pool') == pool]
+        if same_pool:
+            try:
+                registry = models.load_registry()
+            except models.RegistryError as exc:
+                return refuse(str(exc))
+            if account:
+                same_account = [r for r in same_pool if record_account(r) == account]
+                if same_account:
+                    return refuse('pool %s account %s already in use by: %s' % (
+                        pool, account, ', '.join(r['id'] for r in same_account)))
+            limit = models.pool_limit(registry, pool)
+            if len(same_pool) >= limit:
+                return refuse('pool %s limit %s reached: %s' % (
+                    pool, limit, ', '.join(r['id'] for r in same_pool)))
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
     old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] == 'replace' else None
     record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    if account:
+        record['account'] = account
     if len(args) > 10 and args[10] == 'none':
         record['reviewer'] = 'none'
     if old:
@@ -486,7 +524,7 @@ def owner(args):
     for record in live_records():
         ident = record['id']
         # This prevents accidental PM relaunches, not hostile workers.
-        if (args[0] == ident or args[0].startswith(ident + '-')) and os.environ.get('AGENT_CHAIN_OWNER') != ident:
+        if args[0] in owned_run_ids(ident) and os.environ.get('AGENT_CHAIN_OWNER') != ident:
             print('agent-run: agent-chain %s is running (phase %s); stop it first: agent-stop %s' %
                   (ident, record.get('phase', 'starting'), ident), file=sys.stderr)
             return 3
@@ -553,7 +591,7 @@ def stop(args):
                 if not name.endswith('.run.json'):
                     continue
                 run_id = name[:-9]
-                if run_id != ident and not run_id.startswith(ident + '-'):
+                if run_id not in owned_run_ids(ident):
                     continue
                 run = runstatus.read_record(run_id)
                 if run and runstatus.derive(run) == 'running':

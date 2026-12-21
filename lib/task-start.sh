@@ -139,9 +139,6 @@ start_task() {
     if [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
     if [[ $worktree_flag == yes ]]; then
         [[ $mode == repo ]] || { echo "agent-task: --worktree is only valid for single-repo tasks" >&2; exit 2; }
-        local max_workers
-        max_workers=$(config pm.max_workers) || exit $?
-        [[ $max_workers == 2 ]] || { echo "refusing: pm.max_workers is 1; set it to 2 in .agent-kit.toml to start a worktree task" >&2; exit 1; }
         [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
         local checkout_root worktree_path origin_ref
         checkout_root=$(main_root)

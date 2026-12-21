@@ -3,6 +3,8 @@
 # section, a new [model.<name>] section adds a model, and [routing] lists replace the shipped lists.
 # [quota_floor] keys are quota_pool names plus default; values are integers 0–100, merged per key in overrides.
 # default applies to pools without a key.
+# [pool_limits] keys are quota_pool names; values are integers >= 1, merged per key in overrides.
+# Unlisted pools default to distinct active accounts (if any) or 1.
 # Evidence per task stays in skill/pm-core/models.md; this file holds what routing needs.
 #
 # Fields per [model.<name>]:
@@ -28,6 +30,9 @@
 default = 10
 # user 2026-11-16: drain Codex to 0 %
 codex = 0
+
+[pool_limits]
+opencode-free = 3
 
 [routing]
 # Ordered preference per role; agent-route pick filters by status, until, quota, size and family, then keeps this order.

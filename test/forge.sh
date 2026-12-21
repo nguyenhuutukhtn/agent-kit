@@ -116,7 +116,7 @@ printf '[pm]\nmax_workers = 3\n' >"$RMW/.agent-kit.toml"
 (cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_three=$?
 printf '[pm]\nmax_workers = "two"\n' >"$RMW/.agent-kit.toml"
 (cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_word=$?
-result "config max_workers default and range" test "$mw_default:$mw_two:$mw_zero:$mw_three:$mw_word" = "1:2:2:2:2"
+result "config max_workers default 0 and range >= 0" test "$mw_default:$mw_two:$mw_zero:$mw_three:$mw_word" = "0:2:0:0:2"
 
 # Worktree start while main is on another task with a tracked edit.
 RWT=$(new_repo wt-start)
@@ -134,11 +134,6 @@ result "start worktree creates sibling" wt_start_ok
 (cd "$WT_PATH" && agent-task check W1 >"$T/wt-check.out" 2>"$T/wt-check.err"); wt_check_status=$?
 result "check runs inside worktree" test "$wt_check_status:$(grep -c '^CHECK PASS W1' "$T/wt-check.out")" = "0:1"
 
-RWR=$(new_repo wt-refuse)
-mkdir -p "$RWR/docs/tasks"; printf '# R1\n\n## Goal\nG\n' >"$RWR/docs/tasks/R1.md"
-(cd "$RWR" && agent-task start R1 --worktree >"$T/wt-limit.out" 2>"$T/wt-limit.err"); wt_limit=$?
-result "start worktree refused at max_workers 1" test "$wt_limit:$(cat "$T/wt-limit.err")" = "1:refusing: pm.max_workers is 1; set it to 2 in .agent-kit.toml to start a worktree task"
-result "start worktree refused leaves no path or branch" test ! -e "$(dirname "$RWR")/$(basename "$RWR")-R1" -a ! -e "$RWR/.git/refs/heads/task/R1"
 
 (cd "$RWT" && agent-task start W1 --worktree >"$T/wt-existing.out" 2>"$T/wt-existing.err"); wt_existing=$?
 result "start worktree refuses existing path" test "$wt_existing" = 1

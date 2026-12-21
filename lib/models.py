@@ -42,8 +42,8 @@ def fail(path: str, line: int, message: str) -> None:
 
 
 def parse_file(path: Path):
-    data = {"routing": {}, "quota_floor": {}}
-    lines = {"routing": {}, "quota_floor": {}}
+    data = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
+    lines = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
     section = None
     declared_sections = set()
     try:
@@ -59,7 +59,7 @@ def parse_file(path: Path):
             continue
         if line.startswith("[") and line.endswith("]"):
             raw = line[1:-1]
-            if raw in ("routing", "quota_floor"):
+            if raw in ("routing", "quota_floor", "pool_limits"):
                 section = raw
             elif raw.startswith("model.") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw[6:]):
                 section = "model." + raw[6:]
@@ -75,22 +75,23 @@ def parse_file(path: Path):
             continue
         if section is None:
             fail(str(path), number, "key outside a section")
-        pattern = r"([a-z0-9][a-z0-9-]*)\s*=\s*(.*?)\s*" if section == "quota_floor" else r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*"
+        pattern = r"([a-z0-9][a-z0-9-]*)\s*=\s*(.*?)\s*" if section in ("quota_floor", "pool_limits") else r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*"
         match = re.fullmatch(pattern, line)
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
         allowed = (set(ROLES) | HIGH_ROLES | SIZE_ROLES if section == "routing" else
                    ENUMS["quota_pool"] | {"default"} if section == "quota_floor" else
+                   ENUMS["quota_pool"] if section == "pool_limits" else
                    MODEL_KEYS | OPTIONAL_MODEL_KEYS)
         if key not in allowed:
-            fail(str(path), number, f"unknown key {key!r}")
+            fail(str(path), number, f"unknown pool {key!r}" if section == "pool_limits" else f"unknown key {key!r}")
         try:
             if raw.startswith("[") and raw.endswith("]"):
                 value = split_array(raw)
             elif raw in ("true", "false"):
                 value = raw == "true"
-            elif re.fullmatch(r"[0-9]+", raw):
+            elif re.fullmatch(r"-?[0-9]+", raw):
                 value = int(raw)
             else:
                 value = parse_string(raw)
@@ -127,6 +128,13 @@ def validate(data, lines, origins, section_origins):
             for key, value in values.items():
                 if type(value) is not int or not 0 <= value <= 100:
                     fail(*origins[section][key], f"quota floor {key} must be an integer from 0 to 100")
+            continue
+        if section == "pool_limits":
+            for key, value in values.items():
+                if key not in ENUMS["quota_pool"]:
+                    fail(*origins[section][key], f"unknown pool {key!r}")
+                if type(value) is not int or value < 1:
+                    fail(*origins[section][key], f"pool limit {key} must be an integer >= 1")
             continue
         if section == "routing":
             for role, names in values.items():
@@ -242,7 +250,7 @@ def load_registry():
     if override_path.is_file():
         over, over_lines = parse_file(override_path)
         for section, values in over.items():
-            if section in ("routing", "quota_floor"):
+            if section in ("routing", "quota_floor", "pool_limits"):
                 base[section].update(values)
                 base_lines[section].update(over_lines[section])
                 origins.setdefault(section, {}).update({key: (str(override_path), line)
@@ -719,6 +727,32 @@ def addendum_main(argv):
         return 2
 
 
+def pool_accounts(data, pool):
+    """Distinct accounts across active models in the given quota pool."""
+    accounts = set()
+    for key, model in data.items():
+        if not key.startswith("model.") or not isinstance(model, dict):
+            continue
+        if model.get("quota_pool") != pool:
+            continue
+        if model.get("effective_status", model.get("status")) != "active":
+            continue
+        for account in model.get("accounts", ()):
+            accounts.add(account)
+    return accounts
+
+
+def pool_limit(data, pool):
+    """Effective concurrency limit for a quota pool (explicit > distinct active accounts > 1)."""
+    limits = data.get("pool_limits") or {}
+    if pool in limits:
+        return limits[pool]
+    accounts = pool_accounts(data, pool)
+    if accounts:
+        return len(accounts)
+    return 1
+
+
 def pool_main(argv):
     parser = argparse.ArgumentParser(prog="models pool")
     parser.add_argument("--tool", required=True)
@@ -812,7 +846,7 @@ def main(argv=None):
     try:
         data = load_registry()
         if args.json:
-            result = {"routing": data["routing"], "models": {k[6:]: v for k, v in data.items() if k.startswith("model.")}}
+            result = {"routing": data["routing"], "pool_limits": data["pool_limits"], "models": {k[6:]: v for k, v in data.items() if k.startswith("model.")}}
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
         roles = [args.role] if args.role else ["coding", "review", "research", "qc"]

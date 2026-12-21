@@ -830,4 +830,70 @@ assert row["roles"] == ["coding", "research"], row
 PY
 if [[ $? -eq 0 ]]; then echo 'ok opencode-free not in shipped routing'; else echo 'FAIL opencode-free not in shipped routing'; FAIL=1; fi
 
+# ---- AK-parallel-chains: [pool_limits] and account pool defaults ----
+python3 - "$HERE/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry, pool_limit
+data = load_registry()
+assert data["pool_limits"] == {"opencode-free": 3}, data["pool_limits"]
+assert pool_limit(data, "opencode-free") == 3
+assert pool_limit(data, "codex") == 1
+assert pool_limit(data, "agy-gemini") == 1
+PY
+if [[ $? -eq 0 ]]; then echo 'ok shipped pool_limits defaults'; else echo 'FAIL shipped pool_limits defaults'; FAIL=1; fi
+
+cat >"$T/pool-limits-override.toml" <<'EOF'
+[pool_limits]
+codex = 2
+
+[model.agy-hydrogen-high]
+accounts = ["acc1", "acc2", "acc3"]
+
+[model.agy-gemini-extra]
+like = "agy-hydrogen-high"
+id = "gemini-4-extra"
+accounts = ["acc3", "acc4", "acc5"]
+status = "active"
+
+[model.agy-neon-high]
+accounts = ["acc9"]
+EOF
+AGENT_KIT_MODELS="$T/pool-limits-override.toml" python3 - "$HERE/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry, pool_limit
+data = load_registry()
+assert pool_limit(data, "opencode-free") == 3
+assert pool_limit(data, "codex") == 2
+assert pool_limit(data, "deepseek") == 1
+assert pool_limit(data, "agy-gemini") == 5, pool_limit(data, "agy-gemini")
+PY
+if [[ $? -eq 0 ]]; then echo 'ok user pool_limits merge and active account pool count'; else echo 'FAIL user pool_limits merge and active account pool count'; FAIL=1; fi
+
+cat >"$T/pool-limits-account-override.toml" <<'EOF'
+[pool_limits]
+agy-gemini = 2
+
+[model.agy-hydrogen-high]
+accounts = ["acc1", "acc2", "acc3", "acc4", "acc5"]
+EOF
+AGENT_KIT_MODELS="$T/pool-limits-account-override.toml" python3 - "$HERE/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from models import load_registry, pool_limit
+data = load_registry()
+assert pool_limit(data, "agy-gemini") == 2
+PY
+if [[ $? -eq 0 ]]; then echo 'ok explicit pool_limits overrides account pool count'; else echo 'FAIL explicit pool_limits overrides account pool count'; FAIL=1; fi
+
+printf '[pool_limits]\nunknown-pool = 2\n' >"$T/pool-bad-name.toml"
+printf '[pool_limits]\ncodex = 0\n' >"$T/pool-bad-zero.toml"
+printf '[pool_limits]\ncodex = -1\n' >"$T/pool-bad-neg.toml"
+printf '[pool_limits]\ncodex = "two"\n' >"$T/pool-bad-str.toml"
+printf '[pool_limits]\ncodex = true\n' >"$T/pool-bad-bool.toml"
+for file in pool-bad-name pool-bad-zero pool-bad-neg pool-bad-str pool-bad-bool; do
+    expect_bad "$file refused" "$T/$file.toml:2:" env AGENT_KIT_MODELS="$T/$file.toml" python3 "$HERE/lib/models.py"
+done
+
 exit "$FAIL"
