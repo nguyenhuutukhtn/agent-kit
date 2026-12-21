@@ -17,7 +17,7 @@ Use this overlay for project-specific facts, commands, overrides, and lessons.
 
 ## Overrides
 
-- <Repo-specific routing or convention overrides>
+- <Repo-specific convention overrides; put per-repo routing orders in `.agent-kit.toml` `[routing]` with a dated comment per key, not in overlay prose.>
 
 ## Lessons
 

@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from config import parse_string, split_array, strip_comment
+from config import ConfigError, load_full, parse_string, resolve_root, split_array, strip_comment
 
 MODEL_KEYS = {
     "tool", "id", "family", "roles", "cost_class", "quota_pool", "effort",
@@ -238,6 +238,7 @@ def load_registry():
         origins[section].pop("__section__", None)
     section_origins = {section: (str(base_path), lines.get("__section__", 1))
                        for section, lines in base_lines.items()}
+    routing_sources = {key: "shipped" for key in base["routing"]}
     if override_path.is_file():
         over, over_lines = parse_file(override_path)
         for section, values in over.items():
@@ -246,6 +247,9 @@ def load_registry():
                 base_lines[section].update(over_lines[section])
                 origins.setdefault(section, {}).update({key: (str(override_path), line)
                                                         for key, line in over_lines[section].items() if key != "__section__"})
+                if section == "routing":
+                    for key in values:
+                        routing_sources[key] = "user"
             else:
                 is_new = section not in base
                 base.setdefault(section, {})
@@ -256,6 +260,24 @@ def load_registry():
                 if is_new:
                     base_lines[section]["__section__"] = over_lines[section].get("__section__", 1)
                     section_origins[section] = (str(override_path), over_lines[section].get("__section__", 1))
+    allowed_tools = None
+    try:
+        repo_root, repo_mode = resolve_root()
+    except ConfigError:
+        repo_root = None
+    if repo_root is not None:
+        try:
+            repo_values, repo_routing, repo_routing_lines, repo_path = load_full(repo_root, repo_mode)
+        except (ConfigError, OSError, UnicodeError) as exc:
+            raise RegistryError(str(exc)) from exc
+        allowed_tools = list(repo_values["agents.allowed"])
+        if repo_routing:
+            base["routing"].update(repo_routing)
+            base_lines["routing"].update(repo_routing_lines)
+            origins.setdefault("routing", {}).update({key: (repo_path, line)
+                                                      for key, line in repo_routing_lines.items() if key != "__section__"})
+            for key in repo_routing:
+                routing_sources[key] = "repo"
     like_sections = [s for s in base if s.startswith("model.") and "like" in base[s]]
     for section in like_sections:
         values = base[section]
@@ -285,6 +307,8 @@ def load_registry():
             origins[section]["until"] = section_origins[section]
             base_lines[section]["until"] = section_origins[section][1]
     validate(base, base_lines, origins, section_origins)
+    base["routing_sources"] = routing_sources
+    base["allowed_tools"] = allowed_tools
     base["quota_floor"].setdefault("default", 10)
     now_text = os.environ.get("AGENT_KIT_NOW")
     try:
@@ -338,12 +362,14 @@ def routing_key(data, role, size, risk):
     return sized if sized in data["routing"] else role
 
 
-def skip_reason(model, excluded, include_ask):
+def skip_reason(model, excluded, include_ask, allowed_tools=None):
     """A filter reason for a role member, or None when no filter removes it."""
     if model["effective_status"] != "active":
         return f"status={model['effective_status']}"
     if not model["launch"]:
         return "no-launcher"
+    if allowed_tools is not None and model["tool"] not in allowed_tools:
+        return "not-allowed"
     if model["family"] in excluded:
         return f"family={model['family']}"
     if model["ask_first"] and not include_ask:
@@ -406,11 +432,14 @@ def peak_main(argv):
     return 1
 
 
-def rank(data, role, size, risk, not_families, include_ask):
+def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
     key = routing_key(data, role, size, risk)
     names = data["routing"].get(key, [])
     excluded = set(not_families or ())
+    if allowed_tools is None:
+        allowed_tools = data.get("allowed_tools")
+    allowed_set = set(allowed_tools) if allowed_tools is not None else None
     candidates = []
     skipped = []
     seen = set()
@@ -425,7 +454,7 @@ def rank(data, role, size, risk, not_families, include_ask):
         if model is None:
             skipped.append({"name": name, "reason": "unknown"})
             continue
-        reason = skip_reason(model, excluded, include_ask)
+        reason = skip_reason(model, excluded, include_ask, allowed_set)
         if reason is None and name not in names:
             if key != role:
                 skipped.append({"name": name, "reason": "not-in-order"})
@@ -603,6 +632,7 @@ def pick_main(argv):
             candidates, quota_skips = apply_quota(quota_module, candidates, min_quota, data["quota_floor"])
             skipped.extend(quota_skips)
     order_key = routing_key(data, role, size, risk)
+    order_source = data.get("routing_sources", {}).get(order_key, "shipped")
     order_names = data["routing"].get(order_key, [])
 
     def order_of(row):
@@ -622,6 +652,7 @@ def pick_main(argv):
             "size": size,
             "risk": risk,
             "order": order_key,
+            "order_source": order_source,
             "min_quota": min_quota,
             "quota_floor": data["quota_floor"],
             "candidates": [{key: c[key] for key in ("rank", "name", "tool", "id", "family", "cost_class",
@@ -632,7 +663,7 @@ def pick_main(argv):
     else:
         quota_header = ("off" if not use_quota else f"{min_quota}%" if min_quota is not None else
                         "floor(" + ",".join(f"{key}={value}%" for key, value in data["quota_floor"].items()) + ")")
-        print(f"pick role={role} size={size} risk={risk} order={order_key} min-quota={quota_header}")
+        print(f"pick role={role} size={size} risk={risk} order={order_key} ({order_source}) min-quota={quota_header}")
         for candidate in candidates:
             print(f"{candidate['rank']} {candidate['name']} {candidate['family']} {candidate['cost_class']} "
                   f"quota={candidate['quota']} effort={candidate['effort'] or '-'} "
