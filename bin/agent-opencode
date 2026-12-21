@@ -8,7 +8,7 @@ while [[ "${1:-}" == --* ]]; do
         --minutes) MIN=$2; MIN_SET=1;;
         --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review || "$ROLE" == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
-        --model) MODEL_OPT=$2; [[ "$MODEL_OPT" == opencode/?* && "$MODEL_OPT" != *[[:space:]]* ]] || { echo "agent-opencode: invalid --model $MODEL_OPT (only opencode/<id> is supported)" >&2; exit 2; };;
+        --model) MODEL_OPT=$2; [[ ( "$MODEL_OPT" == opencode/?* || "$MODEL_OPT" == opencode-go/?* ) && "$MODEL_OPT" != *[[:space:]]* ]] || { echo "agent-opencode: invalid --model $MODEL_OPT (only opencode/<id> or opencode-go/<id> is supported)" >&2; exit 2; };;
         --resume) RESUME=$2;;
         --base) BASE_REF=$2;;
         *) echo "agent-opencode: unknown option $1" >&2; exit 2;;
@@ -95,7 +95,7 @@ PY
 )
     { IFS= read -r old_provider; IFS= read -r old_cap; IFS= read -r old_role; IFS= read -r old_model; } <<< "$carried"
     if [[ -z "$MODEL_OPT" && -z "$PROVIDER" ]]; then
-        if [[ "${old_model:-}" == opencode/?* && "${old_model:-}" != *[[:space:]]* ]]; then
+        if [[ ( "${old_model:-}" == opencode/?* || "${old_model:-}" == opencode-go/?* ) && "${old_model:-}" != *[[:space:]]* ]]; then
             MODEL_OPT=$old_model
         else
             PROVIDER=${old_provider:-}

@@ -375,5 +375,11 @@ for bad_case in '--model deploy/x' '--model foo' '--model opencode/' '--model op
     [[ ! -e "$T/started" ]]
 done
 printf 'ok opencode-builtin-model\n'
+# opencode-go/<id> is accepted by the model gate; a space or other prefix is not
+GO_ERR=$("$HERE/bin/agent-opencode" GO1 --model opencode-go/deepseek-v4.1-flash --model "opencode-go/a b" x 2>&1 >/dev/null) || true
+[[ "$GO_ERR" == *"or opencode-go/<id>"* ]]
+GO_ERR=$("$HERE/bin/agent-opencode" GO1 --model other/x x 2>&1 >/dev/null) || true
+[[ "$GO_ERR" == *"invalid --model other/x"* ]]
+printf 'ok opencode-go-model-gate\n'
 
 if command -v opencode >/dev/null 2>&1 && [[ -f "$HOME/.config/agent-kit/providers/deploycom.json" ]]; then :; else echo 'real smoke skipped: opencode or deploycom profile missing'; fi
