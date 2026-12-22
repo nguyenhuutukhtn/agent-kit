@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -23,12 +23,12 @@ elif [[ $1 == --smoke ]]; then
 fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
-NO_REVIEW=0 REVIEW_OPTIONS=0 ALLOW_PEAK=0 TESTER_GIVEN=0
+NO_REVIEW=0 NO_TESTER=0 REVIEW_OPTIONS=0 ALLOW_PEAK=0 TESTER_GIVEN=0
 AUTO_CODER=0 AUTO_REVIEWER=0 AUTO_TESTER=0
-RESTORED_AUTO_CODER=0 RESTORED_AUTO_REVIEWER=0 RESTORED_AUTO_TESTER=0
+RESTORED_NO_TESTER=0 RESTORED_AUTO_CODER=0 RESTORED_AUTO_REVIEWER=0 RESTORED_AUTO_TESTER=0
 RESTORED_CODER_FAMILY= RESTORED_CODER_NAME= RESTORED_CODER_TOOL= RESTORED_CODER_MODEL= RESTORED_ACCOUNT=
 BRIEF= REVIEWER= TESTER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
-CLI_REVIEWER= CLI_TESTER= CLI_EFFORT= CLI_EFFORT_GIVEN=0 CLI_REVIEW_MIN= CLI_REVIEW_TARGET= CLI_VERIFY_MIN= CLI_FIX_MIN= CLI_ALLOW_PEAK=0
+CLI_REVIEWER= CLI_TESTER= CLI_EFFORT= CLI_EFFORT_GIVEN=0 CLI_REVIEW_MIN= CLI_REVIEW_TARGET= CLI_VERIFY_MIN= CLI_FIX_MIN= CLI_ALLOW_PEAK=0 CLI_NO_TESTER=0
 while [[ $# -gt 0 && $1 != -- ]]; do
     if [[ $1 == --detach ]]; then
         [[ $REPLACE == 0 && $RERUN == 0 && $SMOKE_ONLY == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
@@ -39,6 +39,7 @@ while [[ $# -gt 0 && $1 != -- ]]; do
         SMOKE_FLAG=1; shift; continue
     fi
     if [[ $1 == --no-review ]]; then [[ $RERUN == 0 ]] || usage; NO_REVIEW=1; shift; continue; fi
+    if [[ $1 == --no-tester ]]; then NO_TESTER=1; CLI_NO_TESTER=1; shift; continue; fi
     if [[ $1 == --allow-peak ]]; then ALLOW_PEAK=1; CLI_ALLOW_PEAK=1; REVIEW_OPTIONS=1; shift; continue; fi
     [[ $# -ge 2 ]] || usage
     case $1 in
@@ -56,7 +57,7 @@ while [[ $# -gt 0 && $1 != -- ]]; do
     shift 2
 done
 if [[ $SMOKE_ONLY == 1 ]]; then
-    [[ $# == 0 && -n $BRIEF && $DETACH == 0 && $REVIEW_OPTIONS == 0 && $NO_REVIEW == 0 ]] || usage
+    [[ $# == 0 && -n $BRIEF && $DETACH == 0 && $REVIEW_OPTIONS == 0 && $NO_REVIEW == 0 && $NO_TESTER == 0 ]] || usage
     BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
     [[ -f $BRIEF ]] || usage
     ROOT=$(agent-kit root) || exit 2
@@ -93,6 +94,7 @@ try:
         val = entry.get(key, '')
         print(name + '=' + shlex.quote('' if val is None else str(val)))
     print('RESTORED_NO_REVIEW=' + ('1' if entry.get('no_review') else '0'))
+    print('RESTORED_NO_TESTER=' + ('1' if entry.get('no_tester') else '0'))
     print('RESTORED_EFFORT_GIVEN=' + ('1' if entry.get('effort_given') else '0'))
     print('RESTORED_ALLOW_PEAK=' + ('1' if entry.get('allow_peak') else '0'))
     print('RESTORED_AUTO_CODER=' + ('1' if entry.get('auto_coder') else '0'))
@@ -141,6 +143,7 @@ PYRERUNRESTORE
     [[ $CLI_ALLOW_PEAK == 1 ]] || ALLOW_PEAK=$RESTORED_ALLOW_PEAK
     NO_REVIEW=$RESTORED_NO_REVIEW
     if [[ -n $CLI_REVIEWER && $NO_REVIEW == 1 ]]; then NO_REVIEW=0; fi
+    [[ $CLI_NO_TESTER == 1 ]] || NO_TESTER=$RESTORED_NO_TESTER
 elif [[ $NO_REVIEW == 1 ]]; then
     [[ $REPLACE == 0 && $REVIEW_OPTIONS == 0 ]] || usage
 elif [[ $REPLACE == 1 ]]; then
@@ -181,6 +184,7 @@ try:
     if entry['id'] != ident or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError()
     for key, name in [('brief', 'BRIEF'), ('root', 'RESTORED_ROOT'), ('verify_minutes', 'VERIFY_MIN'), ('fix_minutes', 'FIX_MIN'), ('coder_exit', 'RESTORED_EXIT')]:
         print(name + '=' + shlex.quote(str(entry[key])))
+    print('RESTORED_NO_TESTER=' + ('1' if entry.get('no_tester') else '0'))
     print('RESTORED_AUTO_CODER=' + ('1' if entry.get('auto_coder') else '0'))
     for key, name in [
         ('coder_family', 'RESTORED_CODER_FAMILY'), ('coder_name', 'RESTORED_CODER_NAME'),
@@ -197,6 +201,7 @@ PYRESTORE
     ) || exit 2
     eval "$RESTORE"
     AUTO_CODER=$RESTORED_AUTO_CODER
+    [[ $CLI_NO_TESTER == 1 ]] || NO_TESTER=$RESTORED_NO_TESTER
 elif [[ $RERUN == 0 ]]; then
     if [[ $# == 0 ]]; then
         AUTO_CODER=1
@@ -343,10 +348,10 @@ check_deepseek_peak() {
 }
 if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
     check_deepseek_peak --reviewer || exit 2
-elif [[ $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_PEAK == 0 ]]; then
+elif [[ $NO_TESTER == 0 && $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_PEAK == 0 ]]; then
     check_deepseek_peak --tester || exit 2
 fi
-STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$BRIEF" "$NO_REVIEW" --sh) || exit 2
+STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$BRIEF" "$NO_REVIEW" "$NO_TESTER" --sh) || exit 2
 eval "$STAGE_PLAN_SH"
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 review_config() { if [[ $REPLACE == 1 || $RERUN == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
@@ -664,7 +669,7 @@ PYUNANS
     p_top --state "$STATE" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -714,7 +719,7 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
 PY
 }
 tree() {
- python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "$AUTO_CODER" "$AUTO_REVIEWER" "$AUTO_TESTER" "${CUR_CODER_FAMILY:-}" "${CUR_CODER_NAME:-}" "${CUR_CODER_TOOL:-}" "${CUR_CODER_MODEL:-}" "${ACCOUNT:-}" "${args[@]+"${args[@]}"}" <<'PYTREE'
+ python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "$AUTO_CODER" "$AUTO_REVIEWER" "$AUTO_TESTER" "${CUR_CODER_FAMILY:-}" "${CUR_CODER_NAME:-}" "${CUR_CODER_TOOL:-}" "${CUR_CODER_MODEL:-}" "${ACCOUNT:-}" "$NO_TESTER" "${args[@]+"${args[@]}"}" <<'PYTREE'
 import hashlib,json,os,stat,subprocess,sys,tempfile
 sys.path.insert(0,sys.argv[5])
 import chain_registry, pipeline
@@ -796,12 +801,13 @@ if mode in ('initial', 'checkpoint', 'failed-checkpoint', 'coder-failed'):
             reviewer=sys.argv[17], tester=sys.argv[18], effort=sys.argv[19],
             effort_given=(sys.argv[20] == '1'), review_minutes=sys.argv[21], review_target=sys.argv[22],
             no_review=(sys.argv[23] == '1'), allow_peak=(sys.argv[24] == '1'),
+            no_tester=(sys.argv[35] == '1'),
             fix_rounds=int(sys.argv[25]), last_review_findings_count=int(sys.argv[26]),
             auto_coder=(sys.argv[27] == '1'), auto_reviewer=(sys.argv[28] == '1'),
             auto_tester=(sys.argv[29] == '1'), coder_family=sys.argv[30],
             coder_name=sys.argv[31], coder_tool=sys.argv[32],
             coder_model=sys.argv[33], account=sys.argv[34],
-            command=sys.argv[35:],
+            command=sys.argv[36:],
             tree=snapshot, tree_hash=th, stage_trees=prev_stage_trees,
             repos=saved_repos, fix_ran=(int(sys.argv[25]) > 0),
             verify_passed=(mode == 'checkpoint'),

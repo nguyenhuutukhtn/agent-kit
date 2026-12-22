@@ -60,6 +60,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 
 - `test` runs a fresh-session QC tester (`--role qc`) concurrently with `review` after `verify` passes.
 - `test` runs for briefs with header `Size: M`, `Size: L`, or `Risk: high`. `Size: S` (without `Risk: high`) marks `test` as `skipped`.
+- `agent-chain <ID> --no-tester` skips `test` on any brief: the stage is marked `status: "skipped"` with `edge: "no-tester"` and `build/logs/<ID>.chain.md` prints `test: skipped (no-tester)`. A `Stages:` header without `test` does the same with `edge: "not-in-stages"` and `test: skipped (not-in-stages)`; passing `--no-tester` as well produces the same result as the header alone.
 - Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`). `<spec>` accepts `deepseek`, `minimax`, `opencode` (bare deploy.com row), `opencode:<model|key>` (resolved registry row, e.g. `opencode:opencode-go`), `codex:<model|key>`, `agy:<model|key>`, and `claude:<model|key>`.
 - Tester input contains only the brief's Acceptance / Output criteria—never the git diff—and writes `build/logs/<ID>-test.out` ending with `VERDICT: PASS` or `VERDICT: FAIL`.
 - `join` waits for both `test` and `review` to finish before deciding. If they disagree (one `PASS`, one `FAIL`/`FIX`), the failure wins.
@@ -111,8 +112,8 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|join|check
 
 - An optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) lists which pipeline stages run. Allowed names: `code`, `verify`, `test`, `review`, `join`, `check`, `pr`.
 - Unknown stage names fail `agent-brief lint` (and `agent-chain`) with `<file>:<line>: Stages: unknown stage <name>`.
-- When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`. Listing `test` on a `Size: S` task is honored.
-- When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"`; `Size: M`/`L` or `Risk: high` runs `test`).
+- When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`; a skipped `test` is shown in the summary as `test: skipped (not-in-stages)`. Listing `test` on a `Size: S` task is honored unless `--no-tester` is passed.
+- When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"` and summary `test: skipped (size-S)`; `Size: M`/`L` or `Risk: high` runs `test` unless `--no-tester` is passed).
 
 ## Auto Route Per Stage
 
