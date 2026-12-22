@@ -36,7 +36,7 @@ def entry(script, event):
 
 # (event, matcher or None, script)
 SAMPLE = [("PostToolUse", "Agent|Task", "dump-sample.sh"), ("SubagentStop", None, "dump-sample.sh")]
-REAL = [("PostToolUse", None, "claude-pm-guard.sh"), ("PreToolUse", "Read", "claude-read-guard.sh"), ("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
+REAL = [("PostToolUse", None, "claude-pm-guard.sh"), ("PreToolUse", "Bash", "claude-pm-guard.sh"), ("PreToolUse", "Read", "claude-read-guard.sh"), ("PostToolUse", "Agent|Task", "claude-subagent.sh"), ("SubagentStop", None, "claude-subagent.sh"), ("UserPromptSubmit", None, "claude-pm.sh"), ("Stop", None, "claude-pm.sh"), ("SessionEnd", None, "claude-pm.sh")]
 
 if codex and not os.path.exists(os.path.join(HERE, "codex-read-guard.sh")):
     sys.exit("hooks/codex-read-guard.sh does not exist yet")

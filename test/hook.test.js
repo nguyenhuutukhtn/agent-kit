@@ -314,15 +314,17 @@ test('read guard denies unbounded large text and worker logs, and fails open', a
   await check('{bad'); await check(withInput({ file_path: path.join(root, 'missing') }));
 });
 
-test('install-hooks adds exactly one Read guard on repeated installs', () => {
+test('install-hooks adds exactly one Read and launch guard on repeated installs', () => {
   const dir = tmp(); const settings = path.join(dir, 'settings.json'); const installer = path.join(__dirname, '..', 'hooks', 'install_hooks.py');
   for (let i = 0; i < 2; i++) {
     assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
     const hooks = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
     assert.ok(hooks.PostToolUse.some(g => g.hooks.some(h => /claude-pm-guard\.sh/.test(h.command))));
     const groups = hooks.PreToolUse;
-    assert.strictEqual(groups.length, 1); assert.strictEqual(groups[0].matcher, 'Read');
-    assert.strictEqual(groups[0].hooks.length, 1); assert.match(groups[0].hooks[0].command, /claude-read-guard\.sh/);
+    const read = groups.filter(g => g.matcher === 'Read');
+    assert.strictEqual(read.length, 1); assert.strictEqual(read[0].hooks.length, 1); assert.match(read[0].hooks[0].command, /claude-read-guard\.sh/);
+    const bash = groups.filter(g => g.matcher === 'Bash' && g.hooks.some(h => /claude-pm-guard\.sh/.test(h.command)));
+    assert.strictEqual(bash.length, 1); assert.strictEqual(bash[0].hooks.length, 1);
   }
 });
 

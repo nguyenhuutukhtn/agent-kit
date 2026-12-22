@@ -50,6 +50,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 - `agent-netcheck <ID> <name>`: worker-side request for an approved check; the unsandboxed `agent-run` parent returns its output and exit code.
 - `agent-ask <ID> "<q>" | --inbox`: worker side. `agent-tell`, `agent-answer`, `agent-asking <ID>`: PM side.
 - `agent-status <ID> [--wait [--minutes N]]`: print the derived run status, or wait for it to leave `running` (including detecting a stale launcher).
+- `agent-wait <ID>... [--minutes N]`: block until every named direct run or chain is terminal, using the run/chain registry; prints one line per ID. Exits 0 when all finish, 3 for an unknown ID, 124 on timeout; a chain is waited with `agent-chain --wait`.
 - `agent-watch <ID>`, `agent-stop`, `agent-port-stop <port>` (kill a dev server left listening on a port), `agent-fake <ID>` (quota-free test run), `agent-kit init`.
 
 ## Layout
@@ -117,7 +118,7 @@ Fixtures in `test/fixtures/` are real run outputs (codex `--json` log, deepcode 
 
 ## Claude subagent tabs (read-only)
 `agent-kit install-hooks` (user-run; `--settings P` for tests, `--sample`/`--remove-sample` for the payload dump) merges hooks
-into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`. The PreToolUse Read guard denies unbounded text Reads over 16 KB and Reads of `build/logs/*.log` in an agent-kit root. Set `AGENT_KIT_READ_GUARD=0` to disable it or `AGENT_KIT_READ_GUARD_BYTES` to change the size threshold.
+into `~/.claude/settings.json` (backup `.bak-agent-kit`). `hooks/claude-subagent.sh` then registers each subagent in `~/.agent-runs`. The PreToolUse Read guard denies unbounded text Reads over 16 KB and Reads of `build/logs/*.log` in an agent-kit root. Set `AGENT_KIT_READ_GUARD=0` to disable it or `AGENT_KIT_READ_GUARD_BYTES` to change the size threshold. The PreToolUse Bash launch guard denies direct worker launches that have no wait in the same command (launch, then `agent-wait <ID>` with `run_in_background`); `AGENT_KIT_NO_WAIT_GUARD=1` allows them, and `agent-chain --detach` stays a non-blocking reminder.
 Fixture `test/fixtures/claude-subagent.jsonl` = the SubagentStop `agent_transcript_path` file, copied unedited.
 The Claude `SessionEnd` hook stops that session's background Bash shells and records killed roots in `~/.agent-runs/session-end.log`.
 `agent-kit doctor` reports the number of Claude sessions whose cwd is in this repository and warns when there is more than one. It also fetches the install source checkout (5 s cap; skipped offline) and warns when it is behind its upstream or `origin/HEAD`, printing the installed commit; set `AGENT_KIT_DOCTOR_FETCH=0` to compare without fetching.

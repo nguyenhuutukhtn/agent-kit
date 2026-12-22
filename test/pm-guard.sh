@@ -34,5 +34,46 @@ assert run(bash('agent-status X')) is None
 assert run(bash('agent-status X')) is None
 assert '3 status polls' in run(bash('agent-status X'))['hookSpecificOutput']['additionalContext']
 assert run(bash('agent-status X')) is None
+def pre(command): return dict(p, hook_event_name='PreToolUse', tool_name='Bash', tool_input={'command': command})
+def post(command): return dict(p, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': command})
+def deny_reason(out):
+    d = out['hookSpecificOutput']; assert d['hookEventName'] == 'PreToolUse' and d['permissionDecision'] == 'deny', out
+    return d['permissionDecisionReason']
+launch = 'setsid nohup agent-opencode W1 "work" >build/logs/W1.log 2>&1 &'
+reason = deny_reason(run(pre(launch)))
+assert 'launch' in reason.lower() and 'agent-wait W1' in reason and 'run_in_background' in reason, reason
+assert run(bash(launch)) is None and run(post(launch)) is None
+reason = deny_reason(run(pre('true & agent-opencode W5 "work" &')))
+assert 'agent-wait W5' in reason and 'W4' not in reason, reason
+reason = deny_reason(run(pre('setsid nohup agent-codex W6 "work" >build/logs/W6.log 2>&1')))
+assert 'agent-wait W6' in reason, reason
+assert run(pre(launch), env={'AGENT_KIT_NO_WAIT_GUARD':'1'}) is None
+deny_reason(run(pre(launch), env={'AGENT_KIT_NO_WAIT_GUARD':'0'}))
+assert run(pre('ls -la')) is None and run(bash('ls -la')) is None
+assert run(pre('setsid nohup agent-codex W2 "work" & agent-wait W2')) is None
+assert run(pre('setsid nohup agent-codex W7 "work" & agent-chain --wait W7')) is None
+assert run(pre('setsid nohup agent-opencode W3 --help &')) is None
+assert run(pre('setsid nohup agent-opencode W8 --dry-run &')) is None
+reason = deny_reason(run(pre('agent-codex W14 "work" & agent-codex --help')))
+assert 'agent-wait W14' in reason, reason
+reason = deny_reason(run(pre('setsid nohup agent-codex W15 "work" & agent-codex --dry-run')))
+assert 'agent-wait W15' in reason, reason
+ctx = run(post('agent-chain T3 --detach --brief docs/tasks/T3.md --reviewer deepseek -- agent-codex T3 "work" & agent-codex --help'))['hookSpecificOutput']['additionalContext']
+assert 'launched T3: register a background wait now' in ctx, ctx
+assert run(pre('true & agent-opencode W4 "work"')) is None
+assert run(pre('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"')) is None
+ctx = run(post('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"'))['hookSpecificOutput']['additionalContext']
+assert 'launched T1: register a background wait now (agent-wait T1 with run_in_background)' in ctx and ctx.count('launched T1') == 1, ctx
+assert run(bash('agent-chain T2 --detach --dry-run --brief docs/tasks/T2.md --reviewer deepseek -- agent-codex T2 "work"')) is None
+reason = deny_reason(run(pre('agent-codex W9 "use agent-wait" &')))
+assert 'agent-wait W9' in reason, reason
+reason = deny_reason(run(pre('setsid nohup agent-codex W13 "use agent-wait" >build/logs/W13.log 2>&1 &')))
+assert 'agent-wait W13' in reason, reason
+reason = deny_reason(run(pre('setsid nohup agent-codex W10 "run agent-chain --wait and --help now" &')))
+assert 'agent-wait W10' in reason, reason
+assert run(pre('echo "agent-codex W1" &')) is None
+assert run(pre('setsid nohup echo "agent-codex W1" &')) is None
+assert run(pre('AGENT_KIT_NO_WAIT_GUARD=1 setsid nohup agent-codex W11 "work" &')) is None
+deny_reason(run(pre('AGENT_KIT_NO_WAIT_GUARD=0 setsid nohup agent-codex W12 "work" &')))
 assert run('{bad') is None
 PY

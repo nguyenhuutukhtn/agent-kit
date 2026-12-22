@@ -8,7 +8,7 @@ Base branch policy: PM may checkout <base> and ff-pull it (start runs the ff-pul
 | --- | --- | --- |
 | Shell | Bash tool | shell tool |
 | File edit | File editing tools | File editing tools |
-| Wait / wake-up | launch `agent-chain <ID> --detach ...` in the foreground, then run `agent-chain --wait <ID> --new` in a background shell (`run_in_background`) | `agent-chain --wait <ID> --new --minutes N` / `agent-status <ID> --wait` in the foreground shell with N below the host shell-call timeout; rerun the wait when it returns without a state change; Paseo heartbeat only for wake-up after the session ends (`PASEO_AGENT_ID=<id> paseo heartbeat create --max-runs N`) |
+| Wait / wake-up | launch `agent-chain <ID> --detach ...` in the foreground, then run `agent-chain --wait <ID> --new` (or `agent-wait <ID>` for a direct run or chain) in a background shell (`run_in_background`) | `agent-chain --wait <ID> --new --minutes N` / `agent-status <ID> --wait` in the foreground shell with N below the host shell-call timeout; rerun the wait when it returns without a state change; Paseo heartbeat only for wake-up after the session ends (`PASEO_AGENT_ID=<id> paseo heartbeat create --max-runs N`) |
 | Ask user | Plain reply | Plain reply plus `agent-notify` |
 | Reset | `/clear` or new session | End the session and start a new `codex` session (no `/clear`) |
 | Subagents | Never self-spawn; CLI orchestration (`agent-chain`) | Never use Codex subagent/spawn tools; CLI orchestration only |

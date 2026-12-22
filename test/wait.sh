@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/runs"
+export AGENT_RUNS_DIR="$tmp/runs" TEST_ROOT="$tmp" TEST_WAIT="$root/bin/agent-wait" TEST_LIB="$root/lib"
+python3 - <<'PY'
+import json, os, pathlib, shutil, subprocess, threading, time
+runs = pathlib.Path(os.environ['AGENT_RUNS_DIR'])
+root = pathlib.Path(os.environ['TEST_ROOT'])
+wait = os.environ['TEST_WAIT']
+env = dict(os.environ, AGENT_WAIT_POLL_SECONDS='0.05', AGENT_CHAIN_WAIT_POLL_SECONDS='0.05', AGENT_KIT_LIB=os.environ['TEST_LIB'])
+
+def write(ident, **fields):
+    record = dict(id=ident, cwd=str(root), **fields)
+    (runs / (ident + '.run.json')).write_text(json.dumps(record))
+
+def run(*args, timeout=10):
+    return subprocess.run([wait, *args], env=env, capture_output=True, text=True, timeout=timeout)
+
+write('DONE', status='exit 0')
+r = run('DONE')
+assert r.returncode == 0 and r.stdout == 'DONE exit 0\n', (r.returncode, r.stdout, r.stderr)
+
+r = run('MISSING')
+assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+
+sleeper = subprocess.Popen(['sleep', '0.4'])
+try:
+    write('SLEEP', status='running', pid=sleeper.pid, runner=sleeper.pid)
+    began = time.monotonic()
+    threading.Timer(0.4, sleeper.wait).start()
+    p = subprocess.Popen([wait, 'SLEEP'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.15)
+    assert p.poll() is None, 'agent-wait returned before the worker exited'
+    out, err = p.communicate(timeout=10)
+    assert p.returncode == 0 and out == 'SLEEP stale\n', (p.returncode, out, err)
+    assert time.monotonic() - began >= 0.3, 'agent-wait did not wait for the sleeping run'
+finally:
+    if sleeper.poll() is None:
+        sleeper.kill(); sleeper.wait()
+
+write('LIVE', status='running', runner=os.getpid(), pid=os.getpid())
+began = time.monotonic()
+r = run('LIVE', '--minutes', '0.02', timeout=5)
+assert r.returncode == 124 and time.monotonic() - began < 5, (r.returncode, r.stdout, r.stderr)
+
+write('GONE', status='running', pid=999999999, runner=999999999)
+r = run('GONE', timeout=5)
+assert r.returncode == 0 and r.stdout == 'GONE stale\n', (r.returncode, r.stdout, r.stderr)
+write('PIDONLY', status='running', pid=999999999)
+r = run('PIDONLY', timeout=5)
+assert r.returncode == 0 and r.stdout == 'PIDONLY stale\n', (r.returncode, r.stdout, r.stderr)
+write('DEADHOLDER', status='running', holder=999999999, pid=999999999)
+r = run('DEADHOLDER', timeout=5)
+assert r.returncode == 0 and r.stdout == 'DEADHOLDER stale\n', (r.returncode, r.stdout, r.stderr)
+
+chains = runs / 'chains'; chains.mkdir()
+(chains / 'CHAIN.json').write_text(json.dumps(dict(id='CHAIN', state='READY', root=str(root), logs_root=str(root))))
+r = run('CHAIN', timeout=5)
+assert r.returncode == 0 and r.stdout == 'CHAIN READY\n', (r.returncode, r.stdout, r.stderr)
+
+def chain_record(ident, state, **fields):
+    record = dict(id=ident, state=state, root=str(root), logs_root=str(root), pid=os.getpid(),
+                  pid_start=subprocess.check_output(['ps', '-o', 'lstart=', '-p', str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip())
+    record.update(fields)
+    (chains / (ident + '.json')).write_text(json.dumps(record))
+
+def update_chain(ident, **fields):
+    path = chains / (ident + '.json')
+    record = json.loads(path.read_text())
+    record.update(fields)
+    path.write_text(json.dumps(record))
+
+def later(delay, fn):
+    threading.Thread(target=lambda: (time.sleep(delay), fn()), daemon=True).start()
+
+# A terminal chain must not end the wait while another chain is still running.
+chain_record('MIXA', 'NEEDS-PM: failed')
+chain_record('MIXB', 'running')
+later(0.4, lambda: chain_record('MIXB', 'READY'))
+r = run('MIXA', 'MIXB', timeout=10)
+assert r.returncode == 0 and r.stdout == 'MIXA NEEDS-PM: failed\nMIXB READY\n', (r.returncode, r.stdout, r.stderr)
+
+# A held question wakes agent-chain --wait early; agent-wait keeps waiting for terminal state.
+chain_record('QUESTION', 'running')
+(chains / 'QUESTION.pipeline.json').write_text(json.dumps(dict(id='QUESTION', state='running', stages=[dict(name='code', status='held', question='Which option?')])))
+later(0.4, lambda: chain_record('QUESTION', 'READY'))
+r = run('QUESTION', timeout=10)
+assert r.returncode == 0 and r.stdout == 'QUESTION READY\n', (r.returncode, r.stdout, r.stderr)
+
+# A review-over-target warning wakes agent-chain --wait early; keep waiting.
+chain_record('REVIEW', 'running', phase='review', reviewer='deepseek', review_started='2026-01-01T00:00:00+00:00', review_target=3, review_cap=8)
+def overshoot():
+    update_chain('REVIEW', review_over_target=True)
+later(0.3, overshoot)
+later(0.7, lambda: chain_record('REVIEW', 'READY', phase='done'))
+r = run('REVIEW', timeout=10)
+assert r.returncode == 0 and r.stdout == 'REVIEW READY\n', (r.returncode, r.stdout, r.stderr)
+
+# Without --minutes, an agent-chain --wait timeout is retried rather than becoming a four-hour limit.
+fakebin = root / 'fakebin'; fakebin.mkdir()
+shutil.copy2(wait, fakebin / 'agent-wait')
+os.chmod(fakebin / 'agent-wait', 0o755)
+count_path = root / 'fake-count'
+chain_path = chains / 'TIMEOUT.json'
+chain_record('TIMEOUT', 'running')
+(fakebin / 'agent-chain').write_text(
+    '#!/usr/bin/env python3\n'
+    'import json, sys\n'
+    'count_path = %r\n'
+    'chain_path = %r\n'
+    'try:\n'
+    '    n = int(open(count_path).read())\n'
+    'except Exception:\n'
+    '    n = 0\n'
+    'n += 1\n'
+    'open(count_path, "w").write(str(n))\n'
+    'print("delegated chain report path")\n'
+    'if n == 1:\n'
+    '    sys.exit(3)\n'
+    'record = json.load(open(chain_path))\n'
+    'record["state"] = "READY"\n'
+    'json.dump(record, open(chain_path, "w"))\n'
+    'sys.exit(0)\n' % (str(count_path), str(chain_path))
+)
+os.chmod(fakebin / 'agent-chain', 0o755)
+r = subprocess.run([str(fakebin / 'agent-wait'), 'TIMEOUT'], env=env, capture_output=True, text=True, timeout=5)
+assert r.returncode == 0 and r.stdout == 'TIMEOUT READY\n', (r.returncode, r.stdout, r.stderr)
+assert int(count_path.read_text()) == 2, count_path.read_text()
+PY

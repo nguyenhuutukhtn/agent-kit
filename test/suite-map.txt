@@ -24,7 +24,7 @@ bin/agent-answer                    lifecycle run snapshot
 bin/agent-ask                       lifecycle run
 bin/agent-asking                    lifecycle run
 bin/agent-brief                     brief-lint bugbrief
-bin/agent-chain                     chain agy-interrupt parallel-acceptance
+bin/agent-chain                     chain agy-interrupt parallel-acceptance wait
 bin/agent-claude                    claude run
 bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap
@@ -45,13 +45,14 @@ bin/agent-stop                      chain run
 bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
 bin/agent-tell                      run
 bin/agent-watch                     run
+bin/agent-wait                      wait
 
 # --- Libraries (lib/) ---
 lib/agy_ask_mcp.py                  agy-edit-only
 lib/brief.py                        brief-lint task-ws chain bugbrief
 lib/brief_lint.py                   brief-lint chain bugbrief
 lib/bugbrief.py                     bugbrief tracker
-lib/chain_registry.py               chain snapshot parallel-acceptance
+lib/chain_registry.py               chain snapshot parallel-acceptance wait
 lib/ci.py                           ci
 lib/claude_procs.py                 agy-status node run
 lib/close.py                        close agy-status snapshot
@@ -70,7 +71,7 @@ lib/quota.py                        agy-accounts models paseo-quota quota status
 lib/redact.py                       redact bugbrief run snapshot
 lib/review.py                       forge gitlab run
 lib/run-root.sh                     lifecycle run snapshot
-lib/runstatus.py                    agy-status chain close lifecycle node run snapshot
+lib/runstatus.py                    agy-status chain close lifecycle node run snapshot wait
 lib/safefile.py                     chain check-reuse node run
 lib/snapshot.py                     snapshot agy-status run
 lib/status_archive.py               status-archive
