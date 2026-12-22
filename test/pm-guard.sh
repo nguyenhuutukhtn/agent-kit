@@ -15,6 +15,13 @@ def run(payload=p, env=None):
     return json.loads(r.stdout) if r.stdout else None
 def usage(n):
     with open(transcript,'w') as f: f.write(json.dumps({'type':'assistant','message':{'usage':{'input_tokens':n}}})+'\n')
+def named(name, check):
+    try:
+        check()
+    except Exception:
+        print('FAIL ' + name, file=sys.stderr)
+        raise
+    print('ok   ' + name)
 usage(149999); assert run() is None
 usage(150000); out=run(); assert 'context guard' in out['hookSpecificOutput']['additionalContext'] and 'decision' not in out and 'deny' not in json.dumps(out)
 assert run() is None
@@ -35,7 +42,12 @@ assert run(bash('agent-status X')) is None
 assert '3 status polls' in run(bash('agent-status X'))['hookSpecificOutput']['additionalContext']
 assert run(bash('agent-status X')) is None
 def pre(command): return dict(p, hook_event_name='PreToolUse', tool_name='Bash', tool_input={'command': command})
-def post(command): return dict(p, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': command})
+def post(command, response=None):
+    payload = dict(p, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': command})
+    if response is not None: payload['tool_response'] = response
+    return payload
+def launched(ident):
+    return {'stdout': 'agent-chain: %s detached pid 123 log /tmp/%s.detach.log\n' % (ident, ident), 'stderr': '', 'interrupted': False}
 def deny_reason(out):
     d = out['hookSpecificOutput']; assert d['hookEventName'] == 'PreToolUse' and d['permissionDecision'] == 'deny', out
     return d['permissionDecisionReason']
@@ -58,13 +70,29 @@ reason = deny_reason(run(pre('agent-codex W14 "work" & agent-codex --help')))
 assert 'agent-wait W14' in reason, reason
 reason = deny_reason(run(pre('setsid nohup agent-codex W15 "work" & agent-codex --dry-run')))
 assert 'agent-wait W15' in reason, reason
-ctx = run(post('agent-chain T3 --detach --brief docs/tasks/T3.md --reviewer deepseek -- agent-codex T3 "work" & agent-codex --help'))['hookSpecificOutput']['additionalContext']
+ctx = run(post('agent-chain T3 --detach --brief docs/tasks/T3.md --reviewer deepseek -- agent-codex T3 "work" & agent-codex --help', launched('T3')))['hookSpecificOutput']['additionalContext']
 assert 'launched T3: register a background wait now' in ctx, ctx
 assert run(pre('true & agent-opencode W4 "work"')) is None
 assert run(pre('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"')) is None
-ctx = run(post('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"'))['hookSpecificOutput']['additionalContext']
+ctx = run(post('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"', launched('T1')))['hookSpecificOutput']['additionalContext']
 assert 'launched T1: register a background wait now (agent-wait T1 with run_in_background)' in ctx and ctx.count('launched T1') == 1, ctx
 assert run(bash('agent-chain T2 --detach --dry-run --brief docs/tasks/T2.md --reviewer deepseek -- agent-codex T2 "work"')) is None
+# A refused or failed launch prints no launched warning.
+def refused_launch_is_quiet():
+    refused = post('agent-chain T8 --detach --brief docs/tasks/T8.md --reviewer agy:sonnet-55 --review-effort high -- agent-codex T8 "work"', {'stdout': '', 'stderr': 'agent-chain: --review-effort applies only to --reviewer deepseek|codex:<model|key>\n', 'interrupted': False})
+    assert run(refused) is None, run(refused)
+    assert run(post('agent-chain T9 --detach --brief docs/tasks/T9.md --reviewer deepseek -- agent-codex T9 "work"', 'Exit code 2\nagent-chain: bad launch')) is None
+named('pm guard suppresses launched warning after a refused or failed launch', refused_launch_is_quiet)
+# --rerun and --replace-reviewer --detach are covered by the same launch wait-guard.
+def detached_subcommands_are_guarded():
+    assert run(pre('agent-chain --rerun T4 --detach --from code')) is None
+    assert run(pre('agent-chain --replace-reviewer T5 --detach --reviewer deepseek')) is None
+    ctx = run(post('agent-chain --rerun T4 --detach --from code', launched('T4')))['hookSpecificOutput']['additionalContext']
+    assert 'launched T4: register a background wait now (agent-wait T4 with run_in_background)' in ctx, ctx
+    ctx = run(post('agent-chain --replace-reviewer T5 --detach --reviewer deepseek', launched('T5')))['hookSpecificOutput']['additionalContext']
+    assert 'launched T5: register a background wait now (agent-wait T5 with run_in_background)' in ctx, ctx
+    assert run(post('agent-chain --rerun T6 --detach --from code', {'stdout': '', 'stderr': 'agent-chain: unknown ID T6\n'})) is None
+named('pm guard covers detach on rerun and replace-reviewer', detached_subcommands_are_guarded)
 reason = deny_reason(run(pre('agent-codex W9 "use agent-wait" &')))
 assert 'agent-wait W9' in reason, reason
 reason = deny_reason(run(pre('setsid nohup agent-codex W13 "use agent-wait" >build/logs/W13.log 2>&1 &')))

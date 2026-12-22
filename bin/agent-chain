@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--detach] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--detach] [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -31,7 +31,7 @@ BRIEF= REVIEWER= TESTER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VE
 CLI_REVIEWER= CLI_TESTER= CLI_EFFORT= CLI_EFFORT_GIVEN=0 CLI_REVIEW_MIN= CLI_REVIEW_TARGET= CLI_VERIFY_MIN= CLI_FIX_MIN= CLI_ALLOW_PEAK=0 CLI_NO_TESTER=0
 while [[ $# -gt 0 && $1 != -- ]]; do
     if [[ $1 == --detach ]]; then
-        [[ $REPLACE == 0 && $RERUN == 0 && $SMOKE_ONLY == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
+        [[ $SMOKE_ONLY == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
         DETACH=1; shift; continue
     fi
     if [[ $1 == --smoke ]]; then
@@ -79,7 +79,7 @@ record = registry.read(os.path.join(registry.DIRECTORY, ident + '.json'))
 def fail(message):
     print('agent-chain: ' + message, file=sys.stderr); sys.exit(2)
 if not record: fail('unknown ID ' + ident)
-if record.get('state') == 'running': fail(ident + ' is still running; stop it first: agent-stop ' + ident)
+if record.get('state') == 'running' and os.environ.get('AGENT_CHAIN_DETACHED') != '1': fail(ident + ' is still running; stop it first: agent-stop ' + ident)
 try:
     with open(os.path.join(registry.DIRECTORY, ident + '.entry'), encoding='utf-8') as f: entry = json.load(f)
     command = entry['command']
@@ -165,7 +165,8 @@ record = registry.read(os.path.join(registry.DIRECTORY, ident + '.json'))
 def fail(message):
     print('agent-chain: ' + message, file=sys.stderr); sys.exit(2)
 if not record: fail('unknown ID ' + ident)
-if record.get('state') == 'running' and record.get('phase') != 'review': fail('cannot replace reviewer during phase ' + str(record.get('phase')))
+detached = os.environ.get('AGENT_CHAIN_DETACHED') == '1'
+if not detached and record.get('state') == 'running' and record.get('phase') != 'review': fail('cannot replace reviewer during phase ' + str(record.get('phase')))
 entry = None
 try:
     with open(os.path.join(registry.DIRECTORY, ident + '.entry'), encoding='utf-8') as f: entry = json.load(f)
@@ -174,7 +175,7 @@ except (OSError, ValueError):
 fix_ran = bool(entry) and entry.get('fix_ran') is True
 verify_passed = not entry or entry.get('verify_passed', True) is not False
 coder_failed = bool(entry) and entry.get('coder_failed') is True
-if record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran, verify_passed, coder_failed):
+if not detached and record.get('state') != 'running' and not registry.replaceable(record.get('state'), fix_ran, verify_passed, coder_failed):
     fail('cannot replace reviewer in state ' + str(record.get('state')))
 try:
     if not entry: raise ValueError()
@@ -226,6 +227,21 @@ if [[ $AUTO_CODER == 0 ]]; then
         done
         [[ $CODER_ROLE == coding ]] || { echo "agent-chain: $1 coder requires --role coding" >&2; exit 2; }
     fi
+    CODER_HAS_PROMPT=$(python3 - "$@" <<'PYPROMPT'
+import sys
+args = sys.argv[1:]
+tool, rest = args[0], args[2:]
+no_value = {
+    'agent-agy': {'--allow-claude', '--edit-only', '--pnpm'},
+    'agent-codex': {'--gradle', '--go', '--pnpm', '--flutter', '--npm'},
+}.get(tool, set())
+i = 0
+while i < len(rest) and rest[i].startswith('--'):
+    i += 1 if rest[i] in no_value else 2
+print('1' if i < len(rest) and rest[i] != '' else '0')
+PYPROMPT
+    ) || CODER_HAS_PROMPT=0
+    [[ $CODER_HAS_PROMPT == 1 ]] || { echo "agent-chain: coder command has no prompt; launch with --brief alone to auto-route, or pass a prompt" >&2; exit 2; }
 fi
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
@@ -927,6 +943,13 @@ if [[ $RERUN == 1 ]]; then
 fi
 if [[ $REPLACE == 1 ]]; then
     REPLACE_LOCK="${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.replacing"
+    if [[ ${AGENT_CHAIN_DETACHED:-0} == 1 ]]; then
+        TREE_MODE=${AGENT_CHAIN_TREE_MODE:?}
+        POST_FIX=${AGENT_CHAIN_POST_FIX:-0}
+        PM_FIX_STATE=${AGENT_CHAIN_PM_FIX_STATE:-}
+        unset AGENT_CHAIN_TREE_MODE AGENT_CHAIN_POST_FIX AGENT_CHAIN_PM_FIX_STATE
+        tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
+    else
     python3 - "$$" "$REPLACE_LOCK" "$LIB" "$ID" <<'PYLOCK' || { REPLACE_LOCK=; exit 2; }
 import json, os, shutil, subprocess, sys
 sys.path.insert(0, sys.argv[3]); import chain_registry
@@ -1010,6 +1033,7 @@ while True:
     time.sleep(.1)
 PYWAITSTOP
     python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
+    fi
     ADMIT_MODE=replace
 fi
 if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" "$ACCOUNT" 2>"$PRIVATE/admission.err"; then
@@ -1022,18 +1046,21 @@ if [[ $REPLACE == 0 && $RERUN == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]]; then
     python3 "$LIB/pipeline.py" init "$ID" || true
 fi
 if [[ $DETACH == 1 ]]; then
+    AGENT_CHAIN_TREE_MODE=${TREE_MODE:-} AGENT_CHAIN_POST_FIX=${POST_FIX:-0} AGENT_CHAIN_PM_FIX_STATE=${PM_FIX_STATE:-} \
     python3 - "$LIB" "$ID" "$ROOT/build/logs/$ID.detach.log" "$ORIGINAL_DIR" "$CHAIN_SCRIPT" "${ORIGINAL_ARGS[@]}" <<'PYDETACH'
 import os, signal, subprocess, sys, time
 lib, ident, log, cwd, script, *args = sys.argv[1:]
 sys.path.insert(0, lib)
 import chain_registry as registry
 # Remove only the launch option; coder arguments after -- are untouched.
-index = 1
-while index < len(args) and args[index] != '--':
+try:
+    stop = args.index('--')
+except ValueError:
+    stop = len(args)
+for index in range(stop):
     if args[index] == '--detach':
         del args[index]
         break
-    index += 1 if args[index] in ('--no-review', '--allow-peak', '--smoke') else 2
 path = os.path.join(registry.DIRECTORY, ident + '.json')
 try:
     with open(log, 'a', encoding='utf-8') as output:

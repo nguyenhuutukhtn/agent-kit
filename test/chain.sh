@@ -112,7 +112,7 @@ SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
 reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" "$AGENT_RUNS_DIR/chains/task.check.json" build/logs/task-review.log; git checkout -- tracked; unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL; makebrief '"$T/check"'; }
-run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
+run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task prompt >/dev/null 2>&1; code=$?; }
 check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
 contains() { grep -Fq -- "$2" "$1"; }
 not_contains() { ! contains "$@"; }
@@ -147,25 +147,25 @@ PYTEST
 }
 failed=0; EXTRA=()
 reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
-"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1; code=$?
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task prompt >/dev/null 2>&1; code=$?
 name='quick chain skips review'; check test "$code" -eq 0; check count_is agent-deepseek 0; check contains build/logs/task.chain.md 'State: READY (no review)'; check contains build/logs/task.chain.md 'review: skipped (Lane: quick)'; check test "$(head -n 1 build/logs/task.chain.md)" = '# Chain task'; check grep -q '"reviewer": "none"' "$AGENT_RUNS_DIR/chains/task.json"
 "$SOURCE/bin/agent-chain" --wait task >/dev/null 2>&1; check test "$?" -eq 0
-reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1; code=$?; name='no review requires quick'; check test "$code" -eq 2; check count_is agent-agy 0
-reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='no review excludes review options'; check test "$code" -eq 2; check count_is agent-agy 0
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='no review requires quick'; check test "$code" -eq 2; check count_is agent-agy 0
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md; "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='no review excludes review options'; check test "$code" -eq 2; check count_is agent-agy 0
 for option in --review-effort --review-minutes --review-target; do
     reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
     value=5; [[ $option != --review-effort ]] || value=low
-    "$SOURCE/bin/agent-chain" task --brief brief.md --no-review "$option" "$value" -- agent-agy task >/dev/null 2>&1; code=$?
+    "$SOURCE/bin/agent-chain" task --brief brief.md --no-review "$option" "$value" -- agent-agy task prompt >/dev/null 2>&1; code=$?
     name="no review excludes $option"; check test "$code" -eq 2; check count_is agent-agy 0
 done
-reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer none -- agent-agy task >/dev/null 2>&1; code=$?; name='none is not a reviewer'; check test "$code" -eq 2; check count_is agent-agy 0
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer none -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='none is not a reviewer'; check test "$code" -eq 2; check count_is agent-agy 0
 reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
 CODER_SLEEP=3; export CODER_SLEEP
 python3 - "$SOURCE/bin/agent-chain" "$T" <<'PYDETACHTEST' || failed=$((failed+1))
 import os, signal, subprocess, sys, time
 chain, tmp = sys.argv[1:]
 out = os.path.join(tmp, 'detach.out')
-wrapper = subprocess.Popen(['bash', '-c', '"$1" task --detach --brief brief.md --reviewer deepseek -- agent-agy task > "$2" 2>&1; echo $? > "$3"; sleep 30', 'wrapper', chain, out, os.path.join(tmp, 'detach.code')], start_new_session=True)
+wrapper = subprocess.Popen(['bash', '-c', '"$1" task --detach --brief brief.md --reviewer deepseek -- agent-agy task prompt > "$2" 2>&1; echo $? > "$3"; sleep 30', 'wrapper', chain, out, os.path.join(tmp, 'detach.code')], start_new_session=True)
 try:
     deadline = time.monotonic() + 5
     while not os.path.exists(os.path.join(tmp, 'detach.code')) and time.monotonic() < deadline: time.sleep(.05)
@@ -183,14 +183,26 @@ finally:
 PYDETACHTEST
 unset CODER_SLEEP
 reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
-"$SOURCE/bin/agent-chain" task --detach --brief brief.md --reviewer unknown -- agent-agy task >"$T/detach-invalid" 2>&1; code=$?
+"$SOURCE/bin/agent-chain" task --detach --brief brief.md --reviewer unknown -- agent-agy task prompt >"$T/detach-invalid" 2>&1; code=$?
 name='unknown detached reviewer refuses before spawning'; check test "$code" -eq 2; check test ! -e "$AGENT_RUNS_DIR/chains/task.json"; check count_is agent-agy 0; check no_detached_chain
-"$SOURCE/bin/agent-chain" task --detach --reviewer deepseek -- agent-agy task >"$T/detach-invalid" 2>&1; code=$?
+"$SOURCE/bin/agent-chain" task --detach --reviewer deepseek -- agent-agy task prompt >"$T/detach-invalid" 2>&1; code=$?
 name='detached launch without brief refuses before spawning'; check test "$code" -eq 2; check test ! -e "$AGENT_RUNS_DIR/chains/task.json"; check count_is agent-agy 0; check no_detached_chain
 "$SOURCE/bin/agent-chain" --wait task --detach >"$T/detach-invalid" 2>&1; code=$?
 name='wait rejects detach'; check test "$code" -eq 2
-"$SOURCE/bin/agent-chain" --replace-reviewer task --detach --reviewer deepseek >"$T/detach-invalid" 2>&1; code=$?
-name='replacement rejects detach'; check test "$code" -eq 2
+reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
+"$SOURCE/bin/agent-chain" task --detach --brief brief.md --reviewer deepseek -- agent-agy task >"$T/detach-no-prompt" 2>&1; code=$?
+name='detached coder command without prompt refuses before spawning'; check test "$code" -eq 2; check test "$(wc -l < "$T/detach-no-prompt" | tr -d ' ')" -eq 1; check contains "$T/detach-no-prompt" '--brief'; check contains "$T/detach-no-prompt" 'prompt'; check test ! -e "$AGENT_RUNS_DIR/chains/task.json"; check count_is agent-agy 0; check no_detached_chain
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/no-prompt" 2>&1; code=$?
+name='coder command without prompt refused'; check test "$code" -eq 2; check test "$(wc -l < "$T/no-prompt" | tr -d ' ')" -eq 1; check contains "$T/no-prompt" '--brief'; check contains "$T/no-prompt" 'prompt'; check count_is agent-agy 0
+# --rerun and --replace-reviewer accept --detach and return after printing pid/log.
+reset_case; run_chain
+CODER_SLEEP=3 "$SOURCE/bin/agent-chain" --rerun task --detach --from code >"$T/rerun-detach.out" 2>&1; rerun_detach_code=$?
+name='rerun accepts detach and prints pid and log'; check test "$rerun_detach_code" -eq 0; check test "$(wc -l < "$T/rerun-detach.out" | tr -d ' ')" -eq 1; check contains "$T/rerun-detach.out" 'agent-chain: task detached pid '; check contains "$T/rerun-detach.out" 'build/logs/task.detach.log'; check test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state"))' "$AGENT_RUNS_DIR/chains/task.json")" = running
+"$SOURCE/bin/agent-chain" --wait task --new >/dev/null 2>&1; check test "$?" -eq 0
+reset_case; run_chain; : > "$T/calls"
+REVIEW_SLEEP=3 "$SOURCE/bin/agent-chain" --replace-reviewer task --detach --reviewer deepseek >"$T/replace-detach.out" 2>&1; replace_detach_code=$?
+name='replace-reviewer accepts detach and prints pid and log'; check test "$replace_detach_code" -eq 0; check test "$(wc -l < "$T/replace-detach.out" | tr -d ' ')" -eq 1; check contains "$T/replace-detach.out" 'agent-chain: task detached pid '; check contains "$T/replace-detach.out" 'build/logs/task.detach.log'; check test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state"))' "$AGENT_RUNS_DIR/chains/task.json")" = running
+"$SOURCE/bin/agent-chain" --wait task --new >/dev/null 2>&1; check test "$?" -eq 0
 reset_case; run_chain; name='chain ready on pass'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'; check order_ok
 reset_case; CODER_FAIL=3; export CODER_FAIL; run_chain; name='chain stops on coder failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder exit 3'; check count_is agent-deepseek 0; check count_is agent-notify 1
 reset_case; CODER_FAIL=7; export CODER_FAIL; run_chain; name='chain stops on coder interrupted'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: coder interrupted (resume)'; check count_is agent-deepseek 0; check count_is agent-notify 1
@@ -198,7 +210,7 @@ reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops o
 reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain routes precise findings once'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "a:1 — fix one"; check contains "$T/routed" "b:2 — fix two"; check contains build/logs/task.chain.md "READY (1 fix round)"
 reset_case; REVIEW_VERDICT=BULLETS; export REVIEW_VERDICT; run_chain; name='chain routes bulleted backticked findings'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'src/x.tsx:25 — fix it' 'src/y.ts:3 — fix too' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "src/x.tsx:25 — fix it"; check contains "$T/routed" "src/y.ts:3 — fix too"; check contains build/logs/task.chain.md "READY (1 fix round)"
 reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain fix minutes default for agy coder'; check grep -q $'^agent-route\ttask\t.*\t--minutes\t20$' "$T/calls"
-reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-x -- agent-deepseek task >/dev/null 2>&1; code=$?; name='chain fix minutes 60 for deepseek coder'; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-x -- agent-deepseek task prompt >/dev/null 2>&1; code=$?; name='chain fix minutes 60 for deepseek coder'; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"
 reset_case; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT; run_chain; name='chain design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md 'DESIGN: decide'
 reset_case; REVIEW_VERDICT=BULLET_DESIGN; export REVIEW_VERDICT; run_chain; name='chain bulleted design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md '- DESIGN: decide'
 reset_case; REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain; name='chain missing verdict needs pm'; check count_is agent-deepseek 2; check resume_ok agent-deepseek; check count_is agent-route 0; check test "$code" -eq 6
@@ -289,7 +301,7 @@ reset_case; REVIEWER=codex:gpt-x; EXTRA=(--review-effort high); run_chain; name=
 : >"$T/calls"; "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer codex:terra --review-effort high >"$T/swap" 2>&1; swap_code=$?
 name='replacement accepts codex high review effort from READY'; check test "$swap_code" -eq 0; check argv_ok 2 agent-codex task-review --model gpt-6.1-terra --sandbox read-only --role review --minutes 15 --effort high
 for reviewer in minimax agy:sonnet-55 claude:sonnet; do
-    reset_case; "$SOURCE/bin/agent-chain" effort-refused --brief brief.md --reviewer "$reviewer" --review-effort low -- agent-agy effort-refused >"$T/stdout" 2>"$T/stderr"; code=$?
+    reset_case; "$SOURCE/bin/agent-chain" effort-refused --brief brief.md --reviewer "$reviewer" --review-effort low -- agent-agy effort-refused prompt >"$T/stdout" 2>"$T/stderr"; code=$?
     name="chain refuses $reviewer review effort"; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --review-effort applies only to --reviewer deepseek|codex:<model|key>'; check test ! -s "$T/calls"; check test ! -e "$AGENT_RUNS_DIR/chains/effort-refused.json"
 done
 reset_case; REVIEWER=deepseek; EXTRA=(--review-effort high); run_chain; name='chain accepts deepseek high review effort'; check test "$code" -eq 0; check argv_ok 1 agent-deepseek task-review --role review --effort high --minutes 60; EXTRA=()
@@ -314,11 +326,11 @@ status = "active"
 TOML
 reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" REVIEWER=opencode:opencode-go run_chain
 name='chain opencode named reviewer launches picked model'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --model opencode-go/deepseek-v4.1-flash --role review --minutes 75; check contains build/logs/task.chain.md 'State: READY'
-reset_case; echo modified >> tracked; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:opencode-go -- agent-qwen task >/dev/null 2>&1; code=$?
+reset_case; echo modified >> tracked; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:opencode-go -- agent-qwen task prompt >/dev/null 2>&1; code=$?
 name='chain opencode named reviewer diff file'; check test "$code" -eq 0; check count_is agent-opencode 1; check contains build/logs/task-review.diff 'initialmodified'; check contains "$T/review-1.argv" 'do not run git'
-reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:no-such-key -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:no-such-key -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='chain opencode unknown key lists valid keys'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode:no-such-key'; check contains "$T/stderr" "no-such-key"; check contains "$T/stderr" 'valid keys'; check contains "$T/stderr" 'opencode-go'; check test ! -s "$T/calls"
-reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"
+reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
 name='opencode coder reaches review'; check test "$code" -eq 0; check count_is agent-opencode 1; check count_is agent-deepseek 1; check contains build/logs/task.chain.md 'State: READY'
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
@@ -352,33 +364,33 @@ text = open(sys.argv[1]).read()
 text = re.sub(r'(?ms)^\[model\.opencode-deploy\]\n.*?(?=^\[|\Z)', '', text)
 open(sys.argv[2], 'w').write(text)
 PYOLD
-reset_case; AGENT_KIT_LIB="$T/old-install/lib" "$T/old-install/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode missing row refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is missing'; check test ! -s "$T/calls"
+reset_case; AGENT_KIT_LIB="$T/old-install/lib" "$T/old-install/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode missing row refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is missing'; check test ! -s "$T/calls"
 reset_case; REVIEWER=minimax; run_chain; name='chain reviewer argv'; check argv_ok 1 agent-codex task-review --provider vercel --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=codex:gpt-6-luna; run_chain; check argv_ok 1 agent-codex task-review --model gpt-6-luna --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=deepseek; run_chain; name='chain prompt carries decisions'; check contains "$T/calls" 'do not propose against these'; check contains "$T/calls" 'Signed choice'
 reset_case; REVIEWER=codex:gpt-6-luna REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain codex reviewer resume'; check test "$code" -eq 0; check count_is agent-codex 2; check resume_ok agent-codex
 reset_case; REVIEWER=codex:terra; run_chain; name='chain codex terra alias resolves'; check test "$code" -eq 0; check argv_ok 1 agent-codex task-review --model gpt-6.1-terra --sandbox read-only --role review --minutes 15
 reset_case; REVIEWER=agy:sonnet-55; AGENT_KIT_NOW=2026-11-17T00:00:00+00:00; export AGENT_KIT_NOW; run_chain; export AGENT_KIT_NOW=2026-11-26T11:00:00Z; name='chain agy sonnet-55 alias resolves with allow-claude'; check test "$code" -eq 0; check argv_ok 1 agent-agy task-review --model claude-sonnet-5-5-medium --role review --minutes 15 --allow-claude
-reset_case; rm -f build/logs/task.chain.md; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:deepseek-flash -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain wrong tool reviewer refused'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --reviewer codex:deepseek-flash: models: deepseek-flash is a deepseek model, not codex'; check test ! -s "$T/calls"; check test ! -e build/logs/task.chain.md
+reset_case; rm -f build/logs/task.chain.md; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:deepseek-flash -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain wrong tool reviewer refused'; check test "$code" -eq 2; check contains "$T/stderr" 'agent-chain: --reviewer codex:deepseek-flash: models: deepseek-flash is a deepseek model, not codex'; check test ! -s "$T/calls"; check test ! -e build/logs/task.chain.md
 
 reset_case; REVIEWER=claude:opus; run_chain; name='chain claude reviewer argv'; check test "$code" -eq 0; check argv_ok 1 agent-claude task-review --model opus --role review --minutes 15
 reset_case; REVIEWER=claude:opus REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain claude reviewer resume'; check test "$code" -eq 0; check count_is agent-claude 2; check resume_ok agent-claude
 reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer argv'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
 reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer claude flag negative'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
 reset_case; REVIEWER=agy:claude-sonnet-4-5; run_chain; name='chain agy reviewer claude flag'; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-5 --role review --minutes 15 --allow-claude
-reset_case; echo modified >> tracked; echo untracked > extra-file; REVIEWER=agy:gemini-4-argon-medium; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-qwen task >/dev/null 2>&1; code=$?; name='chain agy reviewer diff file'; check test "$code" -eq 0; check count_is agent-agy 1; check test -f build/logs/task-review.diff; check contains build/logs/task-review.diff 'initialmodified'; check contains build/logs/task-review.diff 'extra-file'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; rm -f extra-file
+reset_case; echo modified >> tracked; echo untracked > extra-file; REVIEWER=agy:gemini-4-argon-medium; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-qwen task prompt >/dev/null 2>&1; code=$?; name='chain agy reviewer diff file'; check test "$code" -eq 0; check count_is agent-agy 1; check test -f build/logs/task-review.diff; check contains build/logs/task-review.diff 'initialmodified'; check contains build/logs/task-review.diff 'extra-file'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; rm -f extra-file
 printf '[model.opencode-deploy]\nstatus = "active"\n' > "$AGENT_KIT_MODELS"
-reset_case; echo modified >> tracked; echo untracked > extra-file; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-qwen task >/dev/null 2>&1; code=$?; name='chain opencode reviewer diff file'; check test "$code" -eq 0; check count_is agent-opencode 1; check contains build/logs/task-review.diff 'initialmodified'; check contains build/logs/task-review.diff 'extra-file'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; check contains "$T/review-1.argv" 'do not run git'; check not_contains "$T/review-1.argv" 'review git diff'; rm -f extra-file; rm -f "$AGENT_KIT_MODELS"
+reset_case; echo modified >> tracked; echo untracked > extra-file; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-qwen task prompt >/dev/null 2>&1; code=$?; name='chain opencode reviewer diff file'; check test "$code" -eq 0; check count_is agent-opencode 1; check contains build/logs/task-review.diff 'initialmodified'; check contains build/logs/task-review.diff 'extra-file'; check contains "$T/review-1.argv" 'build/logs/task-review.diff'; check contains "$T/review-1.argv" 'do not run git'; check not_contains "$T/review-1.argv" 'review git diff'; rm -f extra-file; rm -f "$AGENT_KIT_MODELS"
 reset_case; rm -f build/logs/task-review.diff; ln -s "$T/refused-diff" build/logs/task-review.diff; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer diff write failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot write review diff'; check test -s build/logs/task.chain.log; rm -f build/logs/task-review.diff
 reset_case; REVIEWER=agy:gemini-4-argon-medium CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain agy reviewer changed the tree'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: reviewer changed the tree'
 reset_case; REVIEWER=agy:gemini-4-argon-medium REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain agy reviewer resume'; check test "$code" -eq 0; check resume_ok agent-agy
 reset_case; REVIEWER=deepseek; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task --model gemini-4-argon-medium --preset worktree 'coder prompt' >/dev/null 2>&1; code=$?; name='chain agy coder passthrough'; check test "$code" -eq 0; check contains "$T/calls" "$(printf 'agent-agy\ttask\t--model\tgemini-4-argon-medium\t--preset\tworktree\tcoder prompt')"
-reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer agy: -- agent-agy task >/dev/null 2>&1; code=$?; name='chain agy reviewer bad model'; check test "$code" -eq 2
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer agy: -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain agy reviewer bad model'; check test "$code" -eq 2
 # The EXIT trap must not remove /dev/null when FIX_STAT/FIX_INDEX were never set: a brief without
 # a Verify block fails after the trap is installed and still leaves /dev/null alone.
 trap_clean() { [[ $code -eq 2 && -c /dev/null ]] && ! grep -Fq 'cannot remove' "$T/trap.err"; }
 printf 'no verify block\n' > brief.md
-"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>"$T/trap.err"; code=$?
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>"$T/trap.err"; code=$?
 name='chain trap leaves /dev/null alone'; check trap_clean
 # Workspace task state points at a separate repository and a base unlike config's main.
 mkdir -p "$T/worktree" build/tasks
@@ -389,7 +401,7 @@ repos = [{'repo': 'app', 'worktree': sys.argv[1]}] * int(sys.argv[2])
 with open('build/tasks/task.json', 'w') as f: json.dump({'base': 'dev', 'repos': repos}, f)
 PYTEST
 }
-run_err() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; }
+run_err() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; }
 reset_case; REVIEWER=deepseek; printf '## Verify\n- `echo one > "$T/bullet-one"`\n- echo two > "$T/bullet-two"\n' > brief.md; run_chain
 name='chain bullet verify'; check test "$code" -eq 0; check test -f "$T/bullet-one"; check test -f "$T/bullet-two"
 printf '## Verify\n- false\n' > brief.md; run_chain; check test "$code" -eq 6; check contains build/logs/task.chain.md 'verify failed: false'
@@ -426,10 +438,15 @@ reset_case; setup_multi; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md;
 reset_case; setup_multi; REVIEWER=agy:gemini-4-argon-medium; printf '## Verify\nVerify cwd: a\n- true\n' > brief.md; run_chain; name='chain multi repo agy prompt paths'; check test "$code" -eq 0; check contains "$T/calls" 'review worktree'; check contains "$T/calls" "$T/wt-a"; check contains "$T/calls" "$T/wt-b"; check contains "$T/calls" 'workspace root'; check contains "$T/calls" 'path:line'; check contains "$T/calls" 'task-review.diff'
 reset_case; workspace_state 1; REVIEWER=deepseek REVIEW_VERDICT=FIX FIX_PATH="$T/worktree/tracked"; export REVIEW_VERDICT FIX_PATH; run_chain; name='chain workspace fix snapshot'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tracked |'; unset FIX_PATH
 reset_case; rm -f build/tasks/task.json; REVIEWER=deepseek; makebrief 'pwd -P > "$T/nonws-cwd"'; run_chain; name='chain nonworkspace unchanged'; check test "$code" -eq 0; check test "$(cat "$T/nonws-cwd")" = "$(pwd -P)"; check not_contains "$T/review-1.argv" "in $T/worktree,"
-reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
+reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
 # Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
 # safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/pipeline.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/pipeline.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json
+INST_HOME="$T/installed-home"; rm -rf "$INST_HOME"; mkdir -p "$INST_HOME"
+env HOME="$INST_HOME" CODEX_HOME="$INST_HOME/.codex" bash "$SOURCE/install.sh" >/dev/null 2>&1
+HOME="$INST_HOME" "$INST_HOME/.local/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?
+name='installed layout agent-chain renders code prompt'; check test "$code" -eq 0; check test -f "$INST_HOME/.local/share/agent-kit/share/prompts/code"; check count_is agent-agy 1; check contains build/logs/task.chain.md 'State: READY'
 reset_case; printf '## Verify\r\n\r\n```sh\r\ntrue\r\n```\r\n' > brief.md; run_chain; name='chain CRLF verify'; check test "$code" -eq 0
 reset_case; printf '## Verify\n```sh\nVerify cwd: ../..\n- true\n' > brief.md; run_err; name='chain unclosed fence'; check test "$code" -eq 2; check contains "$T/stderr" '## Verify has no sh block or bullet commands'
 reset_case; printf '## Verify\n- echo one \\\n  two\n' > brief.md; run_err; name='chain bullet continuation rejected'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify bullet command cannot end with a continuation backslash'
@@ -473,8 +490,8 @@ def delayed(path):
 os.listdir = delayed
 PYRACE
 CODER_SLEEP=2 PYTHONPATH="$T/race-python${PYTHONPATH:+:$PYTHONPATH}"; export CODER_SLEEP PYTHONPATH
-"$SOURCE/bin/agent-chain" raceA --brief brief.md --reviewer deepseek -- agent-agy raceA >"$T/raceA.out" 2>&1 & race_a=$!
-"$SOURCE/bin/agent-chain" raceB --brief brief.md --reviewer deepseek -- agent-agy raceB >"$T/raceB.out" 2>&1 & race_b=$!
+"$SOURCE/bin/agent-chain" raceA --brief brief.md --reviewer deepseek -- agent-agy raceA prompt >"$T/raceA.out" 2>&1 & race_a=$!
+"$SOURCE/bin/agent-chain" raceB --brief brief.md --reviewer deepseek -- agent-agy raceB prompt >"$T/raceB.out" 2>&1 & race_b=$!
 wait "$race_a"; race_a_status=$?; wait "$race_b"; race_b_status=$?
 unset CODER_SLEEP PYTHONPATH
 race_results_ok() {
@@ -498,17 +515,17 @@ done
 printf 'Owns: `alpha/`\n\n## Verify\n- true\n' > "$T/workspace/a.md"
 printf 'Owns: `beta/`\n\n## Verify\n- true\n' > "$T/workspace/b.md"
 : > "$T/calls"
-( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-4-hydrogen-high >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
+( cd "$T/workspace" && "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA --model gemini-4-hydrogen-high prompt >"$T/ws-ready.out" 2>&1 ); ws_ready=$?
 name='non-git workspace reaches coder and ready'; check test "$ws_ready" -eq 0; check contains "$T/calls" 'agent-agy'; check contains "$T/workspace/build/logs/wsA.chain.md" 'State: READY'
 rm -rf "$AGENT_RUNS_DIR/chains"
-( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA >"$T/wsA.out" 2>&1 ) & ws_pid=$!
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" wsA --brief a.md --reviewer deepseek -- agent-agy wsA prompt >"$T/wsA.out" 2>&1 ) & ws_pid=$!
 tries=0
 while [[ ! -f $AGENT_RUNS_DIR/chains/wsA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
 wsA_pool=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pool"))' "$AGENT_RUNS_DIR/chains/wsA.json")
 name='agy coder without --model gets agy-gemini pool'; check test "$wsA_pool" = "agy-gemini"
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-5-5-medium >"$T/wsSame.out" 2>&1 ); ws_same=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsSame --brief b.md --reviewer deepseek -- agent-agy wsSame --model claude-sonnet-5-5-medium prompt >"$T/wsSame.out" 2>&1 ); ws_same=$?
 name='non-git workspace refuses symlinked same worktree'; check test "$ws_same" -eq 2; check contains "$T/wsSame.out" 'needs its own worktree'
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-5-5-medium >"$T/wsB.out" 2>&1 ); ws_b=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" wsB --brief b.md --reviewer deepseek -- agent-agy wsB --model claude-sonnet-5-5-medium prompt >"$T/wsB.out" 2>&1 ); ws_b=$?
 name='non-git workspace admits distinct worktree while live'; check test "$ws_b" -eq 0; check kill -0 "$ws_pid"; check contains "$T/workspace/build/logs/wsB.chain.md" 'State: READY'
 wait "$ws_pid"; ws_a=$?; check test "$ws_a" -eq 0
 ws_wait=$("$SOURCE/bin/agent-chain" --wait wsA --minutes 1); ws_wait_status=$?
@@ -526,10 +543,10 @@ PYMULTI
 printf 'Owns: `alpha/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-a.md"
 printf 'Owns: `beta/`\n\n## Verify\nVerify cwd: first\n- true\n' > "$T/workspace/multi-b.md"
 rm -rf "$AGENT_RUNS_DIR/chains"
-( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" multiA --brief multi-a.md --reviewer deepseek -- agent-agy multiA --model gemini-4-hydrogen-high >"$T/multiA.out" 2>&1 ) & multi_pid=$!
+( cd "$T/workspace" && MAX_WORKERS=2 CODER_SLEEP=8 "$SOURCE/bin/agent-chain" multiA --brief multi-a.md --reviewer deepseek -- agent-agy multiA --model gemini-4-hydrogen-high prompt >"$T/multiA.out" 2>&1 ) & multi_pid=$!
 tries=0
 while [[ ! -f $AGENT_RUNS_DIR/chains/multiA.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries + 1)); done
-( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-5-5-medium >"$T/multiB.out" 2>&1 ); multi_status=$?
+( cd "$T/workspace" && MAX_WORKERS=2 "$SOURCE/bin/agent-chain" multiB --brief multi-b.md --reviewer deepseek -- agent-agy multiB --model claude-sonnet-5-5-medium prompt >"$T/multiB.out" 2>&1 ); multi_status=$?
 name='workspace refuses shared second worktree'; check test "$multi_status" -eq 2; check contains "$T/multiB.out" 'needs its own worktree'; check kill -0 "$multi_pid"
 wait "$multi_pid"; multi_a=$?; check test "$multi_a" -eq 0
 # Capture the registry from inside each stage, including the fix Verify.
@@ -815,7 +832,7 @@ reset_case; REMOVE_CHAIN_RECORD=1; export REMOVE_CHAIN_RECORD; run_chain; unset 
 name='missing review registry is infrastructure failure'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot read tree'
 # A real chain record guards manual run IDs, and stopping prevents the next stage.
 reset_case; CODER_SLEEP=15; export CODER_SLEEP
-"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stop-chain.out" 2>&1 & chain_pid=$!
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/stop-chain.out" 2>&1 & chain_pid=$!
 tries=0; while [[ ! -f $AGENT_RUNS_DIR/chains/task.json || ! -s $T/calls ]] && [[ $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
 for run_id in task task-review; do
  "$SOURCE/bin/agent-run" "$run_id" -- true >"$T/owner.out" 2>&1; owner_code=$?
@@ -853,7 +870,7 @@ python3 "$SOURCE/lib/chain_registry.py" owner task; owner_code=$?
 name='finished chain does not own id'; check test "$owner_code" -eq 0
 "$SOURCE/bin/agent-chain" --wait task >"$T/stopped-wait" 2>&1; wait_code=$?; check test "$wait_code" -eq 6; check contains "$T/stopped-wait" 'task NEEDS-PM: stopped by agent-stop'
 reset_case; REVIEW_SLEEP=15; export REVIEW_SLEEP
-"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stop-review.out" 2>&1 & chain_pid=$!
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/stop-review.out" 2>&1 & chain_pid=$!
 tries=0; while [[ ! -f $T/review-count && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
 AGENT_CHAIN_OWNER=task "$SOURCE/bin/agent-run" task-review --minutes 1 -- bash -c 'sleep 30' >"$T/review-run.out" 2>&1 & review_runner=$!
 tries=0; while [[ ! -f $AGENT_RUNS_DIR/task-review.run.json && $tries -lt 100 ]]; do sleep 0.05; tries=$((tries+1)); done
@@ -895,7 +912,7 @@ start_slow_review() {
   rm -f "$AGENT_RUNS_DIR/chains/task.json"
   "$SOURCE/bin/agent-chain" --wait task >"$T/target-wait" 2>&1 & target_wait_pid=$!
  fi
- "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/swap-original" 2>&1 & chain_pid=$!
+ "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/swap-original" 2>&1 & chain_pid=$!
  tries=0; while [[ ! -s $T/review-count && $tries -lt 200 ]]; do sleep 0.05; tries=$((tries+1)); done
  unset REVIEW_GATE
 }
@@ -1060,7 +1077,7 @@ failed_verify_chain; touch "$T/verify-green"; printf changed >> tracked
 name='replacement after verify failed and hand fix reruns verify'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.log 'Replacement: rerunning Verify after PM fix (NEEDS-PM: verify failed:'; check contains build/logs/task.chain.md 'State: READY'; check count_is agent-deepseek 1; check entry_verified true
 git checkout -- tracked
 reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
-"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task >/dev/null 2>&1
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task prompt >/dev/null 2>&1
 python3 - "$AGENT_RUNS_DIR/chains/task.entry" <<'PYLEGACY'
 import json,sys
 p=sys.argv[1]; entry=json.load(open(p)); del entry['verify_passed']; json.dump(entry,open(p,'w'))
@@ -1068,7 +1085,7 @@ PYLEGACY
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 name='entry without verify_passed counts as verified'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check test "$(cat "$T/check-count")" -eq 1
 reset_case
-"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex -- agent-agy task >"$T/swap" 2>&1; swap_code=$?
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex -- agent-agy task prompt >"$T/swap" 2>&1; swap_code=$?
 name='bare codex reviewer names the form'; check test "$swap_code" -eq 2; check contains "$T/swap" 'use codex:<model|key>'
 "$SOURCE/bin/agent-chain" >"$T/swap" 2>&1; swap_code=$?
 name='usage lists reviewer forms'; check test "$swap_code" -eq 2; check contains "$T/swap" 'codex:<model|key>'
@@ -1138,7 +1155,7 @@ name='fix round refreshes the checkpoint'; check test "$code" -eq 0; check conta
 "$SOURCE/bin/agent-chain" --replace-reviewer no-such-chain --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 name='replacement refuses unknown ID'; check test "$swap_code" -eq 2; check contains "$T/swap" 'unknown ID'
 for target in 0 nope 15; do
- "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --review-minutes 15 --review-target "$target" -- agent-agy task >"$T/swap" 2>&1; swap_code=$?
+ "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --review-minutes 15 --review-target "$target" -- agent-agy task prompt >"$T/swap" 2>&1; swap_code=$?
  name='invalid review target'; check test "$swap_code" -eq 2
 done
 unset AGENT_CHAIN_WAIT_POLL_SECONDS
@@ -1210,19 +1227,19 @@ name='replace plain READY can fix'; check test "$swap_code" -eq 0; check contain
 # AK-peak-review: DeepSeek review peak gate and --allow-peak.
 PEAK_MSG='agent-chain: --reviewer deepseek is in a peak window (deepseek-flash); ask the user, then pass --allow-peak, or pick another reviewer'
 reset_case
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" peak-deny --brief brief.md --reviewer deepseek -- agent-agy peak-deny >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" peak-deny --brief brief.md --reviewer deepseek -- agent-agy peak-deny prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='peak refuses deepseek reviewer without allow-peak'; check test "$code" -eq 2; check test "$(wc -l < "$T/stderr" | tr -d ' ')" -eq 1; check test "$(cat "$T/stderr")" = "$PEAK_MSG"; check test ! -s "$T/calls"; check test ! -e "$AGENT_RUNS_DIR/chains/peak-deny.json"
 reset_case
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek --allow-peak -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='peak accepts deepseek reviewer with allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-deepseek 1
 reset_case
-AGENT_KIT_NOW=2026-11-26T11:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T11:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='off-peak accepts deepseek reviewer without allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-deepseek 1
 reset_case
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='peak accepts codex reviewer without allow-peak'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-codex 1
 reset_case
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-6-luna --allow-peak -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='peak ignores allow-peak on non-deepseek reviewer'; check test "$code" -eq 0; check count_is agent-agy 1; check count_is agent-codex 1
 reset_case; run_chain; : > "$T/calls"
 AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/stdout" 2>"$T/stderr"; swap_code=$?
@@ -1230,10 +1247,10 @@ name='replace-reviewer refuses deepseek in peak without allow-peak'; check test 
 AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek --allow-peak >"$T/stdout" 2>"$T/stderr"; swap_code=$?
 name='replace-reviewer accepts deepseek in peak with allow-peak'; check test "$swap_code" -eq 0; check count_is agent-deepseek 1
 reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --allow-peak -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --brief brief.md --no-review --allow-peak -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='no-review rejects allow-peak'; check test "$code" -eq 2; check test ! -s "$T/calls"
 reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
-AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --allow-peak --detach --brief brief.md --reviewer deepseek -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+AGENT_KIT_NOW=2026-11-26T07:00:00Z "$SOURCE/bin/agent-chain" task --allow-peak --detach --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='detach accepts allow-peak before detach'; check test "$code" -eq 0
 "$SOURCE/bin/agent-chain" --wait task --new >/dev/null 2>&1; check test "$?" -eq 0
 
