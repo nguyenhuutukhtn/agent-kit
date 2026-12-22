@@ -481,16 +481,22 @@ def wait(args):
         missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
         if missing:
             if time.monotonic() >= register_deadline:
+                unknown = False
                 for ident, record in zip(args, records):
                     if ident in missing:
-                        # --new: an old terminal record is not the chain this wait is about.
-                        print(('no new chain ' if record is not None else 'no chain ') + ident, file=sys.stderr)
+                        if record is None:
+                            # Unknown ID: distinct from a usage error (exit 2).
+                            print('no such chain ' + ident, file=sys.stderr)
+                            unknown = True
+                        else:
+                            # --new: an old terminal record is not the chain this wait is about.
+                            print('no new chain ' + ident, file=sys.stderr)
                     elif record is not None:
                         # The other IDs still report their own state before we exit on the stale one.
                         print(record['id'], record['state'])
                         if record['state'] != 'running':
                             print('chain: ' + os.path.join(record.get('logs_root', record['root']), 'build/logs', record['id'] + '.chain.md'))
-                return 2
+                return 7 if unknown else 2
             time.sleep(min(poll_seconds, max(0, register_deadline - time.monotonic())))
             continue
         crossed = [r for r in records if r.get('state') == 'running' and r.get('phase') == 'review' and r.get('review_over_target') and (r['id'] not in seen_over or seen_over[r['id']] != r.get('review_started'))]

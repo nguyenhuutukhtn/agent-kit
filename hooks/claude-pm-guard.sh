@@ -101,6 +101,25 @@ def shell_segments(cmd):
     if words: segments.append((words, False))
     return segments
 
+def tool_response_text(payload):
+    response = payload.get("tool_response")
+    if isinstance(response, str):
+        return response
+    if isinstance(response, dict):
+        parts = []
+        for key in ("stdout", "stderr", "output", "text", "content"):
+            value = response.get(key)
+            if isinstance(value, str):
+                parts.append(value)
+        return "\n".join(parts)
+    return ""
+
+def detached_launch_ok(payload, ident):
+    text = tool_response_text(payload)
+    if not text:
+        return False
+    return re.search(r"(?m)^agent-chain: %s detached pid \d+ log " % re.escape(ident), text) is not None
+
 def is_poll_command(name, args):
     if name in ("agent-status", "agent-asking"): return True
     if name == "agent-chain" and ("--status" in args or "--wait" in args): return True
@@ -196,6 +215,8 @@ try:
                     deny = "agent-kit launch guard: launch the worker, then run agent-wait %s with run_in_background (agent-wait %s in the background). Set AGENT_KIT_NO_WAIT_GUARD=1 to allow." % (ids, ids)
             else:
                 for ident in detached_ids:
+                    if not detached_launch_ok(p, ident):
+                        continue
                     warnings.append("launched %s: register a background wait now (agent-wait %s with run_in_background)" % (ident, ident))
         if not pre:
             wait = chain_wait

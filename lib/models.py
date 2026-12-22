@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -440,6 +441,24 @@ def peak_main(argv):
     return 1
 
 
+def normalize_opencode_launch(launch, role, model_id):
+    """Give an opencode launch the picked role and its built-in model when the row omitted them."""
+    if not launch:
+        return launch
+    argv = shlex.split(launch)
+    if "--role" in argv:
+        index = argv.index("--role")
+        if index + 1 < len(argv):
+            argv[index + 1] = role
+        else:
+            argv.append(role)
+    else:
+        argv.extend(["--role", role])
+    if (model_id.startswith("opencode/") or model_id.startswith("opencode-go/")) and "--model" not in argv:
+        argv.extend(["--model", model_id])
+    return " ".join(arg if arg == "<ID>" else shlex.quote(arg) for arg in argv)
+
+
 def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
     key = routing_key(data, role, size, risk)
@@ -495,7 +514,10 @@ def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
             "minutes": minutes,
             "ask": ask,
             "quota": "skipped",
-            "launch": launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)).replace("{model}", model["id"]),
+            "launch": normalize_opencode_launch(
+                launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)).replace("{model}", model["id"]),
+                role, model["id"]) if model["tool"] == "opencode" else
+                launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)).replace("{model}", model["id"]),
             "note": model["note"],
         }
         if "accounts" in model:
@@ -819,6 +841,12 @@ def resolve_main(argv):
             if model.get("id") == args.name:
                 print(f"models: {args.name} is a {model.get('tool')} model, not {args.tool}", file=sys.stderr)
                 return 2
+
+    if args.tool == "opencode":
+        keys = [key[6:] for key, model in data.items()
+                if key.startswith("model.") and isinstance(model, dict) and model.get("tool") == "opencode"]
+        print(f"models: unknown opencode key '{args.name}'; valid keys: {', '.join(keys)}", file=sys.stderr)
+        return 2
 
     print(args.name)
     return 0

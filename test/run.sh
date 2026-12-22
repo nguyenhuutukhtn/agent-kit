@@ -499,6 +499,9 @@ INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-mo
 EXT_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/extension/package.json")"
 env HOME="$INST" CODEX_HOME="$INST/.codex" bash "$HERE/install.sh" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
+prompts_ok=yes
+for prompt in code fix test review; do cmp -s "$HERE/share/prompts/$prompt" "$INST/.local/share/agent-kit/share/prompts/$prompt" || prompts_ok=no; done
+ok "install copies share prompts" "$prompts_ok" "yes"
 ok "install leaves no ~/.local/test" "$([[ -e "$INST/.local/test" ]] && echo yes || echo no)" "no"
 ok "install puts fake_agent in share/test" "$([[ -f "$INST/.local/share/agent-kit/test/fake_agent.sh" ]] && echo yes || echo no)" "yes"
 ok "install puts USER.md in share" "$([[ -f "$INST/.local/share/agent-kit/USER.md" ]] && echo yes || echo no)" "yes"
@@ -525,6 +528,14 @@ ok "doctor failing probe is MISSING" "$(grep -Ec '^MISSING agent qwen ' "$T/doct
 ok "doctor claude is info, never WARN or MISSING" "$(grep -Fxc 'info agent claude not found (required for agent-claude)' "$T/doctor.out")|$(grep -Ec '^(WARN|MISSING) agent claude ' "$T/doctor.out")" "1|0"
 ok "doctor runs --version probe" "$(cat "$DOCTOR_LOG")" "--version"
 ok "doctor claude sessions line" "$(grep -Ec '^(ok|WARN) claude sessions [0-9]+ in this repo' "$T/doctor.out")" "1"
+
+DOCTOR_SHARE_HOME="$T/doctor-share-home"; mkdir -p "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts"
+cp "$HERE/share/models.toml" "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/models.toml"
+cp "$HERE"/share/prompts/* "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts/"
+rm -f "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts/test"
+printf 'different\n' >>"$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts/fix"
+(cd "$REPO" && env AGENT_KIT_SOURCE="$HERE" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_SHARE_HOME" PATH="$DOCTOR_SHARE_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-share.out" 2>&1)
+ok "doctor reports missing and different share files" "$(grep -Ec '^WARN installed share copy share/prompts/test missing' "$T/doctor-share.out")|$(grep -Ec '^WARN installed share copy share/prompts/fix differs' "$T/doctor-share.out")" "1|1"
 
 DOCTOR_PATH_HOME="$T/doctor-path-home"; DOCTOR_PATH_BIN="$T/doctor-path-bin"
 mkdir -p "$DOCTOR_PATH_HOME/.local/bin" "$DOCTOR_PATH_BIN"

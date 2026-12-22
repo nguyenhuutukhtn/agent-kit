@@ -47,17 +47,6 @@ if not ids:
 
 runs_dir = os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs')
 chains_dir = os.path.join(runs_dir, 'chains')
-chain_ids = []
-run_ids = []
-for ident in ids:
-    if re.fullmatch(r'[A-Za-z0-9._-]+', ident) and os.path.isfile(os.path.join(chains_dir, ident + '.json')):
-        chain_ids.append(ident)
-    elif re.fullmatch(r'[A-Za-z0-9._-]+', ident) and runstatus.read_record(ident) is not None:
-        run_ids.append(ident)
-    else:
-        print('agent-wait: unknown ID ' + ident, file=sys.stderr)
-        raise SystemExit(3)
-
 deadline = time.monotonic() + minutes * 60 if minutes is not None else None
 try:
     poll = float(os.environ.get('AGENT_WAIT_POLL_SECONDS', '1'))
@@ -65,6 +54,47 @@ try:
         poll = 1.0
 except ValueError:
     poll = 1.0
+try:
+    register_seconds = float(os.environ.get('AGENT_WAIT_REGISTER_SECONDS', '5'))
+    if not math.isfinite(register_seconds):
+        register_seconds = 5.0
+except ValueError:
+    register_seconds = 5.0
+register_deadline = time.monotonic() + max(0.0, register_seconds)
+
+def classify(ident):
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', ident):
+        return 'invalid'
+    if os.path.isfile(os.path.join(chains_dir, ident + '.json')):
+        return 'chain'
+    if runstatus.read_record(ident) is not None:
+        return 'run'
+    return None
+
+while True:
+    kinds = [(ident, classify(ident)) for ident in ids]
+    invalid = [ident for ident, kind in kinds if kind == 'invalid']
+    if invalid:
+        print('agent-wait: unknown ID ' + invalid[0], file=sys.stderr)
+        raise SystemExit(3)
+    missing = [ident for ident, kind in kinds if kind is None]
+    if not missing:
+        break
+    now = time.monotonic()
+    grace_left = register_deadline - now
+    if grace_left <= 0:
+        print('agent-wait: unknown ID ' + missing[0], file=sys.stderr)
+        raise SystemExit(3)
+    if deadline is not None and deadline - now <= 0:
+        raise SystemExit(124)
+    sleep_for = min(poll, grace_left)
+    if deadline is not None:
+        sleep_for = min(sleep_for, max(0.0, deadline - now))
+    if sleep_for > 0:
+        time.sleep(sleep_for)
+
+chain_ids = [ident for ident, kind in kinds if kind == 'chain']
+run_ids = [ident for ident, kind in kinds if kind == 'run']
 
 chain_final = {}
 pending_chains = list(chain_ids)

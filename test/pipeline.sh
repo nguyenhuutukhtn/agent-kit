@@ -229,7 +229,7 @@ reset_repo() {
     git checkout -q -- app.txt other.txt
     git update-ref refs/remotes/origin/main refs/heads/main
     rm -f .agent-kit.toml
-    rm -rf build/logs docs/prompts test/accept.sh
+    rm -rf build/logs docs/prompts docs/reports docs/custom test/accept.sh
     mkdir -p build/logs
     rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/coder-count.* "$T"/pick-calls.log
     rm -f "$AGENT_RUNS_DIR"/chains/*.json "$AGENT_RUNS_DIR"/chains/*.entry "$AGENT_RUNS_DIR"/chains/*.pipeline.json "$AGENT_RUNS_DIR"/chains/*.check.json
@@ -321,31 +321,68 @@ e3=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.arg
 ok "check runs once on unchanged tree (check-reuse) and reruns on changed tree" "$([[ $rc1 -eq 0 && $rc2 -eq 0 && $rc3 -eq 0 && $c1 -eq 1 && $c2 -eq 1 && $e2 == check-reuse && $c3 -eq 2 && $e3 == pass ]] && echo 1 || echo 0)"
 
 # ==============================================================================
-# 4. --rerun --from review: matching tree works; different tree refuses naming stage & both hashes
+# 4. --rerun --from review: matching tree skips Verify; changed tree reruns Verify then review
 # ==============================================================================
 reset_repo
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 "$SOURCE/bin/agent-chain" RR1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy RR1 prompt >"$T/rr1.out" 2>&1
-rec_tree=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$AGENT_RUNS_DIR/chains/RR1.pipeline.json")
 "$SOURCE/bin/agent-chain" --rerun RR1 --from review >"$T/rr2.out" 2>"$T/rr2.err"
 rc_same=$?
 rr_coder_cnt=$(cat "$T/coder-count.RR1")
 rr_rev_cnt=$(cat "$T/review-count.RR1")
-ok "--rerun --from review with matching tree skips code/verify and succeeds" "$([[ $rc_same -eq 0 && $rr_coder_cnt -eq 1 && $rr_rev_cnt -eq 2 ]] && echo 1 || echo 0)"
+rr_verify_attempt=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["verify"]["attempt"])' "$AGENT_RUNS_DIR/chains/RR1.pipeline.json")
+ok "--rerun --from review with matching tree skips code/verify and succeeds" "$([[ $rc_same -eq 0 && $rr_coder_cnt -eq 1 && $rr_rev_cnt -eq 2 && $rr_verify_attempt -eq 1 ]] && echo 1 || echo 0)"
 
 printf 'diverged\n' >> app.txt
 "$SOURCE/bin/agent-chain" --rerun RR1 --from review >"$T/rr3.out" 2>"$T/rr3.err"
 rc_diff=$?
-err_diff=$(cat "$T/rr3.err")
-# Must name an upstream stage (code or verify) and both 64-char hex hashes (recorded + current).
-python3 - "$err_diff" "$rec_tree" <<'PY' && diff_msg_ok=1 || diff_msg_ok=0
-import re, sys
-msg, rec = sys.argv[1], sys.argv[2]
-assert ('code' in msg or 'verify' in msg), msg
-hashes = re.findall(r'[0-9a-f]{64}', msg)
-assert len(hashes) >= 2 and rec in hashes and hashes[0] != hashes[1], (msg, hashes, rec)
+rr3_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/RR1.pipeline.json" "$T/coder-count.RR1" "$T/review-count.RR1" <<'PY' && rr3_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['verify']['status'] == 'pass' and s['verify']['attempt'] == 2, s['verify']
+assert s['review']['status'] == 'pass' and s['review']['attempt'] == 3, s['review']
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 3
 PY
-ok "--rerun --from review refuses changed tree naming upstream stage and both hashes" "$([[ $rc_diff -eq 2 && $diff_msg_ok -eq 1 ]] && echo 1 || echo 0)"
+ok "--rerun --from review with changed tree reruns Verify then review without coder" "$([[ $rc_diff -eq 0 && $rr3_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+cat > "$T/brief-verify-fail.md" <<'MD'
+# RVF — Verify fails after hand fix
+Size: S · Owns: `app.txt`
+
+## Output
+- Add greeting output
+
+## Verify
+```sh
+test -f okfile
+```
+MD
+touch okfile
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" RVF --brief "$T/brief-verify-fail.md" --reviewer deepseek -- agent-agy RVF prompt >"$T/rvf1.out" 2>&1
+rvf_rc=$?
+rm -f okfile
+printf 'hand-fix\n' >> app.txt
+"$SOURCE/bin/agent-chain" --rerun RVF --from review >"$T/rvf2.out" 2>&1
+rvf_rerun_rc=$?
+rvf_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/RVF.pipeline.json" "$T/coder-count.RVF" "$T/review-count.RVF" <<'PY' && rvf_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'].startswith('NEEDS-PM: verify failed:'), p['state']
+assert s['verify']['status'] == 'fail' and s['verify']['attempt'] == 2, s['verify']
+assert s['review']['status'] == 'pending', s['review']
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+rm -f okfile
+ok "changed tree + failing Verify stops before review" "$([[ $rvf_rc -eq 0 && $rvf_rerun_rc -eq 6 && $rvf_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
 # 5. Chain killed mid-review -> --wait reports NEEDS-PM naming review; --rerun --from review recovers
@@ -1029,6 +1066,93 @@ stgs_test=$(python3 -c 'import json,sys; s={x["name"]:x["status"] for x in json.
 ok "Stages: code, test, review, check, pr on S task honors test" "$([[ $stgs_rc -eq 0 && $stgs_test == pass && -f "$T/test-count.STGS" ]] && echo 1 || echo 0)"
 
 # ==============================================================================
+# 17b. --no-tester flag and Stages header: skip test on M/risky, summary shows skipped;
+#      header + flag match; defaults still run test for M/L/Risk high and skip for S
+# ==============================================================================
+reset_repo
+cat > "$T/brief-nt-m.md" <<'MD'
+# NTM — M task with --no-tester
+Size: M · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" NTM --no-tester --brief "$T/brief-nt-m.md" --reviewer deepseek -- agent-agy NTM prompt >"$T/ntm.out" 2>"$T/ntm.err"
+ntm_rc=$?
+ntm_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/NTM.pipeline.json" <<'PY' && ntm_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x["name"]: x for x in p["stages"]}
+assert p["state"] == "READY", p
+assert s["test"]["status"] == "skipped" and s["test"]["edge"] == "no-tester", s["test"]
+assert s["review"]["status"] == "pass" and s["join"]["status"] == "pass", s
+PY
+ntm_sum=$(cat build/logs/NTM.chain.md 2>/dev/null || true)
+ok "--no-tester on M skips test (status=skipped, summary shows skipped not failed)" "$([[ $ntm_rc -eq 0 && $ntm_ok -eq 1 && ! -f "$T/test-count.NTM" && "$ntm_sum" == *"test: skipped (no-tester)"* && "$ntm_sum" != *"Test verdict: FAIL"* ]] && echo 1 || echo 0)"
+
+reset_repo
+cat > "$T/brief-nt-rh.md" <<'MD'
+# NTRH — high-risk task with --no-tester
+Size: S · Risk: high · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" NTRH --no-tester --brief "$T/brief-nt-rh.md" --reviewer deepseek -- agent-agy NTRH prompt >"$T/ntrh.out" 2>"$T/ntrh.err"
+ntrh_rc=$?
+ntrh_test=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["test"]["status"], s["test"]["edge"])' "$AGENT_RUNS_DIR/chains/NTRH.pipeline.json" 2>/dev/null || true)
+ntrh_sum=$(cat build/logs/NTRH.chain.md 2>/dev/null || true)
+ok "--no-tester on Risk: high skips test (status=skipped, summary shows skipped)" "$([[ $ntrh_rc -eq 0 && "$ntrh_test" == "skipped no-tester" && ! -f "$T/test-count.NTRH" && "$ntrh_sum" == *"test: skipped (no-tester)"* ]] && echo 1 || echo 0)"
+
+reset_repo
+cat > "$T/brief-nt-hdr.md" <<'MD'
+# NTH — M task with Stages lacking test
+Size: M · Stages: code, review · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" NTH --brief "$T/brief-nt-hdr.md" --reviewer deepseek -- agent-agy NTH prompt >"$T/nth.out" 2>"$T/nth.err"
+nth_rc=$?
+nth_test=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; print(s["test"]["status"], s["test"]["edge"])' "$AGENT_RUNS_DIR/chains/NTH.pipeline.json" 2>/dev/null || true)
+nth_sum=$(cat build/logs/NTH.chain.md 2>/dev/null || true)
+ok "Stages header lacking test on M skips test (status=skipped, summary shows skipped)" "$([[ $nth_rc -eq 0 && "$nth_test" == "skipped not-in-stages" && ! -f "$T/test-count.NTH" && "$nth_sum" == *"test: skipped (not-in-stages)"* ]] && echo 1 || echo 0)"
+
+reset_repo
+"$SOURCE/bin/agent-chain" NTB --no-tester --brief "$T/brief-nt-hdr.md" --reviewer deepseek -- agent-agy NTB prompt >"$T/ntb.out" 2>"$T/ntb.err"
+ntb_rc=$?
+ntb_test=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["test"]["status"], s["test"]["edge"])' "$AGENT_RUNS_DIR/chains/NTB.pipeline.json" 2>/dev/null || true)
+ntb_sum=$(cat build/logs/NTB.chain.md 2>/dev/null || true)
+ok "--no-tester with Stages header lacking test matches header-only result" "$([[ $ntb_rc -eq 0 && "$ntb_test" == "$nth_test" && "$ntb_sum" == *"test: skipped (not-in-stages)"* && ! -f "$T/test-count.NTB" ]] && echo 1 || echo 0)"
+
+python3 - "$SOURCE/lib" <<'PY' && default_plan_ok=1 || default_plan_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+m = "Size: M · Owns: `app.txt`\n"
+l = "Size: L · Owns: `app.txt`\n"
+s = "Size: S · Owns: `app.txt`\n"
+rh = "Size: S · Risk: high · Owns: `app.txt`\n"
+assert pipeline.stage_plan(m)["run_test"] is True
+assert pipeline.stage_plan(l)["run_test"] is True
+assert pipeline.stage_plan(rh)["run_test"] is True
+assert pipeline.stage_plan(s)["run_test"] is False
+assert pipeline.stage_plan(s)["test_skip_edge"] == "size-S"
+assert pipeline.stage_plan(m, no_tester=True)["run_test"] is False
+assert pipeline.stage_plan(m, no_tester=True)["test_skip_edge"] == "no-tester"
+assert pipeline.stage_plan(rh, no_tester=True)["run_test"] is False
+assert pipeline.stage_plan("Size: M · Stages: code, review · Owns: `app.txt`\n")["run_test"] is False
+PY
+ok "default test policy unchanged; --no-tester and Stages override M/L/Risk high" "$default_plan_ok"
+
+# ==============================================================================
 # 18. Auto route: Risk high enforces different reviewer family; Risk low may match
 # ==============================================================================
 reset_repo
@@ -1628,6 +1752,63 @@ qccl1_ok=$(grep -c $'^agent-claude\tQCCL1-test\t--model\tsonnet\t--role\treview\
 ok "End-to-end tester launch succeeds for opencode (auto + explicit) and claude with valid --role review" "$([[ $qcoc1_rc -eq 0 && $qcoc1_ok -eq 1 && $qcoc2_rc -eq 0 && $qcoc2_ok -eq 1 && $qccl1_rc -eq 0 && $qccl1_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
+# 26b. AK-chain-opencode-reviewer: opencode-go first auto route for review/qc and explicit tester
+# ==============================================================================
+cat > "$T/models-opencode-go.toml" <<'TOML'
+[routing]
+coding = ["opencode-go"]
+review = ["opencode-go"]
+review_high = ["opencode-go"]
+qc = ["opencode-go"]
+[model.opencode-go]
+like = "opencode-free"
+id = "opencode-go/deepseek-v4.1-flash"
+roles = ["coding", "research", "review", "qc"]
+launch = "agent-opencode {ID} --role coding --minutes {minutes}"
+status = "active"
+TOML
+reset_repo
+cat > .agent-kit.toml <<'EOF'
+[agents]
+allowed = ["opencode", "codex", "deepseek", "qwen", "claude", "agy"]
+EOF
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" OCGO1 --detach --brief "$T/brief-m.md" >"$T/ocgo1.out" 2>"$T/ocgo1.err"
+ocgo1_det_rc=$?
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" --wait OCGO1 --minutes 1 >"$T/ocgo1.wait" 2>&1
+ocgo1_wait_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/OCGO1.pipeline.json" "$T/calls" <<'PY' && ocgo1_ok=1 || ocgo1_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+calls = open(sys.argv[2]).read()
+assert p['state'] == 'READY', p
+s = {x['name']: x for x in p['stages']}
+for name in ('code', 'test', 'review'):
+    assert s[name]['agent'] == 'opencode' and s[name]['model'] == 'opencode-go/deepseek-v4.1-flash', s[name]
+lines = calls.splitlines()
+for ident, role in (('OCGO1-test', 'review'), ('OCGO1-review', 'review')):
+    assert any(line.startswith(f'agent-opencode\t{ident}\t') and f'\t--role\t{role}\t' in line
+               and '\t--model\topencode-go/deepseek-v4.1-flash\t' in line for line in lines), (ident, lines)
+assert 'deepseek-ai/deepseek-v4.1-flash-1017' not in calls, calls
+PY
+ok "Auto route with opencode-go first launches that model for code/review/qc and records it per stage" "$([[ $ocgo1_det_rc -eq 0 && $ocgo1_wait_rc -eq 0 && $ocgo1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" OCE2 --brief "$T/brief-m.md" --reviewer deepseek --tester opencode:opencode-go -- agent-agy OCE2 prompt >"$T/oce2.out" 2>"$T/oce2.err"
+oce2_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/OCE2.pipeline.json" "$T/calls" <<'PY' && oce2_ok=1 || oce2_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+calls = open(sys.argv[2]).read()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['agent'] == 'opencode' and s['test']['model'] == 'opencode-go/deepseek-v4.1-flash', s['test']
+assert 'agent-opencode\tOCE2-test\t--model\topencode-go/deepseek-v4.1-flash\t--role\treview\t' in calls, calls
+PY
+ok "Explicit --tester opencode:opencode-go launches the resolved model in the review role" "$([[ $oce2_rc -eq 0 && $oce2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
 # 27. Tester smoke: agent-task required only when needed; full-script command/stub inspection (>30 lines)
 # ==============================================================================
 reset_repo
@@ -2030,5 +2211,89 @@ for bad_line in (
     assert not passed and any("bullet 2" in m and "not done" in m for m in missing), (bad_line, passed, missing)
 PY
 ok "acceptance gate allows todo/wip in ordinary prose while refusing unchecked box or explicit status: not done" "$prose_not_done_ok"
+
+# ==============================================================================
+# 35. Acceptance gate reads .out plus the report file; --from gate and --from verify recover
+# ==============================================================================
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE1.md
+"$SOURCE/bin/agent-chain" GATE1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE1 prompt >"$T/gate1.out" 2>"$T/gate1.err"
+gate1_rc=$?
+gate1_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE1.pipeline.json" "$T/coder-count.GATE1" "$T/review-count.GATE1" <<'PY' && gate1_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "acceptance gate reads the report file when .out has no mapping" "$([[ $gate1_rc -eq 0 && $gate1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" GATE2 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE2 prompt >"$T/gate2.out" 2>"$T/gate2.err"
+gate2_rc=$?
+gate2_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/GATE2.pipeline.json")
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE2.md
+"$SOURCE/bin/agent-chain" --rerun GATE2 --from gate >"$T/gate2b.out" 2>&1
+gate2_rerun_rc=$?
+gate2_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE2.pipeline.json" "$T/coder-count.GATE2" "$T/review-count.GATE2" "$gate2_state" <<'PY' && gate2_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert sys.argv[4].startswith('NEEDS-PM: acceptance gate:'), sys.argv[4]
+assert 'build/logs/GATE2.out' in sys.argv[4] and 'docs/reports/GATE2.md' in sys.argv[4], sys.argv[4]
+assert s['code']['status'] == 'pass' and s['code']['edge'] == 'gate-rerun', s['code']
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "acceptance gate failure names files read; --from gate reruns gate, Verify and review without coder" "$([[ $gate2_rc -eq 6 && $gate2_rerun_rc -eq 0 && $gate2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" GATE3 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE3 prompt >"$T/gate3.out" 2>"$T/gate3.err"
+gate3_rc=$?
+"$SOURCE/bin/agent-chain" --rerun GATE3 --from verify >"$T/gate3b.out" 2>&1
+gate3_bad_rc=$?
+gate3_bad_verify=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["verify"]["status"], s["verify"]["attempt"])' "$AGENT_RUNS_DIR/chains/GATE3.pipeline.json")
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE3.md
+"$SOURCE/bin/agent-chain" --rerun GATE3 --from verify >"$T/gate3c.out" 2>&1
+gate3_rc2=$?
+gate3_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE3.pipeline.json" "$T/coder-count.GATE3" "$T/review-count.GATE3" "$gate3_bad_verify" <<'PY' && gate3_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert sys.argv[4] == 'pending 0', sys.argv[4]
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "--from verify after gate failure reruns the gate first" "$([[ $gate3_rc -eq 6 && $gate3_bad_rc -eq 6 && $gate3_rc2 -eq 0 && $gate3_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+python3 - "$SOURCE/lib" <<'PY' && gate_path_ok=1 || gate_path_ok=0
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+root = os.getcwd()
+brief = "## Output\n- Deliverable one\n\nReport: `docs/custom/REP.md`\n"
+os.makedirs('docs/custom', exist_ok=True)
+open('docs/custom/REP.md', 'w').write('- Deliverable one — app.txt:1\n')
+files = pipeline.acceptance_report_files(brief, root, 'REP')
+labels = [x[0] for x in files]
+assert 'build/logs/REP.out' in labels and 'docs/custom/REP.md' in labels, labels
+PY
+ok "acceptance gate report path named by the brief is read" "$gate_path_ok"
 
 exit "$FAIL"

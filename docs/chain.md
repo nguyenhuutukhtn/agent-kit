@@ -39,7 +39,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 - Stage statuses: `pending`, `running`, `pass`, `fail`, `held`, `skipped`.
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
-- Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) and `--wait` exit codes (`0` READY, `4` question, `5` review over target, `6` NEEDS-PM) remain unchanged.
+- Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) remain unchanged. `--wait` exit codes: `0` READY, `2` usage error, `3` timeout (`--minutes`), `4` question, `5` review over target, `6` NEEDS-PM, `7` unknown ID (`no such chain <ID>` on stderr after the registration grace `AGENT_CHAIN_WAIT_REGISTER_SECONDS`).
 
 ## HELD (Worker Questions)
 
@@ -52,14 +52,16 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Acceptance Gate
 
 - Mapping rule: map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (a file path, line reference, or code span; bare words such as `verified`, `tested`, or `passed` do not count) and none marked not done.
-- If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) is checked against this rule (scoping to the report's Output section when present).
-- A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item and stating the mapping rule—and ends the chain in `NEEDS-PM`, never `READY`.
+- If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) plus the report file `<pm_dir>/reports/<ID>.md` (or the report path the brief names) are checked against this rule (scoping to the report's Output section when present); a mapping found in either passes.
+- A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item, stating the mapping rule, and naming the files read—and ends the chain in `NEEDS-PM`, never `READY`.
+- After a gate failure, `--rerun <ID> --from gate` re-runs only the gate and, if it passes, continues to Verify and review without relaunching the coder; `--rerun <ID> --from verify` runs the gate first.
 
 ## Fork / Join (`test || review` -> `join`)
 
 - `test` runs a fresh-session QC tester (`--role qc`) concurrently with `review` after `verify` passes.
 - `test` runs for briefs with header `Size: M`, `Size: L`, or `Risk: high`. `Size: S` (without `Risk: high`) marks `test` as `skipped`.
-- Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`).
+- `agent-chain <ID> --no-tester` skips `test` on any brief: the stage is marked `status: "skipped"` with `edge: "no-tester"` and `build/logs/<ID>.chain.md` prints `test: skipped (no-tester)`. A `Stages:` header without `test` does the same with `edge: "not-in-stages"` and `test: skipped (not-in-stages)`; passing `--no-tester` as well produces the same result as the header alone.
+- Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`). `<spec>` accepts `deepseek`, `minimax`, `opencode` (bare deploy.com row), `opencode:<model|key>` (resolved registry row, e.g. `opencode:opencode-go`), `codex:<model|key>`, `agy:<model|key>`, and `claude:<model|key>`.
 - Tester input contains only the brief's Acceptance / Output criteria—never the git diff—and writes `build/logs/<ID>-test.out` ending with `VERDICT: PASS` or `VERDICT: FAIL`.
 - `join` waits for both `test` and `review` to finish before deciding. If they disagree (one `PASS`, one `FAIL`/`FIX`), the failure wins.
 
@@ -90,11 +92,12 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Rerun & Crash Recovery
 
 ```sh
-agent-chain --rerun <ID> --from code|verify|test|review|join|check
+agent-chain --rerun <ID> --from code|verify|gate|test|review|join|check
 ```
 
 - Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
-- Refused (exit `2`) if the current tree differs from the recorded tree hash for any upstream stage that would be skipped, naming both the upstream stage and both tree hashes.
+- A changed tree is not an error: when an upstream stage recorded a different tree, `--rerun` and `--replace-reviewer` rerun Verify on the new tree, then review. If Verify fails on the new tree, the chain stops with the Verify result before review. An unchanged tree keeps the previous behaviour (skipping Verify when it already passed).
+- `--rerun <ID> --from gate` re-runs only the acceptance gate and, if it passes, continues to Verify and review without relaunching the coder; `--from verify` after a gate failure runs the gate first.
 - If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
 
 ## Prompt Templates
@@ -109,8 +112,8 @@ agent-chain --rerun <ID> --from code|verify|test|review|join|check
 
 - An optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) lists which pipeline stages run. Allowed names: `code`, `verify`, `test`, `review`, `join`, `check`, `pr`.
 - Unknown stage names fail `agent-brief lint` (and `agent-chain`) with `<file>:<line>: Stages: unknown stage <name>`.
-- When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`. Listing `test` on a `Size: S` task is honored.
-- When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"`; `Size: M`/`L` or `Risk: high` runs `test`).
+- When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`; a skipped `test` is shown in the summary as `test: skipped (not-in-stages)`. Listing `test` on a `Size: S` task is honored unless `--no-tester` is passed.
+- When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"` and summary `test: skipped (size-S)`; `Size: M`/`L` or `Risk: high` runs `test` unless `--no-tester` is passed).
 
 ## Auto Route Per Stage
 
@@ -122,6 +125,7 @@ agent-chain --rerun <ID> --from code|verify|test|review|join|check
 - For `Risk: high`, the `review` pick excludes the coder's family (`--not-family <coder_family>`); for `Risk: low`, the family may match.
 - If a picked route has `ask=yes` (expensive tier or peak window), the stage enters `status: "held"` with the pick and approval question; the chain stays alive without blocking other chains, and launches the stage once `agent-answer <ID> ...` arrives.
 - When `chain.max_fix_rounds = 2`, fix round 2 escalates one tier above round 1.
+- A picked `opencode` row launches its resolved model with `agent-opencode ... --model <id>` in the review role for both `review` and `qc`; it never falls back to deploy.com.
 - Explicit `--reviewer`, `--tester`, and coder commands still take precedence and preserve existing behaviour.
 
 ## Tester Smoke Pre-Step (`--smoke`)

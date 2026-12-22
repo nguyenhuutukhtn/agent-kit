@@ -21,11 +21,15 @@ for f in "$HERE"/lib/*.py "$HERE"/lib/*.sh; do
         || { echo "install failed: $f -> $dest" >&2; exit 1; }
 done
 echo "copied agent-kit libraries into ~/.local/share/agent-kit/lib"
-if [[ -f "$HERE/share/models.toml" ]]; then
+if [[ -d "$HERE/share" ]]; then
     mkdir -p "$HOME/.local/share/agent-kit/share"
-    dest="$HOME/.local/share/agent-kit/share/models.toml"
-    { cp "$HERE/share/models.toml" "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
-        || { echo "install failed: $HERE/share/models.toml -> $dest" >&2; exit 1; }
+    while IFS= read -r f; do
+        rel=${f#"$HERE"/share/}
+        dest="$HOME/.local/share/agent-kit/share/$rel"
+        mkdir -p "$(dirname "$dest")"
+        { cp "$f" "$dest.tmp.$$" && mv -f "$dest.tmp.$$" "$dest"; } \
+            || { echo "install failed: $f -> $dest" >&2; exit 1; }
+    done < <(find "$HERE/share" -type f)
 fi
 mkdir -p "$HOME/.local/share/agent-kit/hooks" "$HOME/.local/share/agent-kit/test"
 cp "$HERE"/hooks/*.py "$HERE"/hooks/*.sh "$HOME/.local/share/agent-kit/hooks/"
