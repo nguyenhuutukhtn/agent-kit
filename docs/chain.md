@@ -51,7 +51,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 
 ## Acceptance Gate
 
-- Mapping rule: map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence and none marked not done.
+- Mapping rule: map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (a file path, line reference, or code span; bare words such as `verified`, `tested`, or `passed` do not count) and none marked not done.
 - If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) is checked against this rule (scoping to the report's Output section when present).
 - A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item and stating the mapping rule—and ends the chain in `NEEDS-PM`, never `READY`.
 

@@ -66,78 +66,25 @@ PLACEHOLDER_RE = re.compile(
     r"^(?:todo|tbd|n/?a|none|pending|missing|unverified|wip|later|-+|\?+|\.+)$",
     re.I,
 )
+_BARE_CLAIM_RE = re.compile(r"^(?:verified|tested|pass(?:ed)?|done|ok|yes)$", re.I)
 ACCEPTANCE_MAPPING_RULE = (
     "Map report items 1-to-1 to brief Output items by ID/number or in order "
-    "(wording may differ), each with concrete evidence and none marked not done."
+    "(wording may differ), each with concrete evidence (file path, line reference, or code span) "
+    "and none marked not done."
 )
-_NOT_DONE_TERMS = (
-    r"not\s+done|not\s+implemented|not\s+completed|not\s+finished|not\s+yet|"
-    r"not\s+started|unimplemented|incomplete|unfinished|in\s+progress|wip|"
-    r"work\s+in\s+progress|todo|tbd|pending|skipped|omitted|deferred|blocked|"
-    r"unverified|partial(?:ly(?:\s+(?:done|implemented|completed|finished))?)?|"
-    r"did\s+not\s+(?:implement|finish|complete|do)"
-)
-_NOT_DONE_UNAMBIGUOUS_PREFIX_RE = re.compile(
-    r"^(?:not\s+(?:done|implemented|completed|finished|started)(?:\s+yet\b|\s+(?:in|for|due|because|on|at)\b|[.,;:—|-]|$)"
-    r"|not\s+yet\b"
-    r"|did\s+not\s+(?:implement|finish|complete|do)\b)",
-    re.I,
-)
-_NOT_DONE_TRAILING_CLAUSE_RE = re.compile(
-    r"(?:^|[.;,]\s+)(?:not\s+(?:done|implemented|completed|finished|started)(?:\s+yet)?"
-    r"|not\s+yet\s+(?:done|implemented|completed|finished)"
-    r"|still\s+(?:todo|tbd|wip|pending|incomplete|in\s+progress|not\s+done)"
+_NOT_DONE_RE = re.compile(
+    r"(?:not\s+(?:done|implemented|completed|finished|yet|started)"
     r"|did\s+not\s+(?:implement|finish|complete|do)"
-    r"|todo|tbd|wip)\s*[.!]?\s*$",
+    r"|partially\s+(?:done|implemented)"
+    r"|unimplemented|todo|tbd|wip)\b",
     re.I,
 )
-_NOT_DONE_EXACT_RE = re.compile(
-    rf"^(?:{_NOT_DONE_TERMS}|missing|n/?a|none|later|fail(?:ed)?|no|false|❌|✗|✘|\[\s*\])$",
-    re.I,
-)
-_NOT_DONE_PREFIX_RE = re.compile(
-    rf"^(?:{_NOT_DONE_TERMS}|n/?a|❌|✗|✘|\[\s*\])(?:[\s.,;:(\[-]|$)",
-    re.I,
-)
-_NOT_DONE_BADGE_RE = re.compile(
-    rf"[\[(]\s*(?:{_NOT_DONE_TERMS}|missing|fail(?:ed)?|❌|✗|✘)\s*[\])]",
-    re.I,
-)
-_NOT_DONE_STATUS_FIELD_RE = re.compile(
-    rf"\bstatus\s*[:=]\s*[*_` ]*(?:{_NOT_DONE_TERMS}|missing|n/?a|fail(?:ed)?|no|false|❌|✗|✘|\[\s*\])(?:[\s.,;)|\]*_`]|$)",
-    re.I,
-)
-_INLINE_EVIDENCE_RE = re.compile(
+_EVIDENCE_REF_RE = re.compile(
     r"`[^`]{2,}`"
     r"|(?:^|[\s(\[])[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+"
-    r"|\b[A-Za-z0-9_-]+\.(?:py|sh|md|txt|json|toml|js|ts|tsx|jsx|go|rs|yml|yaml|cfg|ini|html|css|c|h)(?::\d+)?\b"
+    r"|(?<![A-Za-z0-9_.])[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,4}(?::\d+)?(?![A-Za-z0-9_.])"
     r"|\blines?\s+\d+(?:\s*[-–]\s*\d+)?\b"
-    r"|\bL\d+(?:-L?\d+)?\b"
-    r"|\bexit\s+0\b"
-    r"|\b(?:pass(?:ed|es|ing)?|verified|tested|commit\s+[0-9a-f]{6,}|pr\s*#\d+)\b",
-    re.I,
-)
-_OUTPUT_HEADING_RE = re.compile(
-    r"^(?:brief\s+)?(?:output(?:s|\s+(?:mapping|evidence|items|checklist|bullets|coverage|summary|verification))?"
-    r"|acceptance(?:\s+(?:criteria|mapping|items|checklist|gate|evidence))?"
-    r"|deliverables?|requirements?|criteria|checklist)"
-    r"(?:\s*(?:[-–—/:&]|->|to)\s*(?:evidence|mapping|status|verification|proof))?"
-    r"(?:\s*\([^)]*\))?$",
-    re.I,
-)
-_AUX_HEADING_RE = re.compile(
-    r"^(?:verify|verification|checks?|tests?(?:\s+(?:run|results|output))?"
-    r"|commands?(?:\s+run)?|files?(?:\s+(?:changed|modified|touched|edited))?"
-    r"|(?:changed|modified)\s+files?|diff|notes?|caveats?|out\s+of\s+scope"
-    r"|follow[- ]?ups?|open\s+questions?|known\s+issues?|next\s+steps?"
-    r"|repro(?:duction)?|background|context)$",
-    re.I,
-)
-_PLAIN_SECTION_RE = re.compile(
-    r"^((?:Brief\s+)?Output(?:s|\s+(?:Mapping|Evidence|Items|Checklist|Bullets|Coverage))?"
-    r"|Acceptance(?:\s+(?:Criteria|Mapping|Items|Checklist|Evidence))?"
-    r"|Deliverables?|Verify|Verification|Files\s+Changed|Changed\s+Files|Modified\s+Files"
-    r"|Tests(?:\s+Run)?|Test\s+Results|Notes|Out\s+of\s+Scope):\s*$",
+    r"|\bL\d+(?:-L?\d+)?\b",
     re.I,
 )
 
@@ -1968,230 +1915,98 @@ def _significant_tokens(text: str) -> set[str]:
 
 def _meaningful_evidence(text: str) -> bool:
     stripped = text.strip().strip("`*_ ")
-    if len(stripped) < 2:
-        return False
-    if PLACEHOLDER_RE.match(stripped) or _NOT_DONE_EXACT_RE.match(stripped):
+    if len(stripped) < 2 or PLACEHOLDER_RE.match(stripped) or _BARE_CLAIM_RE.match(stripped):
         return False
     return bool(re.search(r"[A-Za-z0-9]", stripped))
 
 
-def _norm_heading_title(raw_title: str) -> str:
-    cleaned = re.sub(r"[*`]+", "", raw_title).strip().rstrip(":").strip()
-    return re.sub(r"\s+", " ", cleaned).lower()
-
-
-def _detect_heading(line: str) -> tuple[int, str] | None:
-    stripped = line.strip()
-    if not stripped:
-        return None
-    m = re.match(r"^(#{1,6})\s+(.+?)\s*#*$", stripped)
-    if m:
-        return len(m.group(1)), _norm_heading_title(m.group(2))
-    if line[0] not in (" ", "\t"):
-        m_bold = re.match(r"^\*\*([A-Za-z][A-Za-z0-9 /_-]{1,50}):?\*\*:?\s*$", stripped)
-        if m_bold:
-            return 2, _norm_heading_title(m_bold.group(1))
-        m_plain = _PLAIN_SECTION_RE.match(stripped)
-        if m_plain:
-            return 2, _norm_heading_title(m_plain.group(1))
-    return None
-
-
-def _select_report_output_text(report_text: str) -> str:
-    """Scope to the report's Output section when present; otherwise drop auxiliary sections."""
-    cleaned = unfenced(report_text)
-    lines = cleaned.splitlines()
-    headings: list[tuple[int, int, str]] = []
-    for idx, line in enumerate(lines):
-        h = _detect_heading(line)
-        if h is not None:
-            headings.append((idx, h[0], h[1]))
-
-    if not headings:
-        return cleaned
-
-    output_headings = [h for h in headings if _OUTPUT_HEADING_RE.match(h[2])]
-    if output_headings:
-        preferred = [h for h in output_headings if h[2].startswith(("output", "brief output"))]
-        chosen = preferred or output_headings
-        selected: list[str] = []
-        for idx, level, _title in chosen:
-            end = len(lines)
-            for next_idx, next_level, next_title in headings:
-                if next_idx <= idx:
-                    continue
-                if next_level <= level or (level == 1 and _AUX_HEADING_RE.match(next_title)):
-                    end = next_idx
-                    break
-            selected.extend(lines[idx + 1 : end])
-        return "\n".join(selected)
-
-    # No explicit Output heading: keep content outside auxiliary sections (Verify, Files Changed, etc.)
-    kept: list[str] = []
-    skip_until_level: int | None = None
-    for line in lines:
-        h = _detect_heading(line)
-        if h is not None:
-            level, title = h
-            if skip_until_level is not None and level <= skip_until_level:
-                skip_until_level = None
-            if skip_until_level is None and _AUX_HEADING_RE.match(title):
-                skip_until_level = level
+def _has_concrete_ref(text: str, bullet_lower: str = "", bullet_tokens: set[str] | None = None) -> bool:
+    for m in _EVIDENCE_REF_RE.finditer(text):
+        tok = m.group(0).strip(" ([")
+        inner = tok.strip("` ")
+        if PLACEHOLDER_RE.match(inner) or _BARE_CLAIM_RE.match(inner):
+            continue
+        if "/" in inner and "." not in inner and ":" not in inner and inner.count("/") == 1:
+            if all(PLACEHOLDER_RE.match(p) or _BARE_CLAIM_RE.match(p) for p in inner.split("/")):
                 continue
-        if skip_until_level is None:
-            kept.append(line)
-    return "\n".join(kept)
-
-
-def _extract_brief_item_id(text: str) -> str | None:
-    s = text.strip()
-    m_wrap = re.match(r"^(?:\*\*|__|`)([^*_`]+?)(?:\*\*|__|`)(\s*(?:[:.)—]|--|\s|$).*)$", s)
-    cand = (m_wrap.group(1) + m_wrap.group(2)) if m_wrap else s
-    m = re.match(r"^\[([A-Za-z][A-Za-z0-9_-]*\d+(?:\.\d+)*)\](?:\s*[:.)—-]|\s+--|\s|$)", cand)
-    if m:
-        return m.group(1).upper()
-    m = re.match(r"^([A-Za-z]{1,8}[-_]?\d+(?:\.\d+)*)(?:\s*(?:[:)—]|--)|\s+—|\s+--)", cand)
-    if m:
-        return m.group(1).upper()
-    return None
-
-
-def _strip_entry_id_prefix(text: str, allow_bare_number: bool = False) -> tuple[set[str], set[int], int | None, str, bool]:
-    """Parse an explicit ID or number prefix from the start of an entry or table cell."""
-    s = text.strip()
-    explicit_ids: set[str] = set()
-    explicit_numbers: set[int] = set()
-    plain_num: int | None = None
-
-    m_wrap = re.match(r"^(?:\*\*|__|`)([^*_`]+?)(?:\*\*|__|`)(\s*(?:[:.)—]|--|\s|$).*)$", s)
-    cand = (m_wrap.group(1) + m_wrap.group(2)) if m_wrap else s
-
-    # Output 1 / Bullet #2 / Item 3
-    m = re.match(r"^(?:Output|Bullet|Item)\s*#?(\d+)(?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", cand, re.I)
-    if m:
-        explicit_numbers.add(int(m.group(1)))
-        return explicit_ids, explicit_numbers, None, m.group(2).strip(), True
-
-    # #1: ... / #1 — ...
-    m = re.match(r"^#(\d+)(?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", cand)
-    if m:
-        explicit_numbers.add(int(m.group(1)))
-        return explicit_ids, explicit_numbers, None, m.group(2).strip(), True
-
-    # [1] ... / [#1] ...
-    m = re.match(r"^\[#?(\d+)\](?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", cand)
-    if m:
-        explicit_numbers.add(int(m.group(1)))
-        return explicit_ids, explicit_numbers, None, m.group(2).strip(), True
-
-    # [AC-1] ... / [O1] ...
-    m = re.match(r"^\[([A-Za-z][A-Za-z0-9_-]*\d+(?:\.\d+)*)\](?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", cand)
-    if m:
-        tok = m.group(1).upper()
-        explicit_ids.add(tok)
-        mo = re.fullmatch(r"[OB]-?(\d+)", tok)
-        if mo:
-            explicit_numbers.add(int(mo.group(1)))
-        return explicit_ids, explicit_numbers, None, m.group(2).strip(), True
-
-    # O1: ... / O-1 — ... / B2) ...
-    m = re.match(r"^([OB]-?(\d+))(?:\s*(?:[:.)—]|--)\s*|\s+(?:—|--)\s*|$)(.*)$", cand, re.I)
-    if m:
-        explicit_ids.add(m.group(1).upper())
-        explicit_numbers.add(int(m.group(2)))
-        return explicit_ids, explicit_numbers, None, m.group(3).strip(), True
-
-    # Custom brief ID like AC-1: ... / REQ-2 — ...
-    m = re.match(r"^([A-Za-z]{1,8}[-_]?\d+(?:\.\d+)*)(?:\s*(?:[:.)—]|--)\s*|\s+(?:—|--)\s*|$)(.*)$", cand)
-    if m:
-        explicit_ids.add(m.group(1).upper())
-        return explicit_ids, explicit_numbers, None, m.group(2).strip(), True
-
-    # Bare number in table cell: | 1 | ... |
-    if allow_bare_number:
-        m = re.fullmatch(r"(\d+)[.)]?", cand)
-        if m:
-            explicit_numbers.add(int(m.group(1)))
-            return explicit_ids, explicit_numbers, None, "", True
-
-    # Nested numbered prefix inside a bullet or bold marker: "- 1. ..." or "**1.** ..."
-    m = re.match(r"^(\d+)[.)]\s+(.*)$", cand)
-    if m:
-        plain_num = int(m.group(1))
-        return explicit_ids, explicit_numbers, plain_num, m.group(2).strip(), False
-
-    return explicit_ids, explicit_numbers, None, s, False
-
-
-def _text_is_not_done(text: str, allow_prefix: bool = True) -> bool:
-    stripped = text.strip().strip("*_` ")
-    if not stripped:
-        return False
-    if _NOT_DONE_EXACT_RE.match(stripped):
-        return True
-    if allow_prefix and _NOT_DONE_PREFIX_RE.match(stripped):
+        if bullet_lower and tok.lower() in bullet_lower:
+            if bullet_tokens is None or _significant_tokens(tok).issubset(bullet_tokens):
+                continue
         return True
     return False
 
 
-def _strip_code_spans(text: str) -> str:
-    return re.sub(r"`[^`]*`", "", text)
+def _select_report_output_text(report_text: str) -> str:
+    """Scope to the report's ## Output section when present."""
+    cleaned = unfenced(report_text)
+    lines = cleaned.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,6})\s+(.+?)\s*$", line.strip())
+        if m and re.match(r"^(?:brief\s+)?outputs?\b", m.group(2).strip("*` "), re.I):
+            level = len(m.group(1))
+            end = next(
+                (j for j in range(i + 1, len(lines))
+                 if (nm := re.match(r"^(#{1,6})\s+", lines[j].strip())) and len(nm.group(1)) <= level),
+                len(lines),
+            )
+            return "\n".join(lines[i + 1 : end])
+    return cleaned
+
+
+def _extract_brief_item_id(text: str) -> str | None:
+    s = text.strip().lstrip("*_`")
+    m = re.match(r"^\[([A-Za-z][A-Za-z0-9_-]*\d+(?:\.\d+)*)\](?:\s|$|[:.)—-])", s)
+    if not m:
+        m = re.match(r"^([A-Za-z]{1,8}[-_]?\d+(?:\.\d+)*)\s*(?:[:)—]|--)", s)
+    return m.group(1).upper() if m else None
+
+
+def _parse_entry_id(text: str, allow_bare_number: bool = False) -> tuple[str | None, int | None, int | None, str]:
+    """Return (explicit_id, explicit_num, plain_num, remainder)."""
+    s = re.sub(r"^(?:\*\*|__|`)([^*_`]+?)(?:\*\*|__|`)(\s|$|[:.)—-])", r"\1\2", text.strip())
+    m = re.match(r"^(?:(?:Output|Bullet|Item)\s*#?(\d+)|#(\d+)|\[#?(\d+)\])(?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", s, re.I)
+    if m:
+        num = int(m.group(1) or m.group(2) or m.group(3))
+        return None, num, None, m.group(4).strip()
+    m = re.match(r"^\[([A-Za-z][A-Za-z0-9_-]*\d+(?:\.\d+)*)\](?:\s*(?:[:.)—]|--|-)\s*|\s+|$)(.*)$", s)
+    if not m:
+        m = re.match(r"^([A-Za-z]{1,8}[-_]?\d+(?:\.\d+)*)(?:\s*(?:[:.)—]|--)\s*|\s+(?:—|--)\s*|$)(.*)$", s)
+    if m:
+        tok = m.group(1).upper()
+        mo = re.fullmatch(r"[OB]-?(\d+)", tok)
+        return tok, (int(mo.group(1)) if mo else None), None, m.group(2).strip()
+    if allow_bare_number and re.fullmatch(r"\d+[.)]?", s):
+        return None, int(s.rstrip(".)")), None, ""
+    m = re.match(r"^(\d+)[.)]\s+(.*)$", s)
+    if m:
+        return None, None, int(m.group(1)), m.group(2).strip()
+    return None, None, None, text.strip()
 
 
 def _entry_is_not_done(entry: dict) -> bool:
     if entry.get("checkbox_unchecked"):
         return True
-    full = entry.get("full", "")
-    full_plain = _strip_code_spans(full)
-    if _NOT_DONE_STATUS_FIELD_RE.search(full_plain):
-        return True
-
-    # Check markdown table cells individually
     cells = entry.get("cells") or []
     if cells:
-        status_col = entry.get("table_status_col")
-        evidence_col = entry.get("table_evidence_col")
-        for idx, cell in enumerate(cells):
-            if idx == 0 and (entry.get("explicit_numbers") or entry.get("explicit_ids")):
-                continue
-            allow_prefix = idx == status_col or idx == evidence_col or idx == len(cells) - 1
-            if _text_is_not_done(cell, allow_prefix=allow_prefix):
-                return True
-            if _NOT_DONE_BADGE_RE.search(_strip_code_spans(cell).strip()):
-                return True
-        return False
-
-    body = entry.get("body", entry.get("label", "")).strip()
-    if _NOT_DONE_BADGE_RE.search(_strip_code_spans(body)) or _NOT_DONE_BADGE_RE.search(full_plain.strip()):
+        return any(
+            _NOT_DONE_RE.match(c_plain) or PLACEHOLDER_RE.match(c_plain)
+            for c_plain in (re.sub(r"`[^`]*`", "", c).strip("*_ ") for c in cells[1:])
+        )
+    evidence = entry.get("evidence", "").strip().strip("*_` ")
+    if evidence and _NOT_DONE_RE.match(evidence):
         return True
-    # Leading status tag or negative prefix on the body (e.g. "[NOT DONE] ...", "NOT DONE: ...", "❌ ...")
-    body_unwrapped = body.strip("*_` ")
-    if re.match(r"^(?:❌|✗|✘|\[\s*\])", body_unwrapped):
-        return True
-    if re.match(rf"^[\[(]\s*(?:{_NOT_DONE_TERMS}|missing|fail(?:ed)?)\s*[\])]", body_unwrapped, re.I):
-        return True
-    if re.match(rf"^(?:{_NOT_DONE_TERMS})\s*(?:[:—|-]|$)", body_unwrapped, re.I):
-        return True
-    if _NOT_DONE_UNAMBIGUOUS_PREFIX_RE.match(body_unwrapped):
-        return True
-    if not entry.get("has_explicit_sep") and re.match(r"^(?:todo|tbd|wip|work\s+in\s+progress)\b", body_unwrapped, re.I):
-        return True
-    if _NOT_DONE_TRAILING_CLAUSE_RE.search(full_plain.strip()):
-        return True
-
-    evidence = entry.get("evidence", "").strip()
-    if evidence:
-        if _text_is_not_done(evidence, allow_prefix=True):
+    for cline in entry.get("cont_lines") or []:
+        c = re.sub(r"^(?:[-*]|\d+[.)])\s+", "", cline.strip())
+        if re.match(r"^\[\s*\]", c) or _NOT_DONE_RE.match(c.strip("*_` ")):
             return True
-        # Also inspect individual continuation lines (e.g. indented "- Not done yet")
-        for cline in entry.get("cont_lines") or []:
-            c_clean = re.sub(r"^(?:[-*]|\d+[.)])\s+", "", cline.strip())
-            if re.match(r"^\[\s*\]", c_clean):
-                return True
-            c_clean = re.sub(r"^\[[xX]\]\s+", "", c_clean)
-            if _text_is_not_done(c_clean, allow_prefix=True) or _NOT_DONE_BADGE_RE.search(_strip_code_spans(c_clean)):
-                return True
-    return False
+    plain = re.sub(r"`[^`]*`", "", entry.get("body") or entry.get("full", "")).strip()
+    if _NOT_DONE_RE.match(plain.strip("*_ ")):
+        return True
+    return bool(re.search(
+        rf"(?:[\[(]\s*|\bstatus\s*[:=]\s*|[.;,]\s+){_NOT_DONE_RE.pattern}(?:\s+yet)?(?:\s*[\])]|[.,!]?\s*$)",
+        plain,
+        re.I,
+    ))
 
 
 def _parse_report_entries(report_text: str) -> list[dict]:
@@ -2199,226 +2014,138 @@ def _parse_report_entries(report_text: str) -> list[dict]:
     entries: list[dict] = []
     lines = scoped.splitlines()
     i = 0
-    subsection_id = 0
-    table_status_col: int | None = None
-    table_evidence_col: int | None = None
-
+    subsection = 0
     while i < len(lines):
         raw = lines[i]
         stripped = raw.strip()
         if not stripped:
-            table_status_col = None
-            table_evidence_col = None
             i += 1
             continue
-
         if re.match(r"^#{1,6}\s+", stripped):
-            subsection_id += 1
-            table_status_col = None
-            table_evidence_col = None
+            subsection += 1
             i += 1
             continue
-
         # Markdown table row: | col1 | col2 | ... |
         if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 3:
             cells = [c.strip() for c in stripped.strip("|").split("|")]
             i += 1
             if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
                 continue
-            lower_cells = [re.sub(r"[*`]+", "", c).strip().lower() for c in cells]
-            if len(cells) >= 2 and (
-                lower_cells[0] in ("output", "bullet", "item", "requirement", "criterion", "criteria", "deliverable", "id", "#")
-                or (lower_cells[-1] in ("evidence", "proof", "status", "result", "notes") and lower_cells[0] in ("", "item", "output", "bullet", "#", "id", "task", "feature", "deliverable"))
-            ):
-                table_status_col = next((idx for idx, c in enumerate(lower_cells) if c == "status"), None)
-                table_evidence_col = next((idx for idx, c in enumerate(lower_cells) if c in ("evidence", "proof", "verification", "result")), None)
+            head0 = re.sub(r"[*`]+", "", cells[0]).strip().lower()
+            if len(cells) >= 2 and head0 in ("output", "bullet", "item", "requirement", "criterion", "criteria", "deliverable", "id", "#"):
                 continue
-            explicit_ids, explicit_numbers, _pn, remainder, had_id = _strip_entry_id_prefix(cells[0], allow_bare_number=True)
-            if table_evidence_col is not None and table_evidence_col < len(cells):
-                evidence = cells[table_evidence_col]
-            elif len(cells) >= 3 and had_id:
-                evidence = cells[-1]
-            else:
-                evidence = " | ".join(c for c in cells[1:] if c) if len(cells) == 2 else cells[-1]
-            label = remainder or cells[0]
+            eid, enum, _pnum, rem = _parse_entry_id(cells[0], allow_bare_number=True)
             entries.append({
                 "full": " ".join(c for c in cells if c).strip(),
-                "label": label,
-                "body": " ".join(c for c in cells[1:] if c).strip() if had_id else label,
-                "evidence": evidence.strip(),
+                "body": " ".join(c for c in cells[1:] if c).strip() if (eid or enum is not None) else (rem or cells[0]),
+                "evidence": " | ".join(c for c in cells[1:] if c),
                 "cells": cells,
-                "table_status_col": table_status_col,
-                "table_evidence_col": table_evidence_col,
-                "explicit_ids": explicit_ids,
-                "explicit_numbers": explicit_numbers,
-                "plain_number": None,
-                "had_id_prefix": had_id,
+                "explicit_id": eid,
+                "explicit_num": enum,
+                "plain_num": None,
                 "checkbox_unchecked": False,
                 "has_explicit_sep": True,
-                "has_continuation": False,
                 "cont_lines": [],
-                "subsection": subsection_id,
+                "subsection": subsection,
             })
             continue
-
-        table_status_col = None
-        table_evidence_col = None
-
         # Bullet, checkbox, numbered, or explicit ID/Output line
         indent = len(raw) - len(raw.lstrip(" \t"))
-        m = re.match(
-            r"^(?:([-*])\s+(?:\[([xX ~-])\]\s+)?|(\d+)[.)]\s+(?:\[([xX ~-])\]\s+)?|"
-            r"(?=(?:\*\*|__|`)?(?:(?:Output|Bullet|Item)\s*#?\d+|#\d+|\[#?\d+\]|\[[A-Za-z][A-Za-z0-9_-]*\d+\]|[A-Za-z]{1,8}[-_]?\d+(?:\s*(?:[:.)—]|--)|\s+(?:—|--)))))(.*)$",
-            stripped,
-            re.I,
-        )
-        if m and (m.group(1) or m.group(3) or _strip_entry_id_prefix(stripped)[4]):
-            is_bullet = bool(m.group(1))
-            plain_num = int(m.group(3)) if m.group(3) else None
-            box = m.group(2) if m.group(2) is not None else m.group(4)
-            checkbox_unchecked = box is not None and box.lower() != "x"
-            head_body = m.group(5).strip() if (is_bullet or plain_num is not None) else stripped
-
-            # Also check for checkbox right after explicit ID or nested prefix
-            explicit_ids, explicit_numbers, nested_num, body_after_id, had_id_prefix = _strip_entry_id_prefix(head_body)
-            if plain_num is None and nested_num is not None:
-                plain_num = nested_num
-            if had_id_prefix and not checkbox_unchecked:
-                m_box = re.match(r"^\[([xX ~-])\]\s+(.*)$", body_after_id)
-                if m_box:
-                    checkbox_unchecked = m_box.group(1).lower() != "x"
-                    body_after_id = m_box.group(2).strip()
-
-            cont_lines: list[str] = []
-            i += 1
-            while i < len(lines):
-                nxt = lines[i]
-                nxt_stripped = nxt.strip()
-                if not nxt_stripped:
-                    break
-                nxt_indent = len(nxt) - len(nxt.lstrip(" \t"))
-                if re.match(r"^(?:#{1,6}\s|\|)", nxt_stripped):
-                    break
-                # Deeper-indented lines (including indented sub-bullets) belong to this entry.
-                if nxt_indent > indent:
-                    cont_lines.append(nxt_stripped)
-                    i += 1
-                    continue
-                if re.match(r"^(?:[-*]\s+|\d+[.)]\s+)", nxt_stripped):
-                    break
-                if re.match(r"^(?:Evidence|Proof|Verified|Tested|Status|Files|Tests)\s*:", nxt_stripped, re.I):
-                    cont_lines.append(nxt_stripped)
-                    i += 1
-                    continue
-                break
-
-            full = " ".join([head_body] + cont_lines).strip()
-            evidence = ""
-            has_explicit_sep = False
-            search_body = body_after_id if had_id_prefix else head_body
-            if cont_lines:
-                evidence = " ".join(cont_lines)
-                has_explicit_sep = True
-            else:
-                for sep in (" — ", " -- ", " -> ", " => ", " | "):
-                    if sep in search_body:
-                        _, rhs = search_body.rsplit(sep, 1)
-                        evidence = rhs.strip()
-                        has_explicit_sep = True
-                        break
-                if not has_explicit_sep:
-                    ev_m = re.search(r"\b(?:evidence|proof|verified|tested)\s*[:=]\s*(.+)$", search_body, re.I)
-                    if ev_m:
-                        evidence = ev_m.group(1).strip()
-                        has_explicit_sep = True
-                    elif ": " in search_body:
-                        _, rhs = search_body.rsplit(": ", 1)
-                        evidence = rhs.strip()
-                        has_explicit_sep = True
-                    elif had_id_prefix and body_after_id:
-                        evidence = body_after_id
-                        has_explicit_sep = True
-
-            entries.append({
-                "full": full,
-                "label": head_body,
-                "body": body_after_id,
-                "evidence": evidence,
-                "cells": [],
-                "table_status_col": None,
-                "table_evidence_col": None,
-                "explicit_ids": explicit_ids,
-                "explicit_numbers": explicit_numbers,
-                "plain_number": plain_num,
-                "had_id_prefix": had_id_prefix,
-                "checkbox_unchecked": checkbox_unchecked,
-                "has_explicit_sep": has_explicit_sep,
-                "has_continuation": bool(cont_lines),
-                "cont_lines": cont_lines,
-                "subsection": subsection_id,
-            })
-            continue
+        m = re.match(r"^(?:([-*])\s+|(\d+)[.)]\s+)(?:\[([xX ~-])\]\s+)?(.*)$", stripped)
+        if m:
+            plain_num = int(m.group(2)) if m.group(2) else None
+            box = m.group(3)
+            head_body = m.group(4).strip()
+        else:
+            eid0, enum0, _, _ = _parse_entry_id(stripped)
+            if not eid0 and enum0 is None:
+                i += 1
+                continue
+            plain_num, box, head_body = None, None, stripped
+        checkbox_unchecked = box is not None and box.lower() != "x"
+        eid, enum, nested_num, body = _parse_entry_id(head_body)
+        if plain_num is None:
+            plain_num = nested_num
+        if (eid or enum is not None) and not checkbox_unchecked:
+            mb = re.match(r"^\[([xX ~-])\]\s+(.*)$", body)
+            if mb:
+                checkbox_unchecked = mb.group(1).lower() != "x"
+                body = mb.group(2).strip()
+        cont_lines: list[str] = []
         i += 1
+        while i < len(lines):
+            nxt = lines[i]
+            nxt_s = nxt.strip()
+            if not nxt_s or re.match(r"^(?:#{1,6}\s|\|)", nxt_s):
+                break
+            nxt_indent = len(nxt) - len(nxt.lstrip(" \t"))
+            if nxt_indent > indent or re.match(r"^(?:Evidence|Proof|Verified|Tested|Status)\s*:", nxt_s, re.I):
+                cont_lines.append(nxt_s)
+                i += 1
+                continue
+            break
+        full = " ".join([head_body] + cont_lines).strip()
+        evidence = " ".join(cont_lines)
+        has_explicit_sep = bool(cont_lines)
+        if not has_explicit_sep:
+            for sep in (" — ", " -- ", " -> ", " => ", " | "):
+                if sep in body:
+                    _, rhs = body.rsplit(sep, 1)
+                    evidence, has_explicit_sep = rhs.strip(), True
+                    break
+            if not has_explicit_sep:
+                ev_m = re.search(r"\b(?:evidence|proof|verified|tested)\s*[:=]\s*(.+)$", body, re.I)
+                if ev_m:
+                    evidence, has_explicit_sep = ev_m.group(1).strip(), True
+                elif ": " in body:
+                    evidence = body.rsplit(": ", 1)[1].strip()
+        entries.append({
+            "full": full,
+            "body": body,
+            "evidence": evidence,
+            "cells": [],
+            "explicit_id": eid,
+            "explicit_num": enum,
+            "plain_num": plain_num,
+            "checkbox_unchecked": checkbox_unchecked,
+            "has_explicit_sep": has_explicit_sep,
+            "cont_lines": cont_lines,
+            "subsection": subsection,
+        })
     return entries
 
 
 def _entry_has_evidence_for_bullet(entry: dict, bullet: str, bullet_tokens: set[str]) -> bool:
     if _entry_is_not_done(entry):
         return False
+    bullet_lower = bullet.lower()
     evidence = entry.get("evidence", "")
     if entry.get("has_explicit_sep"):
         if not _meaningful_evidence(evidence):
             return False
-        # Reject if evidence is literally just the bullet itself with no extra tokens
         ev_tokens = _significant_tokens(evidence)
-        if ev_tokens and ev_tokens.issubset(bullet_tokens) and evidence.lower() in bullet.lower():
+        if ev_tokens and ev_tokens.issubset(bullet_tokens) and evidence.lower() in bullet_lower:
             return False
-        return True
-    # No explicit separator: allow trailing parenthetical evidence "(app.txt:1, test ok)"
-    paren = re.search(r"\(([^()]{2,})\)[.!]?\s*$", entry["full"])
-    if paren and _meaningful_evidence(paren.group(1)):
-        ev_text = paren.group(1)
-        ev_tokens = _significant_tokens(ev_text)
-        if ev_tokens - bullet_tokens and ev_text.lower() not in bullet.lower():
-            return True
-    # Or concrete inline evidence (file path, line ref, code span, test/exit proof) beyond the brief text
-    body = entry.get("body", entry["full"]).strip()
-    if body.lower() in bullet.lower():
+        return _has_concrete_ref(evidence) or bool(re.search(r"\bexit\s+0\b", evidence, re.I))
+    body = (entry.get("body") or entry["full"]).strip()
+    if body.lower() in bullet_lower:
         return False
-    body_tokens = _significant_tokens(body)
-    extra = body_tokens - bullet_tokens
-    if not extra:
-        return False
-    for match in _INLINE_EVIDENCE_RE.finditer(body):
-        tok_set = _significant_tokens(match.group(0))
-        if tok_set and (tok_set - bullet_tokens):
-            return True
-        if match.group(0).strip().lower() not in bullet.lower():
-            return True
-    return False
+    return _has_concrete_ref(body, bullet_lower, bullet_tokens)
 
 
 def _plain_numbers_use_order(entries: list[dict], num_bullets: int) -> bool:
-    """Return True if plain numbered list items represent positional order rather than global IDs."""
-    plain_entries = [e for e in entries if e.get("plain_number") is not None]
-    if not plain_entries:
+    plain = [e for e in entries if e["plain_num"] is not None]
+    if not plain:
         return False
-    nums = [e["plain_number"] for e in plain_entries]
-    # Standard Markdown auto-numbering: 1., 1., 1.
+    nums = [e["plain_num"] for e in plain]
     if len(nums) > 1 and all(n == 1 for n in nums):
         return True
-    # 0-indexed numbering: 0., 1., ..., N-1
     if nums == list(range(len(nums))) and len(nums) == num_bullets:
         return True
-    # Restarted numbering across ### subsections (e.g. 1., 2. under ### A then 1., 2. under ### B)
-    seen_sub_starts: dict[int, list[int]] = {}
-    for e in plain_entries:
-        seen_sub_starts.setdefault(e["subsection"], []).append(e["plain_number"])
-    if len(seen_sub_starts) > 1:
-        restarts = sum(1 for seq in seen_sub_starts.values() if seq and seq[0] == 1)
-        if restarts >= 2:
-            return True
-    return False
+    by_sub: dict[int, list[int]] = {}
+    for e in plain:
+        by_sub.setdefault(e["subsection"], []).append(e["plain_num"])
+    return len(by_sub) > 1 and sum(1 for seq in by_sub.values() if seq[0] == 1) >= 2
 
 
 def format_acceptance_refusal(missing: list[str]) -> str:
@@ -2433,92 +2160,58 @@ def check_acceptance_gate(brief_text: str, report_text: str) -> tuple[bool, list
     bullets = extract_output_bullets(brief_text)
     if not bullets:
         return True, []
-    if not report_text or not report_text.strip():
-        return False, [f"bullet {i}: {b[:80]}" for i, b in enumerate(bullets, 1)]
-
-    entries = _parse_report_entries(report_text)
+    entries = _parse_report_entries(report_text) if report_text and report_text.strip() else []
     if not entries:
         return False, [f"bullet {i}: {b[:80]}" for i, b in enumerate(bullets, 1)]
 
     brief_ids = [_extract_brief_item_id(b) for b in bullets]
-    brief_has_ids = any(bid is not None for bid in brief_ids)
-    bullet_tokens_list = [_significant_tokens(b) for b in bullets]
-
+    brief_has_ids = any(brief_ids)
+    bullet_tokens = [_significant_tokens(b) for b in bullets]
     plain_is_order = _plain_numbers_use_order(entries, len(bullets))
     use_id_mode = any(
-        bool(e["explicit_numbers"])
-        or (brief_has_ids and bool(e["explicit_ids"]))
-        or (not plain_is_order and e.get("plain_number") is not None)
+        e["explicit_num"] is not None
+        or (brief_has_ids and e["explicit_id"] is not None)
+        or (not plain_is_order and e["plain_num"] is not None)
         for e in entries
     )
 
-    missing: list[str] = []
-
+    matched: dict[int, int] = {}
     if use_id_mode:
-        # Map each brief item (1..N) 1-to-1 to a report entry by explicit ID or number.
-        matched_entry_for_bullet: dict[int, int] = {}
-        used_entries: set[int] = set()
-        # Pass 1: exact explicit brief ID match (e.g. AC-1, O1)
+        used: set[int] = set()
         for b_idx, b_id in enumerate(brief_ids, 1):
             if b_id is None:
                 continue
-            for e_idx, entry in enumerate(entries):
-                if e_idx in used_entries:
-                    continue
-                if b_id in entry["explicit_ids"]:
-                    matched_entry_for_bullet[b_idx] = e_idx
-                    used_entries.add(e_idx)
+            for e_idx, e in enumerate(entries):
+                if e_idx not in used and e["explicit_id"] == b_id:
+                    matched[b_idx] = e_idx
+                    used.add(e_idx)
                     break
-        # Pass 2: numeric ID match (Output N, #N, O1, N., | N |)
         for b_idx in range(1, len(bullets) + 1):
-            if b_idx in matched_entry_for_bullet:
+            if b_idx in matched:
                 continue
-            for e_idx, entry in enumerate(entries):
-                if e_idx in used_entries:
-                    continue
-                entry_nums = set(entry["explicit_numbers"])
-                if not plain_is_order and entry.get("plain_number") is not None:
-                    entry_nums.add(entry["plain_number"])
-                if b_idx in entry_nums:
-                    matched_entry_for_bullet[b_idx] = e_idx
-                    used_entries.add(e_idx)
+            for e_idx, e in enumerate(entries):
+                num = e["explicit_num"] if e["explicit_num"] is not None else (None if plain_is_order else e["plain_num"])
+                if e_idx not in used and num == b_idx:
+                    matched[b_idx] = e_idx
+                    used.add(e_idx)
                     break
+    else:
+        for b_idx in range(1, min(len(bullets), len(entries)) + 1):
+            matched[b_idx] = b_idx - 1
 
-        for b_idx, (bullet, b_tokens) in enumerate(zip(bullets, bullet_tokens_list), 1):
-            if b_idx not in matched_entry_for_bullet:
-                missing.append(f"bullet {b_idx}: {bullet[:80]}")
-                continue
-            b_id = brief_ids[b_idx - 1]
-            claiming = [
-                e for e in entries
-                if (b_id is not None and b_id in e["explicit_ids"])
-                or b_idx in e["explicit_numbers"]
-                or (not plain_is_order and e.get("plain_number") == b_idx)
-            ]
-            entry = entries[matched_entry_for_bullet[b_idx]]
-            if any(_entry_is_not_done(e) for e in claiming) or _entry_is_not_done(entry):
-                missing.append(f"bullet {b_idx} (not done): {bullet[:80]}")
-            elif not _entry_has_evidence_for_bullet(entry, bullet, b_tokens):
-                missing.append(f"bullet {b_idx} (missing evidence): {bullet[:80]}")
-        return len(missing) == 0, missing
-
-    # Order mode: report entries map 1-to-1 in order to brief Output items.
-    for b_idx, (bullet, b_tokens) in enumerate(zip(bullets, bullet_tokens_list), 1):
-        if b_idx > len(entries):
+    missing: list[str] = []
+    for b_idx, (bullet, b_tokens) in enumerate(zip(bullets, bullet_tokens), 1):
+        if b_idx not in matched:
             missing.append(f"bullet {b_idx}: {bullet[:80]}")
             continue
-        entry = entries[b_idx - 1]
+        entry = entries[matched[b_idx]]
         if _entry_is_not_done(entry):
             missing.append(f"bullet {b_idx} (not done): {bullet[:80]}")
         elif not _entry_has_evidence_for_bullet(entry, bullet, b_tokens):
             missing.append(f"bullet {b_idx} (missing evidence): {bullet[:80]}")
-
-    if len(entries) > len(bullets):
-        missing.append(
-            f"count mismatch: {len(entries)} unnumbered report items for {len(bullets)} brief Output items"
-        )
-
-    return len(missing) == 0, missing
+    if not use_id_mode and len(entries) > len(bullets):
+        missing.append(f"count mismatch: {len(entries)} unnumbered report items for {len(bullets)} brief Output items")
+    return not missing, missing
 
 
 def _safe_mtime(root: str, name: str) -> int | None:

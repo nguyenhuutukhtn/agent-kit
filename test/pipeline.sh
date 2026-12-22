@@ -1962,14 +1962,36 @@ for bad_line in (
     passed, missing = pipeline.check_acceptance_gate(brief_2, "- First — a.py:1\n" + bad_line)
     assert not passed and any("bullet 2" in m and "not done" in m for m in missing), (bad_line, passed, missing)
 
+# Bare words like verified/tested/passed do not count as evidence; file path, line ref, or code span required
+for bare_line in (
+    "- Second — verified\n",
+    "- Second — tested\n",
+    "- Second — passed\n",
+    "- Second verified\n",
+    "- Second tested\n",
+    "- Second passed\n",
+    "- Second (verified)\n",
+    "- Second — `verified`\n",
+):
+    passed, missing = pipeline.check_acceptance_gate(brief_2, "- First — a.py:1\n" + bare_line)
+    assert not passed and any("bullet 2" in m and "missing evidence" in m for m in missing), (bare_line, passed, missing)
+
+for good_line in (
+    "- Second — docs/chain.md\n",
+    "- Second — line 42\n",
+    "- Second — `check_acceptance_gate`\n",
+):
+    assert pipeline.check_acceptance_gate(brief_2, "- First — a.py:1\n" + good_line) == (True, []), good_line
+
 # Output -> Evidence heading, plural line range, and trailing period after parenthetical pass
 rep_variants = "## Output -> Evidence (2/2)\n- Alpha documented in docs/a.md lines 10-14\n- Beta covered (`b.py:2`).\n\n## Summary\n- Extra note\n"
 assert pipeline.check_acceptance_gate(brief_2, rep_variants) == (True, [])
 
-# docs/chain.md states the one-line mapping rule
+# docs/chain.md states the one-line mapping rule (including concrete evidence requirement)
 doc_lines = open(sys.argv[2], encoding="utf-8").read().splitlines()
 rule_lines = [ln for ln in doc_lines if "by ID/number or in order" in ln and "not done" in ln]
 assert len(rule_lines) == 1, rule_lines
+assert "file path" in rule_lines[0] and "line reference" in rule_lines[0] and "code span" in rule_lines[0], rule_lines[0]
 PY
 ok "acceptance gate contract: merged brief rewording, IDs, skipped numbers, subsections, tables, docs/chain.md rule" "$acc_contract_ok"
 
