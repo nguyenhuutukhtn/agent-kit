@@ -700,8 +700,8 @@ def wait(*ids):
  return subprocess.run([sys.executable, registry, 'wait', *ids, '--minutes', '1'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
 clear(); state('A','NEEDS-PM: failed'); state('B','running'); check('wait returns on first needs-pm', wait('A','B').returncode == 6)
 state('A','READY'); state('B','READY (1 fix round)'); check('wait returns when all ready', wait('A','B').returncode == 0)
-check('wait unknown id', wait('missing').returncode == 2)
-r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','NOPE'],env=env,capture_output=True,timeout=5); check('wait missing prints diagnostic', r.returncode == 2 and b'no chain NOPE' in r.stderr)
+check('wait unknown id', wait('missing').returncode == 7)
+r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait','NOPE'],env=env,capture_output=True,timeout=5); check('wait unknown ID prints no such chain once and exits 7', r.returncode == 7 and r.stderr.decode().splitlines() == ['no such chain NOPE'])
 r=subprocess.run([os.path.join(source,'bin','agent-chain'),'--wait'],env=env,capture_output=True); check('wait no ID prints usage', r.returncode == 2 and b'usage:' in r.stderr)
 for args in [('A','--minutes','0'), ('A','--minutes'), ('bad/id',)]:
  r=subprocess.run([sys.executable,registry,'wait',*args],env=env,capture_output=True)
@@ -771,7 +771,7 @@ for value, expected in [('60s', 60), ('', 60), ('nan', 60), ('inf', 60), ('-5', 
  out, err = io.StringIO(), io.StringIO()
  with mock.patch.dict(os.environ, {'AGENT_CHAIN_WAIT_REGISTER_SECONDS': value}), mock.patch.object(chain_registry.time, 'monotonic', side_effect=[0, 0, expected]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
   code = chain_registry.wait(['not-registered'])
- check('wait registration value '+repr(value), code == 2 and 'no chain not-registered' in err.getvalue())
+ check('wait registration value '+repr(value), code == 7 and 'no such chain not-registered' in err.getvalue())
 data['state'] = 'running'; json.dump(data,open(dead_path,'w'))
 out = io.StringIO()
 with mock.patch.object(chain_registry, 'write', side_effect=OSError('disk full')), contextlib.redirect_stdout(out):

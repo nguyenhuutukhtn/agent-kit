@@ -39,7 +39,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 - Stage statuses: `pending`, `running`, `pass`, `fail`, `held`, `skipped`.
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
-- Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) and `--wait` exit codes (`0` READY, `4` question, `5` review over target, `6` NEEDS-PM) remain unchanged.
+- Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) remain unchanged. `--wait` exit codes: `0` READY, `2` usage error, `3` timeout (`--minutes`), `4` question, `5` review over target, `6` NEEDS-PM, `7` unknown ID (`no such chain <ID>` on stderr after the registration grace `AGENT_CHAIN_WAIT_REGISTER_SECONDS`).
 
 ## HELD (Worker Questions)
 

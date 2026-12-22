@@ -12,7 +12,7 @@ import chain_registry
 runs = pathlib.Path(os.environ['AGENT_RUNS_DIR'])
 root = pathlib.Path(os.environ['TEST_ROOT'])
 wait = os.environ['TEST_WAIT']
-env = dict(os.environ, AGENT_WAIT_POLL_SECONDS='0.05', AGENT_CHAIN_WAIT_POLL_SECONDS='0.05', AGENT_KIT_LIB=os.environ['TEST_LIB'])
+env = dict(os.environ, AGENT_WAIT_POLL_SECONDS='0.05', AGENT_CHAIN_WAIT_POLL_SECONDS='0.05', AGENT_WAIT_REGISTER_SECONDS='1', AGENT_KIT_LIB=os.environ['TEST_LIB'])
 
 def write(ident, **fields):
     record = dict(id=ident, cwd=str(root), **fields)
@@ -79,6 +79,14 @@ def update_chain(ident, **fields):
 
 def later(delay, fn):
     threading.Thread(target=lambda: (time.sleep(delay), fn()), daemon=True).start()
+
+# A registry entry written just after agent-wait starts is waited for, not reported unknown.
+threading.Timer(0.2, lambda: write('RACE-RUN', status='exit 0')).start()
+r = run('RACE-RUN', timeout=10)
+assert r.returncode == 0 and r.stdout == 'RACE-RUN exit 0\n', (r.returncode, r.stdout, r.stderr)
+threading.Timer(0.2, lambda: chain_record('RACE-CHAIN', 'READY')).start()
+r = run('RACE-CHAIN', timeout=10)
+assert r.returncode == 0 and r.stdout == 'RACE-CHAIN READY\n', (r.returncode, r.stdout, r.stderr)
 
 # A terminal chain must not end the wait while another chain is still running.
 chain_record('MIXA', 'NEEDS-PM: failed')
