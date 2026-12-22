@@ -20,9 +20,10 @@
 
 # Size before drafting
 
-- Before writing a brief, estimate it from the spec with the `agent-brief lint` thresholds: Size L, more than 8
-  numbered Do items, or more than 10 Owns paths (test and locale paths excluded). If any applies, split first
-  (contract/port task, then UI task) and draft each part; do not draft the L brief and split after lint warns.
+- Before writing a brief, estimate it from the spec: split for parallel disjoint Owns, a contract the user must check
+  first, or the 150 min time cap, and not by size alone. Check the `agent-brief lint` thresholds: more than 8 numbered
+  Do items or more than 10 Owns paths (test and locale paths excluded). If any applies, split first (contract/port task,
+  then UI task) and draft each part; do not draft an oversized brief and split after lint warns.
 
 # Bug briefs
 

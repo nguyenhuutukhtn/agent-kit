@@ -358,6 +358,7 @@ class Linter:
         self.parent_id = ""
         self.owns: list[str] = []
         self.size_reason = ""
+        self.size_hint = ""
         self.reported = False
         self.split_acceptance = None
 
@@ -378,6 +379,8 @@ class Linter:
         warnings = sum(1 for level, _, _ in self.findings if level == "warn")
         for level, field, text in self.findings:
             print(f"{level}: {field}: {text}")
+        if self.size_hint:
+            print(self.size_hint)
         print(f"lint: {errors} errors, {warnings} warnings")
         return 1 if errors else 0
 
@@ -400,6 +403,8 @@ class Linter:
                 self.split_acceptance = match.group(1).strip()
         self.check_bug(text)
         self.size_reason = self.size_warning(text)
+        if size == "L":
+            self.size_hint = "hint: Size L with one Owns set stays one chain; set a 150 min cap"
         base = self.check_base(text)
         if base is None:
             return self.report()
@@ -430,7 +435,6 @@ class Linter:
                 self.error("bug brief", f"{name} still TODO")
 
     def size_warning(self, text: str) -> str:
-        size = header_segment(text, "Size") or ""
         body = unfenced(text)
         do_section = section_text(body, "Do") or ""
         do_count = len(re.findall(r"^\d+[.)]\s", do_section, re.M))
@@ -439,7 +443,6 @@ class Linter:
         excluded = [p for p in paths if set(p.split("/")) & {"test", "tests", "__tests__", "locales", "locale", "i18n", "l10n"} or re.search(r"(?:\.test\.|_test\.|\.spec\.)", posixpath.basename(p)) or re.fullmatch(r"test_.*\.py", posixpath.basename(p))]
         count = len(paths) - len(excluded)
         reasons = []
-        if size.strip().upper() == "L": reasons.append("Size L")
         if do_count > 8: reasons.append(f"{do_count} numbered Do items")
         if count > 10:
             reason = f"{count} Owns paths"
