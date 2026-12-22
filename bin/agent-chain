@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] --brief path (--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review) [options] -- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] prompt' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -13,21 +13,30 @@ SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
-REPLACE=0 RERUN=0 FROM_STAGE=
+REPLACE=0 RERUN=0 SMOKE_ONLY=0 SMOKE_FLAG=0 FROM_STAGE=
 if [[ $1 == --replace-reviewer ]]; then
     REPLACE=1; shift; [[ $# -ge 1 ]] || usage
 elif [[ $1 == --rerun ]]; then
     RERUN=1; shift; [[ $# -ge 1 ]] || usage
+elif [[ $1 == --smoke ]]; then
+    SMOKE_ONLY=1; shift; [[ $# -ge 1 ]] || usage
 fi
 ID=$1; shift
 [[ $ID =~ ^[A-Za-z0-9._-]+$ ]] || usage
 NO_REVIEW=0 REVIEW_OPTIONS=0 ALLOW_PEAK=0 TESTER_GIVEN=0
+AUTO_CODER=0 AUTO_REVIEWER=0 AUTO_TESTER=0
+RESTORED_AUTO_CODER=0 RESTORED_AUTO_REVIEWER=0 RESTORED_AUTO_TESTER=0
+RESTORED_CODER_FAMILY= RESTORED_CODER_NAME= RESTORED_CODER_TOOL= RESTORED_CODER_MODEL= RESTORED_ACCOUNT=
 BRIEF= REVIEWER= TESTER= EFFORT=low EFFORT_GIVEN=0 REVIEW_MIN= REVIEW_TARGET= VERIFY_MIN=20 FIX_MIN=
 CLI_REVIEWER= CLI_TESTER= CLI_EFFORT= CLI_EFFORT_GIVEN=0 CLI_REVIEW_MIN= CLI_REVIEW_TARGET= CLI_VERIFY_MIN= CLI_FIX_MIN= CLI_ALLOW_PEAK=0
 while [[ $# -gt 0 && $1 != -- ]]; do
     if [[ $1 == --detach ]]; then
-        [[ $REPLACE == 0 && $RERUN == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
+        [[ $REPLACE == 0 && $RERUN == 0 && $SMOKE_ONLY == 0 && $DETACH == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]] || usage
         DETACH=1; shift; continue
+    fi
+    if [[ $1 == --smoke ]]; then
+        [[ $REPLACE == 0 && $RERUN == 0 ]] || usage
+        SMOKE_FLAG=1; shift; continue
     fi
     if [[ $1 == --no-review ]]; then [[ $RERUN == 0 ]] || usage; NO_REVIEW=1; shift; continue; fi
     if [[ $1 == --allow-peak ]]; then ALLOW_PEAK=1; CLI_ALLOW_PEAK=1; REVIEW_OPTIONS=1; shift; continue; fi
@@ -46,6 +55,17 @@ while [[ $# -gt 0 && $1 != -- ]]; do
     esac
     shift 2
 done
+if [[ $SMOKE_ONLY == 1 ]]; then
+    [[ $# == 0 && -n $BRIEF && $DETACH == 0 && $REVIEW_OPTIONS == 0 && $NO_REVIEW == 0 ]] || usage
+    BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
+    [[ -f $BRIEF ]] || usage
+    ROOT=$(agent-kit root) || exit 2
+    cd "$ROOT" || exit 2
+    BASE_BRANCH=$(agent-kit config repo.base_branch 2>/dev/null || true)
+    [[ -n $BASE_BRANCH ]] || BASE_BRANCH=main
+    python3 "$LIB/pipeline.py" tester-smoke "$BRIEF" "$ROOT" "$BASE_BRANCH" "$ROOT"
+    exit $?
+fi
 if [[ $RERUN == 1 ]]; then
     [[ $# == 0 && -z $BRIEF && -n $FROM_STAGE ]] || usage
     case $FROM_STAGE in code|verify|test|review|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|test|review|join|check)" >&2; exit 2 ;; esac
@@ -75,6 +95,16 @@ try:
     print('RESTORED_NO_REVIEW=' + ('1' if entry.get('no_review') else '0'))
     print('RESTORED_EFFORT_GIVEN=' + ('1' if entry.get('effort_given') else '0'))
     print('RESTORED_ALLOW_PEAK=' + ('1' if entry.get('allow_peak') else '0'))
+    print('RESTORED_AUTO_CODER=' + ('1' if entry.get('auto_coder') else '0'))
+    print('RESTORED_AUTO_REVIEWER=' + ('1' if entry.get('auto_reviewer') else '0'))
+    print('RESTORED_AUTO_TESTER=' + ('1' if entry.get('auto_tester') else '0'))
+    for key, name in [
+        ('coder_family', 'RESTORED_CODER_FAMILY'), ('coder_name', 'RESTORED_CODER_NAME'),
+        ('coder_tool', 'RESTORED_CODER_TOOL'), ('coder_model', 'RESTORED_CODER_MODEL'),
+        ('account', 'RESTORED_ACCOUNT'),
+    ]:
+        val = entry.get(key, '')
+        print(name + '=' + shlex.quote('' if val is None else str(val)))
     print('RESTORED_FIX_ROUNDS=' + str(int(entry.get('fix_rounds', 1 if entry.get('fix_ran') else 0))))
     print('RESTORED_LAST_FINDINGS=' + str(int(entry.get('last_review_findings_count') or 0)))
     print('set -- ' + ' '.join(shlex.quote(x) for x in command))
@@ -83,9 +113,25 @@ except (OSError, ValueError, KeyError, TypeError):
 PYRERUNRESTORE
     ) || exit 2
     eval "$RESTORE"
-    [[ -n $CLI_REVIEWER ]] || REVIEWER=$RESTORED_REVIEWER
+    AUTO_CODER=$RESTORED_AUTO_CODER
+    if [[ -n $CLI_REVIEWER ]]; then
+        AUTO_REVIEWER=0
+    else
+        REVIEWER=$RESTORED_REVIEWER
+        AUTO_REVIEWER=$RESTORED_AUTO_REVIEWER
+        [[ $REVIEWER != auto ]] || AUTO_REVIEWER=1
+    fi
     if [[ $TESTER_GIVEN == 0 ]]; then
-        if [[ -n $CLI_REVIEWER ]]; then TESTER=; else TESTER=$RESTORED_TESTER; fi
+        if [[ -n $CLI_REVIEWER ]]; then
+            TESTER=
+            AUTO_TESTER=0
+        else
+            TESTER=$RESTORED_TESTER
+            AUTO_TESTER=$RESTORED_AUTO_TESTER
+            [[ $TESTER != auto ]] || AUTO_TESTER=1
+        fi
+    else
+        AUTO_TESTER=0
     fi
     [[ -n $CLI_EFFORT ]] || { EFFORT=${RESTORED_EFFORT:-low}; EFFORT_GIVEN=$RESTORED_EFFORT_GIVEN; }
     [[ -n $CLI_REVIEW_MIN ]] || REVIEW_MIN=$RESTORED_REVIEW_MIN
@@ -97,8 +143,13 @@ PYRERUNRESTORE
     if [[ -n $CLI_REVIEWER && $NO_REVIEW == 1 ]]; then NO_REVIEW=0; fi
 elif [[ $NO_REVIEW == 1 ]]; then
     [[ $REPLACE == 0 && $REVIEW_OPTIONS == 0 ]] || usage
-else
+elif [[ $REPLACE == 1 ]]; then
     [[ -n $REVIEWER ]] || usage
+else
+    if [[ -z $REVIEWER ]]; then
+        AUTO_REVIEWER=1
+        if [[ $TESTER_GIVEN == 0 ]]; then AUTO_TESTER=1; fi
+    fi
 fi
 if [[ $REPLACE == 1 ]]; then
     [[ $# == 0 && -z $BRIEF ]] || usage
@@ -130,6 +181,14 @@ try:
     if entry['id'] != ident or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError()
     for key, name in [('brief', 'BRIEF'), ('root', 'RESTORED_ROOT'), ('verify_minutes', 'VERIFY_MIN'), ('fix_minutes', 'FIX_MIN'), ('coder_exit', 'RESTORED_EXIT')]:
         print(name + '=' + shlex.quote(str(entry[key])))
+    print('RESTORED_AUTO_CODER=' + ('1' if entry.get('auto_coder') else '0'))
+    for key, name in [
+        ('coder_family', 'RESTORED_CODER_FAMILY'), ('coder_name', 'RESTORED_CODER_NAME'),
+        ('coder_tool', 'RESTORED_CODER_TOOL'), ('coder_model', 'RESTORED_CODER_MODEL'),
+        ('account', 'RESTORED_ACCOUNT'),
+    ]:
+        val = entry.get(key, '')
+        print(name + '=' + shlex.quote('' if val is None else str(val)))
     print('RESTORED_FIX_ROUNDS=' + str(int(entry.get('fix_rounds', 1 if entry.get('fix_ran') else 0))))
     print('RESTORED_LAST_FINDINGS=' + str(int(entry.get('last_review_findings_count') or 0)))
     print('set -- ' + ' '.join(shlex.quote(x) for x in command))
@@ -137,22 +196,31 @@ except (OSError, ValueError, KeyError, TypeError): fail('chain never passed Veri
 PYRESTORE
     ) || exit 2
     eval "$RESTORE"
+    AUTO_CODER=$RESTORED_AUTO_CODER
 elif [[ $RERUN == 0 ]]; then
-    [[ $# -ge 3 && $1 == -- ]] || usage
-    shift
+    if [[ $# == 0 ]]; then
+        AUTO_CODER=1
+    else
+        [[ $# -ge 3 && $1 == -- ]] || usage
+        shift
+    fi
 fi
-case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode) ;; *) usage ;; esac
-[[ $2 == "$ID" && -n $BRIEF ]] || usage
-if [[ $1 == agent-claude || $1 == agent-opencode ]]; then
-    CODER_ROLE=review
-    [[ $1 == agent-opencode ]] && CODER_ROLE=research
-    CODER_ARGS=("$@")
-    i=2
-    while (( i + 1 < ${#CODER_ARGS[@]} )) && [[ ${CODER_ARGS[$i]} == --* ]]; do
-        [[ ${CODER_ARGS[$i]} != --role ]] || CODER_ROLE=${CODER_ARGS[$((i+1))]}
-        i=$((i+2))
-    done
-    [[ $CODER_ROLE == coding ]] || { echo "agent-chain: $1 coder requires --role coding" >&2; exit 2; }
+[[ -n $BRIEF ]] || usage
+if [[ $AUTO_CODER == 0 ]]; then
+    [[ $# -ge 2 ]] || usage
+    case $1 in agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode) ;; *) usage ;; esac
+    [[ $2 == "$ID" ]] || usage
+    if [[ $1 == agent-claude || $1 == agent-opencode ]]; then
+        CODER_ROLE=review
+        [[ $1 == agent-opencode ]] && CODER_ROLE=research
+        CODER_ARGS=("$@")
+        i=2
+        while (( i + 1 < ${#CODER_ARGS[@]} )) && [[ ${CODER_ARGS[$i]} == --* ]]; do
+            [[ ${CODER_ARGS[$i]} != --role ]] || CODER_ROLE=${CODER_ARGS[$((i+1))]}
+            i=$((i+2))
+        done
+        [[ $CODER_ROLE == coding ]] || { echo "agent-chain: $1 coder requires --role coding" >&2; exit 2; }
+    fi
 fi
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 [[ -f $BRIEF ]] || usage
@@ -215,15 +283,22 @@ PYOPENCODE
             ;;
     esac
 }
-REVIEWER=$(validate_spec --reviewer "$REVIEWER") || exit 2
+if [[ $AUTO_REVIEWER == 1 ]]; then
+    REVIEWER=auto
+else
+    REVIEWER=$(validate_spec --reviewer "$REVIEWER") || exit 2
+fi
 if [[ $NO_REVIEW == 1 ]]; then
     TESTER=none
+    AUTO_TESTER=0
+elif [[ $AUTO_TESTER == 1 ]]; then
+    TESTER=auto
 elif [[ -z $TESTER ]]; then
     TESTER=$REVIEWER
 else
     TESTER=$(validate_spec --tester "$TESTER") || exit 2
 fi
-if [[ $1 == agent-claude ]]; then
+if [[ $AUTO_CODER == 0 && ${1:-} == agent-claude && $AUTO_REVIEWER == 0 ]]; then
     CLAUDE_REVIEW=0
     case $REVIEWER in
         claude:*) CLAUDE_REVIEW=1 ;;
@@ -242,7 +317,7 @@ PYFAMILY
     [[ $CLAUDE_REVIEW == 0 ]] || { echo 'agent-chain: Claude coder requires a non-Claude-family reviewer' >&2; exit 2; }
 fi
 [[ $EFFORT == low || $EFFORT == high ]] || usage
-if [[ $EFFORT_GIVEN == 1 && $REVIEWER != deepseek && $REVIEWER != codex:* ]]; then
+if [[ $EFFORT_GIVEN == 1 && $AUTO_REVIEWER == 0 && $REVIEWER != deepseek && $REVIEWER != codex:* ]]; then
     echo "agent-chain: --review-effort applies only to --reviewer deepseek|codex:<model|key>" >&2
     exit 2
 fi
@@ -271,6 +346,8 @@ if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
 elif [[ $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_PEAK == 0 ]]; then
     check_deepseek_peak --tester || exit 2
 fi
+STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$BRIEF" "$NO_REVIEW" --sh) || exit 2
+eval "$STAGE_PLAN_SH"
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 review_config() { if [[ $REPLACE == 1 || $RERUN == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
 CONFIG_REVIEW=$(review_config --review-settings) || exit 2
@@ -281,7 +358,7 @@ MAX_FIX_ROUNDS=$(review_config chain.max_fix_rounds) || exit 2
 [[ $MAX_FIX_ROUNDS =~ ^[12]$ ]] || MAX_FIX_ROUNDS=1
 [[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
-[[ -n $FIX_MIN ]] || { if [[ $1 == agent-deepseek || $1 == agent-opencode ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
+[[ -n $FIX_MIN ]] || { if [[ ${1:-} == agent-deepseek || ${1:-} == agent-opencode ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
 for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
 (( REVIEW_MIN >= 4 )) || usage
 (( REVIEW_TARGET < REVIEW_MIN )) || { echo 'agent-chain: review target must be below review cap' >&2; exit 2; }
@@ -380,35 +457,38 @@ else
     ADMISSION_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
     ADMISSION_ROOTS=$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
 fi
-MODEL= PROVIDER= RESUME= ACCOUNT= ALLOW_CLAUDE=0 TOOL=${1#agent-}
-CODER_ID=${2:-}
+MODEL= PROVIDER= RESUME= ACCOUNT=${RESTORED_ACCOUNT:-} ALLOW_CLAUDE=0 TOOL= CODER_ID=
 args=("$@")
-i=0
-while (( i < ${#args[@]} )); do
-    case ${args[i]} in
-        --model|--provider|--providers)
-            option=${args[i]}; ((i+=1))
-            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
-                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
-            fi
-            if [[ $option == --model ]]; then MODEL=${args[i]}; elif [[ $option == --provider ]]; then PROVIDER=${args[i]}; fi ;;
-        --account)
-            option=${args[i]}; ((i+=1))
-            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
-                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
-            fi
-            ACCOUNT=${args[i]} ;;
-        --resume)
-            option=${args[i]}; ((i+=1))
-            if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
-                printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
-            fi
-            RESUME=${args[i]} ;;
-        --allow-claude)
-            ALLOW_CLAUDE=1 ;;
-    esac
-    ((i+=1))
-done
+if [[ $AUTO_CODER == 0 && $# -gt 0 ]]; then
+    TOOL=${1#agent-}
+    CODER_ID=${2:-}
+    i=0
+    while (( i < ${#args[@]} )); do
+        case ${args[i]} in
+            --model|--provider|--providers)
+                option=${args[i]}; ((i+=1))
+                if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                    printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+                fi
+                if [[ $option == --model ]]; then MODEL=${args[i]}; elif [[ $option == --provider ]]; then PROVIDER=${args[i]}; fi ;;
+            --account)
+                option=${args[i]}; ((i+=1))
+                if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                    printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+                fi
+                ACCOUNT=${args[i]} ;;
+            --resume)
+                option=${args[i]}; ((i+=1))
+                if (( i >= ${#args[@]} )) || [[ -z ${args[i]} || ${args[i]} == --* ]]; then
+                    printf 'agent-chain: %s requires a value\n' "$option" >&2; exit 2
+                fi
+                RESUME=${args[i]} ;;
+            --allow-claude)
+                ALLOW_CLAUDE=1 ;;
+        esac
+        ((i+=1))
+    done
+fi
 if [[ -n $RESUME ]]; then
     RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
     CARRIED=$(python3 - "$RUNS/$CODER_ID.run.json" "$ROOT" "$CODER_ID" <<'PYCARRIED'
@@ -469,12 +549,28 @@ if [[ $ACCOUNT == auto ]]; then ACCOUNT=; fi
 if [[ $TOOL == opencode && $MODEL == opencode/* && -z $PROVIDER ]]; then
     PROVIDER=opencode
 fi
-POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
+if [[ $AUTO_CODER == 1 ]]; then
+    POOL="auto-$ID"
+else
+    POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
+fi
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[0-9]+$ ]] || MAX_WORKERS=0
-CODER_MODEL_DISPLAY=$(python3 "$LIB/pipeline.py" coder-model-info "$TOOL" "$MODEL" "$PROVIDER" 2>/dev/null) || CODER_MODEL_DISPLAY=$MODEL
-CUR_CODER_TOOL=$TOOL
-CUR_CODER_MODEL=$CODER_MODEL_DISPLAY
+if [[ $AUTO_CODER == 1 ]]; then
+    CUR_CODER_TOOL=${RESTORED_CODER_TOOL:-}
+    CUR_CODER_MODEL=${RESTORED_CODER_MODEL:-}
+    CUR_CODER_NAME=${RESTORED_CODER_NAME:-}
+    CUR_CODER_FAMILY=${RESTORED_CODER_FAMILY:-}
+else
+    CODER_MODEL_DISPLAY=$(python3 "$LIB/pipeline.py" coder-model-info "$TOOL" "$MODEL" "$PROVIDER" 2>/dev/null) || CODER_MODEL_DISPLAY=$MODEL
+    CUR_CODER_TOOL=$TOOL
+    CUR_CODER_MODEL=$CODER_MODEL_DISPLAY
+    CUR_CODER_NAME=${RESTORED_CODER_NAME:-}
+    CUR_CODER_FAMILY=${RESTORED_CODER_FAMILY:-}
+    if [[ -z $CUR_CODER_FAMILY && $AUTO_REVIEWER == 1 ]]; then
+        CUR_CODER_FAMILY=$(python3 "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" 2>/dev/null) || CUR_CODER_FAMILY=""
+    fi
+fi
 parse_spec_agent_model() {
     local spec=$1
     case $spec in
@@ -485,10 +581,69 @@ parse_spec_agent_model() {
         *) SPEC_AGENT=; SPEC_MODEL= ;;
     esac
 }
-parse_spec_agent_model "$REVIEWER"; REVIEWER_AGENT=$SPEC_AGENT; REVIEWER_MODEL=$SPEC_MODEL
-parse_spec_agent_model "$TESTER"; TESTER_AGENT=$SPEC_AGENT; TESTER_MODEL=$SPEC_MODEL
+parse_spec_agent_model "$REVIEWER"; REVIEWER_AGENT=$SPEC_AGENT; REVIEWER_MODEL=$SPEC_MODEL; REVIEWER_ACCOUNT=
+parse_spec_agent_model "$TESTER"; TESTER_AGENT=$SPEC_AGENT; TESTER_MODEL=$SPEC_MODEL; TESTER_ACCOUNT=
 p_stage() { python3 "$LIB/pipeline.py" stage "$ID" "$@" || true; }
 p_top() { python3 "$LIB/pipeline.py" top "$ID" "$@" || true; }
+resolve_base_branch() {
+    local b=$WORKSPACE_BASE
+    if [[ -z $b && ( $REPLACE == 1 || $RERUN == 1 ) && -f $PRIVATE/entry.json ]]; then
+        b=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || b=""
+    fi
+    [[ -n $b ]] || b=${ENTRY_BASE:-}
+    [[ -n $b ]] || b=$(agent-kit config repo.base_branch 2>/dev/null || true)
+    [[ -n $b ]] || b=main
+    printf '%s' "$b"
+}
+render_and_save_prompt() { # $1 = stage (code|fix|test|review), $2 = out_file, $3 = ctx_json
+    local pstage=$1 pout=$2 pctx=$3
+    TPL_ERR=""
+    if ! python3 "$LIB/pipeline.py" render-prompt "$pstage" "$ROOT" "$pout" "$pctx" 2>"$PRIVATE/tpl.$pstage.err"; then
+        TPL_ERR=$(head -n 1 "$PRIVATE/tpl.$pstage.err")
+        [[ -n $TPL_ERR ]] || TPL_ERR="failed to render prompt template for $pstage"
+        printf '%s\n' "$TPL_ERR" >&2
+        printf '%s\n' "$TPL_ERR" >> "$LOG"
+        return 1
+    fi
+    safe_write "$ID.$pstage.prompt" < "$pout" || true
+    return 0
+}
+wait_for_ask_approval() { # $1 = stage, $2 = agent, $3 = model, $4 = account, $5 = pick_name, $6 = note
+    local astage=$1 aagent=$2 amodel=$3 aacct=$4 aname=$5 anote=$6
+    local q_text qinfo wait_inbox wait_ask_mtime cur_q cur_unans cur_inbox cur_ans_mtime ans_text ans_word
+    q_text="Approve ask=yes pick for $astage: $aname ($aagent/${amodel:-default})?"
+    if [[ -n $anote ]]; then q_text="$q_text $anote"; fi
+    q_text="$q_text Answer with agent-answer $ID to launch."
+    qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"inbox_lines":0}'
+    wait_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$qinfo")
+    printf '%s\n' "$q_text" | safe_write "$ID.ask" || true
+    qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"ask_mtime":0}'
+    wait_ask_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("ask_mtime") or 0)' "$qinfo")
+    p_stage "$astage" held --agent "${aagent:-__NULL__}" --model "${amodel:-__NULL__}" --account "${aacct:-__NULL__}" --started now --ended __NULL__ --edge ask-route --question "$q_text" --state held
+    python3 "$LIB/chain_registry.py" phase "$ID" held "$q_text" || true
+    while true; do
+        sleep "$POLL_S"
+        cur_q=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || cur_q='{"unanswered":false}'
+        cur_unans=$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$cur_q")
+        cur_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$cur_q")
+        cur_ans_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("answer_mtime") or 0)' "$cur_q")
+        if [[ $cur_unans == 0 || $cur_inbox -gt $wait_inbox ]] || [[ $cur_ans_mtime -ge $wait_ask_mtime && $cur_ans_mtime -gt 0 ]]; then
+            break
+        fi
+    done
+    if [[ -e "$ROOT/build/logs/$ID.ask" ]]; then
+        python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
+    fi
+    ans_text=$(python3 "$LIB/pipeline.py" read-answer "$ROOT" "$ID" "$wait_inbox" 2>/dev/null) || ans_text=""
+    ans_word=$(printf '%s' "$ans_text" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')
+    case "$ans_word" in
+        no|deny|reject|cancel|abort)
+            return 1
+            ;;
+    esac
+    p_stage "$astage" running --agent "${aagent:-__NULL__}" --model "${amodel:-__NULL__}" --account "${aacct:-__NULL__}" --edge approved-ask --question __NULL__ --state running
+    return 0
+}
 finish() {
     if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then python3 "$LIB/chain_registry.py" review-end "$ID" cap "${VERDICT:-none}" || true; REVIEW_ACTIVE=0; fi
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
@@ -558,7 +713,7 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
 PY
 }
 tree() {
- python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "${args[@]+"${args[@]}"}" <<'PYTREE'
+ python3 - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "$AUTO_CODER" "$AUTO_REVIEWER" "$AUTO_TESTER" "${CUR_CODER_FAMILY:-}" "${CUR_CODER_NAME:-}" "${CUR_CODER_TOOL:-}" "${CUR_CODER_MODEL:-}" "${ACCOUNT:-}" "${args[@]+"${args[@]}"}" <<'PYTREE'
 import hashlib,json,os,stat,subprocess,sys,tempfile
 sys.path.insert(0,sys.argv[5])
 import chain_registry, pipeline
@@ -579,6 +734,7 @@ def generated(path):
   or rest.startswith('.inbox')
   or rest.startswith('.route.')
   or rest.endswith('.check.txt')
+  or rest.endswith('.prompt')
   or rest in ('.pm', '.ask', '.answer', '.log', '.out', '.brief.md', '.detach.log', '.killed')
  )
 result={}; outside=[]
@@ -640,7 +796,11 @@ if mode in ('initial', 'checkpoint', 'failed-checkpoint', 'coder-failed'):
             effort_given=(sys.argv[20] == '1'), review_minutes=sys.argv[21], review_target=sys.argv[22],
             no_review=(sys.argv[23] == '1'), allow_peak=(sys.argv[24] == '1'),
             fix_rounds=int(sys.argv[25]), last_review_findings_count=int(sys.argv[26]),
-            command=sys.argv[27:],
+            auto_coder=(sys.argv[27] == '1'), auto_reviewer=(sys.argv[28] == '1'),
+            auto_tester=(sys.argv[29] == '1'), coder_family=sys.argv[30],
+            coder_name=sys.argv[31], coder_tool=sys.argv[32],
+            coder_model=sys.argv[33], account=sys.argv[34],
+            command=sys.argv[35:],
             tree=snapshot, tree_hash=th, stage_trees=prev_stage_trees,
             repos=saved_repos, fix_ran=(int(sys.argv[25]) > 0),
             verify_passed=(mode == 'checkpoint'),
@@ -858,11 +1018,11 @@ sys.path.insert(0, lib)
 import chain_registry as registry
 # Remove only the launch option; coder arguments after -- are untouched.
 index = 1
-while args[index] != '--':
+while index < len(args) and args[index] != '--':
     if args[index] == '--detach':
         del args[index]
         break
-    index += 1 if args[index] in ('--no-review', '--allow-peak') else 2
+    index += 1 if args[index] in ('--no-review', '--allow-peak', '--smoke') else 2
 path = os.path.join(registry.DIRECTORY, ident + '.json')
 try:
     with open(log, 'a', encoding='utf-8') as output:
@@ -938,7 +1098,11 @@ FIX_ROUNDS=${RESTORED_FIX_ROUNDS:-0}
 PREV_FINDINGS_COUNT=${RESTORED_LAST_FINDINGS:-0}
 CURRENT_TREE_HASH=${CURRENT_TREE_HASH:-}
 POLL_S=${AGENT_CHAIN_POLL_SECONDS:-0.2}
-printf -v CODER_CMD '%q ' "$@"
+if [[ $# -gt 0 ]]; then
+    printf -v CODER_CMD '%q ' "$@"
+else
+    CODER_CMD=auto
+fi
 python3 - "$PRIVATE/coder.cmd.json" "$@" <<'PYCMD'
 import json, sys
 with open(sys.argv[1], 'w', encoding='utf-8') as f:
@@ -1116,29 +1280,87 @@ elif [[ $RERUN == 1 ]]; then
 fi
 
 if [[ $RUN_CODE_STAGE == 1 ]]; then
-    CODE_EDGE=__NULL__
-    [[ $RERUN == 1 ]] && CODE_EDGE=rerun
-    run_coder_with_held "$PRIVATE/coder.cmd.json" coding "$CODE_EDGE" 1
-    if [[ $CODER_EXIT -ne 0 ]]; then
-        ENTRY_BASE=$WORKSPACE_BASE
-        if [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch); then
-            tree "$PRIVATE/coder-failed.json" coder-failed || true
+    if [[ $PLAN_RUN_CODE == 0 ]]; then
+        p_stage code skipped --edge not-in-stages
+        RUN_VERIFY_STAGE=0
+        p_stage verify skipped --edge not-in-stages
+        tree "$PRIVATE/verified.json" checkpoint || true
+        CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json" 2>/dev/null || true)
+    else
+        CODE_EDGE=__NULL__
+        [[ $RERUN == 1 ]] && CODE_EDGE=rerun
+        if [[ $AUTO_CODER == 1 ]]; then
+            PICK_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || PICK_JSON=""
+            if [[ -z $PICK_JSON ]]; then
+                p_stage code fail --ended now --edge no-route
+                STATE='NEEDS-PM: no coding route available'
+                finish
+            fi
+            eval "$(python3 - "$PICK_JSON" "$PRIVATE/coder.base.json" <<'PYPICKCODE'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('CUR_CODER_TOOL=' + shlex.quote(pick['tool']))
+print('CUR_CODER_MODEL=' + shlex.quote(pick['id']))
+print('CUR_CODER_NAME=' + shlex.quote(pick['name']))
+print('CUR_CODER_FAMILY=' + shlex.quote(pick['family']))
+print('ACCOUNT=' + shlex.quote(pick['account']))
+print('PROVIDER=' + shlex.quote(pick['provider']))
+print('PICK_ASK=' + ('1' if pick.get('ask') else '0'))
+print('PICK_NOTE=' + shlex.quote(pick.get('note') or ''))
+PYPICKCODE
+)"
+            if [[ $PICK_ASK == 1 ]]; then
+                if ! wait_for_ask_approval code "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$ACCOUNT" "$CUR_CODER_NAME" "$PICK_NOTE"; then
+                    p_stage code fail --ended now --edge ask-declined
+                    STATE='NEEDS-PM: route pick declined for code'
+                    finish
+                fi
+            fi
+            CODE_BASE=$(resolve_base_branch)
+            python3 - "$ID" "$BRIEF" "$CODE_BASE" "$WORKTREE" "$PRIVATE/code.ctx.json" <<'PYCODECTX'
+import json, sys
+ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4]}
+with open(sys.argv[5], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYCODECTX
+            if ! render_and_save_prompt code "$PRIVATE/code.prompt" "$PRIVATE/code.ctx.json"; then
+                p_stage code fail --ended now --edge template-error
+                STATE="NEEDS-PM: $TPL_ERR"
+                finish
+            fi
+            python3 - "$PRIVATE/coder.base.json" "$PRIVATE/code.prompt" "$PRIVATE/coder.cmd.json" <<'PYCODECMD'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8'))
+prompt = open(sys.argv[2], encoding='utf-8').read()
+with open(sys.argv[3], 'w', encoding='utf-8') as f:
+    json.dump(argv + [prompt], f)
+PYCODECMD
+            CODER_CMD=$(python3 -c 'import json,shlex,sys; print(" ".join(shlex.quote(x) for x in json.load(open(sys.argv[1]))))' "$PRIVATE/coder.cmd.json")
         fi
-        p_stage code fail --ended now --edge "exit-$CODER_EXIT"
+        run_coder_with_held "$PRIVATE/coder.cmd.json" coding "$CODE_EDGE" 1
+        if [[ $CODER_EXIT -ne 0 ]]; then
+            ENTRY_BASE=$WORKSPACE_BASE
+            if [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch); then
+                tree "$PRIVATE/coder-failed.json" coder-failed || true
+            fi
+            p_stage code fail --ended now --edge "exit-$CODER_EXIT"
+        fi
+        if [[ $CODER_EXIT -eq 7 ]]; then
+            STATE='NEEDS-PM: coder interrupted (resume)'
+            finish
+        elif [[ $CODER_EXIT -ne 0 ]]; then
+            STATE="NEEDS-PM: coder exit $CODER_EXIT"
+            finish
+        fi
+        tree "$PRIVATE/coded.json" || true
+        if [[ -f $PRIVATE/coded.json ]]; then
+            CURRENT_TREE_HASH=$(record_stage_tree code "$PRIVATE/coded.json") || CURRENT_TREE_HASH=
+        fi
+        run_acceptance_gate
+        p_stage code pass --ended now --edge pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
     fi
-    if [[ $CODER_EXIT -eq 7 ]]; then
-        STATE='NEEDS-PM: coder interrupted (resume)'
-        finish
-    elif [[ $CODER_EXIT -ne 0 ]]; then
-        STATE="NEEDS-PM: coder exit $CODER_EXIT"
-        finish
-    fi
-    tree "$PRIVATE/coded.json" || true
-    if [[ -f $PRIVATE/coded.json ]]; then
-        CURRENT_TREE_HASH=$(record_stage_tree code "$PRIVATE/coded.json") || CURRENT_TREE_HASH=
-    fi
-    run_acceptance_gate
-    p_stage code pass --ended now --edge pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
 fi
 
 if [[ $RUN_VERIFY_STAGE == 1 ]]; then
@@ -1192,35 +1414,83 @@ fi
 
 run_tester() { # $1 = result file path
     local res_file=$1
-    local acc_text tprompt t_provider_flags t_verdict t_status
+    local acc_text tprompt t_provider_flags t_verdict t_base t_pick_json t_pick_ask t_pick_name t_pick_note t_cmd_str
     local -a t_args
-    p_stage test running --agent "$TESTER_AGENT" --model "${TESTER_MODEL:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    local t_agent=$TESTER_AGENT t_model=$TESTER_MODEL t_account=$TESTER_ACCOUNT t_spec=$TESTER
+    local t_use_pick=0
+    if [[ $AUTO_TESTER == 1 ]]; then
+        t_pick_json=$(python3 "$LIB/pipeline.py" pick-route qc "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-test" 2>>"$PRIVATE/test.log") || t_pick_json=""
+        if [[ -z $t_pick_json ]]; then
+            p_stage test fail --ended now --edge no-route
+            printf 'route-error\nnone\nno qc route available\n' > "$res_file"
+            return 1
+        fi
+        eval "$(python3 - "$t_pick_json" "$PRIVATE/test.argv.json" <<'PYPICKTEST'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('t_agent=' + shlex.quote(pick['tool']))
+print('t_model=' + shlex.quote(pick['id']))
+print('t_account=' + shlex.quote(pick['account']))
+print('t_spec=' + shlex.quote(pick['spec']))
+print('t_pick_name=' + shlex.quote(pick['name']))
+print('t_pick_ask=' + ('1' if pick.get('ask') else '0'))
+print('t_pick_note=' + shlex.quote(pick.get('note') or ''))
+PYPICKTEST
+)"
+        t_use_pick=1
+        if [[ $t_pick_ask == 1 ]]; then
+            if ! wait_for_ask_approval test "$t_agent" "$t_model" "$t_account" "$t_pick_name" "$t_pick_note"; then
+                p_stage test fail --ended now --edge ask-declined
+                printf 'declined\nnone\nroute pick declined for test\n' > "$res_file"
+                return 1
+            fi
+        fi
+    fi
+    t_base=$(resolve_base_branch)
+    acc_text=$(python3 "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
+    python3 - "$ID" "$BRIEF" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
+import json, sys
+ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4], 'acceptance': sys.argv[5]}
+with open(sys.argv[6], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYTESTCTX
+    if ! render_and_save_prompt test "$PRIVATE/test.prompt" "$PRIVATE/test.ctx.json"; then
+        p_stage test fail --ended now --edge template-error
+        printf 'template-error\nnone\n%s\n' "$TPL_ERR" > "$res_file"
+        return 1
+    fi
+    tprompt=$(cat "$PRIVATE/test.prompt")
+    p_stage test running --agent "${t_agent:-__NULL__}" --model "${t_model:-__NULL__}" --account "${t_account:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
     if [[ -e $TEST_OUT || -L $TEST_OUT ]]; then
         python3 "$SAFEFILE" --root "$ROOT" remove "$ID-test.out" >/dev/null 2>&1 || true
     fi
-    acc_text=$(python3 "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
-    tprompt="Task ID: $ID
-Worktree: $WORKTREE
-Role: independent QC tester. Verify the implementation against the Acceptance criteria below only; never inspect git diff or review code changes.
-Write your test results and end with the last line exactly VERDICT: PASS or VERDICT: FAIL.
-
-$acc_text"
-    t_provider_flags=""
-    case $TESTER in
-        deepseek) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool deepseek 2>/dev/null) || t_provider_flags="" ;;
-        codex:*) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${TESTER#codex:}" 2>/dev/null) || t_provider_flags="" ;;
-    esac
-    case $TESTER in
-        deepseek) t_args=(agent-deepseek "$ID-test" --role qc --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
-        opencode) t_args=(agent-opencode "$ID-test" --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
-        minimax) t_args=(agent-codex "$ID-test" --provider vercel --sandbox read-only --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
-        agy:*) t_args=(agent-agy "$ID-test" --model "${TESTER#agy:}" --role qc --minutes "$REVIEW_MIN"); [[ ${TESTER#agy:} == claude-* ]] && t_args+=(--allow-claude); t_args+=("$tprompt") ;;
-        claude:*) t_args=(agent-claude "$ID-test" --model "${TESTER#claude:}" --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
-        codex:*) t_args=(agent-codex "$ID-test" --model "${TESTER#codex:}" --role qc --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && t_args+=(--effort "$EFFORT"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
-    esac
-    local t_cmd_str
-    printf -v t_cmd_str '%q ' "${t_args[@]}"
-    "${t_args[@]}" >>"$PRIVATE/test.log" 2>&1 || true
+    if [[ $t_use_pick == 1 ]]; then
+        t_cmd_str=$(python3 - "$PRIVATE/test.argv.json" "$PRIVATE/test.prompt" <<'PYTCMDSTR'
+import json, shlex, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
+print(' '.join(shlex.quote(a) for a in argv))
+PYTCMDSTR
+)
+        python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/test.argv.json" "$PRIVATE/test.prompt" >>"$PRIVATE/test.log" 2>&1 || true
+    else
+        t_provider_flags=""
+        case $t_spec in
+            deepseek) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool deepseek 2>/dev/null) || t_provider_flags="" ;;
+            codex:*) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${t_spec#codex:}" 2>/dev/null) || t_provider_flags="" ;;
+        esac
+        case $t_spec in
+            deepseek) t_args=(agent-deepseek "$ID-test" --role qc --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
+            opencode) t_args=(agent-opencode "$ID-test" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            minimax) t_args=(agent-codex "$ID-test" --provider vercel --sandbox read-only --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
+            agy:*) t_args=(agent-agy "$ID-test" --model "${t_spec#agy:}" --role qc --minutes "$REVIEW_MIN"); [[ ${t_spec#agy:} == claude-* ]] && t_args+=(--allow-claude); t_args+=("$tprompt") ;;
+            claude:*) t_args=(agent-claude "$ID-test" --model "${t_spec#claude:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            codex:*) t_args=(agent-codex "$ID-test" --model "${t_spec#codex:}" --role qc --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && t_args+=(--effort "$EFFORT"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
+        esac
+        printf -v t_cmd_str '%q ' "${t_args[@]}"
+        "${t_args[@]}" >>"$PRIVATE/test.log" 2>&1 || true
+    fi
     t_verdict=none
     if [[ -f $TEST_OUT ]]; then
         t_verdict=$(sed -nE 's/^VERDICT: (PASS|FAIL)$/\1/p' "$TEST_OUT" | tail -1)
@@ -1240,9 +1510,54 @@ run_review() {
 REVIEW_ERROR=
 REVIEW_TREE_ERR=
 VERDICT=none
-p_stage review running --agent "$REVIEWER_AGENT" --model "${REVIEWER_MODEL:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
+local r_use_pick=0 r_pick_json="" r_pick_ask=0 r_pick_name="" r_pick_note="" r_pick_min=""
+if [[ $AUTO_REVIEWER == 1 ]]; then
+    local -a r_pick_cmd
+    r_pick_cmd=(python3 "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-review")
+    if [[ $BRIEF_RISK == high && -n ${CUR_CODER_FAMILY:-} ]]; then
+        r_pick_cmd+=(--not-family "$CUR_CODER_FAMILY")
+    fi
+    r_pick_json=$("${r_pick_cmd[@]}" 2>>"$LOG") || r_pick_json=""
+    if [[ -z $r_pick_json ]]; then
+        REVIEW_ERROR='NEEDS-PM: no review route available'
+        p_stage review fail --ended now --edge no-route
+        return 1
+    fi
+    eval "$(python3 - "$r_pick_json" "$PRIVATE/review.argv.json" <<'PYPICKREV'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('REVIEWER_AGENT=' + shlex.quote(pick['tool']))
+print('REVIEWER_MODEL=' + shlex.quote(pick['id']))
+print('REVIEWER_ACCOUNT=' + shlex.quote(pick['account']))
+print('REVIEWER=' + shlex.quote(pick['spec']))
+print('r_pick_name=' + shlex.quote(pick['name']))
+print('r_pick_ask=' + ('1' if pick.get('ask') else '0'))
+print('r_pick_note=' + shlex.quote(pick.get('note') or ''))
+print('r_pick_min=' + shlex.quote('' if pick.get('minutes') is None else str(pick['minutes'])))
+PYPICKREV
+)"
+    r_use_pick=1
+    if [[ -z $CLI_REVIEW_MIN && $CONFIG_CAP == 0 && -n $r_pick_min && $r_pick_min =~ ^[1-9][0-9]*$ ]]; then
+        if (( r_pick_min > REVIEW_TARGET )); then REVIEW_MIN=$r_pick_min; fi
+    fi
+    if [[ $r_pick_ask == 1 ]]; then
+        if ! wait_for_ask_approval review "$REVIEWER_AGENT" "$REVIEWER_MODEL" "$REVIEWER_ACCOUNT" "$r_pick_name" "$r_pick_note"; then
+            REVIEW_ERROR='NEEDS-PM: route pick declined for review'
+            p_stage review fail --ended now --edge ask-declined
+            return 1
+        fi
+    fi
+fi
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
-BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH") || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
+BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) || {
+    if [[ ${TEST_HELD_HARNESS:-0} == 1 ]]; then
+        BASE=$(cd "$WORKTREE" && git merge-base HEAD "refs/heads/$BASE_BRANCH" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
+    else
+        REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
+    fi
+}
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
 if [[ $MULTI == True ]]; then
@@ -1279,25 +1594,50 @@ fi
 # opencode has no shell: it must not be told to run git.
 if [[ $REVIEWER == opencode ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
-PROMPT="Brief: $BRIEF
-$REVIEW_SOURCE; read-only, no experiments, no edits; finish within $REVIEW_TARGET minutes.
-$(if [[ -s $DECISIONS ]]; then printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS"; fi)
-If the brief or the review diff cannot be read, write one line MISSING: <what> and VERDICT: FIX; never report a missing input as a finding.
-One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX."
+DECISIONS_TEXT=""
+if [[ -s $DECISIONS ]]; then
+    DECISIONS_TEXT=$(printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS")
+fi
+python3 - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" <<'PYREVCTX'
+import json, sys
+ctx = {
+    'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
+    'review_source': sys.argv[5], 'review_target': sys.argv[6], 'decisions': sys.argv[7],
+}
+with open(sys.argv[8], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYREVCTX
+if ! render_and_save_prompt review "$PRIVATE/review.prompt" "$PRIVATE/review.ctx.json"; then
+    REVIEW_ERROR="NEEDS-PM: $TPL_ERR"
+    p_stage review fail --ended now --edge template-error
+    return 1
+fi
+PROMPT=$(cat "$PRIVATE/review.prompt")
+p_stage review running --agent "${REVIEWER_AGENT:-__NULL__}" --model "${REVIEWER_MODEL:-__NULL__}" --account "${REVIEWER_ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
 REVIEW_PROVIDER_FLAGS=""
-case $REVIEWER in
- deepseek) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
- codex:*) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
-esac
-case $REVIEWER in
- deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
- opencode) REVIEW_ARGS=(agent-opencode "$ID-review" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
- minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
- agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
- claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
- codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && REVIEW_ARGS+=(--effort "$EFFORT"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
-esac
-printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
+if [[ $r_use_pick == 1 ]]; then
+    REVIEW_CMD=$(python3 - "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt" <<'PYRCMDSTR'
+import json, shlex, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
+print(' '.join(shlex.quote(a) for a in argv))
+PYRCMDSTR
+)
+    REVIEW_ARGS=(python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt")
+else
+    case $REVIEWER in
+     deepseek) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
+     codex:*) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
+    esac
+    case $REVIEWER in
+     deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
+     opencode) REVIEW_ARGS=(agent-opencode "$ID-review" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+     minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+     agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
+     claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+     codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && REVIEW_ARGS+=(--effort "$EFFORT"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
+    esac
+    printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
+fi
 # A review run only counts sessions it recorded itself: the log survives earlier chain runs for
 # the same ID, and an old session ID must never be resumed (issue #114).
 review_log_offset() {
@@ -1600,6 +1940,11 @@ if [[ $RERUN == 1 && $SKIP_TEST_RERUN == 1 ]]; then
     LAST_TEST_PASS_TREE=$CURRENT_TREE_HASH
 fi
 
+SMOKE_DONE=0
+TEST_HELD_HARNESS=0
+TEST_HARNESS_REASON=
+TEST_ERR=
+
 # Fork/join and fix-round loop: (test || review) -> join -> [fix -> verify -> ...] -> check
 if [[ $NO_REVIEW == 1 ]]; then
     p_stage test skipped --edge no-review
@@ -1607,14 +1952,24 @@ if [[ $NO_REVIEW == 1 ]]; then
     p_stage join skipped --edge no-review
     TEST_VERDICT=skipped
     VERDICT=none
+elif [[ $PLAN_RUN_TEST == 0 && $PLAN_RUN_REVIEW == 0 ]]; then
+    p_stage test skipped --edge "$PLAN_TEST_SKIP_EDGE"
+    p_stage review skipped --edge "$PLAN_REVIEW_SKIP_EDGE"
+    p_stage join skipped --edge not-in-stages
+    TEST_VERDICT=skipped
+    VERDICT=none
 else
     while true; do
-        SHOULD_TEST=0
-        if python3 "$LIB/pipeline.py" should-test "$BRIEF" "$NO_REVIEW"; then SHOULD_TEST=1; fi
+        SHOULD_TEST=$PLAN_RUN_TEST
 
         if [[ $RUN_FORK_STAGE == 1 ]]; then
             RUN_TEST=0
-            RUN_REVIEW=1
+            RUN_REVIEW=$PLAN_RUN_REVIEW
+            TEST_ERR=
+            if [[ $RUN_REVIEW == 0 ]]; then
+                VERDICT=skipped
+                p_stage review skipped --edge "$PLAN_REVIEW_SKIP_EDGE"
+            fi
             if [[ $SHOULD_TEST == 1 ]]; then
                 if [[ $FORCE_RETEST == 1 || -z $LAST_TEST_PASS_TREE || $LAST_TEST_PASS_TREE != "$CURRENT_TREE_HASH" ]]; then
                     RUN_TEST=1
@@ -1623,9 +1978,23 @@ else
                 fi
             else
                 TEST_VERDICT=skipped
-                p_stage test skipped --edge size-S
+                p_stage test skipped --edge "$PLAN_TEST_SKIP_EDGE"
             fi
             FORCE_RETEST=0
+            if [[ $RUN_TEST == 1 && $SMOKE_DONE == 0 ]]; then
+                SMOKE_DONE=1
+                SMOKE_BASE=$(resolve_base_branch)
+                SMOKE_OUT=$(python3 "$LIB/pipeline.py" tester-smoke "$BRIEF" "$WORKTREE" "$SMOKE_BASE" "$ROOT" "$PRIVATE/repos.json" 2>&1); SMOKE_RC=$?
+                if [[ $SMOKE_RC -ne 0 ]]; then
+                    TEST_HELD_HARNESS=1
+                    TEST_HARNESS_REASON=$SMOKE_OUT
+                    [[ $TEST_HARNESS_REASON == harness:* ]] || TEST_HARNESS_REASON="harness: $TEST_HARNESS_REASON"
+                    p_stage test held --started now --ended now --edge harness --question "$TEST_HARNESS_REASON" --tree "${CURRENT_TREE_HASH:-__NULL__}"
+                    printf 'Tester smoke fault: %s\n' "$TEST_HARNESS_REASON" >> "$LOG"
+                    TEST_VERDICT=held
+                    RUN_TEST=0
+                fi
+            fi
             cp "$PRIVATE/verified.json" "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
 
             if [[ $RUN_TEST == 1 && $RUN_REVIEW == 1 ]]; then
@@ -1638,6 +2007,7 @@ else
                 if [[ -f $PRIVATE/test.result ]]; then
                     TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
                     TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
+                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
                 else
                     TEST_VERDICT=none
                 fi
@@ -1650,6 +2020,7 @@ else
                 if [[ -f $PRIVATE/test.result ]]; then
                     TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
                     TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
+                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
                 else
                     TEST_VERDICT=none
                 fi
@@ -1664,9 +2035,13 @@ else
         else
             # Rerun from join/check: restore verdicts from pipeline/out files if needed.
             if [[ $RUN_JOIN_STAGE == 1 ]]; then
-                VERDICT=none
-                [[ -f $OUT ]] && VERDICT=$(sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1)
-                VERDICT=${VERDICT:-none}
+                if [[ $PLAN_RUN_REVIEW == 1 ]]; then
+                    VERDICT=none
+                    [[ -f $OUT ]] && VERDICT=$(sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1)
+                    VERDICT=${VERDICT:-none}
+                else
+                    VERDICT=skipped
+                fi
                 if [[ $SHOULD_TEST == 1 ]]; then
                     TEST_VERDICT=none
                     [[ -f $TEST_OUT ]] && TEST_VERDICT=$(sed -nE 's/^VERDICT: (PASS|FAIL)$/\1/p' "$TEST_OUT" | tail -1)
@@ -1693,9 +2068,18 @@ else
             if [[ $join_ts -eq 2 ]]; then p_stage join fail --ended now --edge tree-error; STATE='NEEDS-PM: cannot read tree'; finish; fi
             if [[ $join_ts -ne 0 ]]; then p_stage join fail --ended now --edge tree-changed; STATE='NEEDS-PM: reviewer changed the tree'; finish; fi
         fi
+        if [[ $TEST_VERDICT == template-error || $TEST_VERDICT == route-error || $TEST_VERDICT == declined ]]; then
+            p_stage join fail --ended now --edge "$TEST_VERDICT"
+            STATE="NEEDS-PM: ${TEST_ERR:-tester stage failed}"; finish
+        fi
         if [[ -n ${REVIEW_ERROR:-} ]]; then
             p_stage join fail --ended now --edge review-error
             STATE=$REVIEW_ERROR; finish
+        fi
+        if [[ $TEST_VERDICT == held ]]; then
+            p_stage join held --ended now --edge harness --question "$TEST_HARNESS_REASON" --tree "${CURRENT_TREE_HASH:-__NULL__}"
+            STATE="NEEDS-PM: $TEST_HARNESS_REASON"
+            finish
         fi
 
         CUR_FINDINGS_COUNT=0
@@ -1739,7 +2123,7 @@ PYMISSING
             STATE='NEEDS-PM: no tester verdict'; finish
         fi
 
-        if [[ $VERDICT == PASS && ( $TEST_VERDICT == PASS || $TEST_VERDICT == skipped ) ]]; then
+        if [[ ( $VERDICT == PASS || $VERDICT == skipped ) && ( $TEST_VERDICT == PASS || $TEST_VERDICT == skipped ) ]]; then
             record_stage_tree join "$PRIVATE/verified.json" >/dev/null || true
             p_stage join pass --ended now --edge pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
             break
@@ -1768,21 +2152,105 @@ PYMISSING
             finish
         fi
 
+        # Build and save fix prompt from template for every fix round
+        FIX_BASE=$(resolve_base_branch)
+        FIX_FINDINGS_FILE=none
+        FIX_RESULT_FILE=none
+        FIX_INSTRUCTIONS=""
+        if [[ $TEST_VERDICT == FAIL && $VERDICT == FIX && -s $FINDINGS ]]; then
+            FIX_FINDINGS_FILE="$ROOT/build/logs/$ID.chain-findings.txt"
+            FIX_RESULT_FILE="$ROOT/build/logs/$ID-test.out"
+            FIX_INSTRUCTIONS="Both tester and reviewer failed. Fix every failing acceptance item in $FIX_RESULT_FILE and every review finding in $FIX_FINDINGS_FILE: $(cat "$FINDINGS")"
+        elif [[ $TEST_VERDICT == FAIL ]]; then
+            FIX_RESULT_FILE="$ROOT/build/logs/$ID-test.out"
+            FIX_INSTRUCTIONS="Tester failed for $ID. Read $FIX_RESULT_FILE and fix every failing acceptance item."
+        else
+            FIX_FINDINGS_FILE="$ROOT/build/logs/$ID.chain-findings.txt"
+            FIX_INSTRUCTIONS="Review returned FIX for $ID. Fix every review finding listed in $FIX_FINDINGS_FILE: $(cat "$FINDINGS")"
+        fi
+        python3 - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" <<'PYFIXCTX'
+import json, sys
+ctx = {
+    'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
+    'findings_file': sys.argv[5], 'result_file': sys.argv[6], 'fix_instructions': sys.argv[7],
+}
+with open(sys.argv[8], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYFIXCTX
+        if ! render_and_save_prompt fix "$PRIVATE/fix.prompt" "$PRIVATE/fix.ctx.json"; then
+            p_stage code fail --ended now --edge template-error
+            STATE="NEEDS-PM: $TPL_ERR"
+            finish
+        fi
+        FIX_PROMPT=$(cat "$PRIVATE/fix.prompt")
+
         if (( FIX_ROUNDS == 0 )); then
             # Fix round 1
-            FIX_ROUNDS=1
-            PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
-            prepare_fix_snapshot
-            mark_entry_fix_started
-            if [[ $TEST_VERDICT == FAIL ]]; then
-                FORCE_RETEST=1
-                TESTER_RESULT_PATH="$ROOT/build/logs/$ID-test.out"
-                FIX_PROMPT="Tester failed for $ID. Read the tester result file $TESTER_RESULT_PATH and fix every failing acceptance item."
-                if [[ $VERDICT == FIX && -s $FINDINGS ]]; then
-                    FIX_PROMPT="$FIX_PROMPT Also fix these review findings from $ROOT/build/logs/$ID.chain-findings.txt: $(cat "$FINDINGS")"
+            if [[ $AUTO_CODER == 1 ]]; then
+                FIX1_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || FIX1_JSON=""
+                if [[ -z $FIX1_JSON ]]; then
+                    p_stage code fail --ended now --edge no-route
+                    STATE='NEEDS-PM: no coding route available'
+                    finish
                 fi
-                FIX_PROMPT="$FIX_PROMPT Then rerun the brief's Verify, update your report, and leave changes uncommitted."
-                python3 - "$LIB" "$ROOT" "$ID" "$FIX_PROMPT" "$PRIVATE/coder.cmd.json" "$PRIVATE/fix1.cmd.json" <<'PYTFIX'
+                eval "$(python3 - "$FIX1_JSON" "$PRIVATE/coder.base.json" <<'PYPICKFIX1'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('FIX1_TOOL=' + shlex.quote(pick['tool']))
+print('FIX1_MODEL=' + shlex.quote(pick['id']))
+print('FIX1_NAME=' + shlex.quote(pick['name']))
+print('FIX1_FAMILY=' + shlex.quote(pick['family']))
+print('FIX1_ACCOUNT=' + shlex.quote(pick['account']))
+print('FIX1_PROVIDER=' + shlex.quote(pick['provider']))
+print('FIX1_ASK=' + ('1' if pick.get('ask') else '0'))
+print('FIX1_NOTE=' + shlex.quote(pick.get('note') or ''))
+PYPICKFIX1
+)"
+                if [[ $FIX1_ASK == 1 ]]; then
+                    if ! wait_for_ask_approval code "$FIX1_TOOL" "$FIX1_MODEL" "$FIX1_ACCOUNT" "$FIX1_NAME" "$FIX1_NOTE"; then
+                        p_stage code fail --ended now --edge ask-declined
+                        STATE='NEEDS-PM: route pick declined for code'
+                        finish
+                    fi
+                fi
+                FIX_ROUNDS=1
+                PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
+                CUR_CODER_TOOL=$FIX1_TOOL
+                CUR_CODER_MODEL=$FIX1_MODEL
+                CUR_CODER_NAME=$FIX1_NAME
+                CUR_CODER_FAMILY=$FIX1_FAMILY
+                ACCOUNT=$FIX1_ACCOUNT
+                PROVIDER=$FIX1_PROVIDER
+                prepare_fix_snapshot
+                mark_entry_fix_started
+                FIX1_EDGE=fix-round-1
+                if [[ $TEST_VERDICT == FAIL ]]; then
+                    FORCE_RETEST=1
+                    FIX1_EDGE=tester-fail
+                fi
+                python3 - "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$PRIVATE/fix1.cmd.json" <<'PYATFIX'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
+with open(sys.argv[3], 'w', encoding='utf-8') as f:
+    json.dump(argv, f)
+PYATFIX
+                run_coder_with_held "$PRIVATE/fix1.cmd.json" fix "$FIX1_EDGE" 0
+                if [[ $CODER_EXIT -ne 0 ]]; then
+                    p_stage code fail --ended now --edge fix-failed
+                    STATE='NEEDS-PM: fix failed'; finish
+                fi
+                run_acceptance_gate
+                p_stage code pass --ended now --edge "$FIX1_EDGE"
+            else
+                FIX_ROUNDS=1
+                PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
+                prepare_fix_snapshot
+                mark_entry_fix_started
+                if [[ $TEST_VERDICT == FAIL ]]; then
+                    FORCE_RETEST=1
+                    python3 - "$LIB" "$ROOT" "$ID" "$FIX_PROMPT" "$PRIVATE/coder.cmd.json" "$PRIVATE/fix1.cmd.json" <<'PYTFIX'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import pipeline
@@ -1791,37 +2259,38 @@ resumed = pipeline.build_resume_cmd(orig, sys.argv[2], sys.argv[3], sys.argv[4])
 with open(sys.argv[6], 'w', encoding='utf-8') as f:
     json.dump(resumed, f)
 PYTFIX
-                run_coder_with_held "$PRIVATE/fix1.cmd.json" fix tester-fail 0
-                if [[ $CODER_EXIT -ne 0 ]]; then
-                    p_stage code fail --ended now --edge fix-failed
-                    STATE='NEEDS-PM: fix failed'; finish
+                    run_coder_with_held "$PRIVATE/fix1.cmd.json" fix tester-fail 0
+                    if [[ $CODER_EXIT -ne 0 ]]; then
+                        p_stage code fail --ended now --edge fix-failed
+                        STATE='NEEDS-PM: fix failed'; finish
+                    fi
+                    run_acceptance_gate
+                    p_stage code pass --ended now --edge tester-fail
+                else
+                    p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge fix-round-1 --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
+                    python3 "$LIB/chain_registry.py" phase "$ID" fix || true
+                    route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+                    if [[ $ROUTE_STATUS -ne 0 ]]; then
+                        ROUTE_REASON="$(route_reason)"
+                        case $ROUTE_REASON in
+                            'deepcode start failed'*|'deepcode resume failed'*)
+                                printf 'Fix start failed; retrying route\n' >>"$LOG"
+                                route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+                                if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
+                                ;;
+                        esac
+                    fi
+                    if [[ $ROUTE_STATUS -ne 0 ]]; then
+                        p_stage code fail --ended now --edge route-failed
+                        STATE="NEEDS-PM: route failed (exit $ROUTE_STATUS: $ROUTE_REASON)"; finish
+                    fi
+                    if ! agent-status "$ID" --wait >>"$LOG" 2>&1; then
+                        p_stage code fail --ended now --edge fix-failed
+                        STATE='NEEDS-PM: fix failed'; finish
+                    fi
+                    run_acceptance_gate
+                    p_stage code pass --ended now --edge fix-round-1
                 fi
-                run_acceptance_gate
-                p_stage code pass --ended now --edge tester-fail
-            else
-                p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge fix-round-1 --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
-                python3 "$LIB/chain_registry.py" phase "$ID" fix || true
-                route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
-                if [[ $ROUTE_STATUS -ne 0 ]]; then
-                    ROUTE_REASON="$(route_reason)"
-                    case $ROUTE_REASON in
-                        'deepcode start failed'*|'deepcode resume failed'*)
-                            printf 'Fix start failed; retrying route\n' >>"$LOG"
-                            route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
-                            if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
-                            ;;
-                    esac
-                fi
-                if [[ $ROUTE_STATUS -ne 0 ]]; then
-                    p_stage code fail --ended now --edge route-failed
-                    STATE="NEEDS-PM: route failed (exit $ROUTE_STATUS: $ROUTE_REASON)"; finish
-                fi
-                if ! agent-status "$ID" --wait >>"$LOG" 2>&1; then
-                    p_stage code fail --ended now --edge fix-failed
-                    STATE='NEEDS-PM: fix failed'; finish
-                fi
-                run_acceptance_gate
-                p_stage code pass --ended now --edge fix-round-1
             fi
             finish_fix_snapshot
             VERIFY_EDGE=fix-round-1
@@ -1832,8 +2301,6 @@ PYTFIX
             continue
         else
             # Fix round 2 (MAX_FIX_ROUNDS == 2, FIX_ROUNDS == 1)
-            # On tester FAIL (or when round 1 was tester-only and had no review findings),
-            # skip the findings-count comparison and escalate to round 2 directly.
             if [[ $TEST_VERDICT != FAIL ]]; then
                 if (( PREV_FINDINGS_COUNT > 0 && CUR_FINDINGS_COUNT >= PREV_FINDINGS_COUNT )); then
                     STATE="NEEDS-PM: FIX findings did not decrease ($CUR_FINDINGS_COUNT vs $PREV_FINDINGS_COUNT)"
@@ -1841,36 +2308,51 @@ PYTFIX
                 fi
             fi
             ESC_ERR="$PRIVATE/esc.err"
-            ESC_JSON=$(python3 "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$ESC_ERR"); ESC_RC=$?
-            if [[ $ESC_RC -ne 0 ]]; then
+            ESC_ASK=0 ESC_NOTE="" ESC_ACCOUNT="" ESC_FAMILY=""
+            if [[ $AUTO_CODER == 1 ]]; then
+                ESC_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$ESC_ERR"); ESC_RC=$?
+            else
+                ESC_JSON=$(python3 "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$ESC_ERR"); ESC_RC=$?
+            fi
+            if [[ $ESC_RC -ne 0 || -z $ESC_JSON ]]; then
                 STATE='NEEDS-PM: no higher coder available for round 2'
                 finish
             fi
-            ESC_TOOL=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tool"])' "$ESC_JSON")
-            ESC_MODEL=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$ESC_JSON")
-            ESC_NAME=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$ESC_JSON")
+            eval "$(python3 - "$ESC_JSON" <<'PYESCINFO'
+import json, shlex, sys
+d = json.loads(sys.argv[1])
+print('ESC_TOOL=' + shlex.quote(d.get('tool') or ''))
+print('ESC_MODEL=' + shlex.quote(d.get('id') or ''))
+print('ESC_NAME=' + shlex.quote(d.get('name') or ''))
+print('ESC_ACCOUNT=' + shlex.quote(d.get('account') or ''))
+print('ESC_FAMILY=' + shlex.quote(d.get('family') or ''))
+print('ESC_ASK=' + ('1' if d.get('ask') else '0'))
+print('ESC_NOTE=' + shlex.quote(d.get('note') or ''))
+PYESCINFO
+)"
+            if [[ $ESC_ASK == 1 ]]; then
+                if ! wait_for_ask_approval code "$ESC_TOOL" "$ESC_MODEL" "$ESC_ACCOUNT" "$ESC_NAME" "$ESC_NOTE"; then
+                    p_stage code fail --ended now --edge ask-declined
+                    STATE='NEEDS-PM: route pick declined for code'
+                    finish
+                fi
+            fi
             FIX_ROUNDS=2
             PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
             CUR_CODER_TOOL=$ESC_TOOL
             CUR_CODER_MODEL=$ESC_MODEL
+            CUR_CODER_NAME=$ESC_NAME
+            [[ -z $ESC_ACCOUNT ]] || ACCOUNT=$ESC_ACCOUNT
+            [[ -z $ESC_FAMILY ]] || CUR_CODER_FAMILY=$ESC_FAMILY
             echo "Escalating round 2 coder to $ESC_NAME ($ESC_TOOL/$ESC_MODEL)" >> "$LOG"
             prepare_fix_snapshot
             mark_entry_fix_started
-            if [[ $TEST_VERDICT == FAIL ]]; then
-                FORCE_RETEST=1
-                TESTER_RESULT_PATH="$ROOT/build/logs/$ID-test.out"
-                ESC_PROMPT="Escalated fix round 2 for $ID. Brief: $BRIEF. Tester failed; read the tester result file $TESTER_RESULT_PATH and fix every failing acceptance item."
-                if [[ $VERDICT == FIX && -s $FINDINGS ]]; then
-                    ESC_PROMPT="$ESC_PROMPT Also fix these remaining review findings from $ROOT/build/logs/$ID.chain-findings.txt: $(cat "$FINDINGS")."
-                fi
-                ESC_PROMPT="$ESC_PROMPT Then rerun the brief's Verify, update the report in build/logs/$ID.out, and never edit STATUS.md or token_log.md. Leave changes uncommitted."
-            else
-                ESC_PROMPT="Escalated fix round 2 for $ID. Brief: $BRIEF. Fix exactly these remaining review findings, nothing else: $(cat "$FINDINGS"). Then rerun the brief's Verify, update the report in build/logs/$ID.out, and never edit STATUS.md or token_log.md. Leave changes uncommitted."
-            fi
-            python3 - "$ESC_JSON" "$ESC_PROMPT" "$PRIVATE/fix2.cmd.json" <<'PYESCCMD'
+            if [[ $TEST_VERDICT == FAIL ]]; then FORCE_RETEST=1; fi
+            python3 - "$ESC_JSON" "$PRIVATE/fix.prompt" "$PRIVATE/fix2.cmd.json" <<'PYESCCMD'
 import json, sys
 data = json.loads(sys.argv[1])
-argv = list(data["argv"]) + [sys.argv[2]]
+prompt = open(sys.argv[2], encoding='utf-8').read()
+argv = list(data["argv"]) + [prompt]
 with open(sys.argv[3], "w", encoding="utf-8") as f:
     json.dump(argv, f)
 PYESCCMD
@@ -1893,31 +2375,35 @@ PYESCCMD
 fi
 
 # Check stage: run `agent-task check <ID>` once per unchanged tree (reuse on matching tree hash).
-tree "$PRIVATE/check-tree.json" || { p_stage check fail --started now --ended now --edge tree-error; STATE='NEEDS-PM: cannot read tree'; finish; }
-CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/check-tree.json") || CURRENT_TREE_HASH=
-CACHED_CHECK_RC=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" 2>/dev/null); CACHE_HIT=$?
-if [[ $CACHE_HIT == 0 ]]; then
-    if [[ $CACHED_CHECK_RC == 0 ]]; then
-        p_stage check pass --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
-        echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): pass" >> "$LOG"
-    else
-        p_stage check fail --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
-        echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): fail (exit $CACHED_CHECK_RC)" >> "$LOG"
-        STATE="NEEDS-PM: check failed (exit $CACHED_CHECK_RC)"
-        finish
-    fi
+if [[ $PLAN_RUN_CHECK == 0 ]]; then
+    p_stage check skipped --edge "$PLAN_CHECK_SKIP_EDGE"
 else
-    p_stage check running --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "$CURRENT_TREE_HASH"
-    python3 "$LIB/chain_registry.py" phase "$ID" check || true
-    agent-task check "$ID" >>"$LOG" 2>&1; CHECK_RC=$?
-    python3 "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_RC" || true
-    if [[ $CHECK_RC -ne 0 ]]; then
-        p_stage check fail --ended now --edge check-fail --tree "$CURRENT_TREE_HASH"
-        STATE="NEEDS-PM: check failed (exit $CHECK_RC)"
-        finish
+    tree "$PRIVATE/check-tree.json" || { p_stage check fail --started now --ended now --edge tree-error; STATE='NEEDS-PM: cannot read tree'; finish; }
+    CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/check-tree.json") || CURRENT_TREE_HASH=
+    CACHED_CHECK_RC=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" 2>/dev/null); CACHE_HIT=$?
+    if [[ $CACHE_HIT == 0 ]]; then
+        if [[ $CACHED_CHECK_RC == 0 ]]; then
+            p_stage check pass --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
+            echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): pass" >> "$LOG"
+        else
+            p_stage check fail --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
+            echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): fail (exit $CACHED_CHECK_RC)" >> "$LOG"
+            STATE="NEEDS-PM: check failed (exit $CACHED_CHECK_RC)"
+            finish
+        fi
+    else
+        p_stage check running --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "$CURRENT_TREE_HASH"
+        python3 "$LIB/chain_registry.py" phase "$ID" check || true
+        agent-task check "$ID" >>"$LOG" 2>&1; CHECK_RC=$?
+        python3 "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_RC" || true
+        if [[ $CHECK_RC -ne 0 ]]; then
+            p_stage check fail --ended now --edge check-fail --tree "$CURRENT_TREE_HASH"
+            STATE="NEEDS-PM: check failed (exit $CHECK_RC)"
+            finish
+        fi
+        record_stage_tree check "$PRIVATE/check-tree.json" >/dev/null || true
+        p_stage check pass --ended now --edge pass --tree "$CURRENT_TREE_HASH"
     fi
-    record_stage_tree check "$PRIVATE/check-tree.json" >/dev/null || true
-    p_stage check pass --ended now --edge pass --tree "$CURRENT_TREE_HASH"
 fi
 
 if [[ $NO_REVIEW == 1 ]]; then

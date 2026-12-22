@@ -25,6 +25,7 @@ if [ "${AGENT_TEST_SUITES+x}" ]; then
 else
     suites=$(cat <<'SUITES'
 pm-guard	bash test/pm-guard.sh
+wait	bash test/wait.sh
 status-archive	bash test/status-archive.sh
 snapshot	bash test/snapshot.sh
 tokencap	bash test/tokencap.sh
@@ -42,6 +43,7 @@ task-ws	bash test/task-ws.sh
 gitlab	bash test/gitlab.sh
 claude	bash test/claude.sh
 chain	bash test/chain.sh
+pipeline	bash test/pipeline.sh
 brief-lint	bash test/brief-lint.sh
 bugbrief	bash test/bugbrief.sh
 tracker	bash test/tracker.sh

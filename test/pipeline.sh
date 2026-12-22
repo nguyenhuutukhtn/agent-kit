@@ -86,6 +86,13 @@ case "$name" in
         exit 0
         ;;
     agent-route)
+        if [[ ${1:-} == pick ]]; then
+            shift
+            if [[ -n ${FAKE_ROUTE_PICK_SCRIPT:-} && -x $FAKE_ROUTE_PICK_SCRIPT ]]; then
+                exec "$FAKE_ROUTE_PICK_SCRIPT" "$@"
+            fi
+            exec python3 "$SOURCE/lib/models.py" pick "$@"
+        fi
         id=$1
         findings=$2
         n=0; [[ -f "$T/route-count.$id" ]] && n=$(cat "$T/route-count.$id")
@@ -96,7 +103,7 @@ case "$name" in
         fi
         exit 0
         ;;
-    agent-agy|agent-codex|agent-deepseek|agent-claude|agent-opencode)
+    agent-agy|agent-codex|agent-deepseek|agent-claude|agent-opencode|agent-glm|agent-qwen)
         id=$1
         shift
         role=""
@@ -113,6 +120,19 @@ case "$name" in
                 *) prompt=$1; shift ;;
             esac
         done
+        if [[ -n $role ]]; then
+            case "$name" in
+                agent-opencode)
+                    [[ $role == research || $role == review || $role == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; }
+                    ;;
+                agent-claude)
+                    [[ $role == review || $role == coding ]] || { echo "invalid role: $role (review|coding)" >&2; exit 2; }
+                    ;;
+                *)
+                    [[ $role == coding || $role == review || $role == qc || $role == research ]] || { echo "$name: invalid role: $role" >&2; exit 2; }
+                    ;;
+            esac
+        fi
         mkdir -p build/logs
         if [[ "$id" == *-test || "$role" == qc ]]; then
             base_id=${id%-test}
@@ -166,6 +186,9 @@ case "$name" in
         printf '%s\t%s\t%s\n' "$name" "$model" "$is_resume" > "$T/coder-meta.$id.$n"
         printf '%s\n' "$prompt" > "$T/coder-prompt.$id.$n"
         [[ -z ${FAKE_CODER_SLEEP:-} ]] || sleep "$FAKE_CODER_SLEEP"
+        if [[ -n ${FAKE_FIX_TOUCH:-} && $n -ge 2 ]]; then
+            printf 'auto-fix-%s\n' "$n" >> "$FAKE_FIX_TOUCH"
+        fi
         # Scenario: coder asks question with --no-wait and exits immediately
         if [[ ${FAKE_CODER_ASK_NOWAIT:-0} == 1 && $n -eq 1 ]]; then
             "$SOURCE/bin/agent-ask" "$id" --no-wait "Which storage backend?" >/dev/null
@@ -186,7 +209,7 @@ case "$name" in
 esac
 SH
 chmod +x "$T/bin/fake"
-for x in agent-agy agent-codex agent-deepseek agent-claude agent-opencode agent-route agent-status agent-notify; do
+for x in agent-agy agent-codex agent-deepseek agent-claude agent-opencode agent-glm agent-qwen agent-route agent-status agent-notify; do
     ln -s fake "$T/bin/$x"
 done
 export PATH="$T/bin:$SOURCE/bin:$PATH"
@@ -204,14 +227,16 @@ ok() {
 
 reset_repo() {
     git checkout -q -- app.txt other.txt
+    git update-ref refs/remotes/origin/main refs/heads/main
     rm -f .agent-kit.toml
-    rm -rf build/logs
+    rm -rf build/logs docs/prompts test/accept.sh
     mkdir -p build/logs
-    rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/coder-count.*
+    rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/coder-count.* "$T"/pick-calls.log
     rm -f "$AGENT_RUNS_DIR"/chains/*.json "$AGENT_RUNS_DIR"/chains/*.entry "$AGENT_RUNS_DIR"/chains/*.pipeline.json "$AGENT_RUNS_DIR"/chains/*.check.json
     unset FAKE_TASK_CHECK_FAIL FAKE_FIX_TOUCH FAKE_TEST_SLEEP FAKE_TEST_VERDICT FAKE_TEST_VERDICT_2 FAKE_TEST_VERDICT_3
     unset FAKE_REVIEW_GATE FAKE_REVIEW_SLEEP FAKE_REVIEW_VERDICT FAKE_REVIEW_VERDICT_2 FAKE_REVIEW_VERDICT_3
     unset FAKE_CODER_SLEEP FAKE_CODER_ASK_NOWAIT FAKE_CODER_TOUCH_ON_RESUME FAKE_CODER_REPORT FAKE_CODER_EXIT
+    unset FAKE_ROUTE_PICK_SCRIPT FAKE_PICK_ASK_CODE
 }
 
 # ==============================================================================
@@ -753,5 +778,1042 @@ export FAKE_TEST_VERDICT_2=PASS
 rep3_swap_rc=$?
 rep3_after=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/REP3.pipeline.json")
 ok "--replace-reviewer succeeds from 'NEEDS-PM: no tester verdict'" "$([[ $rep3_rc -eq 6 && "$rep3_before" == "NEEDS-PM: no tester verdict" && $rep3_swap_rc -eq 0 && "$rep3_after" == "READY" ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 13. Prompt templates + brief-alone auto-route (--detach) -> READY; prompts saved
+# ==============================================================================
+cat > "$T/stub-route-pick.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/pick-calls.log"
+role="" size="" risk="low" not_fam="" id="<ID>"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --role) role=$2; shift 2 ;;
+        --size) size=$2; shift 2 ;;
+        --risk) risk=$2; shift 2 ;;
+        --not-family) not_fam=$2; shift 2 ;;
+        --id) id=$2; shift 2 ;;
+        --include-ask|--no-quota|--json) shift ;;
+        *) shift ;;
+    esac
+done
+python3 - "$role" "$size" "$risk" "$not_fam" "$id" "${FAKE_PICK_ASK_CODE:-0}" <<'PY'
+import json, sys
+role, size, risk, not_fam, ident, ask_code = sys.argv[1:7]
+cands = []
+if role == "coding":
+    if ask_code == "1":
+        cands = [{
+            "rank": 1, "name": "codex-astra", "tool": "codex", "id": "gpt-6-astra",
+            "family": "gpt", "cost_class": "scarce", "quota_pool": "codex",
+            "quota": "90%", "effort": "medium", "minutes": 20, "ask": "yes",
+            "account": "acc-ask",
+            "launch": f"agent-codex {ident} --model gpt-6-astra --account acc-ask --minutes 20",
+            "note": "Expensive tier requires approval.",
+        }]
+    elif risk == "high":
+        cands = [
+            {
+                "rank": 1, "name": "codex-sol", "tool": "codex", "id": "gpt-6.1-sol",
+                "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+                "quota": "85%", "effort": "medium", "minutes": 45, "ask": "no",
+                "account": "acc-sol",
+                "launch": f"agent-codex {ident} --model gpt-6.1-sol --account acc-sol --minutes 45",
+                "note": "",
+            },
+            {
+                "rank": 2, "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra",
+                "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+                "quota": "85%", "effort": "medium", "minutes": 30, "ask": "no",
+                "account": "acc-terra",
+                "launch": f"agent-codex {ident} --model gpt-6.1-terra --account acc-terra --minutes 30",
+                "note": "",
+            },
+        ]
+    else:
+        cands = [{
+            "rank": 1, "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra",
+            "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+            "quota": "85%", "effort": "medium", "minutes": 30, "ask": "no",
+            "account": "acc-terra",
+            "launch": f"agent-codex {ident} --model gpt-6.1-terra --account acc-terra --minutes 30",
+            "note": "",
+        }]
+elif role == "qc":
+    cands = [{
+        "rank": 1, "name": "agy-hydrogen-high", "tool": "agy", "id": "gemini-4-hydrogen-high",
+        "family": "gemini", "cost_class": "subscription", "quota_pool": "agy-gemini",
+        "quota": "95%", "effort": "", "minutes": 20, "ask": "no",
+        "account": "acc-qc",
+        "launch": f"agent-agy {ident} --model gemini-4-hydrogen-high --account acc-qc --minutes 20",
+        "note": "",
+    }]
+elif role == "review":
+    if not_fam == "gpt":
+        cands = [{
+            "rank": 1, "name": "deepseek-flash", "tool": "deepseek", "id": "deepseek-v4.1-flash",
+            "family": "deepseek", "cost_class": "pay-per-use", "quota_pool": "deepseek",
+            "quota": "n/a", "effort": "high", "minutes": 60, "ask": "no",
+            "account": "acc-ds",
+            "launch": f"agent-deepseek {ident} --effort high --account acc-ds --minutes 60",
+            "note": "",
+        }]
+    else:
+        cands = [{
+            "rank": 1, "name": "codex-luna", "tool": "codex", "id": "gpt-6-luna",
+            "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+            "quota": "80%", "effort": "medium", "minutes": 20, "ask": "no",
+            "account": "acc-rev",
+            "launch": f"agent-codex {ident} --model gpt-6-luna --account acc-rev --minutes 20",
+            "note": "",
+        }]
+print(json.dumps({"role": role, "size": size, "risk": risk, "candidates": cands, "skipped": []}))
+PY
+SH
+chmod +x "$T/stub-route-pick.sh"
+
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+"$SOURCE/bin/agent-chain" AUTO1 --detach --brief "$T/brief-m.md" >"$T/auto1.out" 2>"$T/auto1.err"
+auto1_det_rc=$?
+"$SOURCE/bin/agent-chain" --wait AUTO1 --minutes 1 >"$T/auto1.wait" 2>&1
+auto1_wait_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/AUTO1.pipeline.json" "$T/brief-m.md" "$T/repo/build/logs" <<'PY' && auto1_ok=1 || auto1_ok=0
+import json, os, re, sys
+p = json.load(open(sys.argv[1]))
+brief, logs = sys.argv[2], sys.argv[3]
+assert p['state'] == 'READY', p
+s = {x['name']: x for x in p['stages']}
+for name in ('code', 'verify', 'test', 'review', 'join', 'check'):
+    assert s[name]['status'] == 'pass', (name, s[name])
+assert s['code']['agent'] == 'codex' and s['code']['model'] == 'gpt-6.1-terra' and s['code']['account'] == 'acc-terra', s['code']
+assert s['test']['agent'] == 'agy' and s['test']['model'] == 'gemini-4-hydrogen-high' and s['test']['account'] == 'acc-qc', s['test']
+assert s['review']['agent'] == 'codex' and s['review']['model'] == 'gpt-6-luna' and s['review']['account'] == 'acc-rev', s['review']
+for stage in ('code', 'test', 'review'):
+    path = os.path.join(logs, f'AUTO1.{stage}.prompt')
+    assert os.path.isfile(path), path
+    txt = open(path, encoding='utf-8').read()
+    assert brief in txt, (stage, txt)
+    assert not re.search(r'\{\{[^}]+\}\}', txt), (stage, txt)
+PY
+ok "brief-alone --detach auto-route runs code/verify/test/review/check -> READY with saved prompts and recorded picks" "$([[ $auto1_det_rc -eq 0 && $auto1_wait_rc -eq 0 && $auto1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 14. Repo override docs/prompts/review replaces shipped review template for that repo only
+# ==============================================================================
+reset_repo
+mkdir -p docs/prompts
+cat > docs/prompts/review <<'TPL'
+REPO-CUSTOM-REVIEW-MARKER
+Brief: {{brief}}
+{{review_source}}
+Base: {{base}}
+TPL
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+"$SOURCE/bin/agent-chain" OVR1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy OVR1 prompt >"$T/ovr1.out" 2>&1
+ovr1_rc=$?
+ovr1_has_custom=$(grep -c 'REPO-CUSTOM-REVIEW-MARKER' build/logs/OVR1.review.prompt || true)
+
+# Second repo without docs/prompts/review must still use shipped review template
+mkdir -p "$T/repo2"
+(
+    cd "$T/repo2" || exit 1
+    git init -q
+    git config user.email test@example.com
+    git config user.name test
+    printf 'v1\n' > app.txt
+    git add app.txt && git commit -qm init
+    git branch -M main
+    git remote add origin "$T/repo2"
+    git update-ref refs/remotes/origin/main HEAD
+    "$SOURCE/bin/agent-chain" OVR2 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy OVR2 prompt >"$T/ovr2.out" 2>&1
+)
+ovr2_rc=$?
+ovr2_has_custom=$(grep -c 'REPO-CUSTOM-REVIEW-MARKER' "$T/repo2/build/logs/OVR2.review.prompt" || true)
+ovr2_has_shipped=$(grep -c 'origin/main...HEAD' "$T/repo2/build/logs/OVR2.review.prompt" || true)
+ok "docs/prompts/review overrides shipped review template for that repo only" "$([[ $ovr1_rc -eq 0 && $ovr1_has_custom -eq 1 && $ovr2_rc -eq 0 && $ovr2_has_custom -eq 0 && $ovr2_has_shipped -ge 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 15. Unknown placeholder in template fails stage start with <file>:<line>: unknown placeholder {{x}}
+# ==============================================================================
+reset_repo
+mkdir -p docs/prompts
+cat > docs/prompts/review <<'TPL'
+Brief: {{brief}}
+Line two ok
+Bad placeholder here: {{x}}
+TPL
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+"$SOURCE/bin/agent-chain" BADTPL --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy BADTPL prompt >"$T/badtpl.out" 2>"$T/badtpl.err"
+badtpl_rc=$?
+badtpl_err=$(cat "$T/badtpl.err")
+badtpl_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/BADTPL.pipeline.json")
+ok "unknown placeholder {{x}} fails stage start with file:line diagnostic before launching reviewer" "$([[ $badtpl_rc -eq 6 && ! -f "$T/review-count.BADTPL" && "$badtpl_err" == *"docs/prompts/review:3: unknown placeholder {{x}}"* && "$badtpl_state" == *"docs/prompts/review:3: unknown placeholder {{x}}"* ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 16. Fix prompt contains review findings file or tester result file, whichever triggered the round
+# ==============================================================================
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+export FAKE_REVIEW_VERDICT=FIX1
+export FAKE_REVIEW_VERDICT_2=PASS
+"$SOURCE/bin/agent-chain" FIXP1 --brief "$T/brief-s.md" >"$T/fixp1.out" 2>&1
+fixp1_rc=$?
+python3 - "$T/repo/build/logs/FIXP1.fix.prompt" <<'PY' && fixp1_ok=1 || fixp1_ok=0
+import re, sys
+txt = open(sys.argv[1], encoding='utf-8').read()
+assert 'build/logs/FIXP1.chain-findings.txt' in txt, txt
+assert 'build/logs/FIXP1-test.out' not in txt, txt
+assert not re.search(r'\{\{[^}]+\}\}', txt), txt
+PY
+
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+export FAKE_TEST_VERDICT=FAIL
+export FAKE_TEST_VERDICT_2=PASS
+export FAKE_REVIEW_VERDICT=PASS
+export FAKE_FIX_TOUCH=app.txt
+"$SOURCE/bin/agent-chain" FIXP2 --brief "$T/brief-m.md" >"$T/fixp2.out" 2>&1
+fixp2_rc=$?
+python3 - "$T/repo/build/logs/FIXP2.fix.prompt" <<'PY' && fixp2_ok=1 || fixp2_ok=0
+import re, sys
+txt = open(sys.argv[1], encoding='utf-8').read()
+assert 'build/logs/FIXP2-test.out' in txt, txt
+assert 'build/logs/FIXP2.chain-findings.txt' not in txt, txt
+assert not re.search(r'\{\{[^}]+\}\}', txt), txt
+PY
+ok "fix prompt contains review findings file or tester result file, whichever triggered the round" "$([[ $fixp1_rc -eq 0 && $fixp1_ok -eq 1 && $fixp2_rc -eq 0 && $fixp2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 17. Stages header: M task with Stages: code, review skips test (not-in-stages); S with test runs test
+# ==============================================================================
+reset_repo
+cat > "$T/brief-stages-m.md" <<'MD'
+# STGM — M task skipping test
+Size: M · Stages: code, review · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" STGM --brief "$T/brief-stages-m.md" --reviewer deepseek -- agent-agy STGM prompt >"$T/stgm.out" 2>&1
+stgm_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/STGM.pipeline.json" <<'PY' && stgm_ok=1 || stgm_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['status'] == 'skipped' and s['test']['edge'] == 'not-in-stages', s['test']
+assert s['review']['status'] == 'pass', s['review']
+assert s['check']['status'] == 'skipped' and s['check']['edge'] == 'not-in-stages', s['check']
+PY
+ok "Stages: code, review on M task skips test (status=skipped, edge=not-in-stages)" "$([[ $stgm_rc -eq 0 && $stgm_ok -eq 1 && ! -f "$T/test-count.STGM" ]] && echo 1 || echo 0)"
+
+reset_repo
+cat > "$T/brief-stages-s.md" <<'MD'
+# STGS — S task explicitly running test
+Size: S · Stages: code, test, review, check, pr · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" STGS --brief "$T/brief-stages-s.md" --reviewer deepseek -- agent-agy STGS prompt >"$T/stgs.out" 2>&1
+stgs_rc=$?
+stgs_test=$(python3 -c 'import json,sys; s={x["name"]:x["status"] for x in json.load(open(sys.argv[1]))["stages"]}; print(s["test"])' "$AGENT_RUNS_DIR/chains/STGS.pipeline.json")
+ok "Stages: code, test, review, check, pr on S task honors test" "$([[ $stgs_rc -eq 0 && $stgs_test == pass && -f "$T/test-count.STGS" ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 18. Auto route: Risk high enforces different reviewer family; Risk low may match
+# ==============================================================================
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+cat > "$T/brief-auto-high.md" <<'MD'
+# RHIGH — High risk auto route
+Size: S · Risk: high · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" RHIGH --brief "$T/brief-auto-high.md" >"$T/rhigh.out" 2>&1
+rhigh_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/RHIGH.pipeline.json" "$T/pick-calls.log" <<'PY' && rhigh_ok=1 || rhigh_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+picks = open(sys.argv[2]).read()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['code']['agent'] == 'codex', s['code']
+assert s['review']['agent'] == 'deepseek', s['review']
+assert '--role review' in picks and '--not-family gpt' in picks, picks
+PY
+
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+cat > "$T/brief-auto-low.md" <<'MD'
+# RLOW — Low risk auto route
+Size: S · Risk: low · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" RLOW --brief "$T/brief-auto-low.md" >"$T/rlow.out" 2>&1
+rlow_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/RLOW.pipeline.json" "$T/pick-calls.log" <<'PY' && rlow_ok=1 || rlow_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+picks = open(sys.argv[2]).read()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['code']['agent'] == 'codex' and s['review']['agent'] == 'codex', (s['code'], s['review'])
+assert '--not-family' not in picks, picks
+PY
+ok "Auto route: Risk high excludes coder family for reviewer; Risk low may match" "$([[ $rhigh_rc -eq 0 && $rhigh_ok -eq 1 && $rlow_rc -eq 0 && $rlow_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 19. Auto route: ask=yes holds stage with pick & question; other chain unaffected; agent-answer launches
+# ==============================================================================
+reset_repo
+git worktree add -q -b task/OTHER2 "$T/wt-other2" HEAD
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+export FAKE_PICK_ASK_CODE=1
+cat > "$T/brief-ask-route.md" <<'MD'
+# ASKR1 — Ask-first route
+Size: S · Owns: `app.txt`
+
+## Verify
+```sh
+true
+```
+MD
+"$SOURCE/bin/agent-chain" ASKR1 --detach --brief "$T/brief-ask-route.md" >"$T/askr1.out" 2>"$T/askr1.err"
+askr_det_rc=$?
+
+tries=0
+while [[ $tries -lt 150 ]]; do
+    if [[ -f "$AGENT_RUNS_DIR/chains/ASKR1.pipeline.json" ]] && python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; sys.exit(0 if s["code"]["status"]=="held" and "codex-astra" in (s["code"].get("question") or "") else 1)' "$AGENT_RUNS_DIR/chains/ASKR1.pipeline.json" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05; tries=$((tries + 1))
+done
+askr_wait_out=$("$SOURCE/bin/agent-chain" --wait ASKR1 --minutes 1 2>&1)
+askr_wait_rc=$?
+askr_pre_launched=$([[ -f "$T/coder-count.ASKR1" ]] && echo 1 || echo 0)
+
+# Run another chain concurrently in another worktree while ASKR1 is held
+(cd "$T/wt-other2" && FAKE_PICK_ASK_CODE=0 "$SOURCE/bin/agent-chain" OTHER2 --brief "$T/brief-other.md" --reviewer deepseek -- agent-codex OTHER2 --model gpt-6.1-terra prompt >"$T/other2.out" 2>"$T/other2.err")
+other2_rc=$?
+
+# Approve via agent-answer -> stage launches and finishes READY
+"$SOURCE/bin/agent-answer" ASKR1 "yes" >"$T/askr1-ans.out" 2>&1
+askr_done_out=$("$SOURCE/bin/agent-chain" --wait ASKR1 --minutes 1 2>&1)
+askr_done_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/ASKR1.pipeline.json" "$T/coder-meta.ASKR1.1" <<'PY' && askr_ok=1 || askr_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+meta = open(sys.argv[2]).read().strip()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['code']['status'] == 'pass' and s['code']['agent'] == 'codex' and s['code']['model'] == 'gpt-6-astra' and s['code']['account'] == 'acc-ask', s['code']
+assert meta.startswith('agent-codex\tgpt-6-astra\t'), meta
+PY
+git worktree remove --force "$T/wt-other2" >/dev/null 2>&1 || true
+ok "ask=yes pick holds stage with pick & question; other chain unaffected; agent-answer launches -> READY" "$([[ $askr_det_rc -eq 0 && $askr_wait_rc -eq 4 && "$askr_wait_out" == *"codex-astra"* && $askr_pre_launched -eq 0 && $other2_rc -eq 0 && $askr_done_rc -eq 0 && $askr_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 20. Auto route: Fix round 2 picks coder one tier above round 1 (chain.max_fix_rounds = 2)
+# ==============================================================================
+reset_repo
+printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-pick.sh"
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+export FAKE_REVIEW_VERDICT=FIX2
+export FAKE_REVIEW_VERDICT_2=FIX1
+export FAKE_REVIEW_VERDICT_3=PASS
+"$SOURCE/bin/agent-chain" AFIX2 --brief "$T/brief-s.md" >"$T/afix2.out" 2>"$T/afix2.err"
+afix2_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/AFIX2.pipeline.json" "$T/coder-meta.AFIX2.1" "$T/coder-meta.AFIX2.3" <<'PY' && afix2_ok=1 || afix2_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+meta1 = open(sys.argv[2]).read().strip()
+meta3 = open(sys.argv[3]).read().strip()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY (2 fix rounds)', p
+assert p['fix_rounds'] == 2, p
+assert meta1.startswith('agent-codex\tgpt-6.1-terra\t'), meta1
+assert meta3.startswith('agent-codex\tgpt-6.1-sol\t'), meta3
+assert s['code']['model'] == 'gpt-6.1-sol' and s['code']['account'] == 'acc-sol', s['code']
+PY
+ok "Auto route fix round 2 escalates coder one tier above round 1 (terra -> sol)" "$([[ $afix2_rc -eq 0 && $afix2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 21. Tester smoke pre-step: missing acceptance script or ref -> test held (harness:), review still runs,
+#     no tester FAIL / no fix round; complete harness runs tester normally
+# ==============================================================================
+reset_repo
+cat > "$T/brief-smoke.md" <<'MD'
+# SMK1 — Smoke harness test
+Size: M · Owns: `app.txt`
+
+## Acceptance
+- Run `bash test/accept.sh` and assert exit 0
+
+## Output
+- Implement feature in app.txt
+
+## Verify
+```sh
+true
+```
+MD
+export FAKE_CODER_REPORT='- Implement feature in app.txt — updated app.txt:1\n'
+"$SOURCE/bin/agent-chain" SMK1 --brief "$T/brief-smoke.md" --reviewer deepseek -- agent-agy SMK1 prompt >"$T/smk1.out" 2>"$T/smk1.err"
+smk1_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMK1.pipeline.json" <<'PY' && smk1_ok=1 || smk1_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['fix_rounds'] == 0, p
+assert s['test']['status'] == 'held', s['test']
+assert (s['test'].get('question') or '').startswith('harness:'), s['test']
+assert 'test/accept.sh' in (s['test'].get('question') or ''), s['test']
+assert s['review']['status'] == 'pass', s['review']
+PY
+ok "Tester smoke: missing acceptance script -> test held (harness:), review still runs, 0 fix rounds" "$([[ $smk1_rc -eq 6 && $smk1_ok -eq 1 && ! -f "$T/test-count.SMK1" && -f "$T/review-count.SMK1" ]] && echo 1 || echo 0)"
+
+# Missing origin/main ref -> test held (harness:), review still runs (against local main), 0 fix rounds
+reset_repo
+mkdir -p test
+printf '#!/usr/bin/env bash\nexit 0\n' > test/accept.sh
+git update-ref -d refs/remotes/origin/main
+export FAKE_CODER_REPORT='- Implement feature in app.txt — updated app.txt:1\n'
+"$SOURCE/bin/agent-chain" SMK2 --brief "$T/brief-smoke.md" --reviewer deepseek -- agent-agy SMK2 prompt >"$T/smk2.out" 2>"$T/smk2.err"
+smk2_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMK2.pipeline.json" <<'PY' && smk2_ok=1 || smk2_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['fix_rounds'] == 0, p
+assert s['test']['status'] == 'held', s['test']
+assert (s['test'].get('question') or '').startswith('harness:'), s['test']
+assert 'refs/remotes/origin/main' in (s['test'].get('question') or ''), s['test']
+assert s['review']['status'] == 'pass', s['review']
+PY
+ok "Tester smoke: missing ref -> test held (harness:), review still runs, 0 fix rounds" "$([[ $smk2_rc -eq 6 && $smk2_ok -eq 1 && ! -f "$T/test-count.SMK2" && -f "$T/review-count.SMK2" ]] && echo 1 || echo 0)"
+
+# Complete harness -> tester runs normally and chain reaches READY
+git update-ref refs/remotes/origin/main refs/heads/main
+"$SOURCE/bin/agent-chain" SMK3 --brief "$T/brief-smoke.md" --reviewer deepseek -- agent-agy SMK3 prompt >"$T/smk3.out" 2>"$T/smk3.err"
+smk3_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMK3.pipeline.json" <<'PY' && smk3_ok=1 || smk3_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['status'] == 'pass' and s['review']['status'] == 'pass', (s['test'], s['review'])
+PY
+ok "Tester smoke: complete harness -> tester runs normally -> READY" "$([[ $smk3_rc -eq 0 && $smk3_ok -eq 1 && -f "$T/test-count.SMK3" ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 22. Escalation includes ask-first higher tiers even when non-ask candidates remain
+# ==============================================================================
+cat > "$T/stub-route-esc-ask.sh" <<'SH'
+#!/usr/bin/env bash
+role="" risk="low" include_ask=0 id="<ID>"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --role) role=$2; shift 2 ;;
+        --risk) risk=$2; shift 2 ;;
+        --id) id=$2; shift 2 ;;
+        --include-ask) include_ask=1; shift ;;
+        --size|--not-family) shift 2 ;;
+        *) shift ;;
+    esac
+done
+python3 - "$role" "$risk" "$include_ask" "$id" <<'PY'
+import json, sys
+role, risk, include_ask, ident = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+cands = []
+if role == "coding":
+    if risk == "high":
+        if include_ask:
+            cands.append({
+                "rank": 1, "name": "codex-astra", "tool": "codex", "id": "gpt-6-astra",
+                "family": "gpt", "cost_class": "scarce", "quota_pool": "codex",
+                "quota": "90%", "effort": "medium", "minutes": 20, "ask": "yes",
+                "account": "acc-astra",
+                "launch": f"agent-codex {ident} --model gpt-6-astra --minutes 20",
+                "note": "Scarce tier requires approval.",
+            })
+        cands.append({
+            "rank": len(cands) + 1, "name": "codex-sol", "tool": "codex", "id": "gpt-6.1-sol",
+            "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+            "quota": "85%", "effort": "medium", "minutes": 45, "ask": "no",
+            "account": "acc-sol",
+            "launch": f"agent-codex {ident} --model gpt-6.1-sol --minutes 45",
+            "note": "",
+        })
+    else:
+        cands = [{
+            "rank": 1, "name": "codex-sol", "tool": "codex", "id": "gpt-6.1-sol",
+            "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+            "quota": "85%", "effort": "medium", "minutes": 45, "ask": "no",
+            "account": "acc-sol",
+            "launch": f"agent-codex {ident} --model gpt-6.1-sol --minutes 45",
+            "note": "",
+        }]
+elif role == "review":
+    cands = [{
+        "rank": 1, "name": "deepseek-flash", "tool": "deepseek", "id": "deepseek-v4.1-flash",
+        "family": "deepseek", "cost_class": "pay-per-use", "quota_pool": "deepseek",
+        "quota": "n/a", "effort": "high", "minutes": 60, "ask": "no",
+        "account": "acc-ds",
+        "launch": f"agent-deepseek {ident} --effort high --minutes 60",
+        "note": "",
+    }]
+print(json.dumps({"role": role, "risk": risk, "candidates": cands, "skipped": []}))
+PY
+SH
+chmod +x "$T/stub-route-esc-ask.sh"
+
+reset_repo
+printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-esc-ask.sh"
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+export FAKE_REVIEW_VERDICT=FIX2
+export FAKE_REVIEW_VERDICT_2=FIX1
+export FAKE_REVIEW_VERDICT_3=PASS
+"$SOURCE/bin/agent-chain" ESCASK --detach --brief "$T/brief-s.md" >"$T/escask.out" 2>"$T/escask.err"
+escask_det_rc=$?
+tries=0
+while [[ $tries -lt 150 ]]; do
+    if [[ -f "$AGENT_RUNS_DIR/chains/ESCASK.pipeline.json" ]] && python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; sys.exit(0 if s["code"]["status"]=="held" and "codex-astra" in (s["code"].get("question") or "") else 1)' "$AGENT_RUNS_DIR/chains/ESCASK.pipeline.json" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05; tries=$((tries + 1))
+done
+escask_held_ok=0
+if python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; sys.exit(0 if s["code"]["status"]=="held" and "codex-astra" in (s["code"].get("question") or "") else 1)' "$AGENT_RUNS_DIR/chains/ESCASK.pipeline.json" 2>/dev/null; then
+    escask_held_ok=1
+fi
+"$SOURCE/bin/agent-answer" ESCASK "yes" >"$T/escask-ans.out" 2>&1
+"$SOURCE/bin/agent-chain" --wait ESCASK --minutes 1 >"$T/escask-wait.out" 2>&1
+escask_wait_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/ESCASK.pipeline.json" "$T/coder-meta.ESCASK.3" <<'PY' && escask_ok=1 || escask_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+meta3 = open(sys.argv[2]).read().strip()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY (2 fix rounds)', p
+assert s['code']['model'] == 'gpt-6-astra', s['code']
+assert meta3.startswith('agent-codex\tgpt-6-astra\t'), meta3
+PY
+ok "Escalation includes ask-first higher tier (codex-sol -> codex-astra), holds for approval, launches on answer" "$([[ $escask_det_rc -eq 0 && $escask_held_ok -eq 1 && $escask_wait_rc -eq 0 && $escask_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 23. Escalation when current coder is absent from high-risk candidates never downgrades
+# ==============================================================================
+python3 - "$SOURCE/lib" <<'PY' && esc_abs_ok=1 || esc_abs_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+def cand(name, tool, model_id, cost_class, ask=False):
+    return {
+        "name": name, "tool": tool, "id": model_id, "family": "gpt",
+        "cost_class": cost_class, "account": "", "provider": "",
+        "quota_pool": "codex", "effort": "", "minutes": 30, "ask": ask,
+        "spec": f"{tool}:{model_id}", "launch": f"agent-{tool} X --model {model_id}",
+        "argv": [f"agent-{tool}", "X", "--model", model_id], "note": "",
+    }
+
+# Case 1: codex-terra absent from high-risk candidates [codex-sol, deepseek-flash, luna-relay] -> codex-sol (not luna-relay)
+cands_no_terra = [
+    cand("codex-sol", "codex", "gpt-6.1-sol", "subscription"),
+    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
+    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
+]
+picked = pipeline._select_escalation_candidate(cands_no_terra, "coding", "codex", "gpt-6.1-terra", "codex-terra")
+assert picked is not None and picked["name"] == "codex-sol", picked
+
+# Case 2: codex-sol (already top of coding_high) absent -> None (never downgrade to codex-terra/luna-relay)
+cands_no_sol = [
+    cand("codex-terra", "codex", "gpt-6.1-terra", "subscription"),
+    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
+    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
+]
+assert pipeline._select_escalation_candidate(cands_no_sol, "coding", "codex", "gpt-6.1-sol", "codex-sol") is None
+
+# Case 3: agy-hydrogen-high (subscription, not in coding_high) -> codex-terra (not luna-relay/deepseek-flash)
+cands_full = [
+    cand("codex-sol", "codex", "gpt-6.1-sol", "subscription"),
+    cand("codex-terra", "codex", "gpt-6.1-terra", "subscription"),
+    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
+    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
+]
+picked_agy = pipeline._select_escalation_candidate(cands_full, "coding", "agy", "gemini-4-hydrogen-high", "agy-hydrogen-high")
+assert picked_agy is not None and picked_agy["name"] == "codex-terra", picked_agy
+
+# Case 4: codex-astra (scarce, ask_first, not in coding_high) -> None (never downgrade to codex-sol/luna-relay)
+assert pipeline._select_escalation_candidate(cands_full, "coding", "codex", "gpt-6-astra", "codex-astra") is None
+PY
+ok "Escalation with current coder absent from high-risk list picks explicit higher tier and never downgrades" "$esc_abs_ok"
+
+# ==============================================================================
+# 24. Fix round 1 picks coding route fresh when round starts (changed availability + ask=yes)
+# ==============================================================================
+cat > "$T/stub-route-fix1-change.sh" <<'SH'
+#!/usr/bin/env bash
+role="" id="<ID>"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --role) role=$2; shift 2 ;;
+        --id) id=$2; shift 2 ;;
+        --size|--risk|--not-family) shift 2 ;;
+        *) shift ;;
+    esac
+done
+n=0
+if [[ $role == coding ]]; then
+    [[ -f "$T/fix1-pick-count" ]] && n=$(cat "$T/fix1-pick-count")
+    n=$((n + 1))
+    echo "$n" > "$T/fix1-pick-count"
+fi
+python3 - "$role" "$id" "$n" <<'PY'
+import json, sys
+role, ident, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+if role == "coding":
+    if n == 1:
+        cands = [{
+            "rank": 1, "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra",
+            "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+            "quota": "85%", "effort": "medium", "minutes": 30, "ask": "no",
+            "account": "acc-terra",
+            "launch": f"agent-codex {ident} --model gpt-6.1-terra --minutes 30",
+            "note": "",
+        }]
+    else:
+        cands = [{
+            "rank": 1, "name": "codex-astra", "tool": "codex", "id": "gpt-6-astra",
+            "family": "gpt", "cost_class": "scarce", "quota_pool": "codex",
+            "quota": "90%", "effort": "medium", "minutes": 20, "ask": "yes",
+            "account": "acc-fix1-ask",
+            "launch": f"agent-codex {ident} --model gpt-6-astra --minutes 20",
+            "note": "Availability shifted before fix round 1.",
+        }]
+elif role == "review":
+    cands = [{
+        "rank": 1, "name": "deepseek-flash", "tool": "deepseek", "id": "deepseek-v4.1-flash",
+        "family": "deepseek", "cost_class": "pay-per-use", "quota_pool": "deepseek",
+        "quota": "n/a", "effort": "high", "minutes": 60, "ask": "no",
+        "account": "acc-ds",
+        "launch": f"agent-deepseek {ident} --effort high --minutes 60",
+        "note": "",
+    }]
+else:
+    cands = []
+print(json.dumps({"role": role, "candidates": cands, "skipped": []}))
+PY
+SH
+chmod +x "$T/stub-route-fix1-change.sh"
+
+reset_repo
+rm -f "$T/fix1-pick-count"
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-fix1-change.sh"
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+export FAKE_REVIEW_VERDICT=FIX1
+export FAKE_REVIEW_VERDICT_2=PASS
+"$SOURCE/bin/agent-chain" FIX1PICK --detach --brief "$T/brief-s.md" >"$T/fix1pick.out" 2>"$T/fix1pick.err"
+fix1pick_det_rc=$?
+tries=0
+while [[ $tries -lt 150 ]]; do
+    if [[ -f "$AGENT_RUNS_DIR/chains/FIX1PICK.pipeline.json" ]] && python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; sys.exit(0 if s["code"]["status"]=="held" and "codex-astra" in (s["code"].get("question") or "") else 1)' "$AGENT_RUNS_DIR/chains/FIX1PICK.pipeline.json" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05; tries=$((tries + 1))
+done
+fix1pick_held_ok=0
+if python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); s={x["name"]:x for x in p["stages"]}; sys.exit(0 if s["code"]["status"]=="held" and "codex-astra" in (s["code"].get("question") or "") else 1)' "$AGENT_RUNS_DIR/chains/FIX1PICK.pipeline.json" 2>/dev/null; then
+    fix1pick_held_ok=1
+fi
+"$SOURCE/bin/agent-answer" FIX1PICK "yes" >"$T/fix1pick-ans.out" 2>&1
+"$SOURCE/bin/agent-chain" --wait FIX1PICK --minutes 1 >"$T/fix1pick-wait.out" 2>&1
+fix1pick_wait_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/FIX1PICK.pipeline.json" "$T/coder-meta.FIX1PICK.1" "$T/coder-meta.FIX1PICK.2" <<'PY' && fix1pick_ok=1 || fix1pick_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+meta1 = open(sys.argv[2]).read().strip()
+meta2 = open(sys.argv[3]).read().strip()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY (1 fix round)', p
+assert meta1.startswith('agent-codex\tgpt-6.1-terra\t'), meta1
+assert meta2.startswith('agent-codex\tgpt-6-astra\t'), meta2
+assert s['code']['model'] == 'gpt-6-astra' and s['code']['account'] == 'acc-fix1-ask', s['code']
+PY
+ok "Fix round 1 re-picks coding route at round start (respects changed availability and ask=yes)" "$([[ $fix1pick_det_rc -eq 0 && $fix1pick_held_ok -eq 1 && $fix1pick_wait_rc -eq 0 && $fix1pick_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 25. Tester smoke: checks harness stubs/commands beyond agent-task and checks scripts only in worktree
+# ==============================================================================
+reset_repo
+mkdir -p test
+printf '#!/usr/bin/env bash\nexit 0\n' > test/accept.sh
+cat > "$T/brief-smoke-stub.md" <<'MD'
+# SMKSTUB — Harness stub requirement test
+Size: M · Stubs: missing-harness-stub · Owns: `app.txt`
+
+## Acceptance
+- Run `bash test/accept.sh` using `test/stubs/fake-svc`
+
+## Output
+- Implement feature in app.txt
+
+## Verify
+```sh
+true
+```
+MD
+export FAKE_CODER_REPORT='- Implement feature in app.txt — updated app.txt:1\n'
+"$SOURCE/bin/agent-chain" SMKSTUB --brief "$T/brief-smoke-stub.md" --reviewer deepseek -- agent-agy SMKSTUB prompt >"$T/smkstub.out" 2>"$T/smkstub.err"
+smkstub_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMKSTUB.pipeline.json" <<'PY' && smkstub_ok=1 || smkstub_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['fix_rounds'] == 0, p
+assert s['test']['status'] == 'held', s['test']
+q = s['test'].get('question') or ''
+assert q.startswith('harness:') and ('fake-svc' in q or 'missing-harness-stub' in q), s['test']
+assert s['review']['status'] == 'pass', s['review']
+PY
+ok "Tester smoke: missing acceptance harness stub/command -> test held (harness:), 0 fix rounds" "$([[ $smkstub_rc -eq 6 && $smkstub_ok -eq 1 && ! -f "$T/test-count.SMKSTUB" ]] && echo 1 || echo 0)"
+
+# Worktree vs root: script present only in root must NOT let smoke pass when absent in tester's worktree
+git worktree add -q -b task/SMKWT "$T/wt-smk" HEAD
+rm -f "$T/wt-smk/test/accept.sh"
+python3 - "$SOURCE/lib" "$T/brief-smoke.md" "$T/wt-smk" "$T/repo" <<'PY' && smkwt_ok=1 || smkwt_ok=0
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+brief, wt, root = sys.argv[2], sys.argv[3], sys.argv[4]
+assert os.path.isfile(os.path.join(root, 'test/accept.sh'))
+assert not os.path.isfile(os.path.join(wt, 'test/accept.sh'))
+ok_smoke, reason = pipeline.tester_smoke(brief, wt, 'main', root=root)
+assert not ok_smoke, (ok_smoke, reason)
+assert reason.startswith('harness:') and 'test/accept.sh' in reason, reason
+PY
+git worktree remove --force "$T/wt-smk" >/dev/null 2>&1 || true
+ok "Tester smoke: acceptance script only in root (absent in tester worktree) fails smoke with harness:" "$smkwt_ok"
+
+# ==============================================================================
+# 26. Tester launch valid for every launcher route can pick (opencode & claude included)
+# ==============================================================================
+python3 - "$SOURCE/lib" <<'PY' && qc_roles_ok=1 || qc_roles_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+expected = {
+    "opencode": ("review", "agent-opencode T1-test --role coding --model opencode/deepseek-v4.1-flash-free --minutes 20"),
+    "claude": ("review", "agent-claude T1-test --model sonnet --role coding --minutes 20"),
+    "codex": ("qc", "agent-codex T1-test --model gpt-6.1-terra --minutes 20"),
+    "deepseek": ("qc", "agent-deepseek T1-test --effort high --minutes 60"),
+    "agy": ("qc", "agent-agy T1-test --model gemini-4-hydrogen-high --minutes 20"),
+    "glm": ("qc", "agent-glm T1-test --minutes 60"),
+    "qwen": ("qc", "agent-qwen T1-test --minutes 20"),
+}
+for tool, (want_role, launch) in expected.items():
+    cands = pipeline.parse_pick_output(
+        '[{"name":"m-' + tool + '","tool":"' + tool + '","id":"m","family":"f","launch":"' + launch + '","ask":"no"}]',
+        role="qc",
+        run_id="T1-test",
+    )
+    assert len(cands) == 1, (tool, cands)
+    argv = cands[0]["argv"]
+    assert "--role" in argv, (tool, argv)
+    got_role = argv[argv.index("--role") + 1]
+    assert got_role == want_role, (tool, got_role, want_role, argv)
+PY
+ok "Tester launch normalizes --role validly for every route launcher (opencode/claude -> review, others -> qc)" "$qc_roles_ok"
+
+# End-to-end: auto-route picking opencode for qc + explicit --tester opencode & --tester claude:sonnet
+cat > "$T/stub-route-qc-opencode.sh" <<'SH'
+#!/usr/bin/env bash
+role="" id="<ID>"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --role) role=$2; shift 2 ;;
+        --id) id=$2; shift 2 ;;
+        --size|--risk|--not-family) shift 2 ;;
+        *) shift ;;
+    esac
+done
+python3 - "$role" "$id" <<'PY'
+import json, sys
+role, ident = sys.argv[1], sys.argv[2]
+if role == "coding":
+    cands = [{
+        "rank": 1, "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra",
+        "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+        "quota": "85%", "effort": "medium", "minutes": 30, "ask": "no",
+        "account": "acc-terra",
+        "launch": f"agent-codex {ident} --model gpt-6.1-terra --minutes 30",
+        "note": "",
+    }]
+elif role == "qc":
+    cands = [{
+        "rank": 1, "name": "opencode-free", "tool": "opencode", "id": "opencode/deepseek-v4.1-flash-free",
+        "family": "deepseek", "cost_class": "free-temp", "quota_pool": "opencode-free",
+        "quota": "n/a", "effort": "", "minutes": 45, "ask": "no",
+        "account": "",
+        "launch": f"agent-opencode {ident} --role coding --model opencode/deepseek-v4.1-flash-free --minutes 45",
+        "note": "",
+    }]
+else:
+    cands = [{
+        "rank": 1, "name": "deepseek-flash", "tool": "deepseek", "id": "deepseek-v4.1-flash",
+        "family": "deepseek", "cost_class": "pay-per-use", "quota_pool": "deepseek",
+        "quota": "n/a", "effort": "high", "minutes": 60, "ask": "no",
+        "account": "",
+        "launch": f"agent-deepseek {ident} --effort high --minutes 60",
+        "note": "",
+    }]
+print(json.dumps({"role": role, "candidates": cands, "skipped": []}))
+PY
+SH
+chmod +x "$T/stub-route-qc-opencode.sh"
+
+reset_repo
+export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-qc-opencode.sh"
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+"$SOURCE/bin/agent-chain" QCOC1 --brief "$T/brief-m.md" >"$T/qcoc1.out" 2>"$T/qcoc1.err"
+qcoc1_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/QCOC1.pipeline.json" "$T/calls" <<'PY' && qcoc1_ok=1 || qcoc1_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+calls = open(sys.argv[2]).read()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['status'] == 'pass' and s['test']['agent'] == 'opencode', s['test']
+assert 'agent-opencode\tQCOC1-test\t--role\treview\t' in calls, calls
+PY
+
+# Explicit --tester opencode and --tester claude:sonnet (both reject --role qc)
+reset_repo
+cat > "$T/models-oc.toml" <<'TOML'
+[routing]
+coding_high = ["codex-sol", "codex-terra", "deepseek-flash", "luna-relay"]
+[model.opencode-deploy]
+status = "active"
+TOML
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+AGENT_KIT_MODELS="$T/models-oc.toml" "$SOURCE/bin/agent-chain" QCOC2 --brief "$T/brief-m.md" --reviewer deepseek --tester opencode -- agent-agy QCOC2 prompt >"$T/qcoc2.out" 2>"$T/qcoc2.err"
+qcoc2_rc=$?
+qcoc2_ok=$(grep -c $'^agent-opencode\tQCOC2-test\t--role\treview\t' "$T/calls" || true)
+
+reset_repo
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+"$SOURCE/bin/agent-chain" QCCL1 --brief "$T/brief-m.md" --reviewer deepseek --tester claude:sonnet -- agent-agy QCCL1 prompt >"$T/qccl1.out" 2>"$T/qccl1.err"
+qccl1_rc=$?
+qccl1_ok=$(grep -c $'^agent-claude\tQCCL1-test\t--model\tsonnet\t--role\treview\t' "$T/calls" || true)
+ok "End-to-end tester launch succeeds for opencode (auto + explicit) and claude with valid --role review" "$([[ $qcoc1_rc -eq 0 && $qcoc1_ok -eq 1 && $qcoc2_rc -eq 0 && $qcoc2_ok -eq 1 && $qccl1_rc -eq 0 && $qccl1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 27. Tester smoke: agent-task required only when needed; full-script command/stub inspection (>30 lines)
+# ==============================================================================
+reset_repo
+mkdir -p test "$T/no-agent-task-bin"
+# Minimal PATH without agent-task (only standard system bins)
+NO_AT_PATH="/usr/bin:/bin"
+cat > test/plain-accept.sh <<'SH'
+#!/usr/bin/env bash
+my_helper() { true; }
+my_helper
+cat > "$T/fake-self-stub" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+exit 0
+SH
+chmod +x test/plain-accept.sh
+cat > "$T/brief-no-at.md" <<'MD'
+# SMKNAT — Smoke without agent-task
+Size: M · Owns: `app.txt`
+
+## Acceptance
+- Run `bash test/plain-accept.sh` and assert exit 0
+
+## Output
+- Implement feature in app.txt
+
+## Verify
+```sh
+true
+```
+MD
+PATH="$NO_AT_PATH" python3 - "$SOURCE/lib" "$T/brief-no-at.md" "$T/repo" <<'PY' && smk_noat_ok=1 || smk_noat_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+ok_smoke, reason = pipeline.tester_smoke(sys.argv[2], sys.argv[3], 'main', root=sys.argv[3])
+assert ok_smoke, (ok_smoke, reason)
+PY
+ok "Tester smoke passes without agent-task on PATH when harness does not require it" "$smk_noat_ok"
+
+# Script requiring a stub/command AFTER line 30 (e.g. line 45) must fail smoke with harness:
+python3 - "$T/repo/test/late-req.sh" <<'PY'
+import sys
+lines = ["#!/usr/bin/env bash"] + [f"# padding line {i}" for i in range(1, 42)]
+lines.append("agent-task check ID")
+lines.append("test/stubs/late-stub arg")
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PY
+chmod +x "$T/repo/test/late-req.sh"
+cat > "$T/brief-late-req.md" <<'MD'
+# SMKLATE — Late script requirement
+Size: M · Owns: `app.txt`
+
+## Acceptance
+- Run `bash test/late-req.sh` and assert exit 0
+
+## Output
+- Implement feature in app.txt
+
+## Verify
+```sh
+true
+```
+MD
+PATH="$NO_AT_PATH" python3 - "$SOURCE/lib" "$T/brief-late-req.md" "$T/repo" <<'PY' && smk_late_ok=1 || smk_late_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+ok_smoke, reason = pipeline.tester_smoke(sys.argv[2], sys.argv[3], 'main', root=sys.argv[3])
+assert not ok_smoke, (ok_smoke, reason)
+assert reason.startswith('harness:') and ('late-stub' in reason or 'agent-task' in reason), reason
+PY
+ok "Tester smoke catches required stub/command appearing after line 30 in acceptance script" "$smk_late_ok"
+
+# Commands in conditional branches are optional; only unconditional commands are mandatory
+cat > test/conditional-accept.sh <<'SH'
+#!/usr/bin/env bash
+if command -v optional-harness-tool-does-not-exist >/dev/null 2>&1; then
+    optional-harness-tool-does-not-exist --version
+fi
+case "${OPTIONAL_MODE:-none}" in
+    opt) optional-case-tool-does-not-exist --run ;;
+esac
+exit 0
+SH
+chmod +x test/conditional-accept.sh
+cat > "$T/brief-conditional.md" <<'MD'
+# SMKCOND — Conditional harness dependency
+Size: M · Owns: `app.txt`
+
+## Acceptance
+- Run `bash test/conditional-accept.sh` and assert exit 0
+
+## Output
+- Implement feature in app.txt
+
+## Verify
+```sh
+true
+```
+MD
+PATH="$NO_AT_PATH" python3 - "$SOURCE/lib" "$T/brief-conditional.md" "$T/repo" <<'PY' && smk_cond_ok=1 || smk_cond_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+ok_smoke, reason = pipeline.tester_smoke(sys.argv[2], sys.argv[3], 'main', root=sys.argv[3])
+assert ok_smoke, (ok_smoke, reason)
+cmds, _ = pipeline._extract_shell_commands(
+    "if command -v optional_tool; then optional_tool --version; fi\nunconditional-tool\n"
+)
+assert "optional_tool" not in cmds and "unconditional-tool" in cmds, cmds
+PY
+ok "Tester smoke ignores conditional-branch commands but still requires unconditional dependencies" "$smk_cond_ok"
+
+# ==============================================================================
+# 28. Tester smoke: --smoke flag on full chain launch + Tester: header script discovery
+# ==============================================================================
+reset_repo
+cat > "$T/brief-tester-hdr.md" <<'MD'
+# SMKTST — Tester header smoke
+Size: M · Owns: `app.txt` · Tester: TST-SMKTST
+
+## Acceptance
+- Implement feature
+
+## Output
+- Implement feature
+
+## Verify
+```sh
+true
+```
+MD
+export FAKE_CODER_REPORT='- Implement feature — updated app.txt:1\n'
+"$SOURCE/bin/agent-chain" SMKTST --brief "$T/brief-tester-hdr.md" --smoke --reviewer deepseek -- agent-agy SMKTST prompt >"$T/smktst1.out" 2>"$T/smktst1.err"
+smktst1_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMKTST.pipeline.json" <<'PY' && smktst1_ok=1 || smktst1_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['fix_rounds'] == 0, p
+assert s['test']['status'] == 'held', s['test']
+assert (s['test'].get('question') or '').startswith('harness:'), s['test']
+assert s['review']['status'] == 'pass', s['review']
+PY
+mkdir -p test
+printf '#!/usr/bin/env bash\nexit 0\n' > test/SMKTST-acceptance.sh
+chmod +x test/SMKTST-acceptance.sh
+"$SOURCE/bin/agent-chain" SMKTST --brief "$T/brief-tester-hdr.md" --smoke --reviewer deepseek -- agent-agy SMKTST prompt >"$T/smktst2.out" 2>"$T/smktst2.err"
+smktst2_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/SMKTST.pipeline.json" <<'PY' && smktst2_ok=1 || smktst2_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['status'] == 'pass' and s['review']['status'] == 'pass', (s['test'], s['review'])
+PY
+ok "Full chain launch accepts --smoke and checks Tester: acceptance script (missing -> held, present -> READY)" "$([[ $smktst1_rc -eq 6 && $smktst1_ok -eq 1 && $smktst2_rc -eq 0 && $smktst2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
+# 29. Escalation selects higher tier even when route candidates are ordered cheaper-first
+# ==============================================================================
+python3 - "$SOURCE/lib" <<'PY' && esc_order_ok=1 || esc_order_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+cands_cheaper_first = [
+    {
+        "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra", "family": "gpt",
+        "cost_class": "medium", "account": "a1", "provider": "", "quota_pool": "codex",
+        "effort": "medium", "minutes": 20, "ask": False, "spec": "codex:gpt-6.1-terra",
+        "launch": "agent-codex X --model gpt-6.1-terra", "argv": ["agent-codex", "X", "--model", "gpt-6.1-terra"], "note": "",
+    },
+    {
+        "name": "codex-sol", "tool": "codex", "id": "gpt-6.1-sol", "family": "gpt",
+        "cost_class": "scarce", "account": "a2", "provider": "", "quota_pool": "codex",
+        "effort": "high", "minutes": 20, "ask": False, "spec": "codex:gpt-6.1-sol",
+        "launch": "agent-codex X --model gpt-6.1-sol", "argv": ["agent-codex", "X", "--model", "gpt-6.1-sol"], "note": "",
+    },
+]
+picked = pipeline._select_escalation_candidate(cands_cheaper_first, "coding", "codex", "gpt-6.1-terra", "codex-terra")
+assert picked is not None and picked["name"] == "codex-sol", picked
+PY
+ok "Escalation picks one tier higher (codex-terra -> codex-sol) even when stub returns cheaper-first order" "$esc_order_ok"
 
 exit "$FAIL"

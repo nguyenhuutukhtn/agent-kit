@@ -95,3 +95,35 @@ agent-chain --rerun <ID> --from code|verify|test|review|join|check
 - Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
 - Refused (exit `2`) if the current tree differs from the recorded tree hash for any upstream stage that would be skipped, naming both the upstream stage and both tree hashes.
 - If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
+
+## Prompt Templates
+
+- Shipped plain-text templates live in `share/prompts/` (`code`, `fix`, `test`, `review`) with placeholders such as `{{id}}`, `{{brief}}`, `{{base}}`, `{{worktree}}`, `{{result_file}}`, `{{findings_file}}`, `{{acceptance}}`, `{{review_source}}`, `{{review_target}}`, `{{decisions}}`, and `{{fix_instructions}}`.
+- A repository may override any stage template with a same-named file under `<pm.pm_dir>/prompts/<stage>` (default `docs/prompts/<stage>`), affecting that repository only.
+- Before launching a stage, `agent-chain` renders its template and saves the rendered prompt to `build/logs/<ID>.<stage>.prompt` (`code`, `fix`, `test`, `review`) with no unresolved `{{...}}`.
+- An unknown placeholder fails stage start before launch with `<file>:<line>: unknown placeholder {{x}}`.
+- The `fix` prompt includes the review findings file (`build/logs/<ID>.chain-findings.txt`) or the tester result file (`build/logs/<ID>-test.out`), whichever triggered the fix round.
+
+## `Stages:` Brief Header
+
+- An optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) lists which pipeline stages run. Allowed names: `code`, `verify`, `test`, `review`, `join`, `check`, `pr`.
+- Unknown stage names fail `agent-brief lint` (and `agent-chain`) with `<file>:<line>: Stages: unknown stage <name>`.
+- When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`. Listing `test` on a `Size: S` task is honored.
+- When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"`; `Size: M`/`L` or `Risk: high` runs `test`).
+
+## Auto Route Per Stage
+
+- Launching from a brief alone without a coder command or `--reviewer`:
+  ```sh
+  agent-chain <ID> --detach --brief <path>
+  ```
+  picks each stage's agent at stage start via `agent-route pick` (`coding` for `code`, `qc` for `test`, `review` for `review`) using the brief's `Size` and `Risk`, and records `agent`, `model`, and `account` per stage in `pipeline.json`.
+- For `Risk: high`, the `review` pick excludes the coder's family (`--not-family <coder_family>`); for `Risk: low`, the family may match.
+- If a picked route has `ask=yes` (expensive tier or peak window), the stage enters `status: "held"` with the pick and approval question; the chain stays alive without blocking other chains, and launches the stage once `agent-answer <ID> ...` arrives.
+- When `chain.max_fix_rounds = 2`, fix round 2 escalates one tier above round 1.
+- Explicit `--reviewer`, `--tester`, and coder commands still take precedence and preserve existing behaviour.
+
+## Tester Smoke Pre-Step (`--smoke`)
+
+- Before the first full `test` fork (also accepted as `--smoke` on a chain launch, or runnable standalone via `agent-chain --smoke <ID> --brief <path>`), `agent-chain` checks tester harness prerequisites: required base/acceptance git refs, acceptance scripts named in the brief or expected for a `Tester:` header, and any harness commands or stubs required by the brief or acceptance script.
+- A harness fault marks `test` as `status: "held"` with a `question` starting `harness:`; `review` still runs, and the chain does not count a tester `FAIL` or consume a fix round. When the harness is complete, the tester runs normally.

@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -uo pipefail
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LIB="$SCRIPT_ROOT/lib"
+[[ -f "$LIB/runstatus.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+CHAIN="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-chain"
+exec python3 - "$LIB" "$CHAIN" "$@" <<'PY'
+import json, math, os, re, subprocess, sys, time
+
+lib, chain, *args = sys.argv[1:]
+sys.path.insert(0, lib)
+import runstatus
+import chain_registry
+
+
+def usage():
+    print('usage: agent-wait <ID>... [--minutes N]', file=sys.stderr)
+    return 2
+
+
+minutes = None
+ids = []
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg == '--minutes':
+        if i + 1 >= len(args):
+            raise SystemExit(usage())
+        try:
+            value = float(args[i + 1])
+        except ValueError:
+            raise SystemExit(usage())
+        if not math.isfinite(value) or value <= 0:
+            raise SystemExit(usage())
+        minutes = value
+        i += 2
+        continue
+    if arg.startswith('-'):
+        if arg in ('-h', '--help'):
+            usage()
+            raise SystemExit(0)
+        raise SystemExit(usage())
+    ids.append(arg)
+    i += 1
+if not ids:
+    raise SystemExit(usage())
+
+runs_dir = os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs')
+chains_dir = os.path.join(runs_dir, 'chains')
+chain_ids = []
+run_ids = []
+for ident in ids:
+    if re.fullmatch(r'[A-Za-z0-9._-]+', ident) and os.path.isfile(os.path.join(chains_dir, ident + '.json')):
+        chain_ids.append(ident)
+    elif re.fullmatch(r'[A-Za-z0-9._-]+', ident) and runstatus.read_record(ident) is not None:
+        run_ids.append(ident)
+    else:
+        print('agent-wait: unknown ID ' + ident, file=sys.stderr)
+        raise SystemExit(3)
+
+deadline = time.monotonic() + minutes * 60 if minutes is not None else None
+try:
+    poll = float(os.environ.get('AGENT_WAIT_POLL_SECONDS', '1'))
+    if not math.isfinite(poll) or poll <= 0:
+        poll = 1.0
+except ValueError:
+    poll = 1.0
+
+chain_final = {}
+pending_chains = list(chain_ids)
+while pending_chains:
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit(124)
+    command = [chain, '--wait', *pending_chains]
+    timeout = None
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        command += ['--minutes', str(max(1, int(math.ceil(remaining / 60.0))))]
+        timeout = max(0.0, remaining)
+    try:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(124)
+    progressed = False
+    for ident in list(pending_chains):
+        record = chain_registry.read(os.path.join(chains_dir, ident + '.json'), persist_dead=False)
+        if record is None:
+            state = 'gone'
+        else:
+            state = record.get('state')
+            if state == 'running' or chain_registry.live_replacement(ident):
+                state = None
+        if state is not None:
+            chain_final[ident] = state
+            pending_chains.remove(ident)
+            progressed = True
+    if not pending_chains:
+        break
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SystemExit(124)
+    if not progressed and poll > 0:
+        time.sleep(poll)
+
+run_final = {}
+pending_runs = list(run_ids)
+while pending_runs:
+    for ident in list(pending_runs):
+        record = runstatus.read_record(ident)
+        if record is None:
+            run_final[ident] = ident + ' gone'
+            pending_runs.remove(ident)
+            continue
+        state = runstatus.derive(record)
+        if state == 'running' and record.get('status') == 'running':
+            runner = record.get('runner')
+            try:
+                runner = int(float(runner)) if not isinstance(runner, bool) and runner is not None else 0
+            except (TypeError, ValueError, OverflowError):
+                runner = 0
+            if not runstatus._pid_alive(record.get('holder')) and runner <= 0 and not runstatus._pid_alive(record.get('pid')):
+                state = 'stale'
+        if state != 'running':
+            run_final[ident] = ident + ' ' + state
+            pending_runs.remove(ident)
+    if not pending_runs:
+        break
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SystemExit(124)
+    sleep_for = poll
+    if deadline is not None:
+        sleep_for = min(sleep_for, max(0.0, deadline - time.monotonic()))
+    if sleep_for > 0:
+        time.sleep(sleep_for)
+
+for ident in ids:
+    if ident in chain_final:
+        print(ident + ' ' + chain_final[ident])
+    else:
+        print(run_final[ident])
+
+raise SystemExit(0)
+PY

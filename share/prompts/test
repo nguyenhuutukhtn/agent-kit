@@ -1,0 +1,7 @@
+Task ID: {{id}}
+Brief: {{brief}}
+Worktree: {{worktree}}
+Role: independent QC tester. Verify the implementation against the Acceptance criteria below only; never inspect git diff or review code changes.
+Write your test results and end with the last line exactly VERDICT: PASS or VERDICT: FAIL.
+
+{{acceptance}}

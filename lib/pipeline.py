@@ -9,21 +9,52 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from brief_lint import header_segment, header_text, section_text, unfenced
+from brief_lint import (
+    ALLOWED_STAGES,
+    header_segment,
+    header_text,
+    parse_stages,
+    section_text,
+    unfenced,
+    unwrap_backticks,
+)
+import config as kit_config
 import models
 import safefile
 
 STAGES = ("code", "verify", "test", "review", "join", "check")
 STATUSES = ("pending", "running", "pass", "fail", "held", "skipped")
+PROMPT_STAGES = ("code", "fix", "test", "review")
+PROMPT_PLACEHOLDER_RE = re.compile(r"\{\{([^{}\r\n]+?)\}\}")
+KNOWN_PLACEHOLDERS = {
+    "id",
+    "brief",
+    "base",
+    "worktree",
+    "result_file",
+    "findings_file",
+    "acceptance",
+    "review_source",
+    "review_target",
+    "decisions",
+    "fix_instructions",
+}
 _UNSET = object()
+
+
+class PromptTemplateError(Exception):
+    pass
 
 STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "when", "then",
@@ -259,8 +290,23 @@ def held_question(ident: str, directory: str | None = None) -> str | None:
     record = read_pipeline(ident, directory=directory)
     if not record:
         return None
+    target_dir = directory or chains_dir()
     for stage in record.get("stages", []):
         if isinstance(stage, dict) and stage.get("status") == "held":
+            if stage.get("edge") in ("question", "ask-route"):
+                try:
+                    with open(os.path.join(target_dir, ident + ".json"), encoding="utf-8") as handle:
+                        chain_rec = json.load(handle)
+                except (OSError, ValueError):
+                    chain_rec = None
+                logs_root = (
+                    (chain_rec.get("logs_root") or chain_rec.get("root"))
+                    if isinstance(chain_rec, dict)
+                    else None
+                )
+                if isinstance(logs_root, str) and logs_root:
+                    if not question_state(logs_root, ident).get("unanswered"):
+                        continue
             q = stage.get("question")
             return q if isinstance(q, str) and q.strip() else "(held)"
     return None
@@ -374,21 +420,1418 @@ def write_check_cache(ident: str, repo: str, current_hash: str, exit_code: int) 
         )
 
 
-def should_run_test(brief_text: str, no_review: bool = False) -> bool:
-    if no_review:
-        return False
+def brief_size(brief_text: str) -> str:
     size = header_segment(brief_text, "Size")
     if size:
         first = size.split()[0].strip().rstrip(".,;").upper()
-        if first in ("M", "L"):
-            return True
+        if first in ("S", "M", "L"):
+            return first
+    return "S"
+
+
+def brief_risk(brief_text: str) -> str:
     risk = header_segment(brief_text, "Risk")
     if risk and risk.lower().startswith("high"):
-        return True
+        return "high"
     head = header_text(brief_text)
     if re.search(r"(?:^|[·.\s])Risk:\s*high\b", head, re.I | re.M):
+        return "high"
+    return "low"
+
+
+def brief_stages(brief_text: str, brief_path: str = "<brief>") -> list[str] | None:
+    stages, errors = parse_stages(brief_text)
+    if errors:
+        line_no, message = errors[0]
+        raise ValueError(f"{brief_path}:{line_no}: Stages: {message}")
+    return stages
+
+
+def _default_should_run_test(brief_text: str) -> bool:
+    if brief_size(brief_text) in ("M", "L"):
+        return True
+    if brief_risk(brief_text) == "high":
         return True
     return False
+
+
+def should_run_test(brief_text: str, no_review: bool = False) -> bool:
+    if no_review:
+        return False
+    stages = brief_stages(brief_text)
+    if stages is not None:
+        return "test" in stages
+    return _default_should_run_test(brief_text)
+
+
+def stage_plan(brief_text: str, brief_path: str = "<brief>", no_review: bool = False) -> dict:
+    stages = brief_stages(brief_text, brief_path=brief_path)
+    size = brief_size(brief_text)
+    risk = brief_risk(brief_text)
+    if no_review:
+        run_test = False
+        test_skip_edge = "no-review"
+        run_review = False
+        review_skip_edge = "no-review"
+    elif stages is not None:
+        run_test = "test" in stages
+        test_skip_edge = "not-in-stages"
+        run_review = "review" in stages
+        review_skip_edge = "not-in-stages"
+    else:
+        run_test = _default_should_run_test(brief_text)
+        test_skip_edge = "size-S"
+        run_review = True
+        review_skip_edge = "not-in-stages"
+    return {
+        "size": size,
+        "risk": risk,
+        "stages": stages,
+        "run_code": True if stages is None else ("code" in stages),
+        "run_test": run_test,
+        "test_skip_edge": test_skip_edge,
+        "run_review": run_review,
+        "review_skip_edge": review_skip_edge,
+        "run_check": True if stages is None else ("check" in stages),
+        "check_skip_edge": "not-in-stages",
+    }
+
+
+def resolve_pm_dir(root: str) -> str:
+    try:
+        cfg_path = os.path.join(root, ".agent-kit.toml")
+        mode = "workspace" if kit_config.workspace_header(cfg_path) else "repo"
+        values, _, _, _ = kit_config.load_full(root, mode)
+        pm_dir = values.get("pm.pm_dir")
+        if isinstance(pm_dir, str) and pm_dir.strip():
+            return pm_dir.strip()
+    except Exception:
+        pass
+    return "docs"
+
+
+def find_prompt_template(stage: str, root: str) -> Path:
+    if stage not in PROMPT_STAGES:
+        raise PromptTemplateError(f"unknown prompt stage: {stage}")
+    pm_dir = resolve_pm_dir(root)
+    override = Path(root) / pm_dir / "prompts" / stage
+    if override.is_file():
+        return override
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent / "share" / "prompts" / stage]
+    env_share = os.environ.get("AGENT_KIT_SHARE")
+    if env_share:
+        candidates.append(Path(env_share).expanduser() / "share" / "prompts" / stage)
+    candidates.append(Path.home() / ".local/share/agent-kit/share/prompts" / stage)
+    env_lib = os.environ.get("AGENT_KIT_LIB")
+    if env_lib:
+        candidates.append(Path(env_lib).expanduser().resolve().parent / "share" / "prompts" / stage)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise PromptTemplateError(f"prompt template not found: {stage}")
+
+
+def render_prompt(stage: str, root: str, context: dict[str, str]) -> tuple[str, str]:
+    template_path = find_prompt_template(stage, root)
+    try:
+        raw = template_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PromptTemplateError(f"{template_path}: {exc}") from exc
+    for lineno, line in enumerate(raw.splitlines(), 1):
+        for match in PROMPT_PLACEHOLDER_RE.finditer(line):
+            name = match.group(1)
+            if name not in KNOWN_PLACEHOLDERS:
+                raise PromptTemplateError(f"{template_path}:{lineno}: unknown placeholder {{{{{name}}}}}")
+    full_ctx = {key: "" for key in KNOWN_PLACEHOLDERS}
+    full_ctx["result_file"] = "none"
+    full_ctx["findings_file"] = "none"
+    for key, val in context.items():
+        if key in KNOWN_PLACEHOLDERS:
+            full_ctx[key] = "" if val is None else str(val)
+    rendered = PROMPT_PLACEHOLDER_RE.sub(lambda m: full_ctx[m.group(1)], raw)
+    return rendered, str(template_path)
+
+
+def _flag_value(argv: list[str], flag: str) -> str:
+    for i in range(len(argv) - 1):
+        if argv[i] == flag:
+            return argv[i + 1]
+    return ""
+
+
+def _set_flag_value(argv: list[str], flag: str, value: str) -> list[str]:
+    out = list(argv)
+    for i in range(len(out) - 1):
+        if out[i] == flag:
+            out[i + 1] = value
+            return out
+    out.extend([flag, value])
+    return out
+
+
+def coder_family(tool: str, model: str = "", provider: str = "") -> str:
+    try:
+        data = models.load_registry()
+        key = resolve_coder_model_key(data, tool, model, provider)
+        if key and ("model." + key) in data:
+            fam = data["model." + key].get("family")
+            if isinstance(fam, str) and fam:
+                return fam
+        if model:
+            for k, row in data.items():
+                if k.startswith("model.") and isinstance(row, dict):
+                    if row.get("id") == model or k[6:] == model:
+                        fam = row.get("family")
+                        if isinstance(fam, str) and fam:
+                            return fam
+    except Exception:
+        pass
+    if tool == "claude":
+        return "claude"
+    if tool == "deepseek":
+        return "deepseek"
+    if tool == "qwen":
+        return "qwen"
+    if tool == "glm":
+        return "glm"
+    if tool == "codex":
+        return "minimax" if "minimax" in model.lower() else "gpt"
+    if tool == "agy":
+        return "claude" if model.startswith("claude-") else "gemini"
+    return ""
+
+
+def tester_role_for_tool(tool: str) -> str:
+    """Return a --role value accepted by the launcher for the qc/tester stage."""
+    if tool in ("opencode", "claude"):
+        return "review"
+    return "qc"
+
+
+_COST_RANK = {
+    "low": 0,
+    "free-temp": 0,
+    "pay-per-use": 1,
+    "medium": 1,
+    "subscription": 2,
+    "high": 2,
+    "scarce": 3,
+}
+
+
+def _model_tier(cost_class: str, ask: bool, in_high: bool) -> tuple[int, int, int]:
+    return (_COST_RANK.get(cost_class.lower(), -1), 1 if ask else 0, 1 if in_high else 0)
+
+
+def _normalize_candidate(cand: dict, role: str, run_id: str) -> dict | None:
+    launch = str(cand.get("launch") or "").strip()
+    if launch:
+        launch = launch.replace("<ID>", run_id).replace("{ID}", run_id)
+        try:
+            argv = shlex.split(launch)
+        except ValueError:
+            argv = []
+    else:
+        argv = []
+    tool = str(cand.get("tool") or "").strip()
+    if not tool and argv and argv[0].startswith("agent-"):
+        tool = argv[0][len("agent-"):]
+    model_id = str(cand.get("id") or cand.get("model") or "").strip()
+    if not model_id and argv:
+        model_id = _flag_value(argv, "--model")
+    name = str(cand.get("name") or model_id or tool).strip()
+    if not argv and tool:
+        argv = [f"agent-{tool}", run_id]
+        if model_id:
+            argv.extend(["--model", model_id])
+    if not argv or not tool:
+        return None
+    if len(argv) >= 2 and argv[1] in ("<ID>", "{ID}"):
+        argv[1] = run_id
+    account = str(cand.get("account") or "").strip() or _flag_value(argv, "--account")
+    if account and not _flag_value(argv, "--account") and tool == "agy":
+        argv = _set_flag_value(argv, "--account", account)
+    provider = str(cand.get("provider") or "").strip() or _flag_value(argv, "--provider")
+    family = str(cand.get("family") or "").strip() or coder_family(tool, model_id, provider)
+    effort = str(cand.get("effort") or "").strip()
+    if effort == "-":
+        effort = ""
+    if not effort:
+        effort = _flag_value(argv, "--effort")
+    minutes_raw = cand.get("minutes")
+    minutes = None
+    if isinstance(minutes_raw, int) and minutes_raw > 0:
+        minutes = minutes_raw
+    elif isinstance(minutes_raw, str) and minutes_raw.isdigit():
+        minutes = int(minutes_raw)
+    else:
+        m_flag = _flag_value(argv, "--minutes")
+        if m_flag.isdigit():
+            minutes = int(m_flag)
+    if role == "review":
+        argv = _set_flag_value(argv, "--role", "review")
+        if tool == "codex" and "--sandbox" not in argv:
+            argv.extend(["--sandbox", "read-only"])
+    elif role == "qc":
+        argv = _set_flag_value(argv, "--role", tester_role_for_tool(tool))
+    elif role == "coding":
+        if tool in ("claude", "opencode") and "--role" not in argv:
+            argv.extend(["--role", "coding"])
+    if tool == "agy" and model_id.startswith("claude-") and "--allow-claude" not in argv:
+        argv.append("--allow-claude")
+    ask_val = cand.get("ask", "no")
+    if isinstance(ask_val, bool):
+        ask = ask_val
+    else:
+        ask = str(ask_val).strip().lower() in ("yes", "true", "1")
+    if tool == "deepseek":
+        spec = "deepseek"
+    elif tool == "opencode":
+        spec = "opencode"
+    elif tool == "codex" and (name == "minimax" or "minimax" in model_id.lower()):
+        spec = "minimax"
+    elif tool in ("codex", "agy", "claude") and model_id:
+        spec = f"{tool}:{model_id}"
+    else:
+        spec = tool
+    return {
+        "name": name,
+        "tool": tool,
+        "id": model_id,
+        "family": family,
+        "cost_class": str(cand.get("cost_class") or "").strip(),
+        "account": account,
+        "provider": provider,
+        "quota_pool": str(cand.get("quota_pool") or "").strip(),
+        "effort": effort,
+        "minutes": minutes,
+        "ask": ask,
+        "spec": spec,
+        "launch": " ".join(shlex.quote(a) for a in argv),
+        "argv": argv,
+        "note": str(cand.get("note") or "").strip(),
+    }
+
+
+def parse_pick_output(stdout: str, role: str, run_id: str) -> list[dict]:
+    text = stdout.strip()
+    if not text:
+        return []
+    raw_candidates: list[dict] = []
+    if text.startswith("{") or text.startswith("["):
+        try:
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                if isinstance(payload.get("candidates"), list):
+                    raw_candidates = [c for c in payload["candidates"] if isinstance(c, dict)]
+                elif "launch" in payload or "tool" in payload:
+                    raw_candidates = [payload]
+            elif isinstance(payload, list):
+                raw_candidates = [c for c in payload if isinstance(c, dict)]
+        except ValueError:
+            raw_candidates = []
+    else:
+        lines = text.splitlines()
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            m = re.match(r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", line)
+            if m:
+                name, family, cost_class, rest = m.group(2), m.group(3), m.group(4), m.group(5)
+                kv = dict(re.findall(r"([a-z_]+)=(\S+)", rest))
+                launch = ""
+                if i + 1 < len(lines) and re.match(r"^\s+\S", lines[i + 1]):
+                    launch = lines[i + 1].strip()
+                    i += 1
+                raw_candidates.append({
+                    "name": name,
+                    "family": family,
+                    "cost_class": cost_class,
+                    "quota": kv.get("quota", ""),
+                    "effort": kv.get("effort", ""),
+                    "minutes": kv.get("minutes", ""),
+                    "ask": kv.get("ask", "no"),
+                    "account": kv.get("account", ""),
+                    "launch": launch,
+                })
+            i += 1
+    normalized = []
+    for item in raw_candidates:
+        cand = _normalize_candidate(item, role=role, run_id=run_id)
+        if cand is not None:
+            normalized.append(cand)
+    return normalized
+
+
+def _select_escalation_candidate(
+    candidates: list[dict],
+    role: str,
+    escalate_from_tool: str = "",
+    escalate_from_model: str = "",
+    escalate_from_name: str = "",
+) -> dict | None:
+    def _is_current(cand: dict) -> bool:
+        if escalate_from_name and cand["name"] == escalate_from_name:
+            return True
+        if (
+            escalate_from_tool
+            and cand["tool"] == escalate_from_tool
+            and (not escalate_from_model or cand["id"] == escalate_from_model)
+        ):
+            return True
+        return False
+
+    cur_idx = None
+    cur_cand = None
+    for idx, cand in enumerate(candidates):
+        if _is_current(cand):
+            cur_idx = idx
+            cur_cand = cand
+            break
+
+    try:
+        data = models.load_registry()
+    except Exception:
+        data = None
+
+    routing = data.get("routing") if isinstance(data, dict) else None
+    high_order = (
+        (routing.get(f"{role}_high") or routing.get(role) or [])
+        if isinstance(routing, dict)
+        else []
+    )
+
+    cur_key = None
+    if isinstance(data, dict):
+        if escalate_from_name and ("model." + escalate_from_name) in data:
+            cur_key = escalate_from_name
+        if not cur_key and escalate_from_tool:
+            cur_key = resolve_coder_model_key(data, escalate_from_tool, escalate_from_model, "")
+
+    cur_row = data.get("model." + cur_key) if (isinstance(data, dict) and cur_key) else None
+    cur_in_high = bool(cur_key and cur_key in high_order)
+    cur_pos = high_order.index(cur_key) if cur_in_high else None
+
+    if cur_row is not None or cur_cand is not None:
+        cur_cost = str(
+            (cur_row.get("cost_class") if cur_row else "")
+            or (cur_cand.get("cost_class") if cur_cand else "")
+            or ""
+        )
+        cur_ask = bool(
+            (cur_row.get("ask_first") if cur_row else False)
+            or (cur_cand.get("ask") if cur_cand else False)
+        )
+        cur_tier: tuple[int, int, int] | None = _model_tier(cur_cost, cur_ask, in_high=cur_in_high)
+    else:
+        cur_tier = None
+
+    higher_in_order: list[tuple[int, dict]] = []
+    higher_by_tier: list[tuple[tuple[int, int, int], int, int, dict]] = []
+
+    for idx, cand in enumerate(candidates):
+        if idx == cur_idx or _is_current(cand):
+            continue
+        c_key = None
+        if isinstance(data, dict):
+            if ("model." + cand["name"]) in data:
+                c_key = cand["name"]
+            else:
+                c_key = resolve_coder_model_key(
+                    data, cand["tool"], cand["id"], cand.get("provider") or ""
+                )
+        c_row = data.get("model." + c_key) if (isinstance(data, dict) and c_key) else None
+        c_in_high = bool(c_key and c_key in high_order)
+        c_pos = high_order.index(c_key) if c_in_high else None
+
+        if cur_pos is not None and c_pos is not None:
+            if c_pos < cur_pos:
+                higher_in_order.append((c_pos, cand))
+            continue
+
+        if cur_tier is not None:
+            c_cost = str(
+                (c_row.get("cost_class") if c_row else "")
+                or cand.get("cost_class")
+                or ""
+            )
+            c_ask = bool(
+                (c_row.get("ask_first") if c_row else False)
+                or cand.get("ask")
+            )
+            c_tier = _model_tier(c_cost, c_ask, in_high=c_in_high)
+            if c_tier > cur_tier:
+                higher_by_tier.append((c_tier, -(c_pos if c_pos is not None else -1), -idx, cand))
+
+    if higher_in_order:
+        higher_in_order.sort(key=lambda item: item[0], reverse=True)
+        return higher_in_order[0][1]
+    if higher_by_tier:
+        higher_by_tier.sort(key=lambda item: (item[0], item[1], item[2]))
+        return higher_by_tier[0][3]
+    if cur_idx is not None and cur_idx > 0 and cur_key is None and cur_tier is None:
+        return candidates[cur_idx - 1]
+    return None
+
+
+def pick_stage_route(
+    role: str,
+    size: str,
+    risk: str,
+    run_id: str,
+    not_family: str = "",
+    escalate_from_tool: str = "",
+    escalate_from_model: str = "",
+    escalate_from_name: str = "",
+) -> dict | None:
+    base_cmd = [
+        "agent-route",
+        "pick",
+        "--role",
+        role,
+        "--size",
+        size,
+        "--risk",
+        risk,
+        "--id",
+        run_id,
+        "--json",
+    ]
+    if not_family:
+        base_cmd.extend(["--not-family", not_family])
+    escalating = bool(escalate_from_tool or escalate_from_model or escalate_from_name)
+    candidates: list[dict] = []
+    try:
+        if escalating:
+            # Include ask-first candidates so a higher tier requiring approval can be held.
+            proc = subprocess.run(base_cmd + ["--include-ask"], capture_output=True, text=True)
+            if proc.returncode == 0:
+                candidates = parse_pick_output(proc.stdout, role=role, run_id=run_id)
+        else:
+            proc = subprocess.run(base_cmd, capture_output=True, text=True)
+            if proc.returncode == 0:
+                candidates = parse_pick_output(proc.stdout, role=role, run_id=run_id)
+            if not candidates:
+                proc_ask = subprocess.run(base_cmd + ["--include-ask"], capture_output=True, text=True)
+                if proc_ask.returncode == 0:
+                    candidates = parse_pick_output(proc_ask.stdout, role=role, run_id=run_id)
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    if escalating:
+        return _select_escalation_candidate(
+            candidates,
+            role=role,
+            escalate_from_tool=escalate_from_tool,
+            escalate_from_model=escalate_from_model,
+            escalate_from_name=escalate_from_name,
+        )
+    return candidates[0]
+
+
+_SHELL_BUILTINS = {
+    "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until",
+    "case", "esac", "function", "time", "!", "{", "}", "export", "unset", "local",
+    "readonly", "declare", "typeset", "set", "shopt", "cd", "pwd", "echo", "printf",
+    "test", "[", "[[", "true", "false", "return", "exit", "shift", "read", "trap",
+    "wait", "eval", "exec", "source", ".", ":", "command", "type", "hash", "umask",
+    "kill", "jobs", "fg", "bg", "ulimit", "times", "break", "continue", "getopts",
+    "let", "builtin", "enable", "help", "logout", "mapfile", "readarray", "select",
+    "coproc",
+}
+
+
+def _extract_acceptance_scripts(brief_text: str) -> tuple[list[str], set[str]]:
+    scripts: list[str] = []
+    direct_exec: set[str] = set()
+    header_script = header_segment(brief_text, "Acceptance script")
+    if header_script:
+        cleaned = unwrap_backticks(header_script)
+        if cleaned and cleaned not in scripts:
+            scripts.append(cleaned)
+    acc = section_text(brief_text, "Acceptance")
+    if not acc:
+        return scripts, direct_exec
+    for line in acc.splitlines():
+        # Interpreter invocations: bash|sh|python3|python|node <script>
+        for m in re.finditer(r"\b(?:bash|sh|python3?|node)\s+([^\s`'\"|;&()]+)", line):
+            token = m.group(1).strip(".,;:")
+            if not token or token.startswith("-") or any(ch in token for ch in "$*?<>[]{}"):
+                continue
+            if token not in scripts:
+                scripts.append(token)
+        # Explicit ./path script invocations
+        for m in re.finditer(r"(?<![A-Za-z0-9_./-])(\./[^\s`'\"|;&()]+)", line):
+            token = m.group(1).strip(".,;:")
+            if any(ch in token for ch in "$*?<>[]{}"):
+                continue
+            if token not in scripts:
+                scripts.append(token)
+            direct_exec.add(token)
+        # Backticked .sh paths or test/scripts paths
+        for m in re.finditer(r"`([^`\n]+)`", line):
+            token = m.group(1).strip()
+            if not token or " " in token or any(ch in token for ch in "$*?<>[]{}"):
+                continue
+            if token.endswith(".sh") or re.match(r"^(?:test|tests|scripts)/[A-Za-z0-9._/-]+\.(?:sh|py|js|mjs|ts)$", token):
+                if token not in scripts:
+                    scripts.append(token)
+    return scripts, direct_exec
+
+
+def _append_unique(items: list[str], value: str) -> None:
+    if value and value not in items:
+        items.append(value)
+
+
+_SHELL_PREFIX_KEYWORDS = {
+    "if", "elif", "then", "else", "do", "while", "until", "!", "time", "exec", "nohup", "{", "(",
+}
+
+_SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=.*$")
+_SHELL_REDIR_RE = re.compile(r"^(?:[0-9]+)?(?:>>?|<<-?|<>|>&|<&|&>>?)")
+
+
+def _strip_shell_comment(line: str) -> str:
+    in_sq = False
+    in_dq = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_sq:
+            escaped = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            continue
+        if ch == "#" and not in_sq and not in_dq and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
+    return line
+
+
+def _logical_shell_lines(block: str) -> list[str]:
+    """Return non-heredoc logical shell lines with backslash continuations joined."""
+    logical: list[str] = []
+    heredoc_end: str | None = None
+    heredoc_strip_tabs = False
+    buf = ""
+    in_sq = False
+    in_dq = False
+
+    def _update_quotes(text: str, sq: bool, dq: bool) -> tuple[bool, bool]:
+        escaped = False
+        for ch in text:
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and not sq:
+                escaped = True
+                continue
+            if ch == "'" and not dq:
+                sq = not sq
+            elif ch == '"' and not sq:
+                dq = not dq
+        return sq, dq
+
+    for raw_line in block.splitlines():
+        if heredoc_end is not None:
+            cmp_line = raw_line.lstrip("\t") if heredoc_strip_tabs else raw_line
+            if cmp_line.rstrip("\r\n") == heredoc_end:
+                heredoc_end = None
+                heredoc_strip_tabs = False
+            continue
+
+        if in_sq or in_dq:
+            in_sq, in_dq = _update_quotes(raw_line, in_sq, in_dq)
+            buf += "\n" + raw_line
+            if not in_sq and not in_dq and not raw_line.rstrip().endswith("\\"):
+                logical.append(buf)
+                buf = ""
+            continue
+
+        stripped = raw_line.strip()
+        if not buf and (not stripped or stripped.startswith("#")):
+            continue
+
+        # Detect heredoc opener on the active line (outside quotes)
+        no_comment = _strip_shell_comment(raw_line)
+        hd = re.search(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", no_comment)
+        if hd:
+            heredoc_strip_tabs = bool(hd.group(1))
+            heredoc_end = hd.group(2)
+
+        if raw_line.rstrip().endswith("\\") and not raw_line.rstrip().endswith("\\\\"):
+            buf += raw_line.rstrip()[:-1] + " "
+            continue
+
+        full = buf + raw_line
+        buf = ""
+        in_sq, in_dq = _update_quotes(no_comment, False, False)
+        if not in_sq and not in_dq:
+            logical.append(full)
+        else:
+            buf = full
+
+    if buf.strip():
+        logical.append(buf)
+    return logical
+
+
+def _extract_command_substitutions(text: str) -> list[str]:
+    """Extract inner bodies of $(...) (excluding arithmetic $((...)))."""
+    bodies: list[str] = []
+    n = len(text)
+    i = 0
+    in_sq = False
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            escaped = True
+            i += 1
+            continue
+        if ch == "'":
+            in_sq = not in_sq
+            i += 1
+            continue
+        if not in_sq and ch == "$" and i + 1 < n and text[i + 1] == "(":
+            if i + 2 < n and text[i + 2] == "(":
+                i += 3
+                continue
+            depth = 1
+            start = i + 2
+            j = start
+            sub_sq = False
+            sub_dq = False
+            sub_esc = False
+            while j < n and depth > 0:
+                c = text[j]
+                if sub_esc:
+                    sub_esc = False
+                elif c == "\\" and not sub_sq:
+                    sub_esc = True
+                elif c == "'" and not sub_dq:
+                    sub_sq = not sub_sq
+                elif c == '"' and not sub_sq:
+                    sub_dq = not sub_dq
+                elif not sub_sq and not sub_dq:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                bodies.append(text[start : j - 1])
+                i = j
+                continue
+        i += 1
+    return bodies
+
+
+def _split_shell_segments_with_ops(line: str) -> list[tuple[str, str]]:
+    """Split a shell line on unquoted &&, ||, ;, | returning (preceding_operator, segment)."""
+    segments: list[tuple[str, str]] = []
+    buf: list[str] = []
+    pending_op = ""
+    in_sq = False
+    in_dq = False
+    escaped = False
+    paren_depth = 0
+    i = 0
+    n = len(line)
+
+    while i < n:
+        ch = line[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            if ch == "#" and (i == 0 or line[i - 1].isspace()):
+                break
+            if ch == "$" and i + 1 < n and line[i + 1] == "(":
+                paren_depth += 1
+                buf.append("$(")
+                i += 2
+                continue
+            if ch == "(" and paren_depth > 0:
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            if paren_depth == 0:
+                if line[i : i + 2] in ("&&", "||", ";;"):
+                    op = line[i : i + 2]
+                    if op == ";;":
+                        op = ";"
+                    text = "".join(buf)
+                    if text.strip():
+                        segments.append((pending_op, text))
+                    buf = []
+                    pending_op = op
+                    i += 2
+                    continue
+                if ch in (";", "|"):
+                    text = "".join(buf)
+                    if text.strip():
+                        segments.append((pending_op, text))
+                    buf = []
+                    pending_op = ch
+                    i += 1
+                    continue
+        buf.append(ch)
+        i += 1
+    text = "".join(buf)
+    if text.strip():
+        segments.append((pending_op, text))
+    return segments
+
+
+def _split_shell_segments(line: str) -> list[str]:
+    """Split a shell line on unquoted &&, ||, ;, | (respecting quotes and parens)."""
+    return [seg for _, seg in _split_shell_segments_with_ops(line)]
+
+
+def _extract_shell_commands(block: str) -> tuple[list[str], list[str]]:
+    """Extract required external command names and relative/absolute stub paths from a shell block."""
+    commands: list[str] = []
+    stub_paths: list[str] = []
+    defined_funcs: set[str] = set()
+    created_cmds: set[str] = set()
+    created_paths: set[str] = set()
+
+    logical_lines = _logical_shell_lines(block)
+
+    def _record_created(target: str) -> None:
+        cleaned = target.strip().strip("'\"")
+        if not cleaned:
+            return
+        if not any(ch in cleaned for ch in "$*?<>[]{}()`"):
+            created_paths.add(cleaned)
+            created_paths.add(cleaned.lstrip("./"))
+        if "/" in cleaned:
+            base = cleaned.rsplit("/", 1)[-1]
+            if base and not any(ch in base for ch in "$*?<>[]{}()`") and re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", base):
+                created_cmds.add(base)
+
+    # First pass: discover script-defined functions and self-created stubs.
+    for line in logical_lines:
+        clean_line = _strip_shell_comment(line)
+        for m_fn in re.finditer(r"(?:^|[;\s])(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)", clean_line):
+            defined_funcs.add(m_fn.group(1))
+        for m_fn2 in re.finditer(r"(?:^|[;\s])function\s+([A-Za-z_][A-Za-z0-9_-]*)\b", clean_line):
+            defined_funcs.add(m_fn2.group(1))
+        for m_redir in re.finditer(r"(?<![0-9&])>>?\s*([^\s|;&()]+)", clean_line):
+            _record_created(m_redir.group(1))
+        for m_alias in re.finditer(r"\balias\s+([A-Za-z_][A-Za-z0-9._-]*)=", clean_line):
+            defined_funcs.add(m_alias.group(1))
+
+    def _process_segment(seg: str, in_case: bool) -> None:
+        seg = seg.strip()
+        if not seg or seg.startswith("#"):
+            return
+        for sub in _extract_command_substitutions(seg):
+            sub_cmds, sub_stubs = _extract_shell_commands(sub)
+            for c in sub_cmds:
+                _append_unique(commands, c)
+            for s in sub_stubs:
+                _append_unique(stub_paths, s)
+        # Strip leading function header `name() {`
+        m_fhead = re.match(r"^(?:function\s+)?[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\)\s*\{?\s*(.*)$", seg)
+        if m_fhead:
+            seg = m_fhead.group(1).strip()
+            if not seg:
+                return
+        elif re.match(r"^function\s+[A-Za-z_][A-Za-z0-9_-]*\s*\{?\s*", seg):
+            seg = re.sub(r"^function\s+[A-Za-z_][A-Za-z0-9_-]*\s*\{?\s*", "", seg).strip()
+            if not seg:
+                return
+        # Inside case blocks, strip `pattern)` prefix.
+        if in_case:
+            m_pat = re.match(r"^[^\"'()\s][^()]*\)\s*(.*)$", seg)
+            if m_pat:
+                seg = m_pat.group(1).strip()
+                if not seg:
+                    return
+        # Strip leading `(` or `{` attached to first token
+        while seg and seg[0] in "({":
+            seg = seg[1:].strip()
+        while seg and seg[-1] in ")}":
+            seg = seg[:-1].strip()
+        if not seg:
+            return
+        try:
+            tokens = shlex.split(seg, comments=True)
+        except ValueError:
+            tokens = seg.split()
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok in _SHELL_PREFIX_KEYWORDS:
+                idx += 1
+                continue
+            if _SHELL_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            if _SHELL_REDIR_RE.match(tok):
+                # Skip redirection operator and its target if separate token
+                if re.fullmatch(r"(?:[0-9]+)?(?:>>?|<<-?|<>|>&|<&|&>>?)", tok):
+                    if idx + 1 < len(tokens):
+                        _record_created(tokens[idx + 1])
+                    idx += 2
+                else:
+                    idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            return
+        cmd = tokens[idx]
+        if cmd == "env":
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith("-") or "=" in tokens[idx]):
+                idx += 1
+            if idx >= len(tokens):
+                return
+            cmd = tokens[idx]
+        elif cmd == "command":
+            idx += 1
+            if idx < len(tokens) and tokens[idx].startswith("-"):
+                return
+            if idx >= len(tokens):
+                return
+            cmd = tokens[idx]
+        elif cmd == "timeout":
+            _append_unique(commands, "timeout")
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                if tokens[idx] in ("-k", "-s", "--kill-after", "--signal"):
+                    idx += 2
+                else:
+                    idx += 1
+            # Skip duration token
+            if idx < len(tokens):
+                idx += 1
+            if idx >= len(tokens):
+                return
+            cmd = tokens[idx]
+
+        # Record files created by cp/ln/touch
+        if cmd in ("cp", "ln", "touch") and len(tokens) > idx + 1:
+            _record_created(tokens[-1])
+
+        # Record sourced local files as stub paths if they contain no variables
+        if cmd in ("source", ".") and idx + 1 < len(tokens):
+            src_arg = tokens[idx + 1]
+            if "/" in src_arg and not any(ch in src_arg for ch in "$*?<>[]{}()`"):
+                _append_unique(stub_paths, src_arg)
+            return
+
+        # Record local script paths passed to interpreters (e.g. bash test/helper.sh)
+        if cmd in ("bash", "sh", "zsh", "python", "python3", "node"):
+            arg_idx = idx + 1
+            skip_next = False
+            while arg_idx < len(tokens):
+                tok = tokens[arg_idx]
+                if skip_next:
+                    skip_next = False
+                    arg_idx += 1
+                    continue
+                if tok in ("-c", "-e", "-m", "-o"):
+                    skip_next = True
+                    arg_idx += 1
+                    continue
+                if tok == "-" or tok == "--":
+                    break
+                if tok.startswith("-"):
+                    arg_idx += 1
+                    continue
+                if "/" in tok and not any(ch in tok for ch in "$*?<>[]{}()`"):
+                    _append_unique(stub_paths, tok)
+                break
+
+        if not cmd or cmd in _SHELL_BUILTINS or cmd.startswith("-") or cmd.endswith(")"):
+            return
+        if cmd in ("((", "[[", "]]", "))", "}", "{", "(", ")"):
+            return
+        if any(ch in cmd for ch in "$*?<>[]{}()`"):
+            return
+        if "/" in cmd:
+            _append_unique(stub_paths, cmd)
+        elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", cmd):
+            _append_unique(commands, cmd)
+
+    def _segment_tokens(seg: str, in_case: bool) -> list[str]:
+        s = seg.strip()
+        while s and s[0] in "({":
+            s = s[1:].lstrip()
+        if in_case:
+            m_pat = re.match(r"^[^\"'()\s][^()]*\)\s*(.*)$", s)
+            if m_pat:
+                s = m_pat.group(1).strip()
+        if not s:
+            return []
+        try:
+            return shlex.split(s, comments=True)
+        except ValueError:
+            return s.split()
+
+    def _pop_cond(kind: str) -> None:
+        for i in range(len(cond_stack) - 1, -1, -1):
+            if cond_stack[i] == kind:
+                del cond_stack[i]
+                return
+
+    cond_stack: list[str] = []
+    for line in logical_lines:
+        clean_line = _strip_shell_comment(line)
+        for op, seg in _split_shell_segments_with_ops(clean_line):
+            s = seg.strip()
+            if not s:
+                continue
+            in_case = "case" in cond_stack
+            tokens = _segment_tokens(s, in_case)
+            idx = 0
+            while idx < len(tokens):
+                word = tokens[idx]
+                while word and word[0] in "({":
+                    word = word[1:]
+                if word in ("then", "else", "do", "!", "time", "in"):
+                    idx += 1
+                    continue
+                if word == "if":
+                    cond_stack.append("if")
+                    break
+                if word == "elif":
+                    break
+                if word == "case":
+                    cond_stack.append("case")
+                    break
+                if word in ("while", "until", "for", "select"):
+                    cond_stack.append("loop")
+                    break
+                if word == "fi":
+                    _pop_cond("if")
+                    break
+                if word == "esac":
+                    _pop_cond("case")
+                    break
+                if word == "done":
+                    _pop_cond("loop")
+                    break
+                break
+            if cond_stack or op in ("&&", "||"):
+                continue
+            _process_segment(s, in_case=in_case)
+
+    filtered_cmds = [c for c in commands if c not in defined_funcs and c not in created_cmds]
+    filtered_stubs = [
+        s for s in stub_paths
+        if s not in created_paths and s.lstrip("./") not in created_paths
+    ]
+    return filtered_cmds, filtered_stubs
+
+
+def _extract_acceptance_commands_and_stubs(brief_text: str) -> tuple[list[str], list[str]]:
+    """Extract required commands (PATH) and harness stub files from brief headers and Acceptance."""
+    commands: list[str] = []
+    stub_paths: list[str] = []
+
+    for key in ("Stubs", "Acceptance stubs", "Requires"):
+        val = header_segment(brief_text, key)
+        if not val:
+            continue
+        for raw_item in re.split(r"[,;]", val):
+            item = unwrap_backticks(raw_item).strip()
+            if not item or " " in item or any(ch in item for ch in "$*?<>[]{}"):
+                continue
+            if "/" in item:
+                _append_unique(stub_paths, item)
+            elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", item):
+                _append_unique(commands, item)
+
+    acc = section_text(brief_text, "Acceptance")
+    if not acc:
+        return commands, stub_paths
+
+    # 1. Fenced shell blocks inside ## Acceptance
+    in_fence = False
+    fence_lang = ""
+    fence_lines: list[str] = []
+    prose_lines: list[str] = []
+    for line in acc.splitlines():
+        m_open = re.match(r"^[ \t]*```([A-Za-z0-9_-]*)\s*$", line)
+        if not in_fence and m_open:
+            in_fence = True
+            fence_lang = m_open.group(1).lower()
+            fence_lines = []
+            continue
+        if in_fence and re.match(r"^[ \t]*```\s*$", line):
+            in_fence = False
+            if fence_lang in ("", "sh", "bash", "zsh", "shell"):
+                c_list, s_list = _extract_shell_commands("\n".join(fence_lines))
+                for c in c_list:
+                    _append_unique(commands, c)
+                for s in s_list:
+                    _append_unique(stub_paths, s)
+            fence_lines = []
+            continue
+        if in_fence:
+            fence_lines.append(line)
+        else:
+            prose_lines.append(line)
+
+    # 2. Prose lines inside ## Acceptance
+    for line in prose_lines:
+        # Interpreter invocations: bash|sh|python3|python|node|... <arg>
+        for m in re.finditer(
+            r"\b(bash|sh|python3?|node|ruby|perl|go|npm|pnpm|cargo|pytest|make)\s+([^\s`'\"|;&()]+)",
+            line,
+        ):
+            _append_unique(commands, m.group(1))
+        # Explicit stub references: stub `X`, `X` stub
+        for m in re.finditer(r"(?:\bstubs?\s+`([^`\n]+)`|`([^`\n]+)`\s+stubs?\b)", line, re.I):
+            token = (m.group(1) or m.group(2) or "").strip()
+            if not token or " " in token or any(ch in token for ch in "$*?<>[]{}"):
+                continue
+            if "/" in token:
+                _append_unique(stub_paths, token)
+            elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", token):
+                _append_unique(commands, token)
+        # Explicit "stub(s): a, b" declarations
+        m_decl = re.search(r"\bstubs?\s*:\s*([^\n]+)", line, re.I)
+        if m_decl:
+            for raw_item in re.split(r"[,;]", m_decl.group(1)):
+                item = unwrap_backticks(raw_item).strip().rstrip(".")
+                if not item or " " in item or any(ch in item for ch in "$*?<>[]{}"):
+                    continue
+                if "/" in item:
+                    _append_unique(stub_paths, item)
+                elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", item):
+                    _append_unique(commands, item)
+        # Backticked commands / stubs
+        for m in re.finditer(r"`([^`\n]+)`", line):
+            snippet = m.group(1).strip()
+            if not snippet or any(ch in snippet for ch in "$*?<>[]{}"):
+                continue
+            if re.fullmatch(r"agent-[a-z0-9-]+", snippet):
+                _append_unique(commands, snippet)
+                continue
+            if re.fullmatch(r"(?:\./|stubs/|tests?/stubs/)[A-Za-z0-9._/-]+", snippet):
+                _append_unique(stub_paths, snippet)
+                continue
+            if " " in snippet:
+                before = line[:m.start()].rstrip().lower()
+                preceded_by_verb = bool(
+                    re.search(r"\b(?:run|execute|invoke|call|check|verify|using|with)$", before)
+                )
+                try:
+                    tokens = shlex.split(snippet)
+                except ValueError:
+                    tokens = snippet.split()
+                idx = 0
+                while idx < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+                    idx += 1
+                if idx < len(tokens):
+                    cmd = tokens[idx]
+                    rest = tokens[idx + 1:]
+                    has_flag_or_path = any(
+                        tok.startswith("-") or "/" in tok or tok.endswith((".sh", ".py", ".js", ".ts"))
+                        for tok in rest
+                    )
+                    if cmd not in _SHELL_BUILTINS and not cmd.startswith("-"):
+                        if "/" in cmd:
+                            _append_unique(stub_paths, cmd)
+                        elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", cmd) and (
+                            cmd.startswith("agent-") or has_flag_or_path or preceded_by_verb
+                        ):
+                            _append_unique(commands, cmd)
+    return commands, stub_paths
+
+
+def _extract_script_requirements(script_path: str) -> tuple[list[str], list[str], str]:
+    """Inspect an acceptance script for its shebang interpreter, commands, and stub requirements.
+
+    Returns (commands, stub_paths, interpreter_error).
+    """
+    commands: list[str] = []
+    stub_paths: list[str] = []
+    try:
+        with open(script_path, encoding="utf-8", errors="replace") as handle:
+            content = handle.read(1024 * 1024)
+    except OSError:
+        return commands, stub_paths, ""
+
+    lines = content.splitlines()
+    shebang_interp = ""
+    if lines and lines[0].startswith("#!"):
+        shebang = lines[0][2:].strip()
+        try:
+            parts = shlex.split(shebang)
+        except ValueError:
+            parts = shebang.split()
+        if parts:
+            if os.path.basename(parts[0]) == "env":
+                interp_idx = 1
+                while interp_idx < len(parts) and parts[interp_idx].startswith("-"):
+                    interp_idx += 1
+                if interp_idx < len(parts):
+                    interp = parts[interp_idx]
+                    shebang_interp = os.path.basename(interp)
+                    if shutil.which(interp) is None:
+                        return commands, stub_paths, f"harness: missing interpreter {interp} for {script_path}"
+            else:
+                interp = parts[0]
+                shebang_interp = os.path.basename(interp)
+                if not (os.path.isfile(interp) and os.access(interp, os.X_OK)):
+                    return commands, stub_paths, f"harness: missing interpreter {interp} for {script_path}"
+
+    ext = os.path.splitext(script_path)[1].lower()
+    is_shell = shebang_interp in ("sh", "bash", "zsh", "dash", "ksh") or (not shebang_interp and ext == ".sh")
+    is_python = shebang_interp.startswith("python") or (not shebang_interp and ext == ".py")
+
+    created_stubs: set[str] = set()
+    for line in lines:
+        m = re.match(r"^\s*#\s*(?:requires|stubs)\s*:\s*(.+)$", line, re.I)
+        if m:
+            for raw_item in re.split(r"[,;\s]+", m.group(1).strip()):
+                item = unwrap_backticks(raw_item).strip()
+                if not item or any(ch in item for ch in "$*?<>[]{}"):
+                    continue
+                if "/" in item:
+                    _append_unique(stub_paths, item)
+                elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", item):
+                    _append_unique(commands, item)
+
+    if is_shell:
+        logical_lines = _logical_shell_lines(content)
+        for line in logical_lines:
+            clean_line = _strip_shell_comment(line)
+            for m_redir in re.finditer(r"(?<![0-9&])>>?\s*['\"]?((?:\./)?(?:tests?/)?stubs/[A-Za-z0-9._/-]+)['\"]?", clean_line):
+                created_stubs.add(m_redir.group(1))
+                created_stubs.add(m_redir.group(1).lstrip("./"))
+            for m_stub in re.finditer(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:tests?/)?stubs/[A-Za-z0-9._/-]+)", clean_line):
+                token = m_stub.group(1).strip(".,;:'\"")
+                if not any(ch in token for ch in "$*?<>[]{}"):
+                    _append_unique(stub_paths, token)
+        sh_cmds, sh_stubs = _extract_shell_commands(content)
+        for c in sh_cmds:
+            _append_unique(commands, c)
+        for s in sh_stubs:
+            _append_unique(stub_paths, s)
+    else:
+        for line in lines:
+            stripped = line.lstrip()
+            if stripped.startswith("#") or stripped.startswith("//"):
+                continue
+            for m_stub in re.finditer(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:tests?/)?stubs/[A-Za-z0-9._/-]+)", line):
+                token = m_stub.group(1).strip(".,;:'\"")
+                if not any(ch in token for ch in "$*?<>[]{}"):
+                    _append_unique(stub_paths, token)
+        if is_python:
+            for m_sub in re.finditer(
+                r"subprocess\.(?:run|Popen|check_call|check_output|call)\(\s*\[\s*['\"]([^'\"]+)['\"]",
+                content,
+            ):
+                tok = m_sub.group(1).strip()
+                if not tok or any(ch in tok for ch in "$*?<>[]{}"):
+                    continue
+                if "/" in tok:
+                    _append_unique(stub_paths, tok)
+                elif re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", tok):
+                    _append_unique(commands, tok)
+
+    stub_paths = [
+        s for s in stub_paths
+        if s not in created_stubs and s.lstrip("./") not in created_stubs
+    ]
+    return commands, stub_paths, ""
+
+
+def _expected_tester_acceptance_scripts(brief_text: str) -> tuple[str, list[str]]:
+    """Return (tester_id, candidate_paths) when the brief declares a Tester: header."""
+    tester_val = header_segment(brief_text, "Tester")
+    if not tester_val:
+        return "", []
+    cleaned = unwrap_backticks(tester_val).strip()
+    if not cleaned:
+        return "", []
+    tester_id = cleaned.split()[0].strip(".,;:")
+    if not tester_id or tester_id.lower() in ("none", "n/a", "-", "no"):
+        return "", []
+
+    slugs: list[str] = []
+    if re.match(r"^TST-", tester_id, re.I):
+        _append_unique(slugs, tester_id[4:])
+    _append_unique(slugs, tester_id)
+    m_head = re.match(r"^#\s+([A-Za-z0-9._-]+)\b", brief_text.lstrip())
+    if m_head:
+        task_id = m_head.group(1)
+        _append_unique(slugs, task_id)
+        if "-" in task_id:
+            prefix, rest = task_id.split("-", 1)
+            if prefix.isupper() and rest:
+                _append_unique(slugs, rest)
+
+    candidates: list[str] = []
+    for slug in slugs:
+        for directory in ("test", "tests"):
+            for ext in (".sh", ".py", ".mjs", ".js", ".ts"):
+                _append_unique(candidates, f"{directory}/{slug}-acceptance{ext}")
+    return tester_id, candidates
+
+
+def _extract_acceptance_refs(brief_text: str) -> list[str]:
+    acc = section_text(brief_text, "Acceptance")
+    if not acc:
+        return []
+    refs: list[str] = []
+    for m in re.finditer(r"\b(refs/(?:remotes|heads|tags)/[A-Za-z0-9._/-]+)", acc):
+        ref = m.group(1).rstrip(".,;:)")
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _git_ref_exists(repo: str, ref: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", "--quiet", ref],
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
+def _git_has_origin(repo: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "remote"],
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode == 0 and "origin" in proc.stdout.split()
+    except OSError:
+        return False
+
+
+def tester_smoke(
+    brief_path: str,
+    worktree: str,
+    base_branch: str,
+    root: str = "",
+    repos: list[dict] | None = None,
+) -> tuple[bool, str]:
+    """Verify tester harness prerequisites before running the full tester."""
+    try:
+        with open(brief_path, encoding="utf-8") as handle:
+            brief_text = handle.read()
+    except OSError as exc:
+        return False, f"harness: cannot read brief {brief_path}: {exc}"
+
+    check_repos = repos if repos else [{"repo": "", "worktree": worktree}]
+    worktrees = [entry.get("worktree") or worktree for entry in check_repos if entry.get("worktree") or worktree]
+    if not worktrees:
+        worktrees = [worktree]
+
+    if base_branch:
+        for entry in check_repos:
+            wt = entry.get("worktree") or worktree
+            label = entry.get("repo") or ""
+            ref_name = (
+                f"refs/remotes/origin/{base_branch}"
+                if _git_has_origin(wt)
+                else f"refs/heads/{base_branch}"
+            )
+            if not _git_ref_exists(wt, ref_name):
+                suffix = f" in {label}" if label else ""
+                return False, f"harness: missing ref {ref_name}{suffix}"
+
+    for ref in _extract_acceptance_refs(brief_text):
+        if not _git_ref_exists(worktree, ref):
+            return False, f"harness: missing ref {ref}"
+
+    scripts, direct_exec = _extract_acceptance_scripts(brief_text)
+    commands, stub_paths = _extract_acceptance_commands_and_stubs(brief_text)
+
+    if not scripts:
+        tester_id, candidate_scripts = _expected_tester_acceptance_scripts(brief_text)
+        if tester_id and candidate_scripts:
+            matched_rel: str | None = None
+            for rel in candidate_scripts:
+                if any(os.path.isfile(os.path.join(wt, rel)) for wt in worktrees):
+                    matched_rel = rel
+                    break
+            if matched_rel is None:
+                return False, f"harness: missing acceptance script for {tester_id} (expected {candidate_scripts[0]})"
+            scripts.append(matched_rel)
+
+    # Check acceptance scripts strictly inside the tester's worktree(s) (never root fallback).
+    for script in scripts:
+        found_path: str | None = None
+        if os.path.isabs(script):
+            if os.path.isfile(script):
+                found_path = script
+        else:
+            for wt in worktrees:
+                candidate = os.path.join(wt, script)
+                if os.path.isfile(candidate):
+                    found_path = candidate
+                    break
+        if found_path is None:
+            return False, f"harness: missing acceptance script {script}"
+        if script in direct_exec and not os.access(found_path, os.X_OK):
+            return False, f"harness: acceptance script not executable {script}"
+        sc_cmds, sc_stubs, interp_err = _extract_script_requirements(found_path)
+        if interp_err:
+            return False, interp_err
+        for c in sc_cmds:
+            _append_unique(commands, c)
+        for s in sc_stubs:
+            _append_unique(stub_paths, s)
+
+    for stub_path in stub_paths:
+        if stub_path in scripts:
+            continue
+        if os.path.isabs(stub_path):
+            found = os.path.isfile(stub_path)
+        else:
+            found = any(os.path.isfile(os.path.join(wt, stub_path)) for wt in worktrees)
+        if not found:
+            return False, f"harness: missing harness stub {stub_path}"
+
+    for cmd in commands:
+        if shutil.which(cmd) is None:
+            return False, f"harness: missing stub/command {cmd}"
+
+    return True, "ok"
 
 
 def extract_acceptance(brief_text: str) -> str:
@@ -935,7 +2378,108 @@ def main(argv: list[str]) -> int:
         no_review = len(argv) > 2 and argv[2] == "1"
         with open(brief_path, encoding="utf-8") as handle:
             text = handle.read()
-        return 0 if should_run_test(text, no_review=no_review) else 1
+        try:
+            return 0 if should_run_test(text, no_review=no_review) else 1
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if cmd == "stage-plan":
+        brief_path = argv[1]
+        no_review = len(argv) > 2 and argv[2] == "1"
+        as_sh = "--sh" in argv[3:]
+        with open(brief_path, encoding="utf-8") as handle:
+            text = handle.read()
+        try:
+            plan = stage_plan(text, brief_path=brief_path, no_review=no_review)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if as_sh:
+            print("BRIEF_SIZE=" + shlex.quote(plan["size"]))
+            print("BRIEF_RISK=" + shlex.quote(plan["risk"]))
+            print("PLAN_RUN_CODE=" + ("1" if plan["run_code"] else "0"))
+            print("PLAN_RUN_TEST=" + ("1" if plan["run_test"] else "0"))
+            print("PLAN_TEST_SKIP_EDGE=" + shlex.quote(plan["test_skip_edge"]))
+            print("PLAN_RUN_REVIEW=" + ("1" if plan["run_review"] else "0"))
+            print("PLAN_REVIEW_SKIP_EDGE=" + shlex.quote(plan["review_skip_edge"]))
+            print("PLAN_RUN_CHECK=" + ("1" if plan["run_check"] else "0"))
+            print("PLAN_CHECK_SKIP_EDGE=" + shlex.quote(plan["check_skip_edge"]))
+        else:
+            print(json.dumps(plan))
+        return 0
+    if cmd == "render-prompt":
+        stage, root, out_file, ctx_file = argv[1], argv[2], argv[3], argv[4]
+        try:
+            with open(ctx_file, encoding="utf-8") as handle:
+                ctx = json.load(handle)
+            rendered, _tpl_path = render_prompt(stage, root, ctx)
+            with open(out_file, "w", encoding="utf-8") as handle:
+                handle.write(rendered)
+        except (OSError, ValueError, PromptTemplateError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0
+    if cmd == "pick-route":
+        role, size, risk, run_id = argv[1], argv[2], argv[3], argv[4]
+        not_family = ""
+        esc_tool = ""
+        esc_model = ""
+        esc_name = ""
+        i = 5
+        while i < len(argv):
+            flag = argv[i]
+            if flag == "--not-family" and i + 1 < len(argv):
+                not_family = argv[i + 1]
+                i += 2
+            elif flag == "--escalate-tool" and i + 1 < len(argv):
+                esc_tool = argv[i + 1]
+                i += 2
+            elif flag == "--escalate-model" and i + 1 < len(argv):
+                esc_model = argv[i + 1]
+                i += 2
+            elif flag == "--escalate-name" and i + 1 < len(argv):
+                esc_name = argv[i + 1]
+                i += 2
+            else:
+                return 2
+        choice = pick_stage_route(
+            role=role,
+            size=size,
+            risk=risk,
+            run_id=run_id,
+            not_family=not_family,
+            escalate_from_tool=esc_tool,
+            escalate_from_model=esc_model,
+            escalate_from_name=esc_name,
+        )
+        if choice is None:
+            return 1
+        print(json.dumps(choice))
+        return 0
+    if cmd == "coder-family":
+        tool = argv[1] if len(argv) > 1 else ""
+        model = argv[2] if len(argv) > 2 else ""
+        provider = argv[3] if len(argv) > 3 else ""
+        print(coder_family(tool, model, provider))
+        return 0
+    if cmd == "tester-smoke":
+        brief_path, worktree, base_branch = argv[1], argv[2], argv[3]
+        root = argv[4] if len(argv) > 4 else ""
+        repos = None
+        if len(argv) > 5 and argv[5] and os.path.isfile(argv[5]):
+            try:
+                with open(argv[5], encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+                if isinstance(loaded, list) and loaded:
+                    repos = loaded
+            except (OSError, ValueError):
+                repos = None
+        ok_smoke, reason = tester_smoke(brief_path, worktree, base_branch, root=root, repos=repos)
+        if ok_smoke:
+            print(reason)
+            return 0
+        print(reason)
+        return 1
     if cmd == "acceptance-text":
         with open(argv[1], encoding="utf-8") as handle:
             print(extract_acceptance(handle.read()))

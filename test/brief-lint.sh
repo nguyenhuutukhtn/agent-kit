@@ -1165,4 +1165,41 @@ bash test/ok.sh
 out=$(lint_repo OWNS_PARENT_NO_ANCESTOR)
 ok "Parent Owns path with no non-root ancestor errors" "$(has "$out" 'error: Owns: nowhere/deep/out.ts does not exist (and neither does its parent)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
 
+# Stages header lint checks
+base_brief STAGES_VALID 'Size: M · Stages: code, test, review, check, pr · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo STAGES_VALID)
+ok "Stages valid list lints cleanly" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief STAGES_SUBSET 'Size: M · Stages: code, review · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo STAGES_SUBSET)
+ok "Stages subset (code, review) lints cleanly" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief STAGES_BOGUS 'Size: M · Stages: code, bogus · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo STAGES_BOGUS)
+ok "Stages unknown stage fails with file:line: Stages: unknown stage bogus" "$(has "$out" "$R/docs/tasks/STAGES_BOGUS.md:2: Stages: unknown stage bogus")|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
+
+base_brief STAGES_EMPTY 'Size: M · Stages: · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo STAGES_EMPTY)
+ok "Stages empty header fails lint" "$(has "$out" "$R/docs/tasks/STAGES_EMPTY.md:2: Stages:")|$(status_of "$out")" "yes|1"
+
 exit "$FAIL"

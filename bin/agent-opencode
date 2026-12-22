@@ -6,7 +6,7 @@ while [[ "${1:-}" == --* ]]; do
     [[ $# -ge 2 && -n "$2" ]] || { echo "agent-opencode: missing value for $1" >&2; exit 2; }
     case "$1" in
         --minutes) MIN=$2; MIN_SET=1;;
-        --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review || "$ROLE" == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
+        --role) ROLE=$2; ROLE_SET=1; [[ "$ROLE" == research || "$ROLE" == review || "$ROLE" == coding || "$ROLE" == qc ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; };;
         --provider) PROVIDER=$2;;
         --model) MODEL_OPT=$2; [[ ( "$MODEL_OPT" == opencode/?* || "$MODEL_OPT" == opencode-go/?* ) && "$MODEL_OPT" != *[[:space:]]* ]] || { echo "agent-opencode: invalid --model $MODEL_OPT (only opencode/<id> or opencode-go/<id> is supported)" >&2; exit 2; };;
         --resume) RESUME=$2;;
@@ -101,7 +101,7 @@ PY
             PROVIDER=${old_provider:-}
         fi
     fi
-    if [[ -z "$ROLE_SET" && ( "${old_role:-}" == review || "${old_role:-}" == research || "${old_role:-}" == coding ) ]]; then ROLE=$old_role; fi
+    if [[ -z "$ROLE_SET" && ( "${old_role:-}" == review || "${old_role:-}" == research || "${old_role:-}" == coding || "${old_role:-}" == qc ) ]]; then ROLE=$old_role; fi
     if [[ -z "$MIN_SET" && "${old_cap:-}" =~ ^[0-9]+$ && "$old_cap" != 0 ]]; then MIN=$old_cap; fi
     if [[ "$RESUME" == last ]]; then
         RESUME=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c 'import json,sys
@@ -177,7 +177,7 @@ permission = (
         'webfetch': 'deny',
         'external_directory': 'deny',
     }
-    if role == 'coding'
+    if role in ('coding', 'qc')
     else {
         'edit': 'deny',
         'bash': 'deny',
@@ -207,7 +207,7 @@ config.update({
 with open(p,'w') as f: json.dump(config,f)
 PY
 chmod 600 "$SCRATCH/config/opencode/opencode.json" || exit 2
-if [[ "$ROLE" == coding ]]; then
+if [[ "$ROLE" == coding || "$ROLE" == qc ]]; then
     if [[ -z "$RESUME" ]]; then
         ADDENDUM="$(registry_addendum)"
         [[ -n "$ADDENDUM" ]] && PROMPT="$PROMPT"$'\n\n'"$ADDENDUM"
@@ -216,7 +216,7 @@ if [[ "$ROLE" == coding ]]; then
 fi
 ARGS=("$ID" --role "$ROLE" --minutes "$MIN" --model "$MODEL" --provider "$PROVIDER" --launcher agent-opencode)
 [[ -n "$RESUME" ]] && ARGS+=(--append)
-[[ "$ROLE" == coding ]] && ARGS+=(--jail)
+[[ "$ROLE" == coding || "$ROLE" == qc ]] && ARGS+=(--jail)
 CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "$OPENCODE_MODEL")
 [[ -n "$RESUME" ]] && CMD+=(--session "$RESUME")
 agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"
