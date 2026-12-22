@@ -43,6 +43,7 @@ task-ws	bash test/task-ws.sh
 gitlab	bash test/gitlab.sh
 claude	bash test/claude.sh
 chain	bash test/chain.sh
+pipeline	bash test/pipeline.sh
 brief-lint	bash test/brief-lint.sh
 bugbrief	bash test/bugbrief.sh
 tracker	bash test/tracker.sh

@@ -24,7 +24,7 @@ bin/agent-answer                    lifecycle run snapshot
 bin/agent-ask                       lifecycle run
 bin/agent-asking                    lifecycle run
 bin/agent-brief                     brief-lint bugbrief
-bin/agent-chain                     chain agy-interrupt parallel-acceptance wait
+bin/agent-chain                     chain pipeline agy-interrupt parallel-acceptance wait
 bin/agent-claude                    claude run
 bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap
@@ -52,6 +52,8 @@ lib/agy_ask_mcp.py                  agy-edit-only
 lib/brief.py                        brief-lint task-ws chain bugbrief
 lib/brief_lint.py                   brief-lint chain bugbrief
 lib/bugbrief.py                     bugbrief tracker
+lib/pipeline.py                     pipeline chain
+share/prompts/*                     pipeline
 lib/chain_registry.py               chain snapshot parallel-acceptance wait
 lib/ci.py                           ci
 lib/claude_procs.py                 agy-status node run
