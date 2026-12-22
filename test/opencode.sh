@@ -27,6 +27,18 @@ if [[ "${EXPECT_BUILTIN:-0}" == 1 ]]; then
 else
     [[ "$DEPLOY_API_KEY" == SECRET_TEST_KEY && "$OPENCODE_DISABLE_MODELS_FETCH" == 1 ]] || exit 9
 fi
+if [[ "${EXPECT_OPENCODE_GO:-0}" == 1 ]]; then
+    python3 - "$XDG_DATA_HOME/opencode/auth.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+a = json.load(open(p, encoding='utf-8'))
+assert list(a) == ['opencode-go'], a
+assert a['opencode-go'] == {'type': 'api', 'key': 'SECRET_GO_KEY'}, a
+assert os.stat(p).st_mode & 0o777 == 0o600
+PY
+else
+    [[ ! -e "$XDG_DATA_HOME/opencode/auth.json" ]] || exit 10
+fi
 python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" "${EXPECT_BUILTIN:-0}" <<'PY'
 import json, os, sys
 p, coding, builtin = sys.argv[1], sys.argv[2] == '1', sys.argv[3] == '1'
@@ -380,6 +392,23 @@ GO_ERR=$("$HERE/bin/agent-opencode" GO1 --model opencode-go/deepseek-v4.1-flash 
 [[ "$GO_ERR" == *"or opencode-go/<id>"* ]]
 GO_ERR=$("$HERE/bin/agent-opencode" GO1 --model other/x x 2>&1 >/dev/null) || true
 [[ "$GO_ERR" == *"invalid --model other/x"* ]]
+mkdir -p "$HOME/.local/share/opencode"
+printf '%s\n' '{"opencode-go":{"type":"api","key":"SECRET_GO_KEY"},"other":{"key":"SECRET_OTHER_KEY"}}' > "$HOME/.local/share/opencode/auth.json"
+chmod 600 "$HOME/.local/share/opencode/auth.json"
+EXPECT_BUILTIN=1 EXPECT_OPENCODE_GO=1 FAKE_CASE=empty agent-opencode GOKEY --role coding --model opencode-go/deepseek-v4.1-flash "go prompt" >/dev/null
+! grep -R 'SECRET_GO_KEY\|SECRET_OTHER_KEY' "$T/argv" "$T/prompt" "$T/agent-run.argv" "$AGENT_RUNS_DIR"
+[[ ! -e "$T/repo/build/scratch/GOKEY/opencode/data/opencode/auth.json" ]]
+rm -f "$HOME/.local/share/opencode/auth.json"
+rm -f "$T/started"
+GO_STATUS=0
+GO_ERR=$(agent-opencode GOMISSING --model opencode-go/deepseek-v4.1-flash x 2>&1) || GO_STATUS=$?
+[[ "$GO_STATUS" == 2 && "$GO_ERR" == *'no opencode-go credential in ~/.local/share/opencode/auth.json (run opencode auth login)'* ]]
+[[ ! -e "$T/started" ]]
+printf '%s\n' '{"other":{"key":"SECRET_OTHER_KEY"}}' > "$HOME/.local/share/opencode/auth.json"
+GO_STATUS=0
+GO_ERR=$(agent-opencode GONOENTRY --model opencode-go/deepseek-v4.1-flash x 2>&1) || GO_STATUS=$?
+[[ "$GO_STATUS" == 2 && "$GO_ERR" == *'no opencode-go credential in ~/.local/share/opencode/auth.json (run opencode auth login)'* ]]
+rm -f "$HOME/.local/share/opencode/auth.json"
 printf 'ok opencode-go-model-gate\n'
 
 if command -v opencode >/dev/null 2>&1 && [[ -f "$HOME/.config/agent-kit/providers/deploycom.json" ]]; then :; else echo 'real smoke skipped: opencode or deploycom profile missing'; fi
