@@ -25,8 +25,8 @@ git remote add origin "$T/repo"
 git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
-if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
-case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
+if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings || $2 == chain.* ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == chain.max_fix_rounds ]]; then echo "${MAX_FIX_ROUNDS:-1}"; elif [[ $2 == repo.check ]]; then echo ""; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -77,10 +77,13 @@ case $name in
     verdict=${RESUME_VERDICT:-none}
     if [[ ${DOWN_ON_RESUME:-0} == 1 ]]; then python3 "$SOURCE/lib/provider.py" mark-down --name default --reason timeout; fi
   elif [[ ${DOWN_ON_RESUME:-0} == 1 && $count -ge 3 ]]; then verdict=${FRESH_RETRY_VERDICT:-none}
+  elif [[ -f "$T/routed" && ( ${REVIEW_VERDICT:-PASS} == FIX || ${REVIEW_VERDICT:-PASS} == BULLETS ) ]]; then verdict=${REVIEW_VERDICT_AFTER_FIX:-PASS}
   else verdict=${REVIEW_VERDICT:-PASS}; fi
   # The wrapper records the session in the run log; .out is this run's answer and is rewritten.
   { echo 'session: abc'; [[ -z ${REVIEW_OUT_EXTRA:-} ]] || printf '%s\n' "$REVIEW_OUT_EXTRA"; case $verdict in PASS) echo 'VERDICT: PASS';; FIX) printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' 'VERDICT: FIX';; BULLETS) printf '%s\n' '- `src/x.tsx:25` — fix it' '* `src/y.ts:3` — fix too' 'VERDICT: FIX';; DESIGN) printf '%s\n' 'DESIGN: decide' 'VERDICT: FIX';; IMPRECISE) echo 'VERDICT: FIX';; BULLET_DESIGN) printf '%s\n' '- DESIGN: decide' 'VERDICT: FIX';; esac; } > "build/logs/$1.out"
   if [[ $name == agent-opencode ]]; then echo '{"type":"text","sessionID":"abc","part":{"text":"review"}}' >> "build/logs/$1.log"; else echo 'session: abc' >> "build/logs/$1.log"; fi ;;
+ agent-task)
+  exit "${TASK_CHECK_FAIL:-0}" ;;
  agent-route)
   attempt=0; [[ -f "$T/route-attempts" ]] && attempt=$(cat "$T/route-attempts"); attempt=$((attempt + 1)); echo "$attempt" >"$T/route-attempts"
   if [[ -n ${ROUTE_FAIL:-} ]]; then
@@ -98,7 +101,7 @@ case $name in
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
-for x in agent-agy agent-qwen agent-deepseek agent-codex agent-claude agent-opencode agent-route agent-status agent-notify; do ln -s fake "$T/bin/$x"; done
+for x in agent-agy agent-qwen agent-deepseek agent-codex agent-claude agent-opencode agent-route agent-status agent-notify agent-task; do ln -s fake "$T/bin/$x"; done
 export PATH="$T/bin:$SOURCE/bin:$PATH"
 cat > "$T/check" <<'SH'
 #!/usr/bin/env bash
@@ -108,7 +111,7 @@ n=$((n+1)); echo "$n" > "$T/check-count"
 SH
 chmod +x "$T/check"
 makebrief() { printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n%s\n```\n' "$1" > brief.md; }
-reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" build/logs/task-review.log; git checkout -- tracked; unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA; makebrief '"$T/check"'; }
+reset_case() { : > "$T/calls"; rm -f "$T/check-count" "$T/routed" "$T/review-count" "$T/review-1.argv" "$T/review-2.argv" "$T/review-started" "$T/route-attempts" "$AGENT_RUNS_DIR/chains/task.check.json" build/logs/task-review.log; git checkout -- tracked; unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL; makebrief '"$T/check"'; }
 run_chain() { "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "${REVIEWER:-deepseek}" "${EXTRA[@]+"${EXTRA[@]}"}" -- agent-agy task >/dev/null 2>&1; code=$?; }
 check() { if "$@"; then printf 'ok   %s\n' "$name"; else printf 'FAIL %s\n' "$name"; failed=$((failed+1)); fi; }
 contains() { grep -Fq -- "$2" "$1"; }
@@ -412,7 +415,7 @@ reset_case; rm -f build/tasks/task.json; REVIEWER=deepseek; makebrief 'pwd -P > 
 reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
 # Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
 # safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/pipeline.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 reset_case; printf '## Verify\r\n\r\n```sh\r\ntrue\r\n```\r\n' > brief.md; run_chain; name='chain CRLF verify'; check test "$code" -eq 0
 reset_case; printf '## Verify\n```sh\nVerify cwd: ../..\n- true\n' > brief.md; run_err; name='chain unclosed fence'; check test "$code" -eq 2; check contains "$T/stderr" '## Verify has no sh block or bullet commands'
 reset_case; printf '## Verify\n- echo one \\\n  two\n' > brief.md; run_err; name='chain bullet continuation rejected'; check test "$code" -eq 2; check contains "$T/stderr" 'Verify bullet command cannot end with a continuation backslash'
@@ -462,7 +465,7 @@ wait "$race_a"; race_a_status=$?; wait "$race_b"; race_b_status=$?
 unset CODER_SLEEP PYTHONPATH
 race_results_ok() {
     [[ ( $race_a_status == 0 && $race_b_status == 2 ) || ( $race_a_status == 2 && $race_b_status == 0 ) ]] &&
-    [[ $(find "$AGENT_RUNS_DIR/chains" -name '*.json' -type f | wc -l | tr -d ' ') == 1 ]]
+    [[ $(find "$AGENT_RUNS_DIR/chains" -name '*.json' ! -name '*.pipeline.json' ! -name '*.check.json' -type f | wc -l | tr -d ' ') == 1 ]]
 }
 name='parallel admission race'; check race_results_ok
 # Workspace root is not a repository; tasks use independent external worktrees.
@@ -963,9 +966,11 @@ python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYFIXSTATE'
 import json,sys
 p=sys.argv[1]; r=json.load(open(p)); r.update(state='NEEDS-PM: stopped by agent-stop',phase='done'); json.dump(r,open(p,'w'))
 PYFIXSTATE
-REVIEW_VERDICT=FIX; export REVIEW_VERDICT
-"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
-name='replacement never fixes twice'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+REVIEW_VERDICT=FIX REVIEW_VERDICT_AFTER_FIX=FIX; export REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
+name='replacement respects fix budget (default 1)'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+reset_case; REVIEW_VERDICT=FIX REVIEW_VERDICT_AFTER_FIX=FIX; export REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX; run_chain; unset REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
+name='default budget 1 stops on second review FIX'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
 # Review verdicts needing PM work can be verified and reviewed again, with the fix round spent.
 pm_review_chain() { reset_case; REVIEW_VERDICT=$1; export REVIEW_VERDICT; run_chain; unset REVIEW_VERDICT; : > "$T/calls"; }
 pm_review_chain DESIGN; printf changed >> tracked

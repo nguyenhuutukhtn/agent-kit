@@ -41,6 +41,7 @@ DEFAULTS = {
     "review.label": "AI review",
     "review.target_minutes": 10,
     "review.cap_minutes": 0,
+    "chain.max_fix_rounds": 1,
     "caps.token_hard": False,
     "notify.os": True,
     "notify.sound": True,
@@ -353,6 +354,10 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                     if not re.fullmatch(r"-?[0-9]+", raw_value):
                         raise ConfigError("expected an integer >= 0")
                     value = int(raw_value)
+                elif key == "chain.max_fix_rounds":
+                    if not re.fullmatch(r"-?[0-9]+", raw_value):
+                        raise ConfigError("expected 1..2")
+                    value = int(raw_value)
                 elif key in ("pm.status_keep_days", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
@@ -373,6 +378,9 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
             elif key == "pm.max_workers":
                 if type(value) is not int or value < 0:
                     raise ConfigError(f"{path}:{number}: pm.max_workers: expected an integer >= 0")
+            elif key == "chain.max_fix_rounds":
+                if type(value) is not int or not 1 <= value <= 2:
+                    raise ConfigError(f"{path}:{number}: chain.max_fix_rounds: expected 1..2")
             elif key == "providers.down_minutes":
                 if type(value) is not int or value < 1:
                     raise ConfigError(f"{path}:{number}: {key}: expected positive integer")

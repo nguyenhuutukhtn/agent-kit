@@ -1,0 +1,97 @@
+# `agent-chain` Pipeline State Machine
+
+`agent-chain` executes a fixed per-stage state machine for each task:
+
+```text
+code -> verify -> (test || review) -> join -> check -> done
+```
+
+The PM intervenes only on `HELD` (worker question), `NEEDS-PM`, and the wave-end checkpoint.
+
+## State Contract (`pipeline.json`)
+
+Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where `<registry>` is `${AGENT_RUNS_DIR:-~/.agent-runs}`):
+
+```json
+{
+  "id": "TASK-1",
+  "state": "running",
+  "stages": [
+    {
+      "name": "code",
+      "status": "pending",
+      "agent": "agy",
+      "model": "gemini-4-hydrogen-high",
+      "account": "acc1",
+      "started": "2026-12-21T10:00:00+00:00",
+      "ended": null,
+      "attempt": 1,
+      "edge": null,
+      "question": null
+    }
+  ],
+  "fix_rounds": 0,
+  "tree": "<sha256>"
+}
+```
+
+- Stage names (ordered): `code`, `verify`, `test`, `review`, `join`, `check`.
+- Stage statuses: `pending`, `running`, `pass`, `fail`, `held`, `skipped`.
+- Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
+- Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
+- Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) and `--wait` exit codes (`0` READY, `4` question, `5` review over target, `6` NEEDS-PM) remain unchanged.
+
+## HELD (Worker Questions)
+
+- When a coder writes an unanswered question via `agent-ask <ID> ...`, the `code` stage transitions to `status: "held"` with `question` populated and top-level `state: "held"`.
+- The chain stays alive without blocking other chains, and `agent-chain --wait <ID>` exits `4` with the question text.
+- While a worker is held under `agent-run`, the wall-clock watchdog pauses its deadline.
+- When an answer arrives (via `agent-answer <ID> ...` or appended to `build/logs/<ID>.inbox`), the chain resumes the coder so it reads the answer—even if the coder process had already exited.
+- The chain never reaches `READY` while a question is unanswered.
+
+## Acceptance Gate
+
+- If the brief contains `## Output` bullets, the coder report (`build/logs/<ID>.out`) must map every Output bullet to concrete evidence.
+- A missing report, unmapped bullet, or placeholder-only entry fails the acceptance gate and ends the chain in `NEEDS-PM`, never `READY`.
+
+## Fork / Join (`test || review` -> `join`)
+
+- `test` runs a fresh-session QC tester (`--role qc`) concurrently with `review` after `verify` passes.
+- `test` runs for briefs with header `Size: M`, `Size: L`, or `Risk: high`. `Size: S` (without `Risk: high`) marks `test` as `skipped`.
+- Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`).
+- Tester input contains only the brief's Acceptance / Output criteria—never the git diff—and writes `build/logs/<ID>-test.out` ending with `VERDICT: PASS` or `VERDICT: FAIL`.
+- `join` waits for both `test` and `review` to finish before deciding. If they disagree (one `PASS`, one `FAIL`/`FIX`), the failure wins.
+
+## Fix Budget & Round-2 Escalation
+
+- Configured in `.agent-kit.toml` under `[chain]`:
+  ```toml
+  [chain]
+  max_fix_rounds = 1 # default 1; allowed 1..2
+  ```
+  Values outside `1..2` or non-integers are rejected with `<file>:<line>: chain.max_fix_rounds: expected 1..2`.
+- Tester `FAIL` consumes a fix round: the coder receives `build/logs/<ID>-test.out`, then `verify`, `test`, and `review` rerun.
+  - With `max_fix_rounds = 1`, a tester-only `FAIL` that remains after round 1 ends in `NEEDS-PM: tester FAIL after one fix round`.
+  - With `max_fix_rounds = 2`, a tester `FAIL` after round 1 (or a review `FIX` after a tester-only round 1 that had no prior review findings) skips the findings-count comparison and runs round 2 with the next-higher coding model (passing `build/logs/<ID>-test.out` and any precise review findings); if tester `FAIL` persists after round 2, the chain ends in `NEEDS-PM: tester FAIL after 2 fix rounds`.
+- Review `FIX` with precise `path:line — <fix>` findings consumes a fix round: `verify` and `review` rerun (and `test` reruns if the tree changed).
+- `DESIGN:` findings or imprecise `FIX` verdicts immediately end in `NEEDS-PM`.
+- Round 2 on review `FIX` after a review-`FIX` round 1 (when `chain.max_fix_rounds = 2`) runs only if:
+  1. findings are precise with no `DESIGN:` finding,
+  2. the finding count is strictly fewer than round 1, and
+  3. a next-higher active, non-ask-first coding model exists in `routing.coding_high`.
+  Otherwise (or once the budget is spent) the chain ends in `NEEDS-PM`.
+
+## Check Stage & Caching
+
+- After `join` passes (or after `verify` on `--no-review`), `check` runs `agent-task check <ID>`.
+- The result is cached per `(repo, tree hash)` in `<registry>/chains/<ID>.check.json`. A subsequent run on the same tree hash reuses the cached result with `edge: "check-reuse"`; any tree change reruns `agent-task check <ID>`.
+
+## Rerun & Crash Recovery
+
+```sh
+agent-chain --rerun <ID> --from code|verify|test|review|join|check
+```
+
+- Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
+- Refused (exit `2`) if the current tree differs from the recorded tree hash for any upstream stage that would be skipped, naming both the upstream stage and both tree hashes.
+- If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
