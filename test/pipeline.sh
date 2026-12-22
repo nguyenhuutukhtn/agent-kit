@@ -1951,13 +1951,13 @@ assert pipeline.check_acceptance_gate(brief_desc, "- Missing or marked not done 
 passed, missing = pipeline.check_acceptance_gate(brief_desc, "- Refuse item marked not done — `not done`\n")
 assert not passed and any("bullet 1" in m and "not done" in m for m in missing), (passed, missing)
 
-# Inline not-done prose (without separator, partial implementation, trailing not-done) is refused
+# Explicit status markers (status:, leading/trailing tag, standalone status) are refused
 for bad_line in (
-    "- Not implemented yet in b.py:2\n",
-    "- Did not implement in b.py:2\n",
-    "- Second — partially implemented in b.py:2\n",
-    "- Updated b.py:2. Not done yet.\n",
-    "- TODO add test in test/pipeline.sh\n",
+    "- Second — not implemented yet\n",
+    "- Second — partially implemented\n",
+    "- Second — b.py:2 (not done)\n",
+    "- [WIP] Second — b.py:2\n",
+    "- TODO: add test in test/pipeline.sh\n",
 ):
     passed, missing = pipeline.check_acceptance_gate(brief_2, "- First — a.py:1\n" + bad_line)
     assert not passed and any("bullet 2" in m and "not done" in m for m in missing), (bad_line, passed, missing)
@@ -1994,5 +1994,41 @@ assert len(rule_lines) == 1, rule_lines
 assert "file path" in rule_lines[0] and "line reference" in rule_lines[0] and "code span" in rule_lines[0], rule_lines[0]
 PY
 ok "acceptance gate contract: merged brief rewording, IDs, skipped numbers, subsections, tables, docs/chain.md rule" "$acc_contract_ok"
+
+# ==============================================================================
+# 34. Acceptance gate: ordinary prose with todo/wip/tbd passes; unchecked box or explicit status: not done refused
+# ==============================================================================
+python3 - "$SOURCE/lib" <<'PY' && prose_not_done_ok=1 || prose_not_done_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+brief = "# T\n## Output\n- First\n- Second\n"
+for good_line in (
+    "- Removed the todo list in lib/x.py:3\n",
+    "- Todo list removed in lib/x.py:3\n",
+    "- Cleaned up wip branch helper in lib/x.py:3\n",
+    "- Second — todo list removed in lib/x.py:3\n",
+    "- Second — wip branch merged in lib/x.py:3\n",
+    "- Handled tbd and wip markers in lib/x.py:3, todo.\n",
+    "- Documented [wip] and (todo) tags in lib/x.py:3\n",
+):
+    assert pipeline.check_acceptance_gate(brief, "- First — a.py:1\n" + good_line) == (True, []), good_line
+
+tbl_prose = "| # | Summary | Evidence |\n|---|---|---|\n| 1 | Alpha | a.py:1 |\n| 2 | Todo list removed | lib/x.py:3 |\n"
+assert pipeline.check_acceptance_gate(brief, tbl_prose) == (True, [])
+
+for bad_line in (
+    "- [ ] Removed the todo list in lib/x.py:3\n",
+    "- Second — lib/x.py:3 (status: not done)\n",
+    "- Second — lib/x.py:3; status: not done\n",
+    "- Second — lib/x.py:3\n  Status: not done\n",
+    "- Second — lib/x.py:3 (**Status:** not done)\n",
+    "- Second — lib/x.py:3\n  - [ ] follow-up\n",
+):
+    passed, missing = pipeline.check_acceptance_gate(brief, "- First — a.py:1\n" + bad_line)
+    assert not passed and any("bullet 2" in m and "not done" in m for m in missing), (bad_line, passed, missing)
+PY
+ok "acceptance gate allows todo/wip in ordinary prose while refusing unchecked box or explicit status: not done" "$prose_not_done_ok"
 
 exit "$FAIL"

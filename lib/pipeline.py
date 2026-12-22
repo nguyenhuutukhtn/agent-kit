@@ -73,10 +73,8 @@ ACCEPTANCE_MAPPING_RULE = (
     "and none marked not done."
 )
 _NOT_DONE_RE = re.compile(
-    r"(?:not\s+(?:done|implemented|completed|finished|yet|started)"
-    r"|did\s+not\s+(?:implement|finish|complete|do)"
-    r"|partially\s+(?:done|implemented)"
-    r"|unimplemented|todo|tbd|wip)\b",
+    r"(?:not\s+(?:done|implemented|completed|finished|yet|started)(?:\s+yet)?"
+    r"|partially\s+(?:done|implemented)|unimplemented|incomplete|todo|tbd|wip)",
     re.I,
 )
 _EVIDENCE_REF_RE = re.compile(
@@ -1986,26 +1984,25 @@ def _parse_entry_id(text: str, allow_bare_number: bool = False) -> tuple[str | N
 def _entry_is_not_done(entry: dict) -> bool:
     if entry.get("checkbox_unchecked"):
         return True
-    cells = entry.get("cells") or []
-    if cells:
-        return any(
-            _NOT_DONE_RE.match(c_plain) or PLACEHOLDER_RE.match(c_plain)
-            for c_plain in (re.sub(r"`[^`]*`", "", c).strip("*_ ") for c in cells[1:])
-        )
-    evidence = entry.get("evidence", "").strip().strip("*_` ")
-    if evidence and _NOT_DONE_RE.match(evidence):
+    if any(
+        re.fullmatch(r"\[[ ~-]\]", c) or _NOT_DONE_RE.fullmatch(c.rstrip(".!")) or PLACEHOLDER_RE.match(c)
+        for c in (re.sub(r"`[^`]*`", "", cell).strip("*_ ") for cell in (entry.get("cells") or [])[1:])
+    ):
         return True
+    if any(_NOT_DONE_RE.fullmatch((entry.get(k) or "").strip().strip("*_` .!")) for k in ("evidence", "body")):
+        return True
+    lines = [entry.get("body") or entry.get("full", "")]
     for cline in entry.get("cont_lines") or []:
         c = re.sub(r"^(?:[-*]|\d+[.)])\s+", "", cline.strip())
-        if re.match(r"^\[\s*\]", c) or _NOT_DONE_RE.match(c.strip("*_` ")):
+        if re.match(r"^\[[ ~-]\]", c) or _NOT_DONE_RE.fullmatch(c.strip("*_` .!")):
             return True
-    plain = re.sub(r"`[^`]*`", "", entry.get("body") or entry.get("full", "")).strip()
-    if _NOT_DONE_RE.match(plain.strip("*_ ")):
-        return True
+        lines.append(c)
+    plain = "\n".join(re.sub(r"\*+", "", re.sub(r"`[^`]*`", "", ln)).strip() for ln in lines)
+    pat = _NOT_DONE_RE.pattern
     return bool(re.search(
-        rf"(?:[\[(]\s*|\bstatus\s*[:=]\s*|[.;,]\s+){_NOT_DONE_RE.pattern}(?:\s+yet)?(?:\s*[\])]|[.,!]?\s*$)",
+        rf"\bstatus\s*[:=]\s*{pat}\b|^(?:[\[(]\s*{pat}\s*[\])]|{pat}\s*:)|[\[(]\s*{pat}\s*[\])][.,!]?$",
         plain,
-        re.I,
+        re.I | re.M,
     ))
 
 
