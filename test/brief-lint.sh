@@ -127,8 +127,16 @@ base_brief SIZE_L 'Size: L' '## Verify
 bash test/ok.sh
 ```
 '
-out=$(lint_repo SIZE_L); ok "lint warns for Size L" "$(has "$out" 'warn: split before launch: Size L')|$(status_of "$out")" 'yes|0'
+out=$(lint_repo SIZE_L); ok "lint hints for Size L with 0 warnings" "$(has "$out" 'hint: Size L with one Owns set stays one chain; set a 150 min cap')|$(has "$out" 'split before launch')|$(summary_of "$out")|$(status_of "$out")" 'yes|no|lint: 0 errors, 0 warnings|0'
 do_items=$(for i in 1 2 3 4 5 6 7 8 9; do printf '%s. item\n' "$i"; done)
+base_brief SIZE_L_NINE_DO 'Size: L' "## Do
+$do_items
+## Verify
+\`\`\`sh
+bash test/ok.sh
+\`\`\`
+"
+out=$(lint_repo SIZE_L_NINE_DO); ok "Size L with 9 Do items warns only for 9 Do items and keeps hint" "$(has "$out" 'warn: split before launch: 9 numbered Do items')|$(has "$out" 'hint: Size L with one Owns set stays one chain; set a 150 min cap')|$(summary_of "$out")|$(status_of "$out")" 'yes|yes|lint: 0 errors, 1 warnings|0'
 base_brief NINE_DO 'Size: M' "## Do
 $do_items
 ## Verify
