@@ -275,6 +275,8 @@ def set_pool_wait(ident: str, stage_name: str, agent: str | None = None, model: 
 
 
 def reset_from(ident: str, from_stage: str, *, also_reset: tuple[str, ...] | list[str] = (), tree=_UNSET) -> dict:
+    if from_stage == "gate":
+        from_stage = "verify"
     if from_stage not in STAGES:
         raise ValueError(f"unknown stage: {from_stage}")
     idx = STAGES.index(from_stage)
@@ -361,9 +363,9 @@ def tree_hash(snapshot: dict) -> str:
 
 
 def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) -> tuple[bool, list[str], str]:
-    """Validate that upstream stages that would be skipped passed on the matching tree."""
-    if from_stage not in STAGES:
-        return False, [], f"unknown stage: {from_stage} (expected one of {', '.join(STAGES)})"
+    """Check skipped upstream stages passed; a changed tree is handled by rerunning Verify."""
+    if from_stage not in STAGES and from_stage != "gate":
+        return False, [], f"unknown stage: {from_stage} (expected one of {', '.join(STAGES)}, gate)"
     record = read_pipeline(ident)
     stage_map = {}
     if record:
@@ -373,13 +375,31 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
     if not fallback_hash and isinstance(entry.get("tree"), dict):
         fallback_hash = tree_hash(entry["tree"])
 
+    if from_stage == "gate":
+        if record is not None:
+            code = stage_map.get("code")
+            status = code.get("status") if isinstance(code, dict) else None
+            edge = code.get("edge") if isinstance(code, dict) else None
+            if status != "pass" and not (status == "fail" and edge == "acceptance-gate"):
+                return False, [], f"cannot rerun from gate: upstream stage code has not passed (status: {status or 'unknown'})"
+        return True, [], ""
+
     idx = STAGES.index(from_stage)
     upstream = list(STAGES[:idx])
     also_reset: list[str] = []
+    need_verify = False
+    gate_first = False
+    verify_recorded = stage_trees.get("verify") or fallback_hash
 
     for stage_name in upstream:
         stage_info = stage_map.get(stage_name)
         status = stage_info.get("status") if isinstance(stage_info, dict) else None
+        edge = stage_info.get("edge") if isinstance(stage_info, dict) else None
+
+        # An acceptance-gate failure leaves code failed before Verify; --from verify reruns the gate first.
+        if stage_name == "code" and status == "fail" and edge == "acceptance-gate":
+            gate_first = True
+            continue
 
         # Parallel fork special case: if rerunning from review and test had not passed/skipped
         # (e.g., chain killed mid-fork), test will be rerun alongside review rather than skipped.
@@ -397,12 +417,21 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
         if not recorded:
             return False, [], f"cannot rerun from {from_stage}: no recorded tree hash for upstream stage {stage_name}"
         if recorded != current_hash:
-            return (
-                False,
-                [],
-                f"cannot rerun from {from_stage}: tree changed since upstream stage {stage_name} "
-                f"(recorded {recorded}, current {current_hash})",
-            )
+            # A Verify that already ran on the current tree covers an older code tree.
+            if not (stage_name == "code" and verify_recorded == current_hash):
+                need_verify = True
+
+    if need_verify:
+        if "verify" not in also_reset:
+            also_reset.append("verify")
+        if from_stage == "review" and "test" not in also_reset:
+            also_reset.append("test")
+        if from_stage in ("join", "check"):
+            for name in ("test", "review"):
+                if name not in also_reset:
+                    also_reset.append(name)
+    if gate_first:
+        also_reset.append("gate")
 
     return True, also_reset, ""
 
@@ -2241,6 +2270,97 @@ def _safe_read_text(root: str, name: str, limit: int = 65536) -> str | None:
         return None
 
 
+def _safe_read_repo_file(root: str, path: str, limit: int = 262144) -> str | None:
+    root_real = os.path.realpath(root)
+    full = path if os.path.isabs(path) else os.path.join(root, path)
+    full = os.path.realpath(full)
+    try:
+        if os.path.commonpath([root_real, full]) != root_real:
+            return None
+    except ValueError:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(full, flags)
+    except OSError:
+        return None
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            os.close(fd)
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read(limit).decode("utf-8", "replace")
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+
+def _named_report_paths(brief_text: str, ident: str, pm_dir: str) -> list[str]:
+    found: list[str] = []
+    patterns = (
+        r"(?im)^\s*(?:[-*]\s*)?report(?:\s+(?:file|path))?\s*[:=]\s*`?([^`\s]+\.md)`?",
+        r"(?i)\b(?:write|save|put)\s+(?:the\s+|your\s+)?report\s+(?:at|in|to)\s+`?([^`\s]+\.md)`?",
+        r"(?i)\breport\s+(?:file\s+)?(?:at|is)\s+`?([^`\s]+\.md)`?",
+        r"`([^`\n]*reports/[^`\n]*\.md)`",
+    )
+    header_values: list[str] = []
+    for key in ("Report", "Report file", "Report path"):
+        segment = header_segment(brief_text, key)
+        if segment:
+            header_values.append(segment)
+    for pattern in patterns:
+        for match in re.finditer(pattern, brief_text):
+            header_values.append(match.group(1))
+    for value in header_values:
+        spans = re.findall(r"`([^`\n]+)`", value)
+        tokens = spans or value.split()
+        for token in tokens:
+            raw = token.strip().strip("'\"").rstrip(".,;:)'\"")
+            if not raw.endswith(".md"):
+                continue
+            raw = raw.replace("<ID>", ident).replace("{ID}", ident).replace("$ID", ident)
+            raw = raw.replace("<pm_dir>", pm_dir).replace("{pm_dir}", pm_dir)
+            if any(ch in raw for ch in "<>"):
+                continue
+            if raw not in found:
+                found.append(raw)
+    return found
+
+
+def acceptance_report_files(brief_text: str, root: str, ident: str) -> list[tuple[str, str | None]]:
+    """Return (display path, full path) candidates for the acceptance gate."""
+    root_real = os.path.realpath(root)
+    pm_dir = resolve_pm_dir(root)
+    default_report = os.path.join(pm_dir, "reports", ident + ".md")
+    candidates: list[tuple[str, str]] = []
+    for raw in [default_report] + _named_report_paths(brief_text, ident, pm_dir):
+        full = raw if os.path.isabs(raw) else os.path.join(root, raw)
+        candidates.append((full, raw))
+
+    def display(path: str) -> str:
+        try:
+            rel = os.path.relpath(os.path.realpath(path), root_real)
+            if rel != ".." and not rel.startswith(".." + os.sep):
+                return rel.replace(os.sep, "/")
+        except ValueError:
+            pass
+        return path
+
+    result = [("build/logs/" + ident + ".out", None)]
+    seen = set()
+    for full, _raw in candidates:
+        key = os.path.realpath(full)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((display(full), full))
+    return result
+
+
 def question_state(root: str, ident: str) -> dict:
     ask_name = ident + ".ask"
     ans_name = ident + ".answer"
@@ -2613,11 +2733,21 @@ def main(argv: list[str]) -> int:
         brief_path, root, ident = argv[1], argv[2], argv[3]
         with open(brief_path, encoding="utf-8") as handle:
             brief_text = handle.read()
-        report_text = _safe_read_text(root, ident + ".out", 262144) or ""
-        passed, missing = check_acceptance_gate(brief_text, report_text)
-        if passed:
-            return 0
-        print(format_acceptance_refusal(missing))
+        files = acceptance_report_files(brief_text, root, ident)
+        read_names: list[str] = []
+        best_missing: list[str] | None = None
+        for label, full in files:
+            read_names.append(label)
+            if full is None:
+                text = _safe_read_text(root, ident + ".out", 262144) or ""
+            else:
+                text = _safe_read_repo_file(root, full, 262144) or ""
+            passed, missing = check_acceptance_gate(brief_text, text)
+            if passed:
+                return 0
+            if best_missing is None or len(missing) < len(best_missing):
+                best_missing = missing
+        print(format_acceptance_refusal(best_missing or []) + " Files read: " + ", ".join(read_names))
         return 1
     if cmd == "question-state":
         root, ident = argv[1], argv[2]

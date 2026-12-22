@@ -52,8 +52,9 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Acceptance Gate
 
 - Mapping rule: map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (a file path, line reference, or code span; bare words such as `verified`, `tested`, or `passed` do not count) and none marked not done.
-- If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) is checked against this rule (scoping to the report's Output section when present).
-- A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item and stating the mapping rule—and ends the chain in `NEEDS-PM`, never `READY`.
+- If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) plus the report file `<pm_dir>/reports/<ID>.md` (or the report path the brief names) are checked against this rule (scoping to the report's Output section when present); a mapping found in either passes.
+- A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item, stating the mapping rule, and naming the files read—and ends the chain in `NEEDS-PM`, never `READY`.
+- After a gate failure, `--rerun <ID> --from gate` re-runs only the gate and, if it passes, continues to Verify and review without relaunching the coder; `--rerun <ID> --from verify` runs the gate first.
 
 ## Fork / Join (`test || review` -> `join`)
 
@@ -90,11 +91,12 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Rerun & Crash Recovery
 
 ```sh
-agent-chain --rerun <ID> --from code|verify|test|review|join|check
+agent-chain --rerun <ID> --from code|verify|gate|test|review|join|check
 ```
 
 - Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
-- Refused (exit `2`) if the current tree differs from the recorded tree hash for any upstream stage that would be skipped, naming both the upstream stage and both tree hashes.
+- A changed tree is not an error: when an upstream stage recorded a different tree, `--rerun` and `--replace-reviewer` rerun Verify on the new tree, then review. If Verify fails on the new tree, the chain stops with the Verify result before review. An unchanged tree keeps the previous behaviour (skipping Verify when it already passed).
+- `--rerun <ID> --from gate` re-runs only the acceptance gate and, if it passes, continues to Verify and review without relaunching the coder; `--from verify` after a gate failure runs the gate first.
 - If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
 
 ## Prompt Templates

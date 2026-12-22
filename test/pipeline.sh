@@ -229,7 +229,7 @@ reset_repo() {
     git checkout -q -- app.txt other.txt
     git update-ref refs/remotes/origin/main refs/heads/main
     rm -f .agent-kit.toml
-    rm -rf build/logs docs/prompts test/accept.sh
+    rm -rf build/logs docs/prompts docs/reports docs/custom test/accept.sh
     mkdir -p build/logs
     rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/coder-count.* "$T"/pick-calls.log
     rm -f "$AGENT_RUNS_DIR"/chains/*.json "$AGENT_RUNS_DIR"/chains/*.entry "$AGENT_RUNS_DIR"/chains/*.pipeline.json "$AGENT_RUNS_DIR"/chains/*.check.json
@@ -321,31 +321,68 @@ e3=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.arg
 ok "check runs once on unchanged tree (check-reuse) and reruns on changed tree" "$([[ $rc1 -eq 0 && $rc2 -eq 0 && $rc3 -eq 0 && $c1 -eq 1 && $c2 -eq 1 && $e2 == check-reuse && $c3 -eq 2 && $e3 == pass ]] && echo 1 || echo 0)"
 
 # ==============================================================================
-# 4. --rerun --from review: matching tree works; different tree refuses naming stage & both hashes
+# 4. --rerun --from review: matching tree skips Verify; changed tree reruns Verify then review
 # ==============================================================================
 reset_repo
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 "$SOURCE/bin/agent-chain" RR1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy RR1 prompt >"$T/rr1.out" 2>&1
-rec_tree=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$AGENT_RUNS_DIR/chains/RR1.pipeline.json")
 "$SOURCE/bin/agent-chain" --rerun RR1 --from review >"$T/rr2.out" 2>"$T/rr2.err"
 rc_same=$?
 rr_coder_cnt=$(cat "$T/coder-count.RR1")
 rr_rev_cnt=$(cat "$T/review-count.RR1")
-ok "--rerun --from review with matching tree skips code/verify and succeeds" "$([[ $rc_same -eq 0 && $rr_coder_cnt -eq 1 && $rr_rev_cnt -eq 2 ]] && echo 1 || echo 0)"
+rr_verify_attempt=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["verify"]["attempt"])' "$AGENT_RUNS_DIR/chains/RR1.pipeline.json")
+ok "--rerun --from review with matching tree skips code/verify and succeeds" "$([[ $rc_same -eq 0 && $rr_coder_cnt -eq 1 && $rr_rev_cnt -eq 2 && $rr_verify_attempt -eq 1 ]] && echo 1 || echo 0)"
 
 printf 'diverged\n' >> app.txt
 "$SOURCE/bin/agent-chain" --rerun RR1 --from review >"$T/rr3.out" 2>"$T/rr3.err"
 rc_diff=$?
-err_diff=$(cat "$T/rr3.err")
-# Must name an upstream stage (code or verify) and both 64-char hex hashes (recorded + current).
-python3 - "$err_diff" "$rec_tree" <<'PY' && diff_msg_ok=1 || diff_msg_ok=0
-import re, sys
-msg, rec = sys.argv[1], sys.argv[2]
-assert ('code' in msg or 'verify' in msg), msg
-hashes = re.findall(r'[0-9a-f]{64}', msg)
-assert len(hashes) >= 2 and rec in hashes and hashes[0] != hashes[1], (msg, hashes, rec)
+rr3_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/RR1.pipeline.json" "$T/coder-count.RR1" "$T/review-count.RR1" <<'PY' && rr3_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['verify']['status'] == 'pass' and s['verify']['attempt'] == 2, s['verify']
+assert s['review']['status'] == 'pass' and s['review']['attempt'] == 3, s['review']
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 3
 PY
-ok "--rerun --from review refuses changed tree naming upstream stage and both hashes" "$([[ $rc_diff -eq 2 && $diff_msg_ok -eq 1 ]] && echo 1 || echo 0)"
+ok "--rerun --from review with changed tree reruns Verify then review without coder" "$([[ $rc_diff -eq 0 && $rr3_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+cat > "$T/brief-verify-fail.md" <<'MD'
+# RVF — Verify fails after hand fix
+Size: S · Owns: `app.txt`
+
+## Output
+- Add greeting output
+
+## Verify
+```sh
+test -f okfile
+```
+MD
+touch okfile
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" RVF --brief "$T/brief-verify-fail.md" --reviewer deepseek -- agent-agy RVF prompt >"$T/rvf1.out" 2>&1
+rvf_rc=$?
+rm -f okfile
+printf 'hand-fix\n' >> app.txt
+"$SOURCE/bin/agent-chain" --rerun RVF --from review >"$T/rvf2.out" 2>&1
+rvf_rerun_rc=$?
+rvf_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/RVF.pipeline.json" "$T/coder-count.RVF" "$T/review-count.RVF" <<'PY' && rvf_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'].startswith('NEEDS-PM: verify failed:'), p['state']
+assert s['verify']['status'] == 'fail' and s['verify']['attempt'] == 2, s['verify']
+assert s['review']['status'] == 'pending', s['review']
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+rm -f okfile
+ok "changed tree + failing Verify stops before review" "$([[ $rvf_rc -eq 0 && $rvf_rerun_rc -eq 6 && $rvf_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
 # 5. Chain killed mid-review -> --wait reports NEEDS-PM naming review; --rerun --from review recovers
@@ -2087,5 +2124,89 @@ for bad_line in (
     assert not passed and any("bullet 2" in m and "not done" in m for m in missing), (bad_line, passed, missing)
 PY
 ok "acceptance gate allows todo/wip in ordinary prose while refusing unchecked box or explicit status: not done" "$prose_not_done_ok"
+
+# ==============================================================================
+# 35. Acceptance gate reads .out plus the report file; --from gate and --from verify recover
+# ==============================================================================
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE1.md
+"$SOURCE/bin/agent-chain" GATE1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE1 prompt >"$T/gate1.out" 2>"$T/gate1.err"
+gate1_rc=$?
+gate1_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE1.pipeline.json" "$T/coder-count.GATE1" "$T/review-count.GATE1" <<'PY' && gate1_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "acceptance gate reads the report file when .out has no mapping" "$([[ $gate1_rc -eq 0 && $gate1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" GATE2 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE2 prompt >"$T/gate2.out" 2>"$T/gate2.err"
+gate2_rc=$?
+gate2_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/GATE2.pipeline.json")
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE2.md
+"$SOURCE/bin/agent-chain" --rerun GATE2 --from gate >"$T/gate2b.out" 2>&1
+gate2_rerun_rc=$?
+gate2_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE2.pipeline.json" "$T/coder-count.GATE2" "$T/review-count.GATE2" "$gate2_state" <<'PY' && gate2_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert sys.argv[4].startswith('NEEDS-PM: acceptance gate:'), sys.argv[4]
+assert 'build/logs/GATE2.out' in sys.argv[4] and 'docs/reports/GATE2.md' in sys.argv[4], sys.argv[4]
+assert s['code']['status'] == 'pass' and s['code']['edge'] == 'gate-rerun', s['code']
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "acceptance gate failure names files read; --from gate reruns gate, Verify and review without coder" "$([[ $gate2_rc -eq 6 && $gate2_rerun_rc -eq 0 && $gate2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" GATE3 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE3 prompt >"$T/gate3.out" 2>"$T/gate3.err"
+gate3_rc=$?
+"$SOURCE/bin/agent-chain" --rerun GATE3 --from verify >"$T/gate3b.out" 2>&1
+gate3_bad_rc=$?
+gate3_bad_verify=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["verify"]["status"], s["verify"]["attempt"])' "$AGENT_RUNS_DIR/chains/GATE3.pipeline.json")
+mkdir -p docs/reports
+printf -- '- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n' > docs/reports/GATE3.md
+"$SOURCE/bin/agent-chain" --rerun GATE3 --from verify >"$T/gate3c.out" 2>&1
+gate3_rc2=$?
+gate3_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/GATE3.pipeline.json" "$T/coder-count.GATE3" "$T/review-count.GATE3" "$gate3_bad_verify" <<'PY' && gate3_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert sys.argv[4] == 'pending 0', sys.argv[4]
+assert s['verify']['status'] == 'pass' and s['review']['status'] == 'pass', s
+assert int(open(sys.argv[2]).read()) == 1
+assert int(open(sys.argv[3]).read()) == 1
+PY
+ok "--from verify after gate failure reruns the gate first" "$([[ $gate3_rc -eq 6 && $gate3_bad_rc -eq 6 && $gate3_rc2 -eq 0 && $gate3_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+python3 - "$SOURCE/lib" <<'PY' && gate_path_ok=1 || gate_path_ok=0
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+root = os.getcwd()
+brief = "## Output\n- Deliverable one\n\nReport: `docs/custom/REP.md`\n"
+os.makedirs('docs/custom', exist_ok=True)
+open('docs/custom/REP.md', 'w').write('- Deliverable one — app.txt:1\n')
+files = pipeline.acceptance_report_files(brief, root, 'REP')
+labels = [x[0] for x in files]
+assert 'build/logs/REP.out' in labels and 'docs/custom/REP.md' in labels, labels
+PY
+ok "acceptance gate report path named by the brief is read" "$gate_path_ok"
 
 exit "$FAIL"

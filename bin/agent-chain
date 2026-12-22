@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -68,7 +68,7 @@ if [[ $SMOKE_ONLY == 1 ]]; then
 fi
 if [[ $RERUN == 1 ]]; then
     [[ $# == 0 && -z $BRIEF && -n $FROM_STAGE ]] || usage
-    case $FROM_STAGE in code|verify|test|review|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|test|review|join|check)" >&2; exit 2 ;; esac
+    case $FROM_STAGE in code|verify|gate|test|review|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|gate|test|review|join|check)" >&2; exit 2 ;; esac
     RESTORE=$(python3 - "$LIB" "$ID" <<'PYRERUNRESTORE'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
@@ -902,12 +902,17 @@ PYSTREE
 # Admission follows the tree helpers so a replacement or rerun can check the saved checkpoint first.
 ADMIT_MODE=normal
 RERUN_ALSO_RESET=
+RERUN_VERIFY_FIRST=0
+RERUN_GATE_FIRST=0
 if [[ $RERUN == 1 ]]; then
     tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
     CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/current.json") || exit 2
     RERUN_ALSO_RESET=$(python3 "$LIB/pipeline.py" validate-rerun "$ID" "$FROM_STAGE" "$CURRENT_TREE_HASH" "$PRIVATE/entry.json") || exit 2
+    case ",$RERUN_ALSO_RESET," in *,verify,*) RERUN_VERIFY_FIRST=1 ;; esac
+    if [[ $FROM_STAGE == gate ]]; then RERUN_GATE_FIRST=1; fi
+    case ",$RERUN_ALSO_RESET," in *,gate,*) RERUN_GATE_FIRST=1 ;; esac
     case $FROM_STAGE in
-        code|verify|test|review)
+        code|verify|gate|test|review)
             agent-stop "$ID-review" >>"$PRIVATE/stop.log" 2>&1 || true
             agent-stop "$ID-test" >>"$PRIVATE/stop.log" 2>&1 || true
             ;;
@@ -973,8 +978,7 @@ print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is Tru
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
     case $TREE_MODE in
-        same|post-fix|coder-failed|pm-fix) ;;
-        changed) echo 'agent-chain: tree changed since Verify; rerun the chain' >&2; exit 2 ;;
+        same|post-fix|coder-failed|pm-fix|changed) ;;
         *) echo 'agent-chain: cannot read review checkpoint' >&2; exit 2 ;;
     esac
     POST_FIX=0
@@ -1267,6 +1271,7 @@ elif [[ $RERUN == 1 ]]; then
     case $FROM_STAGE in
         code) RUN_CODE_STAGE=1; RUN_VERIFY_STAGE=1 ;;
         verify) RUN_VERIFY_STAGE=1 ;;
+        gate) RUN_VERIFY_STAGE=1 ;;
         test) FORCE_RETEST=1 ;;
         review)
             if [[ ",$RERUN_ALSO_RESET," == *,test,* ]]; then
@@ -1278,6 +1283,14 @@ elif [[ $RERUN == 1 ]]; then
         join) RUN_FORK_STAGE=0 ;;
         check) RUN_FORK_STAGE=0; RUN_JOIN_STAGE=0 ;;
     esac
+    if [[ $RERUN_VERIFY_FIRST == 1 && $FROM_STAGE != code && $FROM_STAGE != verify && $FROM_STAGE != gate ]]; then
+        RUN_VERIFY_STAGE=1
+        if [[ $FROM_STAGE == join || $FROM_STAGE == check ]]; then
+            RUN_FORK_STAGE=1
+            RUN_JOIN_STAGE=1
+        fi
+    fi
+    if [[ $RERUN_GATE_FIRST == 1 ]]; then RUN_VERIFY_STAGE=1; fi
     cp "$PRIVATE/current.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
 fi
 
@@ -1365,6 +1378,12 @@ PYCODECMD
     fi
 fi
 
+if [[ $RERUN == 1 && $RERUN_GATE_FIRST == 1 ]]; then
+    echo "Rerun: acceptance gate" >> "$LOG"
+    run_acceptance_gate
+    p_stage code pass --ended now --edge gate-rerun --tree "${CURRENT_TREE_HASH:-__NULL__}"
+fi
+
 if [[ $RUN_VERIFY_STAGE == 1 ]]; then
     VERIFY_EDGE=__NULL__
     [[ $RERUN == 1 ]] && VERIFY_EDGE=rerun
@@ -1394,12 +1413,20 @@ finally:
     if os.path.exists(temp): os.unlink(temp)
 PYPMFIX
     fi
+    NEED_REVERIFY=0
+    if [[ $TREE_MODE == changed ]]; then NEED_REVERIFY=1; fi
     if python3 -c 'import json,sys; sys.exit(not (json.load(open(sys.argv[1])).get("verify_passed", True) is False))' "$PRIVATE/entry.json"; then
-        if [[ $TREE_MODE == coder-failed ]]; then
+        NEED_REVERIFY=1
+    fi
+    if [[ $NEED_REVERIFY == 1 ]]; then
+        if [[ $TREE_MODE == changed ]]; then
+            echo 'Replacement: rerunning Verify on changed tree' >> "$LOG"
+        elif [[ $TREE_MODE == coder-failed ]]; then
             echo "Replacement: running Verify after coder exit $CODER_EXIT" >> "$LOG"
         elif [[ $TREE_MODE != pm-fix ]]; then
             echo 'Replacement: rerunning Verify after verify failed' >> "$LOG"
         fi
+        VERIFY_EDGE=rerun
         run_verify_stage verify "$PRIVATE/reverified.json"
         cp "$PRIVATE/reverified.json" "$PRIVATE/current.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
         POST_FIX=0

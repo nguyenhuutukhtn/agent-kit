@@ -923,11 +923,6 @@ done
 python3 "$SOURCE/lib/chain_registry.py" phase task review
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer codex:deepseek-flash >"$T/swap" 2>&1; swap_code=$?
 name='replacement refuses invalid reviewer'; check test "$swap_code" -eq 2; check contains "$T/swap" 'agent-chain: --reviewer'
-cp "$AGENT_RUNS_DIR/chains/task.json" "$T/before-refusal.json"
-printf changed >> tracked
-"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
-name='replacement refuses changed tree without stopping'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check kill -0 "$chain_pid"; check cmp -s "$T/before-refusal.json" "$AGENT_RUNS_DIR/chains/task.json"
-git checkout -- tracked
 # A live marker is respected; a dead or recycled owner can be reclaimed.
 mkdir "$AGENT_RUNS_DIR/chains/task.replacing"
 python3 - "$SOURCE/lib" "$$" "$AGENT_RUNS_DIR/chains/task.replacing/owner" <<'PYOWNER'
@@ -1113,15 +1108,29 @@ reset_case; REVIEW_VERDICT=FIX ROUTE_FAIL=always; export REVIEW_VERDICT ROUTE_FA
 : > "$T/calls"; rm -f "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
 name='replacement after route failure with fix_ran'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check count_is agent-route 0; check count_is agent-agy 0
-# Without fix_ran a changed tree is still refused, also from a terminal replaceable state.
-reset_case; run_chain; : > "$T/calls"
-python3 - "$AGENT_RUNS_DIR/chains/task.json" <<'PYSTOPPED'
-import json, sys
-path = sys.argv[1]; record = json.load(open(path)); record.update(state='NEEDS-PM: stopped by agent-stop', phase='done'); json.dump(record, open(path, 'w'))
-PYSTOPPED
-printf changed >> tracked
+# A hand fix on a READY chain (commit added on the task branch) verifies and reviews the new tree.
+reset_case; run_chain; : > "$T/calls"; rm -f "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"
+hand_head=$(git rev-parse HEAD)
+printf 'changed\n' >> tracked; git add tracked; git commit -qm 'hand fix'
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
-name='replacement refuses changed tree without fix_ran'; check test "$swap_code" -eq 2; check contains "$T/swap" 'tree changed since Verify; rerun the chain'; check not_contains "$T/calls" 'agent-deepseek'
+name='changed tree + replace-reviewer reaches a review verdict'
+check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'Replacement: rerunning Verify on changed tree'; check contains build/logs/task.chain.md 'State: READY'; check count_is agent-agy 0; check count_is agent-deepseek 1; check contains build/logs/task.chain.log 'Verify PASS'
+check python3 - "$AGENT_RUNS_DIR/chains/task.pipeline.json" "$AGENT_RUNS_DIR/chains/task.json" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1])); r = json.load(open(sys.argv[2]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['verify']['status'] == 'pass' and s['verify']['attempt'] == 2, s['verify']
+assert s['review']['status'] == 'pass' and s['review']['attempt'] == 2, s['review']
+assert len(r.get('review_attempts', [])) == 2, r.get('review_attempts')
+PY
+git reset --hard -q "$hand_head"
+# A changed tree whose Verify fails stops with the Verify result and never launches review.
+reset_case; run_chain; : > "$T/calls"; rm -f "$T/review-count" "$T/review-1.argv" "$T/review-2.argv"
+printf 'changed\n' >> tracked; CHECK_FAIL=always; export CHECK_FAIL
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset CHECK_FAIL
+name='changed tree + failing Verify stops before review'
+check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: verify failed:'; check count_is agent-deepseek 0; check count_is agent-agy 0; check test ! -e "$T/review-count"
 git checkout -- tracked
 # A completed fix round saves the post-fix tree as the checkpoint.
 reset_case; REVIEW_VERDICT=FIX FIX_PATH=tracked; export REVIEW_VERDICT FIX_PATH; run_chain; unset REVIEW_VERDICT FIX_PATH
