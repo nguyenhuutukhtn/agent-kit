@@ -159,6 +159,42 @@ assert 'TEST_OPENCODE_ADDENDUM' not in prompt, prompt
 assert 'agent-ask CODE1 --inbox' in prompt, prompt
 assert json.load(open(sys.argv[3]))['role'] == 'coding'
 PY
+EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_MODELS="$T/coding-models.toml" agent-opencode QC1 --role qc --minutes 1 "qc prompt" >/dev/null 2>"$T/qc.err"
+python3 - "$T/opencode.json" "$T/agent-run.argv" "$T/prompt" "$AGENT_RUNS_DIR/QC1.run.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c['permission'] == {'edit': 'allow', 'bash': 'allow', 'webfetch': 'deny', 'external_directory': 'deny'}, c['permission']
+assert c['experimental']['continue_loop_on_deny'] is True
+assert c['snapshot'] is False
+args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
+head = args[:args.index('--')]
+assert '--jail' in head, head
+assert head[head.index('--role') + 1] == 'qc', head
+assert head[head.index('--minutes') + 1] == '1', head
+prompt = open(sys.argv[3], encoding='utf-8').read()
+assert prompt.startswith('qc prompt\n\nTEST_OPENCODE_ADDENDUM\n\nCheck the PM inbox'), repr(prompt)
+assert 'agent-ask QC1 --inbox' in prompt, prompt
+run = json.load(open(sys.argv[4]))
+assert run['role'] == 'qc', run
+assert run['capMinutes'] == 1, run
+PY
+! grep -q '^NO VERDICT:' build/logs/QC1.out
+grep -q 'agent-opencode: addendum opencode-deploy' "$T/qc.err"
+EXPECT_CODING=1 AGENT_KIT_MODELS="$T/coding-models.toml" agent-opencode QC1 --resume last "resume qc" >/dev/null
+python3 - "$T/agent-run.argv" "$T/prompt" "$AGENT_RUNS_DIR/QC1.run.json" <<'PY'
+import json, sys
+args = open(sys.argv[1], 'rb').read().decode().split('\0')[:-1]
+head = args[:args.index('--')]
+assert '--jail' in head, head
+assert '--append' in head, head
+assert head[head.index('--role') + 1] == 'qc', head
+prompt = open(sys.argv[2], encoding='utf-8').read()
+assert prompt.startswith('resume qc\n\nCheck the PM inbox'), repr(prompt)
+assert 'TEST_OPENCODE_ADDENDUM' not in prompt, prompt
+assert 'agent-ask QC1 --inbox' in prompt, prompt
+assert json.load(open(sys.argv[3]))['role'] == 'qc'
+PY
+printf 'ok qc-role\n'
 rm -f "$T/started"
 set +e
 agent-opencode BADROLE --role bogus hello >"$T/badrole.err" 2>&1
