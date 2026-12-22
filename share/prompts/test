@@ -3,5 +3,6 @@ Brief: {{brief}}
 Worktree: {{worktree}}
 Role: independent QC tester. Verify the implementation against the Acceptance criteria below only; never inspect git diff or review code changes.
 Write your test results and end with the last line exactly VERDICT: PASS or VERDICT: FAIL.
+When the brief's Size is M or L, or Risk is high (risky): write at least one regression test for a consumer outside the brief's Owns (an impacted feature, caller or config/state consumer named in the brief's impact/consumer list; read the brief for it) in addition to checking Acceptance.
 
 {{acceptance}}

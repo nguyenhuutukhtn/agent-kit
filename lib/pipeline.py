@@ -33,8 +33,9 @@ import models
 import safefile
 
 STAGES = ("code", "verify", "test", "review", "join", "check")
+STAGES_WITH_QUALITY = ("code", "verify", "test", "review", "quality", "join", "check")
 STATUSES = ("pending", "running", "pass", "fail", "held", "skipped")
-PROMPT_STAGES = ("code", "fix", "test", "review")
+PROMPT_STAGES = ("code", "fix", "test", "review", "quality")
 PROMPT_PLACEHOLDER_RE = re.compile(r"\{\{([^{}\r\n]+?)\}\}")
 KNOWN_PLACEHOLDERS = {
     "id",
@@ -48,6 +49,7 @@ KNOWN_PLACEHOLDERS = {
     "review_target",
     "decisions",
     "fix_instructions",
+    "checklist",
 }
 _UNSET = object()
 
@@ -147,14 +149,24 @@ def empty_stage(name: str) -> dict:
     }
 
 
-def make_record(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None) -> dict:
-    return {
+def stage_names(record: dict | None = None) -> tuple[str, ...]:
+    if record and record.get("quality_enabled"):
+        return STAGES_WITH_QUALITY
+    return STAGES
+
+
+def make_record(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None,
+                quality_enabled: bool = False) -> dict:
+    record = {
         "id": ident,
         "state": state,
-        "stages": [empty_stage(name) for name in STAGES],
+        "stages": [empty_stage(name) for name in (STAGES_WITH_QUALITY if quality_enabled else STAGES)],
         "fix_rounds": int(fix_rounds),
         "tree": tree,
     }
+    if quality_enabled:
+        record["quality_enabled"] = True
+    return record
 
 
 def read_pipeline(ident: str, directory: str | None = None) -> dict | None:
@@ -168,8 +180,10 @@ def read_pipeline(ident: str, directory: str | None = None) -> dict | None:
 
 def _ensure_stages(record: dict) -> dict:
     existing = {s["name"]: s for s in record.get("stages", []) if isinstance(s, dict) and "name" in s}
+    if "quality" in existing:
+        record["quality_enabled"] = True
     stages = []
-    for name in STAGES:
+    for name in stage_names(record):
         stage = empty_stage(name)
         if name in existing:
             stage.update(existing[name])
@@ -178,9 +192,10 @@ def _ensure_stages(record: dict) -> dict:
     return record
 
 
-def init_pipeline(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None) -> dict:
+def init_pipeline(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None,
+                  quality_enabled: bool = False) -> dict:
     with record_lock(ident):
-        record = make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree)
+        record = make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree, quality_enabled=quality_enabled)
         atomic_write_json(pipeline_path(ident), record)
         return record
 
@@ -208,8 +223,9 @@ def update_stage(
     state=_UNSET,
     fix_rounds=_UNSET,
     tree=_UNSET,
+    diff_lines=_UNSET,
 ) -> dict:
-    if stage_name not in STAGES:
+    if stage_name not in STAGES and stage_name != "quality":
         raise ValueError(f"unknown stage: {stage_name}")
     if status is not _UNSET and status not in STATUSES:
         raise ValueError(f"invalid status: {status}")
@@ -243,6 +259,9 @@ def update_stage(
             record["fix_rounds"] = int(fix_rounds)
         if tree is not _UNSET:
             record["tree"] = tree or None
+        if diff_lines is not _UNSET:
+            stage["diff_lines"] = int(diff_lines)
+            record["diff_lines"] = int(diff_lines)
         atomic_write_json(pipeline_path(ident), record)
         return record
 
@@ -277,13 +296,14 @@ def set_pool_wait(ident: str, stage_name: str, agent: str | None = None, model: 
 def reset_from(ident: str, from_stage: str, *, also_reset: tuple[str, ...] | list[str] = (), tree=_UNSET) -> dict:
     if from_stage == "gate":
         from_stage = "verify"
-    if from_stage not in STAGES:
-        raise ValueError(f"unknown stage: {from_stage}")
-    idx = STAGES.index(from_stage)
-    to_reset = set(STAGES[idx:]) | set(also_reset)
     with record_lock(ident):
         record = read_pipeline(ident) or make_record(ident)
         _ensure_stages(record)
+        names = stage_names(record)
+        if from_stage not in names:
+            raise ValueError(f"unknown stage: {from_stage}")
+        idx = names.index(from_stage)
+        to_reset = set(names[idx:]) | set(also_reset)
         for stage in record["stages"]:
             if stage["name"] in to_reset:
                 stage["status"] = "pending"
@@ -364,9 +384,10 @@ def tree_hash(snapshot: dict) -> str:
 
 def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) -> tuple[bool, list[str], str]:
     """Check skipped upstream stages passed; a changed tree is handled by rerunning Verify."""
-    if from_stage not in STAGES and from_stage != "gate":
-        return False, [], f"unknown stage: {from_stage} (expected one of {', '.join(STAGES)}, gate)"
     record = read_pipeline(ident)
+    names = stage_names(record)
+    if from_stage not in names and from_stage != "gate":
+        return False, [], f"unknown stage: {from_stage} (expected one of {', '.join(names)}, gate)"
     stage_map = {}
     if record:
         stage_map = {s["name"]: s for s in record.get("stages", []) if isinstance(s, dict) and "name" in s}
@@ -384,8 +405,8 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
                 return False, [], f"cannot rerun from gate: upstream stage code has not passed (status: {status or 'unknown'})"
         return True, [], ""
 
-    idx = STAGES.index(from_stage)
-    upstream = list(STAGES[:idx])
+    idx = names.index(from_stage)
+    upstream = list(names[:idx])
     also_reset: list[str] = []
     need_verify = False
     gate_first = False
@@ -550,6 +571,7 @@ def stage_plan(
         "size": size,
         "risk": risk,
         "stages": stages,
+        "quality_forced": bool(stages is not None and "quality" in stages),
         "run_code": True if stages is None else ("code" in stages),
         "run_test": run_test,
         "test_skip_edge": test_skip_edge,
@@ -580,18 +602,9 @@ def find_prompt_template(stage: str, root: str) -> Path:
     override = Path(root) / pm_dir / "prompts" / stage
     if override.is_file():
         return override
-    here = Path(__file__).resolve().parent
-    candidates = [here.parent / "share" / "prompts" / stage]
-    env_share = os.environ.get("AGENT_KIT_SHARE")
-    if env_share:
-        candidates.append(Path(env_share).expanduser() / "share" / "prompts" / stage)
-    candidates.append(Path.home() / ".local/share/agent-kit/share/prompts" / stage)
-    env_lib = os.environ.get("AGENT_KIT_LIB")
-    if env_lib:
-        candidates.append(Path(env_lib).expanduser().resolve().parent / "share" / "prompts" / stage)
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+    shipped = kit_config.shipped_share_file(f"prompts/{stage}")
+    if shipped:
+        return Path(shipped)
     raise PromptTemplateError(f"prompt template not found: {stage}")
 
 
@@ -2581,8 +2594,10 @@ def main(argv: list[str]) -> int:
     cmd = argv[0]
     if cmd == "init":
         ident = argv[1]
-        tree = argv[2] if len(argv) > 2 and argv[2] else None
-        init_pipeline(ident, tree=tree)
+        init_args = [arg for arg in argv[2:] if arg != "--quality"]
+        tree = init_args[0] if init_args and init_args[0] else None
+        quality_enabled = "--quality" in argv[2:]
+        init_pipeline(ident, tree=tree, quality_enabled=quality_enabled)
         return 0
     if cmd == "stage":
         # stage ID STAGE STATUS [--agent A] [--model M] [--account ACC] [--started now|null|V]
@@ -2596,7 +2611,7 @@ def main(argv: list[str]) -> int:
             if flag == "--inc-attempt":
                 kwargs["inc_attempt"] = True
                 i += 1
-            elif flag in ("--agent", "--model", "--account", "--started", "--ended", "--edge", "--question", "--state", "--fix-rounds", "--tree"):
+            elif flag in ("--agent", "--model", "--account", "--started", "--ended", "--edge", "--question", "--state", "--fix-rounds", "--tree", "--diff-lines"):
                 val = argv[i + 1]
                 key = flag[2:].replace("-", "_")
                 kwargs[key] = None if val == "__NULL__" else val
@@ -2667,6 +2682,7 @@ def main(argv: list[str]) -> int:
             print("PLAN_TEST_SKIP_EDGE=" + shlex.quote(plan["test_skip_edge"]))
             print("PLAN_RUN_REVIEW=" + ("1" if plan["run_review"] else "0"))
             print("PLAN_REVIEW_SKIP_EDGE=" + shlex.quote(plan["review_skip_edge"]))
+            print("PLAN_QUALITY_FORCE=" + ("1" if plan["quality_forced"] else "0"))
             print("PLAN_RUN_CHECK=" + ("1" if plan["run_check"] else "0"))
             print("PLAN_CHECK_SKIP_EDGE=" + shlex.quote(plan["check_skip_edge"]))
         else:

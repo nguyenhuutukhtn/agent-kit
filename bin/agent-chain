@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--detach] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|join|check [--detach] [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--detach] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|quality|join|check [--detach] [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -69,7 +69,7 @@ if [[ $SMOKE_ONLY == 1 ]]; then
 fi
 if [[ $RERUN == 1 ]]; then
     [[ $# == 0 && -z $BRIEF && -n $FROM_STAGE ]] || usage
-    case $FROM_STAGE in code|verify|gate|test|review|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|gate|test|review|join|check)" >&2; exit 2 ;; esac
+    case $FROM_STAGE in code|verify|gate|test|review|quality|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|gate|test|review|quality|join|check)" >&2; exit 2 ;; esac
     RESTORE=$(python3 - "$LIB" "$ID" <<'PYRERUNRESTORE'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
@@ -397,6 +397,30 @@ SAFEFILE="$LIB/safefile.py"
 [[ -f $SAFEFILE ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 PRIVATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-chain.XXXXXX") || exit 2
 LOG=$PRIVATE/log FINDINGS=$PRIVATE/findings OUT=build/logs/$ID-review.out TEST_OUT=build/logs/$ID-test.out
+QUALITY_OUT=build/logs/$ID-quality.out
+QUALITY_FINDINGS=$PRIVATE/quality-findings
+QUALITY_BLOCK_FILE=$PRIVATE/quality-block
+: > "$QUALITY_FINDINGS"
+: > "$QUALITY_BLOCK_FILE"
+QUALITY_ENABLED=0
+TIER1_DONE=0
+if [[ -f $LIB/quality.py ]]; then
+    if ! QUALITY_ENABLED=$(python3 "$LIB/quality.py" enabled "$ROOT" 2>"$PRIVATE/quality.err"); then
+        cat "$PRIVATE/quality.err" >&2
+        exit 2
+    fi
+fi
+QUALITY_MODE=off
+if [[ $QUALITY_ENABLED == 1 ]]; then
+    if [[ $NO_REVIEW == 1 ]]; then QUALITY_MODE=skip-review
+    elif [[ ${PLAN_QUALITY_FORCE:-0} == 1 || ( $RERUN == 1 && $FROM_STAGE == quality ) ]]; then QUALITY_MODE=force
+    else QUALITY_MODE=threshold
+    fi
+fi
+QUALITY_DIFF_LIMIT=0
+if [[ $QUALITY_ENABLED == 1 ]]; then
+    QUALITY_DIFF_LIMIT=$(python3 "$LIB/quality.py" threshold "$ROOT" 2>"$PRIVATE/quality.err") || { cat "$PRIVATE/quality.err" >&2; exit 2; }
+fi
 safe_write() { python3 "$SAFEFILE" --root "$ROOT" write "$1"; }
 safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
 VERIFY_PAIRS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify-pairs.XXXXXX") || exit 2
@@ -607,6 +631,10 @@ parse_spec_agent_model "$REVIEWER"; REVIEWER_AGENT=$SPEC_AGENT; REVIEWER_MODEL=$
 parse_spec_agent_model "$TESTER"; TESTER_AGENT=$SPEC_AGENT; TESTER_MODEL=$SPEC_MODEL; TESTER_ACCOUNT=
 p_stage() { python3 "$LIB/pipeline.py" stage "$ID" "$@" || true; }
 p_top() { python3 "$LIB/pipeline.py" top "$ID" "$@" || true; }
+p_init() {
+    if [[ $QUALITY_ENABLED == 1 ]]; then python3 "$LIB/pipeline.py" init "$ID" --quality || true
+    else python3 "$LIB/pipeline.py" init "$ID" || true; fi
+}
 resolve_base_branch() {
     local b=$WORKSPACE_BASE
     if [[ -z $b && ( $REPLACE == 1 || $RERUN == 1 ) && -f $PRIVATE/entry.json ]]; then
@@ -685,7 +713,7 @@ PYUNANS
     p_top --state "$STATE" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -1043,7 +1071,7 @@ if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "
     exit 2
 fi
 if [[ $REPLACE == 0 && $RERUN == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]]; then
-    python3 "$LIB/pipeline.py" init "$ID" || true
+    p_init
 fi
 if [[ $DETACH == 1 ]]; then
     AGENT_CHAIN_TREE_MODE=${TREE_MODE:-} AGENT_CHAIN_POST_FIX=${POST_FIX:-0} AGENT_CHAIN_PM_FIX_STATE=${PM_FIX_STATE:-} \
@@ -1131,7 +1159,7 @@ else
     safe_write "$ID.chain.md" < /dev/null || exit 6
 fi
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || exit 6
-STATE= VERDICT=none TEST_VERDICT= REVIEW_CMD=none TEST_CMD=none CODER_EXIT=not-run
+STATE= VERDICT=none TEST_VERDICT= QUALITY_VERDICT= QUALITY_DIFF= QUALITY_SKIP_EDGE= REVIEW_CMD=none TEST_CMD=none CODER_EXIT=not-run
 FIX_ROUNDS=${RESTORED_FIX_ROUNDS:-0}
 PREV_FINDINGS_COUNT=${RESTORED_LAST_FINDINGS:-0}
 CURRENT_TREE_HASH=${CURRENT_TREE_HASH:-}
@@ -1152,7 +1180,7 @@ if [[ $RERUN == 1 ]]; then
     CODER_EXIT=$RESTORED_EXIT
 elif [[ $REPLACE == 1 ]]; then
     if [[ ! -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.pipeline.json" ]]; then
-        python3 "$LIB/pipeline.py" init "$ID" || true
+        p_init
         p_stage code pass --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --inc-attempt
         p_stage verify pass --inc-attempt
     else
@@ -1294,6 +1322,7 @@ RUN_FORK_STAGE=1
 RUN_JOIN_STAGE=1
 FORCE_RETEST=0
 SKIP_TEST_RERUN=0
+SKIP_REVIEW_RERUN=0
 if [[ $REPLACE == 0 && $RERUN == 0 ]]; then
     RUN_CODE_STAGE=1
     RUN_VERIFY_STAGE=1
@@ -1312,6 +1341,10 @@ elif [[ $RERUN == 1 ]]; then
             else
                 SKIP_TEST_RERUN=1
             fi
+            ;;
+        quality)
+            SKIP_TEST_RERUN=1
+            SKIP_REVIEW_RERUN=1
             ;;
         join) RUN_FORK_STAGE=0 ;;
         check) RUN_FORK_STAGE=0; RUN_JOIN_STAGE=0 ;;
@@ -1882,6 +1915,147 @@ fi
 return 0
 }
 
+run_tier1() { # tier 1 gate: findings -> QUALITY_FINDINGS, BLOCK lines -> $PRIVATE/tier1.block; sets QUALITY_DIFF_T1
+    local t1_json
+    t1_json=$(python3 "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" 2>>"$LOG") || return 1
+    printf '%s' "$t1_json" > "$PRIVATE/tier1.json"
+    : > "$PRIVATE/tier1.block"
+    python3 - "$PRIVATE/tier1.json" "$QUALITY_FINDINGS" "$PRIVATE/tier1.block" <<'PYT1' || true
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f:
+    data = json.load(f)
+with open(sys.argv[2], 'a', encoding='utf-8') as q, open(sys.argv[3], 'w', encoding='utf-8') as block:
+    for item in data.get('findings', []):
+        line = str(item.get('text') or '')
+        if not line:
+            continue
+        q.write(line + '\n')
+        if item.get('level') == 'BLOCK':
+            block.write(line + '\n')
+PYT1
+    QUALITY_DIFF_T1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changed_lines", 0))' "$PRIVATE/tier1.json" 2>/dev/null) || QUALITY_DIFF_T1=0
+}
+
+run_quality() { # $1 = measured changed lines
+    local q_diff=$1 q_pick_json q_checklist q_base_branch q_tpl_err q_block_count q_not_family
+    local Q_TOOL= Q_MODEL= Q_ACCOUNT= Q_SPEC= Q_NAME= Q_ASK=0 Q_NOTE=
+    QUALITY_ERROR=
+    QUALITY_VERDICT=none
+    q_not_family=${CUR_CODER_FAMILY:-}
+    if [[ -z $q_not_family && -n ${CUR_CODER_TOOL:-} ]]; then
+        q_not_family=$(python3 "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "${CUR_CODER_MODEL:-}" "${PROVIDER:-}" 2>/dev/null) || q_not_family=""
+    fi
+    local -a q_pick_cmd
+    q_pick_cmd=(python3 "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-quality")
+    if [[ -n $q_not_family ]]; then q_pick_cmd+=(--not-family "$q_not_family"); fi
+    q_pick_json=$("${q_pick_cmd[@]}" 2>>"$LOG") || q_pick_json=""
+    if [[ -z $q_pick_json ]]; then
+        QUALITY_ERROR='NEEDS-PM: no quality route available'
+        p_stage quality fail --ended now --edge no-route --diff-lines "$q_diff"
+        return 1
+    fi
+    eval "$(python3 - "$q_pick_json" "$PRIVATE/quality.argv.json" <<'PYPICKQ'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('Q_TOOL=' + shlex.quote(pick['tool']))
+print('Q_MODEL=' + shlex.quote(pick['id']))
+print('Q_ACCOUNT=' + shlex.quote(pick['account']))
+print('Q_SPEC=' + shlex.quote(pick['spec']))
+print('Q_NAME=' + shlex.quote(pick['name']))
+print('Q_ASK=' + ('1' if pick.get('ask') else '0'))
+print('Q_NOTE=' + shlex.quote(pick.get('note') or ''))
+PYPICKQ
+)"
+    if [[ $Q_ASK == 1 ]]; then
+        if ! wait_for_ask_approval quality "$Q_TOOL" "$Q_MODEL" "$Q_ACCOUNT" "$Q_NAME" "$Q_NOTE"; then
+            QUALITY_ERROR='NEEDS-PM: route pick declined for quality'
+            p_stage quality fail --ended now --edge ask-declined --diff-lines "$q_diff"
+            return 1
+        fi
+    fi
+    if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
+        q_base_branch=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || q_base_branch=""
+        [[ -n $q_base_branch ]] || q_base_branch=$(resolve_base_branch)
+    elif [[ -n $WORKSPACE_BASE ]]; then q_base_branch=$WORKSPACE_BASE
+    else q_base_branch=$ENTRY_BASE; fi
+    [[ -n $q_base_branch ]] || q_base_branch=$(resolve_base_branch)
+    q_checklist=$(mktemp "${TMPDIR:-/tmp}/agent-chain.qcheck.XXXXXX") || { QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'; p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"; return 1; }
+    if ! python3 "$LIB/quality.py" checklist "$ROOT" > "$q_checklist" 2>>"$LOG"; then
+        rm -f "$q_checklist"
+        QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'
+        p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"
+        return 1
+    fi
+    python3 - "$ID" "$BRIEF" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
+import json, sys
+with open(sys.argv[5], encoding='utf-8') as f:
+    checklist = f.read()
+ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
+       'checklist': checklist}
+with open(sys.argv[6], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYQCTX
+    rm -f "$q_checklist"
+    if ! render_and_save_prompt quality "$PRIVATE/quality.prompt" "$PRIVATE/quality.ctx.json"; then
+        QUALITY_ERROR="NEEDS-PM: $TPL_ERR"
+        p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"
+        return 1
+    fi
+    if [[ -e $ROOT/$QUALITY_OUT || -L $ROOT/$QUALITY_OUT ]]; then
+        python3 "$SAFEFILE" --root "$ROOT" remove "$ID-quality.out" >/dev/null 2>&1 || true
+    fi
+    p_stage quality running --agent "${Q_TOOL:-__NULL__}" --model "${Q_MODEL:-__NULL__}" --account "${Q_ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+    local -a QUALITY_ARGS
+    QUALITY_ARGS=(python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/quality.argv.json" "$PRIVATE/quality.prompt")
+    "${QUALITY_ARGS[@]}" >>"$LOG" 2>&1 || true
+    if ! check_tree; then
+        QUALITY_ERROR='NEEDS-PM: quality reviewer changed the tree'
+        p_stage quality fail --ended now --edge tree-changed --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+        return 1
+    fi
+    if [[ ! -f $ROOT/$QUALITY_OUT ]]; then
+        QUALITY_ERROR='NEEDS-PM: no quality output'
+        p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+        return 1
+    fi
+    python3 - "$LIB" "$ROOT" "$ID" "$PRIVATE/quality.parsed.json" "$QUALITY_BLOCK_FILE" "$PRIVATE/quality-lines" <<'PYQPARSE' || { QUALITY_ERROR='NEEDS-PM: cannot read quality output'; p_stage quality fail --ended now --edge no-verdict --diff-lines "$q_diff"; return 1; }
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+path = os.path.join(sys.argv[2], 'build', 'logs', sys.argv[3] + '-quality.out')
+with open(path, encoding='utf-8', errors='replace') as f:
+    parsed = quality.parse_quality_output(f.read())
+with open(sys.argv[4], 'w', encoding='utf-8') as f:
+    json.dump(parsed, f)
+with open(sys.argv[5], 'w', encoding='utf-8') as block, open(sys.argv[6], 'w', encoding='utf-8') as lines:
+    for level in ('BLOCK', 'SHOULD', 'NOTE'):
+        for line in parsed[level]:
+            lines.write(line + '\n')
+            if level == 'BLOCK':
+                block.write(line + '\n')
+PYQPARSE
+    if [[ -s $PRIVATE/quality-lines ]]; then cat "$PRIVATE/quality-lines" >> "$QUALITY_FINDINGS"; fi
+    local q_verdict
+    q_verdict=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict") or "")' "$PRIVATE/quality.parsed.json" 2>/dev/null) || q_verdict=""
+    if [[ -z $q_verdict ]]; then
+        QUALITY_ERROR='NEEDS-PM: no quality verdict'
+        p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+        return 1
+    fi
+    q_block_count=$(wc -l < "$QUALITY_BLOCK_FILE" | tr -d ' ')
+    if [[ $q_block_count -gt 0 ]]; then
+        QUALITY_VERDICT=FIX
+        p_stage quality fail --ended now --edge quality-block --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+    else
+        QUALITY_VERDICT=PASS
+        record_stage_tree quality "$PRIVATE/verified.json" >/dev/null || true
+        p_stage quality pass --ended now --edge verdict-pass --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+    fi
+    return 0
+}
+
 # The route resumes the coder. A deepcode start/resume failure there gets exactly one retry, and a
 # final failure states the exit status and the reason instead of a bare "route failed".
 failed_marker() { # $1 = .out byte offset, $2 = .log byte offset, both recorded before the attempt
@@ -2013,10 +2187,15 @@ TEST_ERR=
 if [[ $NO_REVIEW == 1 ]]; then
     p_stage test skipped --edge no-review
     p_stage review skipped --edge no-review
+    if [[ $QUALITY_ENABLED == 1 ]]; then
+        p_stage quality skipped --edge no-review
+        QUALITY_VERDICT=skipped
+        QUALITY_SKIP_EDGE=no-review
+    fi
     p_stage join skipped --edge no-review
     TEST_VERDICT=skipped
     VERDICT=none
-elif [[ $PLAN_RUN_TEST == 0 && $PLAN_RUN_REVIEW == 0 ]]; then
+elif [[ $PLAN_RUN_TEST == 0 && $PLAN_RUN_REVIEW == 0 && $QUALITY_MODE == off ]]; then
     p_stage test skipped --edge "$PLAN_TEST_SKIP_EDGE"
     p_stage review skipped --edge "$PLAN_REVIEW_SKIP_EDGE"
     p_stage join skipped --edge not-in-stages
@@ -2030,7 +2209,17 @@ else
             RUN_TEST=0
             RUN_REVIEW=$PLAN_RUN_REVIEW
             TEST_ERR=
-            if [[ $RUN_REVIEW == 0 ]]; then
+            if [[ $SKIP_REVIEW_RERUN == 1 ]]; then
+                RUN_REVIEW=0
+                SKIP_REVIEW_RERUN=0
+                if [[ $PLAN_RUN_REVIEW == 1 ]]; then
+                    VERDICT=none
+                    [[ -f $OUT ]] && VERDICT=$(sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1)
+                    VERDICT=${VERDICT:-none}
+                else
+                    VERDICT=skipped
+                fi
+            elif [[ $RUN_REVIEW == 0 ]]; then
                 VERDICT=skipped
                 p_stage review skipped --edge "$PLAN_REVIEW_SKIP_EDGE"
             fi
@@ -2096,6 +2285,36 @@ else
             if [[ $VERDICT == PASS ]]; then
                 record_stage_tree review "$PRIVATE/verified.json" >/dev/null || true
             fi
+            QUALITY_VERDICT=skipped
+            QUALITY_ERROR=
+            QUALITY_SKIP_EDGE=
+            QUALITY_DIFF=
+            : > "$QUALITY_BLOCK_FILE"
+            : > "$QUALITY_FINDINGS"
+            if [[ $QUALITY_MODE != off ]]; then
+                QUALITY_DIFF=$(python3 "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" 2>>"$LOG") || {
+                    QUALITY_DIFF=0
+                    QUALITY_ERROR='NEEDS-PM: cannot measure quality diff'
+                    p_stage quality fail --ended now --edge quality-error --diff-lines 0
+                }
+                if [[ -z $QUALITY_ERROR ]]; then
+                    if [[ $QUALITY_MODE == threshold && $QUALITY_DIFF -le $QUALITY_DIFF_LIMIT ]]; then
+                        p_stage quality skipped --started now --ended now --inc-attempt --edge diff-below-threshold --diff-lines "$QUALITY_DIFF"
+                        QUALITY_VERDICT=skipped
+                        QUALITY_SKIP_EDGE=diff-below-threshold
+                    else
+                        run_quality "$QUALITY_DIFF" || true
+                    fi
+                fi
+            fi
+            if [[ $QUALITY_ENABLED == 1 && $QUALITY_MODE != off && -z $QUALITY_ERROR ]]; then
+                if run_tier1; then
+                    TIER1_DONE=1
+                    if [[ -s $PRIVATE/tier1.block ]]; then cat "$PRIVATE/tier1.block" >> "$QUALITY_BLOCK_FILE"; QUALITY_VERDICT=FIX; fi
+                else
+                    QUALITY_ERROR='NEEDS-PM: quality tier 1 failed'
+                fi
+            fi
         else
             # Rerun from join/check: restore verdicts from pipeline/out files if needed.
             if [[ $RUN_JOIN_STAGE == 1 ]]; then
@@ -2115,6 +2334,19 @@ else
                 fi
                 REVIEW_ERROR=
                 REVIEW_TREE_ERR=
+                QUALITY_ERROR=
+                QUALITY_VERDICT=skipped
+                if [[ $QUALITY_MODE != off && -f $ROOT/$QUALITY_OUT ]]; then
+                    QUALITY_VERDICT=$(python3 - "$LIB" "$ROOT/$QUALITY_OUT" <<'PYQRESTORE'
+import sys
+sys.path.insert(0, sys.argv[1])
+import quality
+with open(sys.argv[2], encoding='utf-8', errors='replace') as f:
+    parsed = quality.parse_quality_output(f.read())
+print('FIX' if parsed['BLOCK'] else 'PASS')
+PYQRESTORE
+) || QUALITY_VERDICT=none
+                fi
             fi
         fi
 
@@ -2140,6 +2372,10 @@ else
             p_stage join fail --ended now --edge review-error
             STATE=$REVIEW_ERROR; finish
         fi
+        if [[ -n ${QUALITY_ERROR:-} ]]; then
+            p_stage join fail --ended now --edge quality-error
+            STATE=$QUALITY_ERROR; finish
+        fi
         if [[ $TEST_VERDICT == held ]]; then
             p_stage join held --ended now --edge harness --question "$TEST_HARNESS_REASON" --tree "${CURRENT_TREE_HASH:-__NULL__}"
             STATE="NEEDS-PM: $TEST_HARNESS_REASON"
@@ -2147,8 +2383,10 @@ else
         fi
 
         CUR_FINDINGS_COUNT=0
-        if [[ $VERDICT == FIX ]]; then
-            python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 -c '
+        if [[ $VERDICT == FIX || ( $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX ) ]]; then
+            : > "$FINDINGS"
+            if [[ $VERDICT == FIX ]]; then
+                python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 -c '
 import re, sys
 for line in open(0, encoding="utf-8", errors="replace"):
     line = re.sub(r"^(?:[-*] |[0-9]+\. )", "", line.rstrip("\r\n"))
@@ -2158,6 +2396,11 @@ for line in open(0, encoding="utf-8", errors="replace"):
     if re.match(r"^(.+):([0-9]+) — (.+)$", line):
         print(line)
 ' > "$FINDINGS"
+            fi
+            if [[ $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX && -s $QUALITY_BLOCK_FILE ]]; then
+                cat "$QUALITY_BLOCK_FILE" >> "$FINDINGS"
+            fi
+            if [[ -s $FINDINGS ]]; then VERDICT=FIX; fi
             safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { p_stage join fail --ended now --edge route-error; STATE='NEEDS-PM: route failed'; finish; }
             if grep -q '^MISSING:' "$OUT" || python3 - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
 import re, sys
@@ -2187,13 +2430,14 @@ PYMISSING
             STATE='NEEDS-PM: no tester verdict'; finish
         fi
 
-        if [[ ( $VERDICT == PASS || $VERDICT == skipped ) && ( $TEST_VERDICT == PASS || $TEST_VERDICT == skipped ) ]]; then
+        if [[ ( $VERDICT == PASS || $VERDICT == skipped ) && ( $TEST_VERDICT == PASS || $TEST_VERDICT == skipped ) && ( $QUALITY_MODE == off || ${QUALITY_VERDICT:-} == PASS || ${QUALITY_VERDICT:-} == skipped ) ]]; then
             record_stage_tree join "$PRIVATE/verified.json" >/dev/null || true
             p_stage join pass --ended now --edge pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
             break
         fi
 
         JOIN_EDGE=review-fix
+        if [[ $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX ]]; then JOIN_EDGE=quality-block; fi
         if [[ $TEST_VERDICT == FAIL && $VERDICT == FIX ]]; then JOIN_EDGE=both-fail
         elif [[ $TEST_VERDICT == FAIL ]]; then JOIN_EDGE=tester-fail; fi
         p_stage join fail --ended now --edge "$JOIN_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
@@ -2444,6 +2688,22 @@ if [[ $PLAN_RUN_CHECK == 0 ]]; then
 else
     tree "$PRIVATE/check-tree.json" || { p_stage check fail --started now --ended now --edge tree-error; STATE='NEEDS-PM: cannot read tree'; finish; }
     CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/check-tree.json") || CURRENT_TREE_HASH=
+    if [[ $QUALITY_ENABLED == 1 ]]; then
+        # Normally tier 1 already ran before join (BLOCK takes the fix round); a rerun from check runs it here.
+        if [[ ${TIER1_DONE:-0} != 1 ]]; then
+            run_tier1 || {
+                p_stage check fail --started now --ended now --inc-attempt --edge quality-error --tree "$CURRENT_TREE_HASH"
+                STATE='NEEDS-PM: quality tier 1 failed'; finish
+            }
+            QUALITY_DIFF=$QUALITY_DIFF_T1
+        else
+            : > "$PRIVATE/tier1.block"
+        fi
+        if [[ -s $PRIVATE/tier1.block ]]; then
+            p_stage check fail --started now --ended now --inc-attempt --edge quality-block --tree "$CURRENT_TREE_HASH" --diff-lines "$QUALITY_DIFF"
+            STATE='NEEDS-PM: quality BLOCK in check'; finish
+        fi
+    fi
     CACHED_CHECK_RC=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" 2>/dev/null); CACHE_HIT=$?
     if [[ $CACHE_HIT == 0 ]]; then
         if [[ $CACHED_CHECK_RC == 0 ]]; then

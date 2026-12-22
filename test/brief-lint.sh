@@ -1202,4 +1202,54 @@ bash test/ok.sh
 out=$(lint_repo STAGES_EMPTY)
 ok "Stages empty header fails lint" "$(has "$out" "$R/docs/tasks/STAGES_EMPTY.md:2: Stages:")|$(status_of "$out")" "yes|1"
 
+
+# Consumer list warning for Risk: high / contract change; quality in Stages
+base_brief CONSUMERS_MISSING 'Size: M · Risk: high · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CONSUMERS_MISSING)
+ok "Risk: high brief without consumer list warns" "$(has "$out" 'warn: Consumers: Risk: high brief has no consumer list')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
+
+base_brief CONSUMERS_PRESENT 'Size: M · Risk: high · Consumers: `src/app.ts` -> `test/ok.sh` · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CONSUMERS_PRESENT)
+ok "Risk: high brief with Consumers header does not warn" "$(has "$out" 'warn: Consumers:')|$(summary_of "$out")|$(status_of "$out")" "no|lint: 0 errors, 0 warnings|0"
+
+base_brief CONTRACT_MISSING 'Size: M · Contract: yes · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CONTRACT_MISSING)
+ok "contract-change brief without consumer list warns" "$(has "$out" 'warn: Consumers: contract change brief has no consumer list')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
+
+base_brief CONTRACT_PRESENT 'Size: M · Contract: yes · Owns: `src/app.ts`' '## Consumers
+- `src/app.ts` -> `test/ok.sh`
+
+## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo CONTRACT_PRESENT)
+ok "contract-change brief with ## Consumers section does not warn" "$(has "$out" 'warn: Consumers:')|$(summary_of "$out")|$(status_of "$out")" "no|lint: 0 errors, 0 warnings|0"
+
+base_brief STAGES_QUALITY 'Size: M · Stages: code, review, quality · Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+out=$(lint_repo STAGES_QUALITY)
+ok "Stages: quality is a valid stage" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
 exit "$FAIL"

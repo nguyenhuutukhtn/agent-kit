@@ -28,7 +28,7 @@ USAGE = (
 )
 
 BASE_RE = re.compile(r"^(origin/)?[A-Za-z0-9._/-]+$")
-ALLOWED_STAGES = ("code", "verify", "test", "review", "join", "check", "pr")
+ALLOWED_STAGES = ("code", "verify", "test", "review", "quality", "join", "check", "pr")
 TOOL_NAMES = {"agy", "codex", "deepseek", "glm", "qwen", "claude"}
 BASH_KEYWORDS = {
     ":", ".", "[", "]", "[[", "]]", "{", "}", "!", "alias", "bg", "bind", "break", "builtin", "case",
@@ -432,6 +432,7 @@ class Linter:
             else:
                 self.split_acceptance = match.group(1).strip()
         self.check_stages(text)
+        self.check_consumers(text)
         self.check_bug(text)
         self.size_reason = self.size_warning(text)
         if size == "L":
@@ -450,6 +451,36 @@ class Linter:
         _, errors = parse_stages(text)
         for line_no, message in errors:
             self.error(f"{self.args.brief}:{line_no}: Stages", message)
+
+    def check_consumers(self, text: str) -> None:
+        if not self.has_contract_risk(text) or self.has_consumer_list(text):
+            return
+        reason = "Risk: high" if (header_segment(text, "Risk") or "").lower().startswith("high") else "contract change"
+        self.warn("Consumers", f"{reason} brief has no consumer list (add a Consumers: header or ## Consumers/## Impact section)")
+
+    def has_contract_risk(self, text: str) -> bool:
+        risk = header_segment(text, "Risk")
+        if risk and risk.lower().startswith("high"):
+            return True
+        contract = header_segment(text, "Contract")
+        if contract and contract.strip().lower() in ("yes", "true", "1", "contract"):
+            return True
+        return bool(re.search(r"\bcontract\s+change\b", header_text(text), re.I))
+
+    def has_consumer_list(self, text: str) -> bool:
+        header = header_segment(text, "Consumers")
+        if header and header.strip() and not TODO_RE.search(header):
+            return True
+        body = unfenced(text)
+        for name in ("Consumers", "Impact"):
+            match = re.search(r"^(#{2,6})[ \t]+" + name + r"[ \t]*$", body, re.M | re.I)
+            if not match:
+                continue
+            rest = body[match.end():]
+            rest = re.split(r"^#{1,2}[ \t]+", rest, maxsplit=1, flags=re.M)[0]
+            if rest.strip() and not TODO_RE.search(rest):
+                return True
+        return False
 
     def check_bug(self, text: str) -> None:
         bug = header_segment(text, "Bug")

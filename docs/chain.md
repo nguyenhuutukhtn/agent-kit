@@ -3,8 +3,11 @@
 `agent-chain` executes a fixed per-stage state machine for each task:
 
 ```text
-code -> verify -> (test || review) -> join -> check -> done
+code -> verify -> (test || review) -> [quality] -> join -> check -> done
 ```
+
+`quality` is present only when the repository's `.agent-kit.toml` sets `quality.enabled = true` (agent-kit enables it);
+repositories without that opt-in keep the original stage list and output.
 
 The PM intervenes only on `HELD` (worker question), `NEEDS-PM`, and the wave-end checkpoint.
 
@@ -35,7 +38,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 }
 ```
 
-- Stage names (ordered): `code`, `verify`, `test`, `review`, `join`, `check`.
+- Stage names (ordered): `code`, `verify`, `test`, `review`, `join`, `check`; with `quality.enabled = true` the ordered list is `code`, `verify`, `test`, `review`, `quality`, `join`, `check`.
 - Stage statuses: `pending`, `running`, `pass`, `fail`, `held`, `skipped`.
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
@@ -84,6 +87,70 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
   3. a next-higher active, non-ask-first coding model exists in `routing.coding_high`.
   Otherwise (or once the budget is spent) the chain ends in `NEEDS-PM`.
 
+## Quality Gate (Opt-in)
+
+Quality is configured by `[quality]` in the repository's `.agent-kit.toml` (all keys are documented in `docs/config.md`;
+thresholds, `exclude_paths` and `checklist` are per-repo with shipped defaults: `diff_lines = 1000`,
+`max_file_lines = 800`, `max_function_lines = 120`, `max_growth_lines = 100`, `max_growth_percent = 5`, `duplicate_lines = 8`, `literal_count = 5`, and the shipped
+exclude globs). The defaults follow the measured changed-line sizes of merged PRs #247-#254 (excluding generated
+files and test fixtures): 505, 10, 647, 697, 3214, 26, 64, 4291; 1000 separates the large #251/#254 diffs from the
+routine ones, while the tier 1 file/function limits sit above normal source files but below the 1015-2834 line
+outliers in #251/#254. Both tiers are off unless
+`quality.enabled = true`; a repo without it gets no quality stage and unchanged chain output.
+
+### Tier 1 (`check`)
+
+Tier 1 runs once per review cycle right after `review`/`quality` and before `join`, so a tier 1 BLOCK takes the same
+fix round as a tier 2 BLOCK (`join` fails with edge `quality-block`, the findings go to the coder). A rerun
+`--from check` runs it inside `check` instead (BLOCK there ends in `NEEDS-PM: quality BLOCK in check`). It measures
+the diff against the base branch (excluding `quality.exclude_paths`) and judges growth, not whole pre-existing files.
+Findings are `path:line — BLOCK|SHOULD|NOTE: <message>`:
+- a changed file over `quality.max_file_lines`, or a changed function over `quality.max_function_lines` that overlaps
+  added lines, is BLOCK when it is new or crossed the limit in this diff; one already over the limit in the base
+  branch may grow by up to max(`quality.max_growth_lines`, `quality.max_growth_percent` of its base size) per MR (SHOULD),
+  growth beyond that allowance is BLOCK (split the file/function), and no growth is ignored. Same-named functions are
+  matched to the base by name plus order of occurrence, so adding or removing a same-named function before a long one
+  can shift the match, and a renamed long function has base length 0 and is BLOCK;
+- a block of `quality.duplicate_lines` repeated lines is BLOCK only when the block overlaps added lines;
+- a new string literal repeated more than `quality.literal_count` times in added lines is SHOULD.
+
+Findings are printed in `build/logs/<ID>.chain.md` under `Quality findings:`. SHOULD/NOTE findings do not stop the
+chain. The measured changed-line count is recorded as `diff_lines` on the `quality` stage and the pipeline record.
+
+### Tier 2 (`quality`)
+
+When `quality.enabled = true` and `review` ran, the changed-line count (projected from the measured diff) selects the
+stage:
+- above `quality.diff_lines`, or when the brief's `Stages:` header lists `quality`, it runs a fresh-session reviewer
+  routed with `agent-route pick --role review --not-family <coder-family>` (never the coder's family);
+- at or below the threshold (and not listed), the stage is `status: "skipped"` with
+  `edge: "diff-below-threshold"` and the count in `diff_lines`;
+- `Stages:` omitting `quality` follows the threshold; unknown stage names still fail lint with
+  `Stages: unknown stage <name>`. With `--no-review`, `quality` is skipped with `edge: "no-review"`.
+
+The reviewer prompt is `share/prompts/quality` (override `<pm_dir>/prompts/quality`) plus a checklist: a configured
+`quality.checklist` path, else `<pm_dir>/prompts/quality-checklist.md` (`docs/prompts/quality-checklist.md`) when
+present, else the shipped `share/prompts/quality-checklist.md`. The checklist covers duplication, long files and
+functions, hard-coded values, extensibility, dead code, stale comments, test gaps, and the architecture rules read from
+the repository's `AGENTS.md` (never hard-coded in the tool). It also asks the reviewer to compare diff size with the
+brief's Output and to emit an `Impact:` section listing, for every changed public function, CLI flag, state/file
+format or config key, its consumers found by search and the covering test or `none`; an uncovered consumer is SHOULD,
+or BLOCK for a contract change.
+
+### Findings and Levels
+
+Quality findings carry one level:
+- BLOCK: the quality stage fails with `edge: "quality-block"`, and only BLOCK counts as `VERDICT: FIX` and triggers a
+  fix round (joining the findings from review/tester);
+- SHOULD: reported in the chain report and in the PR body (`**Quality (SHOULD):** ...`, and `## Quality findings
+  (SHOULD)` in full PR bodies);
+- NOTE: appended to the chain report only (`Quality findings:` in `build/logs/<ID>.chain.md`).
+
+The tester prompt (`share/prompts/test`) asks for at least one regression test for a consumer outside the brief's Owns
+on `Size: M`/`L` or `Risk: high` briefs. `agent-brief lint` warns (`warn: Consumers: ...`) when a brief with
+`Risk: high` or a contract change (`Contract: yes` header or "contract change" in the header) has no consumer list
+(a `Consumers:` header or non-empty `## Consumers` / `## Impact` section).
+
 ## Check Stage & Caching
 
 - After `join` passes (or after `verify` on `--no-review`), `check` runs `agent-task check <ID>`.
@@ -92,7 +159,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Rerun & Crash Recovery
 
 ```sh
-agent-chain --rerun <ID> --from code|verify|gate|test|review|join|check
+agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 ```
 
 - Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
@@ -110,7 +177,7 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|join|check
 
 ## `Stages:` Brief Header
 
-- An optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) lists which pipeline stages run. Allowed names: `code`, `verify`, `test`, `review`, `join`, `check`, `pr`.
+- An optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) lists which pipeline stages run. Allowed names: `code`, `verify`, `test`, `review`, `quality`, `join`, `check`, `pr`.
 - Unknown stage names fail `agent-brief lint` (and `agent-chain`) with `<file>:<line>: Stages: unknown stage <name>`.
 - When `Stages:` is present, omitted optional stages (`test`, `review`, `check`) are marked `status: "skipped"` with `edge: "not-in-stages"`; a skipped `test` is shown in the summary as `test: skipped (not-in-stages)`. Listing `test` on a `Size: S` task is honored unless `--no-tester` is passed.
 - When `Stages:` is omitted, existing Size/Risk defaults apply (`Size: S` skips `test` with `edge: "size-S"` and summary `test: skipped (size-S)`; `Size: M`/`L` or `Risk: high` runs `test` unless `--no-tester` is passed).

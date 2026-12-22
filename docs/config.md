@@ -44,6 +44,16 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | tracker.retest_transition | "" | Meegle workflow transition ID to move a fixed bug to retest after commenting; empty posts comment only. |
 | tracker.deploy_check | "" | Shell command run via `bash -c` from the repo root (or once at the workspace root) before reporting; non-zero skips reporting without failing `done`. |
 | tracker.deploy_env | "" | Environment name shown in `**Fixed on …**`; empty uses `<base branch> (not deployed yet)`. |
+| quality.enabled | false | Opt-in switch for both quality tiers: the tier 1 static gate in `check` and the tier 2 `quality` stage after review. Agent-kit's own `.agent-kit.toml` enables it. |
+| quality.diff_lines | 1000 | Tier 2 trigger: a diff with more changed lines than this (base..worktree, excluding `quality.exclude_paths`) runs the `quality` stage. A brief's `Stages:` header listing `quality` forces it regardless of size. |
+| quality.max_file_lines | 800 | Tier 1 finding when a changed file has more lines than this. |
+| quality.max_function_lines | 120 | Tier 1 finding when a function in a changed file has more lines than this. |
+| quality.max_growth_lines | 100 | A file/function already over its limit in the base branch may grow by max(this, `max_growth_percent` of its base size) per MR (SHOULD); more is BLOCK. 0 is allowed (0 with `max_growth_percent` 0 = no growth allowed). |
+| quality.max_growth_percent | 5 | Percent of the base size used in the growth allowance above. 0 is allowed. |
+| quality.duplicate_lines | 8 | Tier 1 finding when a block of this many normalized lines repeats. |
+| quality.literal_count | 5 | Tier 1 SHOULD finding when a string literal newly added on the diff repeats more than this count. |
+| quality.exclude_paths | [...] | `fnmatch` globs ignored by quality diff measurement and tier 1 (shipped defaults skip generated files, lockfiles, state docs, reports and test fixtures). |
+| quality.checklist | "" | Optional checklist path relative to the repo root; empty uses `<pm_dir>/prompts/quality-checklist.md` (default `docs/prompts/quality-checklist.md`) when present, else the shipped checklist. |
 
 
 Codex writing workers without cache flags, DeepSeek/GLM, Qwen, and agy writing workers on file-token accounts request the shared jail. Jailed agy runs have full permissions; the default keyring account and other unjailed agy runs use the allow-list. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.

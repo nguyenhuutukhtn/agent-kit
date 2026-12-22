@@ -130,6 +130,10 @@ pr_task() {
                 if [[ -n $delta_out ]]; then printf '%s\n' "$delta_out"; fi
                 if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
             fi
+            if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+                quality_should=$(python3 "${safe_file%/*}/quality.py" findings SHOULD <"$chain_file" 2>/dev/null || true)
+                if [[ -n $quality_should ]]; then echo; echo "## Quality findings (SHOULD)"; echo; printf '%s\n' "$quality_should"; fi
+            fi
             if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
         } >"$body_file"
     else

@@ -153,6 +153,27 @@ case "$name" in
             fi
             exit 0
         fi
+        if [[ "$id" == *-quality ]]; then
+            base_id=${id%-quality}
+            n=0; [[ -f "$T/quality-count.$base_id" ]] && n=$(cat "$T/quality-count.$base_id")
+            n=$((n + 1)); echo "$n" > "$T/quality-count.$base_id"
+            printf '%s\n' "$prompt" > "$T/quality-prompt.$base_id.$n"
+            printf '%s\t%s\n' "$name" "$model" > "$T/quality-runner.$base_id.$n"
+            verdict=${FAKE_QUALITY_VERDICT:-PASS}
+            if [[ $n -eq 2 && -n ${FAKE_QUALITY_VERDICT_2:-} ]]; then verdict=$FAKE_QUALITY_VERDICT_2; fi
+            {
+                echo 'session: qual-sess'
+                case "$verdict" in
+                    PASS) printf 'Impact:\nnone\nVERDICT: PASS\n' ;;
+                    SHOULD) printf 'Impact:\n- app.txt -> test/ok -> none\napp.txt:1 — SHOULD: dedupe helper\napp.txt:2 — NOTE: report note only\nVERDICT: FIX\n' ;;
+                    BLOCK) printf 'Impact:\n- app.txt contract -> test/ok -> none\napp.txt:1 — BLOCK: contract consumer has no test\nVERDICT: FIX\n' ;;
+                    BLOCK_SHOULD) printf 'Impact:\n- app.txt contract -> test/ok -> none\napp.txt:1 — BLOCK: contract consumer has no test\napp.txt:2 — SHOULD: also simplify\nVERDICT: FIX\n' ;;
+                    IMPACT) printf 'Impact:\n- app.txt -> app.txt:1 -> test/ok\nVERDICT: PASS\n' ;;
+                esac
+            } > "build/logs/$id.out"
+            echo 'session: qual-sess' >> "build/logs/$id.log"
+            exit 0
+        fi
         if [[ "$id" == *-review || "$role" == review ]]; then
             base_id=${id%-review}
             n=0; [[ -f "$T/review-count.$base_id" ]] && n=$(cat "$T/review-count.$base_id")
@@ -231,10 +252,11 @@ reset_repo() {
     rm -f .agent-kit.toml
     rm -rf build/logs docs/prompts docs/reports docs/custom test/accept.sh
     mkdir -p build/logs
-    rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/coder-count.* "$T"/pick-calls.log
+    rm -f "$T/calls" "$T"/task-check-count.* "$T"/route-count.* "$T"/test-count.* "$T"/review-count.* "$T"/quality-count.* "$T"/quality-prompt.* "$T"/quality-runner.* "$T"/coder-count.* "$T"/pick-calls.log
     rm -f "$AGENT_RUNS_DIR"/chains/*.json "$AGENT_RUNS_DIR"/chains/*.entry "$AGENT_RUNS_DIR"/chains/*.pipeline.json "$AGENT_RUNS_DIR"/chains/*.check.json
     unset FAKE_TASK_CHECK_FAIL FAKE_FIX_TOUCH FAKE_TEST_SLEEP FAKE_TEST_VERDICT FAKE_TEST_VERDICT_2 FAKE_TEST_VERDICT_3
     unset FAKE_REVIEW_GATE FAKE_REVIEW_SLEEP FAKE_REVIEW_VERDICT FAKE_REVIEW_VERDICT_2 FAKE_REVIEW_VERDICT_3
+    unset FAKE_QUALITY_VERDICT FAKE_QUALITY_VERDICT_2
     unset FAKE_CODER_SLEEP FAKE_CODER_ASK_NOWAIT FAKE_CODER_TOUCH_ON_RESUME FAKE_CODER_REPORT FAKE_CODER_EXIT
     unset FAKE_ROUTE_PICK_SCRIPT FAKE_PICK_ASK_CODE
 }
@@ -2295,5 +2317,484 @@ labels = [x[0] for x in files]
 assert 'build/logs/REP.out' in labels and 'docs/custom/REP.md' in labels, labels
 PY
 ok "acceptance gate report path named by the brief is read" "$gate_path_ok"
+
+
+# ==============================================================================
+# Quality gate: tier 1, tier 2 threshold and stage, levels, opt-in, second repo
+# ==============================================================================
+quality_cfg() { # $1 = extra quality lines
+    {
+        printf '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nexclude_paths = [".agent-kit.toml", "build/*", "excluded/*"]\n'
+        printf '%s\n' "$1"
+    } > .agent-kit.toml
+}
+
+# Q1. Tier 1 BLOCK: changed file over max_file_lines -> path:line finding, check fails
+reset_repo
+quality_cfg 'diff_lines = 100
+max_file_lines = 5
+max_function_lines = 100
+duplicate_lines = 100
+literal_count = 100'
+mkdir -p src
+printf 'one\ntwo\nthree\nfour\nfive\nsix\n' > src/long.ts
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+"$SOURCE/bin/agent-chain" Q1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q1 prompt >"$T/q1.out" 2>"$T/q1.err"
+q1_rc=$?
+q1_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q1.pipeline.json" <<'PYQ1' && q1_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'quality', 'join', 'check'], p['stages']
+assert p['state'] == 'NEEDS-PM: FIX after one fix round', p
+assert p['fix_rounds'] == 1 and s['code']['edge'] == 'fix-round-1', p
+assert s['join']['status'] == 'fail' and s['join']['edge'] == 'quality-block', s['join']
+assert s['check']['status'] == 'pending', s['check']
+assert s['quality']['status'] == 'skipped' and s['quality']['edge'] == 'diff-below-threshold', s['quality']
+assert isinstance(p.get('diff_lines'), int) and s['quality'].get('diff_lines') == p['diff_lines'], p
+PYQ1
+q1_sum=$(cat build/logs/Q1.chain.md 2>/dev/null || true)
+ok "tier 1 BLOCK finding has path:line and level and takes the same fix round as tier 2" "$([[ $q1_rc -eq 6 && $q1_ok -eq 1 && "$q1_sum" == *"src/long.ts:6 — BLOCK:"* ]] && echo 1 || echo 0)"
+
+# Q2. Tier 1 SHOULD: repeated new literal reported without failing check
+reset_repo
+quality_cfg 'diff_lines = 100
+max_file_lines = 100
+max_function_lines = 100
+duplicate_lines = 100
+literal_count = 2'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nx = "repeat-me"\ny = "repeat-me"\nz = "repeat-me"\n' > app.txt
+"$SOURCE/bin/agent-chain" Q2 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q2 prompt >"$T/q2.out" 2>"$T/q2.err"
+q2_rc=$?
+q2_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q2.pipeline.json" <<'PYQ2' && q2_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['check']['status'] == 'pass', s['check']
+PYQ2
+q2_sum=$(cat build/logs/Q2.chain.md 2>/dev/null || true)
+ok "tier 1 SHOULD literal finding reported by level without failing check" "$([[ $q2_rc -eq 0 && $q2_ok -eq 1 && "$q2_sum" == *"app.txt:"*" — SHOULD: literal"* && "$q2_sum" != *" — BLOCK: literal"* ]] && echo 1 || echo 0)"
+
+# Q3. Diff below threshold: quality stage skipped with edge and changed-line count recorded
+reset_repo
+quality_cfg 'diff_lines = 1000
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+printf 'v1\nline2\nline3\n' > app.txt
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+exp_lines=$(python3 "$SOURCE/lib/quality.py" diff-lines "$T/repo" "$T/repo")
+"$SOURCE/bin/agent-chain" Q3 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q3 prompt >"$T/q3.out" 2>"$T/q3.err"
+q3_rc=$?
+q3_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q3.pipeline.json" "$exp_lines" "$T" <<'PYQ3' && q3_ok=1 || true
+import json, os, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['quality']['status'] == 'skipped' and s['quality']['edge'] == 'diff-below-threshold', s['quality']
+assert s['quality'].get('diff_lines') == int(sys.argv[2]) and p.get('diff_lines') == int(sys.argv[2]), (s['quality'], p)
+assert not os.path.exists(os.path.join(sys.argv[3], 'quality-count.Q3')), 'quality reviewer must not run'
+PYQ3
+q3_sum=$(cat build/logs/Q3.chain.md 2>/dev/null || true)
+ok "diff below threshold skips quality with edge diff-below-threshold and records changed lines" "$([[ $q3_rc -eq 0 && $q3_ok -eq 1 && "$q3_sum" == *"quality: skipped (diff-below-threshold, $exp_lines changed lines)"* ]] && echo 1 || echo 0)"
+
+# Q4. Diff above threshold runs quality: fresh review route, different family, checklist and Impact prompt
+reset_repo
+quality_cfg 'diff_lines = 1
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\nline3\n' > app.txt
+export FAKE_QUALITY_VERDICT=PASS
+"$SOURCE/bin/agent-chain" Q4 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q4 prompt >"$T/q4.out" 2>"$T/q4.err"
+q4_rc=$?
+q4_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q4.pipeline.json" "$T" <<'PYQ4' && q4_ok=1 || true
+import json, os, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['quality']['status'] == 'pass' and s['quality']['edge'] == 'verdict-pass', s['quality']
+assert s['quality'].get('diff_lines') == p.get('diff_lines') and p['diff_lines'] > 1, p
+assert int(open(os.path.join(sys.argv[2], 'quality-count.Q4')).read()) == 1
+assert s['quality']['agent'] == 'deepseek' and s['quality']['agent'] != s['code']['agent'], (s['quality'], s['code'])
+calls = open(os.path.join(sys.argv[2], 'calls')).read().splitlines()
+pick_lines = [line for line in calls if line.startswith('agent-route\tpick') and '--role\treview' in line]
+assert any('--not-family\tgemini' in line for line in pick_lines), pick_lines
+prompt = open('build/logs/Q4.quality.prompt', encoding='utf-8').read()
+assert 'Duplicated code or logic' in prompt and 'Impact:' in prompt, prompt[:400]
+assert 'AGENTS.md' in prompt
+PYQ4
+q4_sum=$(cat build/logs/Q4.chain.md 2>/dev/null || true)
+ok "diff above threshold runs quality after review with different-family route and checklist/Impact prompt" "$([[ $q4_rc -eq 0 && $q4_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# Q5. Stages: quality forces the stage on even below threshold
+reset_repo
+quality_cfg 'diff_lines = 1000
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\n' > app.txt
+cat > "$T/brief-qstage.md" <<'MD'
+# QSTAGE — forced quality stage
+Size: S · Stages: code, review, quality · Owns: `app.txt`
+## Output
+- Add greeting output
+## Verify
+```sh
+true
+```
+MD
+export FAKE_QUALITY_VERDICT=PASS
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+"$SOURCE/bin/agent-chain" Q5 --brief "$T/brief-qstage.md" --reviewer deepseek -- agent-agy Q5 prompt >"$T/q5.out" 2>"$T/q5.err"
+q5_rc=$?
+q5_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q5.pipeline.json" <<'PYQ5' && q5_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['quality']['status'] == 'pass', s['quality']
+PYQ5
+ok "Stages: quality forces quality on below threshold" "$([[ $q5_rc -eq 0 && $q5_ok -eq 1 && -f "$T/quality-count.Q5" ]] && echo 1 || echo 0)"
+
+# Q6. Levels: BLOCK triggers a fix round; SHOULD/NOTE alone never count as FIX and land per level
+reset_repo
+quality_cfg 'diff_lines = 1
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\nline3\n' > app.txt
+export FAKE_QUALITY_VERDICT=BLOCK
+export FAKE_QUALITY_VERDICT_2=PASS
+"$SOURCE/bin/agent-chain" Q6 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q6 prompt >"$T/q6.out" 2>"$T/q6.err"
+q6_rc=$?
+q6_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q6.pipeline.json" "$T" <<'PYQ6' && q6_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+assert p['state'] == 'READY (1 fix round)', p
+assert p['fix_rounds'] == 1, p
+assert int(open(sys.argv[2] + '/route-count.Q6').read()) == 1
+assert int(open(sys.argv[2] + '/quality-count.Q6').read()) == 2
+PYQ6
+ok "quality BLOCK triggers a fix round (coder and quality rerun)" "$([[ $q6_rc -eq 0 && $q6_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# Q6b. Findings from round 1 are not shown after a clean fix round
+reset_repo
+quality_cfg 'diff_lines = 1
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\nline3\n' > app.txt
+export FAKE_QUALITY_VERDICT=BLOCK
+export FAKE_QUALITY_VERDICT_2=PASS
+"$SOURCE/bin/agent-chain" Q6B --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q6B prompt >"$T/q6b.out" 2>"$T/q6b.err"
+q6b_rc=$?
+q6b_sum=$(cat build/logs/Q6B.chain.md 2>/dev/null || true)
+ok "QUALITY_FINDINGS is emptied each review cycle (no stale findings after a fix round)" "$([[ $q6b_rc -eq 0 && "$q6b_sum" == *"READY"* && "$q6b_sum" != *"Quality findings:"* ]] && echo 1 || echo 0)"
+unset FAKE_QUALITY_VERDICT FAKE_QUALITY_VERDICT_2
+
+reset_repo
+quality_cfg 'diff_lines = 1
+max_file_lines = 1000
+max_function_lines = 1000
+duplicate_lines = 1000
+literal_count = 1000'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\nline3\n' > app.txt
+export FAKE_QUALITY_VERDICT=SHOULD
+"$SOURCE/bin/agent-chain" Q7 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q7 prompt >"$T/q7.out" 2>"$T/q7.err"
+q7_rc=$?
+q7_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q7.pipeline.json" "$T" <<'PYQ7' && q7_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert p['fix_rounds'] == 0, p
+assert int(open(sys.argv[2] + '/coder-count.Q7').read()) == 1
+assert s['quality']['status'] == 'pass', s['quality']
+PYQ7
+q7_sum=$(cat build/logs/Q7.chain.md 2>/dev/null || true)
+pr_body=$(bash -c 'lib=$1; shift; source "$lib/task-common.sh"; pr_short_body "$@"' _ "$SOURCE/lib" "$T/brief-s.md" docs/tasks/Q7.md Q7 "$T/repo" main repo "$T/repo/build/logs/Q7.out" "$T/repo/build/logs/Q7.chain.md" none)
+ok "SHOULD/NOTE alone pass (no FIX), SHOULD lands in PR body, NOTE only in report" "$([[ $q7_rc -eq 0 && $q7_ok -eq 1 && "$q7_sum" == *"app.txt:1 — SHOULD: dedupe helper"* && "$q7_sum" == *"app.txt:2 — NOTE: report note only"* && "$pr_body" == *"**Quality (SHOULD):**"* && "$pr_body" == *"app.txt:1 — SHOULD: dedupe helper"* && "$pr_body" != *"report note only"* ]] && echo 1 || echo 0)"
+unset FAKE_QUALITY_VERDICT FAKE_QUALITY_VERDICT_2
+
+# Q8. Opt-in disabled repo runs neither tier and keeps the original stage list/output
+reset_repo
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+printf 'v1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\n' > app.txt
+cat > huge.txt <<'TXT'
+same
+same
+same
+same
+same
+same
+same
+same
+same
+TXT
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+"$SOURCE/bin/agent-chain" Q8 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q8 prompt >"$T/q8.out" 2>"$T/q8.err"
+q8_rc=$?
+q8_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/Q8.pipeline.json" <<'PYQ8' && q8_ok=1 || true
+import json, sys
+p = json.load(open(sys.argv[1]))
+assert p['state'] == 'READY', p
+assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'join', 'check'], p['stages']
+assert 'quality_enabled' not in p and 'diff_lines' not in p, p
+PYQ8
+q8_sum=$(cat build/logs/Q8.chain.md 2>/dev/null || true)
+ok "repo without quality.enabled runs neither tier and keeps unchanged chain output" "$([[ $q8_rc -eq 0 && $q8_ok -eq 1 && "$q8_sum" != *"Quality findings"* && "$q8_sum" != *"quality:"* && ! -f "$T/quality-count.Q8" ]] && echo 1 || echo 0)"
+
+# Q9. Second repo (different language) uses its own thresholds, excluded paths and checklist
+OTHER="$T/other-repo"
+mkdir -p "$OTHER/src" "$OTHER/excluded" "$OTHER/docs"
+(
+    cd "$OTHER" || exit 1
+    git init -q
+    git config user.email test@example.com
+    git config user.name test
+    cat > .agent-kit.toml <<'TOML'
+[repo]
+base_branch = "main"
+
+[quality]
+enabled = true
+diff_lines = 1
+max_file_lines = 4
+max_function_lines = 100
+duplicate_lines = 10
+literal_count = 1
+exclude_paths = ["excluded/*", "build/*", ".agent-kit.toml"]
+checklist = "docs/custom-checklist.md"
+TOML
+    cat > docs/custom-checklist.md <<'MD'
+# Custom python checklist
+PYTHON-REPO-CHECKLIST-MARKER: no eval.
+MD
+    printf 'base = 1\n' > app.py
+    git add -A && git commit -qm base
+    git branch -M main
+    git remote add origin "$OTHER"
+    git update-ref refs/remotes/origin/main HEAD
+    mkdir -p build/logs
+)
+cat > "$T/qother-brief.md" <<'MD'
+# QOTHER — python repo
+Size: S · Owns: `app.py`
+## Output
+- Add greeting output
+## Verify
+```sh
+true
+```
+MD
+(
+    cd "$OTHER" || exit 1
+    printf 'base = "py-literal-repeat"\nother = "py-literal-repeat"\nvalue = 1\n' > app.py
+    printf 'a = 1\na = 1\na = 1\na = 1\na = 1\na = 1\na = 1\na = 1\na = 1\na = 1\n' > excluded/huge.py
+    export FAKE_CODER_REPORT='- Add greeting output — app.py:1\n'
+    export FAKE_QUALITY_VERDICT=PASS
+    "$SOURCE/bin/agent-chain" QOTHER --brief "$T/qother-brief.md" --reviewer deepseek -- agent-agy QOTHER prompt >"$T/qother.out" 2>"$T/qother.err"
+)
+q9_rc=$?
+q9_ok=0
+python3 - "$AGENT_RUNS_DIR/chains/QOTHER.pipeline.json" "$OTHER" "$T" <<'PYQ9' && q9_ok=1 || true
+import json, os, sys
+p = json.load(open(sys.argv[1]))
+other = sys.argv[2]
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['quality']['status'] == 'pass' and s['quality']['diff_lines'] == 4, (s['quality'], p)
+assert int(open(os.path.join(sys.argv[3], 'quality-count.QOTHER')).read()) == 1
+prompt = open(os.path.join(other, 'build/logs/QOTHER.quality.prompt'), encoding='utf-8').read()
+assert 'PYTHON-REPO-CHECKLIST-MARKER' in prompt and 'Code quality checklist' not in prompt, prompt[:300]
+report = open(os.path.join(other, 'build/logs/QOTHER.chain.md'), encoding='utf-8').read()
+assert 'app.py:1 — SHOULD: literal' in report, report
+assert 'excluded/huge.py' not in report, report
+PYQ9
+ok "second repo of another language uses its own thresholds, excluded paths and checklist" "$([[ $q9_rc -eq 0 && $q9_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# Q10. Tester prompt asks for a regression test for a consumer outside Owns on M/L/risky
+reset_repo
+export FAKE_TEST_VERDICT=PASS
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
+"$SOURCE/bin/agent-chain" Q10 --brief "$T/brief-nt-m.md" --reviewer deepseek -- agent-agy Q10 prompt >"$T/q10.out" 2>"$T/q10.err"
+q10_rc=$?
+q10_prompt=$(cat "$T/test-prompt.Q10.1" 2>/dev/null || true)
+ok "tester prompt asks for a consumer regression test outside Owns on M/L/risky tasks" "$([[ $q10_rc -eq 0 && "$q10_prompt" == *"regression test"* && "$q10_prompt" == *"outside the brief's Owns"* ]] && echo 1 || echo 0)"
+unset FAKE_TEST_VERDICT
+
+# Q11. Tier 1 judges growth: pre-existing long files/functions/duplicates do not BLOCK; added ones do
+qg_dir="$T/qg"; rm -rf "$qg_dir"; mkdir -p "$qg_dir"
+python3 - "$SOURCE/lib" "$qg_dir" <<'PYQ11' && q11_ok=1 || q11_ok=0
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+wt = sys.argv[2]
+def git(*a): subprocess.run(["git", "-C", wt, *a], check=True, capture_output=True)
+def put(path, text):
+    with open(os.path.join(wt, path), "w") as f: f.write(text)
+git("init", "-q", "-b", "main"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+put(".agent-kit.toml", '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nmax_file_lines = 20\nmax_function_lines = 10\nduplicate_lines = 4\nliteral_count = 100\n')
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(30)))
+put("fn.py", "def long_one():\n" + "".join(f"    a{i} = {i}\n" for i in range(14)))
+dup = "".join(f"dup line {i}\n" for i in range(4))
+put("d.py", dup + "pad = 1\n" + dup)
+git("add", "-A"); git("commit", "-qm", "base")
+# touch pre-existing offenders without crossing a limit newly
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(30)) + "extra = 1\n")
+put("fn.py", "def long_one():\n" + "".join(f"    a{i} = {i}\n" for i in range(14)) + "    tail = 1\n")
+put("d.py", dup + "pad = 1\n" + dup + "more = 1\n")
+res = quality.tier1_findings(wt, wt)["findings"]
+blocks = [f for f in res if f["level"] == "BLOCK"]
+assert not blocks, blocks
+shoulds = {(f["path"]) for f in res if f["level"] == "SHOULD"}
+assert {"big.py", "fn.py"} <= shoulds, res
+# new offenders still BLOCK: new long file, new long function, newly added duplicate block
+put("new.py", "".join(f"y{i} = {i}\n" for i in range(25)))
+put("d2.py", "pad = 1\n" + dup + "other = 2\n" + dup)
+res = quality.tier1_findings(wt, wt)["findings"]
+blocks = {(f["path"]) for f in res if f["level"] == "BLOCK"}
+assert {"new.py", "d2.py"} <= blocks and "d.py" not in blocks and "big.py" not in blocks, res
+PYQ11
+ok "tier 1 judges growth: pre-existing long file/function/duplicate not BLOCK, new ones BLOCK" "$q11_ok"
+
+# Q12. One shared finding-line parser: bullets/backticks stripped, level filter, CLI used by the PR body
+python3 - "$SOURCE/lib" <<'PYQ12' && q12_ok=1 || q12_ok=0
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+text = "- `a/b.py:3` — SHOULD: x\n1. c.py:4 — BLOCK: y\nnoise\nd.py:5 — NOTE: z\n"
+assert quality.finding_lines(text, "SHOULD") == ["a/b.py:3 — SHOULD: x"], quality.finding_lines(text, "SHOULD")
+assert len(quality.finding_lines(text)) == 3
+out = subprocess.run([sys.executable, sys.argv[1] + "/quality.py", "findings", "BLOCK"], input=text, capture_output=True, text=True).stdout
+assert out == "c.py:4 — BLOCK: y\n", out
+PYQ12
+ok "shared quality finding-line parser (finding_lines + findings subcommand)" "$q12_ok"
+unset q11_ok q12_ok
+
+# Q13. Growth allowance for already-over-limit files/functions: within = SHOULD, beyond = BLOCK, same-named functions kept apart
+qa_dir="$T/qa"; rm -rf "$qa_dir"; mkdir -p "$qa_dir"
+python3 - "$SOURCE/lib" "$qa_dir" <<'PYQ13' && q13_ok=1 || q13_ok=0
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+wt = sys.argv[2]
+def git(*a): subprocess.run(["git", "-C", wt, *a], check=True, capture_output=True)
+def put(path, text):
+    with open(os.path.join(wt, path), "w") as f: f.write(text)
+def fn(name, n): return f"def {name}():\n" + "".join(f"    a{i} = {i}\n" for i in range(n - 1))
+git("init", "-q", "-b", "main"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+put(".agent-kit.toml", '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nmax_file_lines = 20\nmax_function_lines = 10\nmax_growth_lines = 5\nmax_growth_percent = 10\nduplicate_lines = 50\nliteral_count = 100\n')
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(100)))
+put("fn.py", fn("long_one", 50))
+put("same.py", fn("dup", 50) + fn("dup", 5))
+git("add", "-A"); git("commit", "-qm", "base")
+def levels():
+    out = {}
+    for f in quality.tier1_findings(wt, wt)["findings"]: out.setdefault(f["path"], set()).add(f["level"])
+    return out
+# allowance = max(5, 10%) = 10 for 100-line file, 5 for 50-line function
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(110)))
+put("fn.py", fn("long_one", 55))
+assert levels() == {"big.py": {"SHOULD"}, "fn.py": {"SHOULD"}}, levels()
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(111)))
+put("fn.py", fn("long_one", 56))
+assert levels() == {"big.py": {"BLOCK"}, "fn.py": {"BLOCK"}}, levels()
+# no growth is ignored
+put("big.py", "".join(f"x{i} = {i}\n" for i in range(100)))
+put("fn.py", fn("long_one", 50))
+assert levels() == {}, levels()
+# same-named functions: growing the short one past the limit is a BLOCK (new offender), not judged against the long one
+put("same.py", fn("dup", 50) + fn("dup", 30))
+assert levels() == {"same.py": {"BLOCK"}}, levels()
+PYQ13
+ok "tier 1 growth allowance: within max(lines, percent) SHOULD, beyond BLOCK (file and function), same-named functions kept apart" "$q13_ok"
+unset q13_ok
+
+qb_dir="$T/qb"; rm -rf "$qb_dir"; mkdir -p "$qb_dir"
+python3 - "$SOURCE/lib" "$qb_dir" <<'PYQ14' && q14_ok=1 || q14_ok=0
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+wt = sys.argv[2]
+def git(*a): subprocess.run(["git", "-C", wt, *a], check=True, capture_output=True)
+def put(path, text):
+    with open(os.path.join(wt, path), "w") as f: f.write(text)
+def lines(n): return "".join(f"x{i} = {i}\n" for i in range(n))
+def fn(name, n): return f"def {name}():\n" + "".join(f"    a{i} = {i}\n" for i in range(n - 1))
+def levels():
+    out = {}
+    for f in quality.tier1_findings(wt, wt)["findings"]: out.setdefault(f["path"], set()).add(f["level"])
+    return out
+git("init", "-q", "-b", "main"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+cfg = '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nmax_file_lines = 20\nmax_function_lines = 10\nmax_growth_lines = 0\nmax_growth_percent = 5\nduplicate_lines = 50\nliteral_count = 100\n'
+put(".agent-kit.toml", cfg)
+put("big.py", lines(100))
+git("add", "-A"); git("commit", "-qm", "base")
+# new file over the limit with no base copy is BLOCK
+put("new.py", lines(30))
+assert levels() == {"new.py": {"BLOCK"}}, levels()
+os.remove(os.path.join(wt, "new.py"))
+# percent branch wins and is non-integer: 5% of 101 = 5.05 -> 106 grows by 5 (SHOULD), 107 by 6 (BLOCK)
+git("rm", "-q", "big.py"); put("big.py", lines(101)); git("add", "-A"); git("commit", "-qm", "b101")
+put("big.py", lines(106))
+assert levels() == {"big.py": {"SHOULD"}}, levels()
+put("big.py", lines(107))
+assert levels() == {"big.py": {"BLOCK"}}, levels()
+# 0/0 means no growth allowed: any growth is BLOCK
+put(".agent-kit.toml", cfg.replace("max_growth_percent = 5", "max_growth_percent = 0"))
+put("big.py", lines(102))
+assert levels() == {"big.py": {"BLOCK"}}, levels()
+# missing base commit is treated as base size 0
+orig = quality.base_commit
+quality.base_commit = lambda wt, b: None
+try:
+    put("untracked.py", lines(30))
+    r = quality.tier1_findings(wt, wt)["findings"]
+    assert any(f["path"] == "untracked.py" and f["level"] == "BLOCK" for f in r), r
+finally:
+    quality.base_commit = orig
+PYQ14
+ok "tier 1: new file over limit BLOCK, percent branch non-integer (5% of 101), 0/0 growth, missing base = size 0" "$q14_ok"
+unset q14_ok
+cfgd="$T/cfgzero"; rm -rf "$cfgd"; mkdir -p "$cfgd/ok" "$cfgd/bad" "$cfgd/neg"
+printf '[quality]\nmax_growth_lines = 0\nmax_growth_percent = 0\n' > "$cfgd/ok/.agent-kit.toml"
+printf '[quality]\nmax_file_lines = 0\n' > "$cfgd/bad/.agent-kit.toml"
+printf '[quality]\nmax_growth_lines = -1\n' > "$cfgd/neg/.agent-kit.toml"
+python3 - "$SOURCE/lib" "$cfgd" <<'PYQ15' && q15_ok=1 || q15_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import config
+d = sys.argv[2]
+v = config.load(d + "/ok", "repo")
+assert v["quality.max_growth_lines"] == 0 and v["quality.max_growth_percent"] == 0, v
+for name in ("bad", "neg"):
+    try: config.load(d + "/" + name, "repo")
+    except config.ConfigError: pass
+    else: raise AssertionError(name)
+PYQ15
+ok "quality.max_growth_lines/percent accept 0; other quality ints and negatives rejected" "$q15_ok"
+unset q15_ok
 
 exit "$FAIL"

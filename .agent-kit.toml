@@ -12,3 +12,6 @@ max_workers = 0
 
 [agents]
 allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude", "opencode"]
+
+[quality]
+enabled = true

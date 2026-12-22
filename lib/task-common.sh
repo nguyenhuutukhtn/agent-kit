@@ -160,8 +160,11 @@ PYCODE
 }
 
 pr_short_body() {
-    python3 - "$@" <<'PYCODE'
+    AK_LIB_DIR=${BASH_SOURCE[0]%/*} python3 - "$@" <<'PYCODE'
 import os, re, shlex, subprocess, sys
+
+sys.path.insert(0, os.environ["AK_LIB_DIR"])
+import quality
 
 (
     brief_file,
@@ -437,6 +440,7 @@ def parse_chain_log(text: str) -> tuple[str, str, int, int]:
 brief_text = read_text(brief_file)
 report_text = read_text(report_file)
 chain_text = read_text(chain_file)
+should_lines = [clean_worker_text(CTRL_RE.sub("", line).strip(), 200) for line in quality.finding_lines(chain_text, "SHOULD")]
 
 goal = first_sentence(extract_section(brief_text, "Goal"))
 owner_check = brief_device_check(brief_text)
@@ -478,6 +482,12 @@ if check_parts:
 meta.append(f"**Owner check:** {owner_check}")
 if risks:
     meta.append("**Risks / follow-ups:** " + "; ".join(risks))
+if should_lines:
+    shown = should_lines[:5]
+    text = "**Quality (SHOULD):** " + " · ".join(shown)
+    if len(should_lines) > len(shown):
+        text += f" (+{len(should_lines) - len(shown)} more)"
+    meta.append(text)
 if body_mode == "workspace":
     ws_ver = re.sub(r"\s+", " ", ws_version).strip()
     if ws_ver:
