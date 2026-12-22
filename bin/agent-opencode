@@ -134,6 +134,39 @@ umask 077
 SCRATCH="$ROOT/build/scratch/$ID/opencode"
 mkdir -p "$SCRATCH/config/opencode" "$SCRATCH/data" "$SCRATCH/cache" "$SCRATCH/home" || exit 2
 chmod 700 "$SCRATCH" "$SCRATCH/config" "$SCRATCH/config/opencode" "$SCRATCH/data" "$SCRATCH/cache" "$SCRATCH/home" || exit 2
+if [[ "$MODEL" == opencode-go/?* ]]; then
+    trap 'rm -f "$SCRATCH/data/opencode/auth.json"' EXIT
+    python3 - "$HOME/.local/share/opencode/auth.json" "$SCRATCH/data/opencode/auth.json" <<'PY'
+import json, os, sys, tempfile
+source, target = sys.argv[1:]
+try:
+    with open(source, encoding='utf-8') as handle:
+        auth = json.load(handle)
+except (OSError, ValueError):
+    print('agent-opencode: no opencode-go credential in ~/.local/share/opencode/auth.json (run opencode auth login)', file=sys.stderr)
+    raise SystemExit(2)
+credential = auth.get('opencode-go') if isinstance(auth, dict) else None
+if not isinstance(credential, dict):
+    print('agent-opencode: no opencode-go credential in ~/.local/share/opencode/auth.json (run opencode auth login)', file=sys.stderr)
+    raise SystemExit(2)
+try:
+    os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(target))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump({'opencode-go': credential}, handle)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+except OSError as exc:
+    print('agent-opencode: failed to write scratch opencode auth: ' + str(exc), file=sys.stderr)
+    raise SystemExit(2)
+PY
+    [[ $? == 0 ]] || exit 2
+    chmod 600 "$SCRATCH/data/opencode/auth.json" || exit 2
+fi
 python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" "$ROLE" <<'PY'
 import json, sys
 p, base, model, role = sys.argv[1:]
