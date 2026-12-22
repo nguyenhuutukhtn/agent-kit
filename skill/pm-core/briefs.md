@@ -17,6 +17,9 @@
   rather than more PM reading. No function-by-function or line-by-line instructions.
 - Spell out implementation detail only where a miss costs a chain: state, security, money or contract changes;
   the brief after a `-fix` caused by a worker missing the brief; a known past failure (keep it as a one-line lesson).
+- Optional `Stages:` header (e.g. `Stages: code, test, review, check, pr`) selects which pipeline stages run
+  (allowed: `code`, `verify`, `test`, `review`, `join`, `check`, `pr`; omitted keeps the Size/Risk default:
+  S skips `test`, M/L or `Risk: high` runs `test`; `test` on S is honored; unknown names fail `agent-brief lint`).
 
 # Size before drafting
 

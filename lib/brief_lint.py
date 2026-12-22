@@ -28,6 +28,7 @@ USAGE = (
 )
 
 BASE_RE = re.compile(r"^(origin/)?[A-Za-z0-9._/-]+$")
+ALLOWED_STAGES = ("code", "verify", "test", "review", "join", "check", "pr")
 TOOL_NAMES = {"agy", "codex", "deepseek", "glm", "qwen", "claude"}
 BASH_KEYWORDS = {
     ":", ".", "[", "]", "[[", "]]", "{", "}", "!", "alias", "bg", "bind", "break", "builtin", "case",
@@ -187,15 +188,44 @@ def unwrap_backticks(value: str) -> str:
     return value
 
 
-def header_segment(text: str, key: str) -> str | None:
-    for line in header_text(text).splitlines():
+def header_segment_with_line(text: str, key: str) -> tuple[str | None, int | None]:
+    for line_no, line in enumerate(header_text(text).splitlines(), 1):
         if line.startswith("<!--"):
             continue
         for segment in line.rstrip("\r\n").split(" · "):
             name, sep, value = segment.partition(": ")
             if sep and name.strip() == key:
-                return value.strip()
-    return None
+                return value.strip(), line_no
+            if not sep and segment.strip() == key + ":":
+                return "", line_no
+    return None, None
+
+
+def header_segment(text: str, key: str) -> str | None:
+    return header_segment_with_line(text, key)[0]
+
+
+def parse_stages(text: str) -> tuple[list[str] | None, list[tuple[int, str]]]:
+    """Parse optional `Stages:` header; return (stage_list_or_None, [(line_no, error_msg)])."""
+    raw, line_no = header_segment_with_line(text, "Stages")
+    if raw is None:
+        return None, []
+    assert line_no is not None
+    if not raw.strip():
+        return [], [(line_no, "must list at least one stage")]
+    stages: list[str] = []
+    errors: list[tuple[int, str]] = []
+    for part in raw.split(","):
+        item = unwrap_backticks(part.strip())
+        if not item:
+            errors.append((line_no, "empty stage name"))
+            continue
+        if item not in ALLOWED_STAGES:
+            errors.append((line_no, f"unknown stage {item}"))
+            continue
+        if item not in stages:
+            stages.append(item)
+    return stages, errors
 
 
 def brace_expand(path: str) -> list[str]:
@@ -401,6 +431,7 @@ class Linter:
                 self.error("Split", "Split acceptance requires Lane: quick and a reason")
             else:
                 self.split_acceptance = match.group(1).strip()
+        self.check_stages(text)
         self.check_bug(text)
         self.size_reason = self.size_warning(text)
         if size == "L":
@@ -414,6 +445,11 @@ class Linter:
         self.check_read_only(text)
         self.check_verify(text)
         return self.report()
+
+    def check_stages(self, text: str) -> None:
+        _, errors = parse_stages(text)
+        for line_no, message in errors:
+            self.error(f"{self.args.brief}:{line_no}: Stages", message)
 
     def check_bug(self, text: str) -> None:
         bug = header_segment(text, "Bug")
