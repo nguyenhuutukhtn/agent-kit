@@ -6,7 +6,9 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/runs"
 export AGENT_RUNS_DIR="$tmp/runs" TEST_ROOT="$tmp" TEST_WAIT="$root/bin/agent-wait" TEST_LIB="$root/lib"
 python3 - <<'PY'
-import json, os, pathlib, shutil, subprocess, threading, time
+import json, os, pathlib, shutil, subprocess, sys, threading, time
+sys.path.insert(0, os.environ['TEST_LIB'])
+import chain_registry
 runs = pathlib.Path(os.environ['AGENT_RUNS_DIR'])
 root = pathlib.Path(os.environ['TEST_ROOT'])
 wait = os.environ['TEST_WAIT']
@@ -61,17 +63,19 @@ chains = runs / 'chains'; chains.mkdir()
 r = run('CHAIN', timeout=5)
 assert r.returncode == 0 and r.stdout == 'CHAIN READY\n', (r.returncode, r.stdout, r.stderr)
 
+pid_start = chain_registry.process_start(os.getpid())
+assert pid_start, 'cannot determine test process start time'
+
 def chain_record(ident, state, **fields):
-    record = dict(id=ident, state=state, root=str(root), logs_root=str(root), pid=os.getpid(),
-                  pid_start=subprocess.check_output(['ps', '-o', 'lstart=', '-p', str(os.getpid())], text=True, env=dict(os.environ, LC_ALL='C')).strip())
+    record = dict(id=ident, state=state, root=str(root), logs_root=str(root), pid=os.getpid(), pid_start=pid_start)
     record.update(fields)
-    (chains / (ident + '.json')).write_text(json.dumps(record))
+    chain_registry.write(record)
 
 def update_chain(ident, **fields):
     path = chains / (ident + '.json')
     record = json.loads(path.read_text())
     record.update(fields)
-    path.write_text(json.dumps(record))
+    chain_registry.write(record)
 
 def later(delay, fn):
     threading.Thread(target=lambda: (time.sleep(delay), fn()), daemon=True).start()
@@ -92,10 +96,11 @@ assert r.returncode == 0 and r.stdout == 'QUESTION READY\n', (r.returncode, r.st
 
 # A review-over-target warning wakes agent-chain --wait early; keep waiting.
 chain_record('REVIEW', 'running', phase='review', reviewer='deepseek', review_started='2026-01-01T00:00:00+00:00', review_target=3, review_cap=8)
-def overshoot():
+def review_transitions():
     update_chain('REVIEW', review_over_target=True)
-later(0.3, overshoot)
-later(0.7, lambda: chain_record('REVIEW', 'READY', phase='done'))
+    time.sleep(0.4)
+    chain_record('REVIEW', 'READY', phase='done')
+later(0.3, review_transitions)
 r = run('REVIEW', timeout=10)
 assert r.returncode == 0 and r.stdout == 'REVIEW READY\n', (r.returncode, r.stdout, r.stderr)
 

@@ -1206,13 +1206,14 @@ PYRES
 }
 
 run_acceptance_gate() {
-    local missing
-    missing=$(python3 "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" 2>>"$LOG")
+    local reason
+    reason=$(python3 "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" 2>>"$LOG")
     local rc=$?
     if [[ $rc -ne 0 ]]; then
-        echo "Acceptance gate failed: missing mapping for $missing" >> "$LOG"
+        [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."
+        echo "Acceptance gate failed: $reason" >> "$LOG"
         p_stage code fail --ended now --edge acceptance-gate --tree "${CURRENT_TREE_HASH:-__NULL__}"
-        STATE="NEEDS-PM: acceptance gate: missing mapping ($missing)"
+        STATE="NEEDS-PM: acceptance gate: $reason"
         finish
     fi
 }
