@@ -59,7 +59,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 
 - `test` runs a fresh-session QC tester (`--role qc`) concurrently with `review` after `verify` passes.
 - `test` runs for briefs with header `Size: M`, `Size: L`, or `Risk: high`. `Size: S` (without `Risk: high`) marks `test` as `skipped`.
-- Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`).
+- Optional `--tester <spec>` overrides the tester model spec (defaults to `--reviewer`). `<spec>` accepts `deepseek`, `minimax`, `opencode` (bare deploy.com row), `opencode:<model|key>` (resolved registry row, e.g. `opencode:opencode-go`), `codex:<model|key>`, `agy:<model|key>`, and `claude:<model|key>`.
 - Tester input contains only the brief's Acceptance / Output criteria—never the git diff—and writes `build/logs/<ID>-test.out` ending with `VERDICT: PASS` or `VERDICT: FAIL`.
 - `join` waits for both `test` and `review` to finish before deciding. If they disagree (one `PASS`, one `FAIL`/`FIX`), the failure wins.
 
@@ -122,6 +122,7 @@ agent-chain --rerun <ID> --from code|verify|test|review|join|check
 - For `Risk: high`, the `review` pick excludes the coder's family (`--not-family <coder_family>`); for `Risk: low`, the family may match.
 - If a picked route has `ask=yes` (expensive tier or peak window), the stage enters `status: "held"` with the pick and approval question; the chain stays alive without blocking other chains, and launches the stage once `agent-answer <ID> ...` arrives.
 - When `chain.max_fix_rounds = 2`, fix round 2 escalates one tier above round 1.
+- A picked `opencode` row launches its resolved model with `agent-opencode ... --model <id>` in the review role for both `review` and `qc`; it never falls back to deploy.com.
 - Explicit `--reviewer`, `--tester`, and coder commands still take precedence and preserve existing behaviour.
 
 ## Tester Smoke Pre-Step (`--smoke`)

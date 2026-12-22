@@ -830,6 +830,44 @@ assert row["roles"] == ["coding", "research"], row
 PY
 if [[ $? -eq 0 ]]; then echo 'ok opencode-free not in shipped routing'; else echo 'FAIL opencode-free not in shipped routing'; FAIL=1; fi
 
+# ---- AK-chain-opencode-reviewer: resolve and pick opencode-* rows ----
+cat >"$T/opencode-reviewer-pick.toml" <<'EOF'
+[routing]
+review = ["opencode-go", "opencode-alt"]
+qc = ["opencode-go"]
+[model.opencode-go]
+like = "opencode-free"
+id = "opencode-go/deepseek-v4.1-flash"
+roles = ["coding", "research", "review", "qc"]
+launch = "agent-opencode {ID} --role coding --model opencode-go/deepseek-v4.1-flash --minutes {minutes}"
+status = "active"
+[model.opencode-alt]
+like = "opencode-free"
+id = "opencode/alt-model"
+roles = ["coding", "research", "review", "qc"]
+launch = "agent-opencode {ID} --role coding --minutes {minutes}"
+status = "active"
+EOF
+resolve_oc=$(AGENT_KIT_MODELS="$T/opencode-reviewer-pick.toml" run resolve --tool opencode --name opencode-go)
+ok "resolve opencode key opencode-go" "$resolve_oc" "opencode-go/deepseek-v4.1-flash"
+unknown_oc=$(AGENT_KIT_MODELS="$T/opencode-reviewer-pick.toml" run resolve --tool opencode --name no-such-key 2>&1); unknown_oc_rc=$?
+if [[ $unknown_oc_rc -eq 2 && "$unknown_oc" == *"no-such-key"* && "$unknown_oc" == *"valid keys:"* &&
+      "$unknown_oc" == *"opencode-go"* && "$unknown_oc" == *"opencode-free"* ]]; then
+    echo 'ok resolve unknown opencode key names the key and valid keys'
+else
+    echo "FAIL resolve unknown opencode key names the key and valid keys: $unknown_oc_rc $unknown_oc"; FAIL=1
+fi
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/opencode-reviewer-pick.toml" pick --role review --size M --no-quota) >"$T/pick-review-opencode"
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/opencode-reviewer-pick.toml" pick --role qc --size M --no-quota) >"$T/pick-qc-opencode"
+if grep -q '^  agent-opencode <ID> --role review --model opencode-go/deepseek-v4.1-flash --minutes 60$' "$T/pick-review-opencode" &&
+   grep -q '^  agent-opencode <ID> --role review --minutes 60 --model opencode/alt-model$' "$T/pick-review-opencode" &&
+   ! grep -q '^  agent-opencode .*--role coding' "$T/pick-review-opencode" &&
+   grep -q '^  agent-opencode <ID> --role qc --model opencode-go/deepseek-v4.1-flash --minutes 60$' "$T/pick-qc-opencode"; then
+    echo 'ok pick review/qc prints matching role for every opencode-* row'
+else
+    echo "FAIL pick review/qc prints matching role for every opencode-* row: review=$(cat "$T/pick-review-opencode") qc=$(cat "$T/pick-qc-opencode")"; FAIL=1
+fi
+
 # ---- AK-parallel-chains: [pool_limits] and account pool defaults ----
 python3 - "$HERE/lib" <<'PY'
 import sys

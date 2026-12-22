@@ -687,6 +687,8 @@ def _normalize_candidate(cand: dict, role: str, run_id: str) -> dict | None:
         m_flag = _flag_value(argv, "--minutes")
         if m_flag.isdigit():
             minutes = int(m_flag)
+    if tool == "opencode" and (model_id.startswith("opencode/") or model_id.startswith("opencode-go/")) and "--model" not in argv:
+        argv.extend(["--model", model_id])
     if role == "review":
         argv = _set_flag_value(argv, "--role", "review")
         if tool == "codex" and "--sandbox" not in argv:
@@ -706,7 +708,7 @@ def _normalize_candidate(cand: dict, role: str, run_id: str) -> dict | None:
     if tool == "deepseek":
         spec = "deepseek"
     elif tool == "opencode":
-        spec = "opencode"
+        spec = f"opencode:{model_id}" if model_id else "opencode"
     elif tool == "codex" and (name == "minimax" or "minimax" in model_id.lower()):
         spec = "minimax"
     elif tool in ("codex", "agy", "claude") and model_id:

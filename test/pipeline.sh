@@ -1628,6 +1628,63 @@ qccl1_ok=$(grep -c $'^agent-claude\tQCCL1-test\t--model\tsonnet\t--role\treview\
 ok "End-to-end tester launch succeeds for opencode (auto + explicit) and claude with valid --role review" "$([[ $qcoc1_rc -eq 0 && $qcoc1_ok -eq 1 && $qcoc2_rc -eq 0 && $qcoc2_ok -eq 1 && $qccl1_rc -eq 0 && $qccl1_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
+# 26b. AK-chain-opencode-reviewer: opencode-go first auto route for review/qc and explicit tester
+# ==============================================================================
+cat > "$T/models-opencode-go.toml" <<'TOML'
+[routing]
+coding = ["opencode-go"]
+review = ["opencode-go"]
+review_high = ["opencode-go"]
+qc = ["opencode-go"]
+[model.opencode-go]
+like = "opencode-free"
+id = "opencode-go/deepseek-v4.1-flash"
+roles = ["coding", "research", "review", "qc"]
+launch = "agent-opencode {ID} --role coding --minutes {minutes}"
+status = "active"
+TOML
+reset_repo
+cat > .agent-kit.toml <<'EOF'
+[agents]
+allowed = ["opencode", "codex", "deepseek", "qwen", "claude", "agy"]
+EOF
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" OCGO1 --detach --brief "$T/brief-m.md" >"$T/ocgo1.out" 2>"$T/ocgo1.err"
+ocgo1_det_rc=$?
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" --wait OCGO1 --minutes 1 >"$T/ocgo1.wait" 2>&1
+ocgo1_wait_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/OCGO1.pipeline.json" "$T/calls" <<'PY' && ocgo1_ok=1 || ocgo1_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+calls = open(sys.argv[2]).read()
+assert p['state'] == 'READY', p
+s = {x['name']: x for x in p['stages']}
+for name in ('code', 'test', 'review'):
+    assert s[name]['agent'] == 'opencode' and s[name]['model'] == 'opencode-go/deepseek-v4.1-flash', s[name]
+lines = calls.splitlines()
+for ident, role in (('OCGO1-test', 'review'), ('OCGO1-review', 'review')):
+    assert any(line.startswith(f'agent-opencode\t{ident}\t') and f'\t--role\t{role}\t' in line
+               and '\t--model\topencode-go/deepseek-v4.1-flash\t' in line for line in lines), (ident, lines)
+assert 'deepseek-ai/deepseek-v4.1-flash-1017' not in calls, calls
+PY
+ok "Auto route with opencode-go first launches that model for code/review/qc and records it per stage" "$([[ $ocgo1_det_rc -eq 0 && $ocgo1_wait_rc -eq 0 && $ocgo1_ok -eq 1 ]] && echo 1 || echo 0)"
+
+reset_repo
+export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
+AGENT_KIT_MODELS="$T/models-opencode-go.toml" "$SOURCE/bin/agent-chain" OCE2 --brief "$T/brief-m.md" --reviewer deepseek --tester opencode:opencode-go -- agent-agy OCE2 prompt >"$T/oce2.out" 2>"$T/oce2.err"
+oce2_rc=$?
+python3 - "$AGENT_RUNS_DIR/chains/OCE2.pipeline.json" "$T/calls" <<'PY' && oce2_ok=1 || oce2_ok=0
+import json, sys
+p = json.load(open(sys.argv[1]))
+calls = open(sys.argv[2]).read()
+s = {x['name']: x for x in p['stages']}
+assert p['state'] == 'READY', p
+assert s['test']['agent'] == 'opencode' and s['test']['model'] == 'opencode-go/deepseek-v4.1-flash', s['test']
+assert 'agent-opencode\tOCE2-test\t--model\topencode-go/deepseek-v4.1-flash\t--role\treview\t' in calls, calls
+PY
+ok "Explicit --tester opencode:opencode-go launches the resolved model in the review role" "$([[ $oce2_rc -eq 0 && $oce2_ok -eq 1 ]] && echo 1 || echo 0)"
+
+# ==============================================================================
 # 27. Tester smoke: agent-task required only when needed; full-script command/stub inspection (>30 lines)
 # ==============================================================================
 reset_repo

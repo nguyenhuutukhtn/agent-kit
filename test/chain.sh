@@ -304,6 +304,20 @@ reset_case; REVIEWER=opencode REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run
 reset_case; REVIEWER=opencode; EXTRA=(--review-effort high); run_chain; name='chain opencode effort refused'; check test "$code" -eq 2; check test ! -s "$T/calls"; EXTRA=()
 reset_case; REVIEWER=opencode:x; run_chain; name='chain opencode model refused'; check test "$code" -eq 2; check test ! -s "$T/calls"
 rm -f "$AGENT_KIT_MODELS"
+cat >"$T/opencode-go.toml" <<'TOML'
+[model.opencode-go]
+like = "opencode-free"
+id = "opencode-go/deepseek-v4.1-flash"
+roles = ["coding", "research", "review", "qc"]
+launch = "agent-opencode {ID} --role coding --minutes {minutes}"
+status = "active"
+TOML
+reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" REVIEWER=opencode:opencode-go run_chain
+name='chain opencode named reviewer launches picked model'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --model opencode-go/deepseek-v4.1-flash --role review --minutes 75; check contains build/logs/task.chain.md 'State: READY'
+reset_case; echo modified >> tracked; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:opencode-go -- agent-qwen task >/dev/null 2>&1; code=$?
+name='chain opencode named reviewer diff file'; check test "$code" -eq 0; check count_is agent-opencode 1; check contains build/logs/task-review.diff 'initialmodified'; check contains "$T/review-1.argv" 'do not run git'
+reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:no-such-key -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?
+name='chain opencode unknown key lists valid keys'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode:no-such-key'; check contains "$T/stderr" "no-such-key"; check contains "$T/stderr" 'valid keys'; check contains "$T/stderr" 'opencode-go'; check test ! -s "$T/calls"
 reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-opencode task --role coding 'prompt' >"$T/stdout" 2>"$T/stderr"; code=$?
 name='opencode coder reaches review'; check test "$code" -eq 0; check count_is agent-opencode 1; check count_is agent-deepseek 1; check contains build/logs/task.chain.md 'State: READY'

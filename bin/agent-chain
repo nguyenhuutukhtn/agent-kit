@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] | agent-chain --rerun ID --from code|verify|test|review|join|check [--reviewer R] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -241,10 +241,10 @@ fi
 validate_spec() {
     local flag_name=$1 spec=$2
     case $spec in
-     none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid ${flag_name#--}: $spec (accepted: deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; return 2; } ;;
-     deepseek|minimax|opencode|codex:?*|agy:?*|claude:?*) ;;
+     none) [[ $NO_REVIEW == 1 ]] || { echo "agent-chain: invalid ${flag_name#--}: $spec (accepted: deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; return 2; } ;;
+     deepseek|minimax|opencode|opencode:?*|codex:?*|agy:?*|claude:?*) ;;
      codex|agy|claude) echo "agent-chain: invalid ${flag_name#--}: $spec (use $spec:<model|key>)" >&2; return 2 ;;
-     *) echo "agent-chain: invalid ${flag_name#--}: $spec (accepted: deepseek|minimax|opencode|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; return 2 ;;
+     *) echo "agent-chain: invalid ${flag_name#--}: $spec (accepted: deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key>)" >&2; return 2 ;;
     esac
     case $spec in
         opencode)
@@ -265,7 +265,7 @@ except (RegistryError, ValueError) as exc:
 PYOPENCODE
             printf '%s' "$spec"
             ;;
-        codex:*|agy:*|claude:*)
+        opencode:*|codex:*|agy:*|claude:*)
             [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; return 2; }
             local resolve_err resolved resolve_msg
             resolve_err=$(mktemp "${TMPDIR:-/tmp}/agent-chain.resolve.XXXXXX") || return 2
@@ -356,7 +356,7 @@ read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 [[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
 MAX_FIX_ROUNDS=$(review_config chain.max_fix_rounds) || exit 2
 [[ $MAX_FIX_ROUNDS =~ ^[12]$ ]] || MAX_FIX_ROUNDS=1
-[[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
+[[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
 [[ -n $FIX_MIN ]] || { if [[ ${1:-} == agent-deepseek || ${1:-} == agent-opencode ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
 for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[1-9][0-9]*$ ]] || usage; done
@@ -576,6 +576,7 @@ parse_spec_agent_model() {
     case $spec in
         deepseek) SPEC_AGENT=deepseek; SPEC_MODEL=deepseek-v4.1-flash ;;
         opencode) SPEC_AGENT=opencode; SPEC_MODEL=opencode-deploy ;;
+        opencode:*) SPEC_AGENT=opencode; SPEC_MODEL=${spec#opencode:} ;;
         minimax) SPEC_AGENT=codex; SPEC_MODEL=minimax/minimax-m3.1-flash ;;
         codex:*|agy:*|claude:*) SPEC_AGENT=${spec%%:*}; SPEC_MODEL=${spec#*:} ;;
         *) SPEC_AGENT=; SPEC_MODEL= ;;
@@ -1484,6 +1485,7 @@ PYTCMDSTR
         case $t_spec in
             deepseek) t_args=(agent-deepseek "$ID-test" --role qc --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
             opencode) t_args=(agent-opencode "$ID-test" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            opencode:*) t_args=(agent-opencode "$ID-test" --model "${t_spec#opencode:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
             minimax) t_args=(agent-codex "$ID-test" --provider vercel --sandbox read-only --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
             agy:*) t_args=(agent-agy "$ID-test" --model "${t_spec#agy:}" --role qc --minutes "$REVIEW_MIN"); [[ ${t_spec#agy:} == claude-* ]] && t_args+=(--allow-claude); t_args+=("$tprompt") ;;
             claude:*) t_args=(agent-claude "$ID-test" --model "${t_spec#claude:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
@@ -1571,7 +1573,7 @@ PYREV
     ) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
     REVIEW_SOURCE=$MULTI_SOURCE
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
-if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode ]]; then
+if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
     if [[ $MULTI == True ]]; then
         python3 - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
 import json,subprocess,sys
@@ -1593,7 +1595,7 @@ PYDIFF
     fi
 fi
 # opencode has no shell: it must not be told to run git.
-if [[ $REVIEWER == opencode ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
+if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
 DECISIONS_TEXT=""
 if [[ -s $DECISIONS ]]; then
@@ -1632,6 +1634,7 @@ else
     case $REVIEWER in
      deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
      opencode) REVIEW_ARGS=(agent-opencode "$ID-review" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
+     opencode:*) REVIEW_ARGS=(agent-opencode "$ID-review" --model "${REVIEWER#opencode:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
      minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
      agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
      claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
@@ -1668,7 +1671,7 @@ except OSError:
     data = b''
 found = ''
 for line in data.decode('utf-8', 'replace').splitlines():
-    if sys.argv[4] == 'opencode':
+    if sys.argv[4] == 'opencode' or sys.argv[4].startswith('opencode:'):
         try:
             event = json.loads(line)
             candidate = event.get('sessionID', '') if isinstance(event, dict) else ''
@@ -1756,14 +1759,14 @@ PYPROVIDER
             fi
         fi
     fi
-    if [[ $REVIEWER == opencode ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
+    if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
     if [[ -z $REVIEW_ERROR && $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then
             RESUME_ARGS=(agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6)
             [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
             "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == opencode ]]; then agent-opencode "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
+        elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then agent-opencode "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
         elif [[ $REVIEWER == agy:* ]]; then
             RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)
