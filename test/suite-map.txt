@@ -53,6 +53,7 @@ lib/brief.py                        brief-lint task-ws chain bugbrief
 lib/brief_lint.py                   brief-lint chain bugbrief
 lib/bugbrief.py                     bugbrief tracker
 lib/pipeline.py                     pipeline chain
+lib/quality.py                      pipeline chain
 share/prompts/*                     pipeline
 lib/chain_registry.py               chain snapshot parallel-acceptance wait
 lib/ci.py                           ci

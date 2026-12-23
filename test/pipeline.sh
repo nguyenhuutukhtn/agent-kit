@@ -165,9 +165,11 @@ case "$name" in
                 echo 'session: qual-sess'
                 case "$verdict" in
                     PASS) printf 'Impact:\nnone\nVERDICT: PASS\n' ;;
-                    SHOULD) printf 'Impact:\n- app.txt -> test/ok -> none\napp.txt:1 — SHOULD: dedupe helper\napp.txt:2 — NOTE: report note only\nVERDICT: FIX\n' ;;
+                    SHOULD) printf 'Impact:\n- app.txt -> test/ok -> none\napp.txt:1 — SHOULD: dedupe helper\napp.txt:2 — NOTE: report note only\nVERDICT: PASS\n' ;;
                     BLOCK) printf 'Impact:\n- app.txt contract -> test/ok -> none\napp.txt:1 — BLOCK: contract consumer has no test\nVERDICT: FIX\n' ;;
                     BLOCK_SHOULD) printf 'Impact:\n- app.txt contract -> test/ok -> none\napp.txt:1 — BLOCK: contract consumer has no test\napp.txt:2 — SHOULD: also simplify\nVERDICT: FIX\n' ;;
+                    FIXONLY) printf 'Impact:\nnone\nVERDICT: FIX\n' ;;
+                    NOIMPACT) printf 'VERDICT: PASS\n' ;;
                     IMPACT) printf 'Impact:\n- app.txt -> app.txt:1 -> test/ok\nVERDICT: PASS\n' ;;
                 esac
             } > "build/logs/$id.out"
@@ -2405,6 +2407,7 @@ q3_sum=$(cat build/logs/Q3.chain.md 2>/dev/null || true)
 ok "diff below threshold skips quality with edge diff-below-threshold and records changed lines" "$([[ $q3_rc -eq 0 && $q3_ok -eq 1 && "$q3_sum" == *"quality: skipped (diff-below-threshold, $exp_lines changed lines)"* ]] && echo 1 || echo 0)"
 
 # Q4. Diff above threshold runs quality: fresh review route, different family, checklist and Impact prompt
+q_low_threshold_repo() { # fresh repo, quality gate on at 1 changed line, coder report and a 3-line app.txt
 reset_repo
 quality_cfg 'diff_lines = 1
 max_file_lines = 1000
@@ -2413,6 +2416,8 @@ duplicate_lines = 1000
 literal_count = 1000'
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 printf 'v1\nline2\nline3\n' > app.txt
+}
+q_low_threshold_repo
 export FAKE_QUALITY_VERDICT=PASS
 "$SOURCE/bin/agent-chain" Q4 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q4 prompt >"$T/q4.out" 2>"$T/q4.err"
 q4_rc=$?
@@ -2470,14 +2475,7 @@ PYQ5
 ok "Stages: quality forces quality on below threshold" "$([[ $q5_rc -eq 0 && $q5_ok -eq 1 && -f "$T/quality-count.Q5" ]] && echo 1 || echo 0)"
 
 # Q6. Levels: BLOCK triggers a fix round; SHOULD/NOTE alone never count as FIX and land per level
-reset_repo
-quality_cfg 'diff_lines = 1
-max_file_lines = 1000
-max_function_lines = 1000
-duplicate_lines = 1000
-literal_count = 1000'
-export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
-printf 'v1\nline2\nline3\n' > app.txt
+q_low_threshold_repo
 export FAKE_QUALITY_VERDICT=BLOCK
 export FAKE_QUALITY_VERDICT_2=PASS
 "$SOURCE/bin/agent-chain" Q6 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q6 prompt >"$T/q6.out" 2>"$T/q6.err"
@@ -2494,14 +2492,7 @@ PYQ6
 ok "quality BLOCK triggers a fix round (coder and quality rerun)" "$([[ $q6_rc -eq 0 && $q6_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # Q6b. Findings from round 1 are not shown after a clean fix round
-reset_repo
-quality_cfg 'diff_lines = 1
-max_file_lines = 1000
-max_function_lines = 1000
-duplicate_lines = 1000
-literal_count = 1000'
-export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
-printf 'v1\nline2\nline3\n' > app.txt
+q_low_threshold_repo
 export FAKE_QUALITY_VERDICT=BLOCK
 export FAKE_QUALITY_VERDICT_2=PASS
 "$SOURCE/bin/agent-chain" Q6B --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q6B prompt >"$T/q6b.out" 2>"$T/q6b.err"
@@ -2510,14 +2501,7 @@ q6b_sum=$(cat build/logs/Q6B.chain.md 2>/dev/null || true)
 ok "QUALITY_FINDINGS is emptied each review cycle (no stale findings after a fix round)" "$([[ $q6b_rc -eq 0 && "$q6b_sum" == *"READY"* && "$q6b_sum" != *"Quality findings:"* ]] && echo 1 || echo 0)"
 unset FAKE_QUALITY_VERDICT FAKE_QUALITY_VERDICT_2
 
-reset_repo
-quality_cfg 'diff_lines = 1
-max_file_lines = 1000
-max_function_lines = 1000
-duplicate_lines = 1000
-literal_count = 1000'
-export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
-printf 'v1\nline2\nline3\n' > app.txt
+q_low_threshold_repo
 export FAKE_QUALITY_VERDICT=SHOULD
 "$SOURCE/bin/agent-chain" Q7 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q7 prompt >"$T/q7.out" 2>"$T/q7.err"
 q7_rc=$?
@@ -2766,17 +2750,20 @@ assert levels() == {"big.py": {"BLOCK"}}, levels()
 put(".agent-kit.toml", cfg.replace("max_growth_percent = 5", "max_growth_percent = 0"))
 put("big.py", lines(102))
 assert levels() == {"big.py": {"BLOCK"}}, levels()
-# missing base commit is treated as base size 0
+# missing base commit is an error, never size 0 (the gate must not fail open)
 orig = quality.base_commit
 quality.base_commit = lambda wt, b: None
 try:
     put("untracked.py", lines(30))
-    r = quality.tier1_findings(wt, wt)["findings"]
-    assert any(f["path"] == "untracked.py" and f["level"] == "BLOCK" for f in r), r
+    try:
+        quality.tier1_findings(wt, wt)
+        raise AssertionError("missing base must raise")
+    except ValueError:
+        pass
 finally:
     quality.base_commit = orig
 PYQ14
-ok "tier 1: new file over limit BLOCK, percent branch non-integer (5% of 101), 0/0 growth, missing base = size 0" "$q14_ok"
+ok "tier 1: new file over limit BLOCK, percent branch non-integer (5% of 101), 0/0 growth, missing base errors" "$q14_ok"
 unset q14_ok
 cfgd="$T/cfgzero"; rm -rf "$cfgd"; mkdir -p "$cfgd/ok" "$cfgd/bad" "$cfgd/neg"
 printf '[quality]\nmax_growth_lines = 0\nmax_growth_percent = 0\n' > "$cfgd/ok/.agent-kit.toml"
@@ -2796,5 +2783,120 @@ for name in ("bad", "neg"):
 PYQ15
 ok "quality.max_growth_lines/percent accept 0; other quality ints and negatives rejected" "$q15_ok"
 unset q15_ok
+
+# Q16-Q19. Quality gate must not fail open: base, errors, strict verdict, duplicates from unchanged files
+qg_repo() { # builds $T/qg: main (base.txt) and dev (+30 lines) with HEAD on dev plus an uncommitted change
+    rm -rf "$T/qg"; mkdir -p "$T/qg"
+    git -C "$T/qg" init -q -b main
+    git -C "$T/qg" config user.email t@t; git -C "$T/qg" config user.name t
+    printf 'a\nb\n' > "$T/qg/base.txt"
+    printf 'l1 = 1\nl2 = 2\nl3 = 3\nl4 = 4\nl5 = 5\n' > "$T/qg/old.py"
+    printf '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nduplicate_lines = 4\n' > "$T/qg/.agent-kit.toml"
+    git -C "$T/qg" add -A; git -C "$T/qg" commit -qm base
+    git -C "$T/qg" checkout -qb dev
+    seq 1 30 > "$T/qg/dev.txt"
+    git -C "$T/qg" add -A; git -C "$T/qg" commit -qm dev
+    printf 'x\ny\nz\n' > "$T/qg/new.txt"
+}
+reset_repo
+qg_repo
+q16_main=$(python3 "$SOURCE/lib/quality.py" diff-lines "$T/qg" "$T/qg" main 2>/dev/null)
+q16_dev=$(python3 "$SOURCE/lib/quality.py" diff-lines "$T/qg" "$T/qg" dev 2>/dev/null)
+q16_t1=$(python3 "$SOURCE/lib/quality.py" tier1 "$T/qg" "$T/qg" dev 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["changed_lines"])')
+ok "quality gate: diff-lines and tier1 measure against the passed chain base, not repo.base_branch" "$([[ $q16_main == 33 && $q16_dev == 3 && $q16_t1 == 3 ]] && echo 1 || echo 0)"
+
+q17_ok=1
+for sub in diff-lines tier1; do
+    out=$(python3 "$SOURCE/lib/quality.py" "$sub" "$T/qg" "$T/qg" no-such-base 2>"$T/q17.err"); rc=$?
+    [[ $rc -ne 0 && -z $out ]] && grep -q 'no-such-base' "$T/q17.err" || q17_ok=0
+done
+ok "quality gate: unresolvable base errors out naming the cause instead of reporting 0 changed lines" "$q17_ok"
+python3 - "$SOURCE/lib" "$T/qg" <<'PYQ17B' && q17b_ok=1 || q17b_ok=0
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import quality
+real = quality.git
+def failing(wt, *args):
+    if args and args[0] == "diff":
+        return subprocess.CompletedProcess(args, 128, "", "fatal: bad diff")
+    return real(wt, *args)
+quality.git = failing
+for call in (lambda: quality.changed_line_count(sys.argv[2], "main", []), lambda: quality.tier1_findings(sys.argv[2], sys.argv[2], "main")):
+    try:
+        call()
+        raise AssertionError("failed git diff must raise")
+    except ValueError as exc:
+        assert "git diff failed" in str(exc), exc
+PYQ17B
+ok "quality gate: failed git diff raises with the cause instead of counting 0" "$q17b_ok"
+
+# Chain behaviour: a bad base on rerun and an incomplete reviewer answer both end in NEEDS-PM, never PASS
+q_low_threshold_repo
+export FAKE_QUALITY_VERDICT=NOIMPACT
+"$SOURCE/bin/agent-chain" Q20 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q20 prompt >"$T/q20.out" 2>"$T/q20.err"
+q20_sum=$(cat build/logs/Q20.chain.md 2>/dev/null || true)
+q20_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q20.pipeline.json")
+unset FAKE_QUALITY_VERDICT
+"$SOURCE/bin/agent-chain" --rerun Q20 --from join >"$T/q20b.out" 2>&1
+q20b_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q20.pipeline.json")
+ok "quality review without Impact ends NEEDS-PM, and --rerun --from join keeps it NEEDS-PM" "$([[ $q20_state == NEEDS-PM* && $q20b_state == NEEDS-PM* ]] && echo 1 || echo 0)"
+
+q_low_threshold_repo
+"$SOURCE/bin/agent-chain" Q21 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q21 prompt >"$T/q21.out" 2>&1
+python3 - "$AGENT_RUNS_DIR/chains/Q21.entry" <<'PYQ21E' 2>/dev/null || true
+import json, sys
+d = json.load(open(sys.argv[1])); d["base_branch"] = "no-such-base"; json.dump(d, open(sys.argv[1], "w"))
+PYQ21E
+"$SOURCE/bin/agent-chain" --rerun Q21 --from quality >"$T/q21b.out" 2>&1
+q21_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q21.pipeline.json")
+q21_edge=$(python3 -c 'import json,sys; print({x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}["quality"].get("edge"))' "$AGENT_RUNS_DIR/chains/Q21.pipeline.json")
+[[ -n ${DEBUG_Q21:-} ]] && { echo "STATE=$q21_state EDGE=$q21_edge"; tail -5 "$T/q21b.out"; ls "$AGENT_RUNS_DIR/chains" | grep Q21; }
+ok "rerun with an unresolvable base ends NEEDS-PM at quality (edge quality-error), not skipped" "$([[ $q21_state == NEEDS-PM* && $q21_edge == quality-error ]] && echo 1 || echo 0)"
+
+# A valid VERDICT: FIX without BLOCK findings is FIX, never PASS (ends NEEDS-PM: FIX without precise findings)
+q_low_threshold_repo
+export FAKE_QUALITY_VERDICT=FIXONLY
+"$SOURCE/bin/agent-chain" Q22 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q22 prompt >"$T/q22.out" 2>&1
+unset FAKE_QUALITY_VERDICT
+q22_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q22.pipeline.json")
+q22_quality=$(python3 -c 'import json,sys; print({x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}["quality"]["status"])' "$AGENT_RUNS_DIR/chains/Q22.pipeline.json")
+ok "quality VERDICT: FIX with zero BLOCK findings is FIX (not PASS, chain not READY)" "$([[ $q22_state == NEEDS-PM* && $q22_quality == fail ]] && echo 1 || echo 0)"
+
+# Rerun from join with a required quality review whose output is gone is an error, never skipped
+q_low_threshold_repo
+"$SOURCE/bin/agent-chain" Q23 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy Q23 prompt >"$T/q23.out" 2>&1
+q23_first=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q23.pipeline.json")
+rm -f build/logs/Q23-quality.out
+"$SOURCE/bin/agent-chain" --rerun Q23 --from join >"$T/q23b.out" 2>&1
+q23_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/Q23.pipeline.json")
+ok "rerun from join with missing quality output after a passed quality stage ends NEEDS-PM, not skipped" "$([[ $q23_first == READY && $q23_state == NEEDS-PM* ]] && echo 1 || echo 0)"
+
+python3 - "$SOURCE/lib" <<'PYQ18' && q18_ok=1 || q18_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import quality
+full = "src/a.py:1 — NOTE: fine\nImpact: none\nVERDICT: PASS\n"
+assert quality.parse_quality_output(full)['verdict'] == 'PASS'
+assert quality.parse_quality_output("Impact: none\nVERDICT: FIX\n")['verdict'] == 'FIX'
+for bad in ("Impact: none\n", "VERDICT: PASS\n", "Impact: none\nVERDICT: PASS\ntrailing words\n",
+            "src/a.py:1 — NOTE: only a finding\n", ""):
+    assert quality.parse_quality_output(bad)['verdict'] == 'MISSING', bad
+assert quality.parse_quality_output("a.py:1 — BLOCK: bad\n")['verdict'] == 'MISSING'
+assert quality.parse_quality_output("a.py:1 — BLOCK: bad\nImpact: none\nVERDICT: FIX\n")['verdict'] == 'FIX'
+PYQ18
+ok "quality review: PASS needs last-line VERDICT and Impact section; otherwise MISSING" "$q18_ok"
+
+qg_repo
+printf 'pre = 0\nl1 = 1\nl2 = 2\nl3 = 3\nl4 = 4\n' > "$T/qg/copy.py"
+q19=$(python3 "$SOURCE/lib/quality.py" tier1 "$T/qg" "$T/qg" main 2>/dev/null | python3 -c 'import json,sys; print(" ".join(f["text"] for f in json.load(sys.stdin)["findings"]))')
+ok "quality tier 1: block copied from an unchanged repo file is flagged" "$([[ $q19 == *"copy.py:2 — BLOCK: duplicated block"*"old.py:1"* ]] && echo 1 || echo 0)"
+
+qg_repo
+python3 -c "print('pre = 0'); print('\n'.join(f'l{i} = {i}' for i in range(1, 5))); print('#' * 1100000)" > "$T/qg/big.py"
+git -C "$T/qg" add -A; git -C "$T/qg" commit -qm big
+printf 'pre = 0\nl1 = 1\nl2 = 2\nl3 = 3\nl4 = 4\n' > "$T/qg/copy2.py"
+q19b=$(python3 "$SOURCE/lib/quality.py" tier1 "$T/qg" "$T/qg" main 2>/dev/null | python3 -c 'import json,sys; print(" ".join(f["text"] for f in json.load(sys.stdin)["findings"]))')
+ok "quality tier 1: block copied from an unchanged file over 1 MB is flagged" "$([[ $q19b == *"copy2.py"*"BLOCK: duplicated block"* ]] && echo 1 || echo 0)"
+
 
 exit "$FAIL"

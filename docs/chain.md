@@ -104,7 +104,7 @@ outliers in #251/#254. Both tiers are off unless
 Tier 1 runs once per review cycle right after `review`/`quality` and before `join`, so a tier 1 BLOCK takes the same
 fix round as a tier 2 BLOCK (`join` fails with edge `quality-block`, the findings go to the coder). A rerun
 `--from check` runs it inside `check` instead (BLOCK there ends in `NEEDS-PM: quality BLOCK in check`). It measures
-the diff against the base branch (excluding `quality.exclude_paths`) and judges growth, not whole pre-existing files.
+the diff against the chain's resolved base branch, the one it launched or reran with (excluding `quality.exclude_paths`); an unresolvable base or a failed `git diff` ends the chain in `NEEDS-PM` naming the cause, never 0 changed lines and judges growth, not whole pre-existing files.
 Findings are `path:line — BLOCK|SHOULD|NOTE: <message>`:
 - a changed file over `quality.max_file_lines`, or a changed function over `quality.max_function_lines` that overlaps
   added lines, is BLOCK when it is new or crossed the limit in this diff; one already over the limit in the base
@@ -112,13 +112,15 @@ Findings are `path:line — BLOCK|SHOULD|NOTE: <message>`:
   growth beyond that allowance is BLOCK (split the file/function), and no growth is ignored. Same-named functions are
   matched to the base by name plus order of occurrence, so adding or removing a same-named function before a long one
   can shift the match, and a renamed long function has base length 0 and is BLOCK;
-- a block of `quality.duplicate_lines` repeated lines is BLOCK only when the block overlaps added lines;
+- a block of `quality.duplicate_lines` repeated lines is BLOCK only when the block overlaps added lines; the other copy may be in a changed or an unchanged tracked file;
 - a new string literal repeated more than `quality.literal_count` times in added lines is SHOULD.
 
 Findings are printed in `build/logs/<ID>.chain.md` under `Quality findings:`. SHOULD/NOTE findings do not stop the
 chain. The measured changed-line count is recorded as `diff_lines` on the `quality` stage and the pipeline record.
 
 ### Tier 2 (`quality`)
+
+Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an `Impact:` section; otherwise the verdict is `MISSING` and the chain ends in `NEEDS-PM`.
 
 When `quality.enabled = true` and `review` ran, the changed-line count (projected from the measured diff) selects the
 stage:
