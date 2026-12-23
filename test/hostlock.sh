@@ -76,7 +76,10 @@ wait
 # Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
 reset; rm -f "$T/verify-ran"
-lock x other holder 4 & waitfor "$T/order"
+# holder releases only once a waiter's ticket is queued behind it (bounded 60 s), then outlasts the 2 s deadline
+Q="$AGENT_RUNS_DIR/locks/heavy.queue"
+AGENT_HOSTLOCK_CLASS=x AGENT_HOSTLOCK_LABEL=holder python3 "$HL" run heavy -- bash -c "echo holder >> '$T/order'; for _ in \$(seq 600); do [[ -n \$(ls '$Q' 2>/dev/null) ]] && break; sleep 0.1; done; sleep 2.5" 2>/dev/null &
+waitfor "$T/order"
 AGENT_CHAIN_VERIFY_SECONDS=2 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1; code=$?
 check "full chain: Verify ran after a wait longer than its deadline" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" ran
 check "full chain: no verify failure" "$(grep -c 'verify failed\|Verify FAIL' build/logs/task.chain.md)" 0
