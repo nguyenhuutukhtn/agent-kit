@@ -376,6 +376,7 @@ read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 [[ $CONFIG_CAP =~ ^[0-9]+$ ]] || CONFIG_CAP=0
 [[ $CONFIG_TARGET =~ ^[1-9][0-9]*$ ]] || CONFIG_TARGET=10
 MAX_FIX_ROUNDS=$(review_config chain.max_fix_rounds) || exit 2
+LOCK_CLASS=other; [[ $(review_config hostlock.selftest 2>/dev/null) == true ]] && LOCK_CLASS=selftest
 [[ $MAX_FIX_ROUNDS =~ ^[12]$ ]] || MAX_FIX_ROUNDS=1
 [[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
@@ -723,9 +724,10 @@ PYUNANS
     exit 6
 }
 verify() {
-    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" <<'PY'
+    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-}" <<'PY'
 import os, signal, subprocess, sys, time
-path, minutes, log, override, hostlock, label, flaky, phase, registry = sys.argv[1:]
+path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap = sys.argv[1:]
+status_file = log + '.lockwait'
 duration = float(override) if override else int(minutes)*60
 deadline = time.monotonic() + duration
 with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as out:
@@ -739,9 +741,23 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
    if remaining <= 0: code, data = 124, 'deadline expired\n'
    else:
     try:
-     env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label)
+     try: os.unlink(status_file)
+     except OSError: pass
+     env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label, AGENT_HOSTLOCK_CLASS=lock_class, AGENT_HOSTLOCK_STATUS=status_file, AGENT_HOSTLOCK_MAX_WAIT=lock_cap or '7200')
+     asked = time.monotonic()
      p = subprocess.Popen([sys.executable, hostlock, 'run', 'heavy', '--', 'bash', '-c', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd, env=env)
-     try: data, _ = p.communicate(timeout=remaining); code = p.returncode
+     while p.poll() is None and not os.path.exists(status_file): time.sleep(0.1)
+     waited = 0
+     if os.path.exists(status_file):
+      waited = time.monotonic() - asked
+      try: parts = open(status_file).read().split()
+      except OSError: parts = []
+      try: waited = float(parts[0])
+      except (IndexError, ValueError): pass
+      deadline += waited; remaining = deadline - time.monotonic()
+      if len(parts) > 1 and parts[1] != '-':
+       out.write('Verify lock wait: %ds (was held by %s)\n' % (waited, parts[1] if len(parts) > 1 else '-'))
+     try: data, _ = p.communicate(timeout=max(remaining, 0.1)); code = p.returncode
      except subprocess.TimeoutExpired:
       os.killpg(p.pid, signal.SIGKILL); data, _ = p.communicate(); code = 124
      data = data.decode('utf-8', 'replace')
@@ -752,6 +768,11 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
      with open(flaky, 'a', encoding='utf-8') as f: f.write(line + '\n')
     else: out.write('Verify PASS: %s\n' % line)
     break
+   if code == 75 and not os.path.exists(status_file):
+    holder = [l for l in data.splitlines() if 'wait cap exceeded' in l]
+    who = holder[-1].split('held by ', 1)[-1].rstrip(')').split(' pid')[0] if holder else '?'
+    out.write('Verify BLOCKED: %s\n%s' % (line, data))
+    out.flush(); print('host lock held by ' + who); sys.exit(3)
    if code == 124:
     out.write('Verify FAIL: %s\n%s' % (line, ''.join(data.splitlines(keepends=True)[-20:])))
     out.flush(); print(line); sys.exit(1)
@@ -1300,6 +1321,11 @@ run_verify_stage() { # $1 = phase (verify|verify-fix), $2 = snapshot_path, $3 = 
         tree "$snap_path" || { p_stage verify fail --ended now; STATE='NEEDS-PM: cannot save review state'; finish; }
     fi
     CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$snap_path") || CURRENT_TREE_HASH=
+    if [[ $VERIFY_STATUS == 3 ]]; then
+        p_stage verify fail --ended now --edge verify-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
+        STATE="NEEDS-PM: verify blocked: $FAILED"
+        finish
+    fi
     if [[ $VERIFY_STATUS != 0 ]]; then
         p_stage verify fail --ended now --edge verify-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
         if [[ $vphase == verify-fix ]]; then

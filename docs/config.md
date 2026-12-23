@@ -32,6 +32,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | sandbox.jail_rw | [] | Additional existing absolute or `~/` paths writable in the jail, without `..` components. Git metadata, run records, host caches, and hidden paths remain protected. |
 | sandbox.jail_hide | [] | Existing absolute or `~/` paths, without `..` components, hidden in the jail after writable mounts. |
 | caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
+| hostlock.selftest | false | Marks this repo as an agent-kit self-test repo: its `agent-task check` and chain Verify queue behind other repos for the shared `heavy` host lock. Waiting longer than `AGENT_HOSTLOCK_STARVE_SECONDS` (default 1800) restores its normal FIFO turn. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | review.target_minutes | 10 | Positive soft review target in minutes; must be below the review cap. |

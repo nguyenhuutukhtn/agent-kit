@@ -86,11 +86,13 @@ run_tracker_done() {
 run_repo_check() {
     local check_cwd=$1 check_base=$2 check_cmd=$3 label=${4:-} task_base_sha
     local -a command=(bash -c "$check_cmd")
+    local lock_class=other
+    if [[ -n $label && $(cd "$check_cwd" && config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
     if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
     if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
-        (cd "$check_cwd" && AGENT_NOTIFY=0 AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
+        (cd "$check_cwd" && AGENT_NOTIFY=0 AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
     else
-        (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_NOTIFY=0 AGENT_HOSTLOCK_LABEL="$label" "${command[@]}")
+        (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_NOTIFY=0 AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
     fi
 }
 
