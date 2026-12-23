@@ -1277,6 +1277,57 @@ out=$(lint_repo M_DOCS_SPLIT); ok "size rule: docs do not trigger split before l
 
 out=$(lint_repo M_ELEVEN); ok "size rule: M with 11 counted files prints exactly one count warning" "$(printf '%s\n' "$out" | grep -c -E 'owns 11 files|11 Owns paths')|$(has "$out" 'split before launch')" '1|no'
 
+# ---- Tester header lint checks ----
+base_brief TESTER_NONE 'Size: S · Owns: `src/app.ts` · Tester: none' "$vbody"
+out=$(lint_repo TESTER_NONE)
+ok "Tester: none passes lint" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief TESTER_MISSING 'Size: M · Owns: `src/app.ts` · Tester: AK-missing' "$vbody"
+out=$(lint_repo TESTER_MISSING)
+ok "Tester missing acceptance script errors with expected path and guidance" "$(has "$out" 'error: Tester:')|$(has "$out" 'test/AK-missing-acceptance.sh')|$(has "$out" 'write none or a tester ID')|$(status_of "$out")" "yes|yes|yes|1"
+
+base_brief TESTER_YES 'Size: M · Owns: `src/app.ts` · Tester: yes' "$vbody"
+out=$(lint_repo TESTER_YES)
+ok "Tester: yes fails lint" "$(has "$out" 'error: Tester:')|$(has "$out" 'test/<ID>-acceptance.sh')|$(has "$out" 'write none or a tester ID')|$(status_of "$out")" "yes|yes|yes|1"
+
+base_brief TESTER_NO 'Size: M · Owns: `src/app.ts` · Tester: no' "$vbody"
+out=$(lint_repo TESTER_NO)
+ok "Tester: no fails lint" "$(has "$out" 'error: Tester:')|$(has "$out" 'test/<ID>-acceptance.sh')|$(has "$out" 'write none or a tester ID')|$(status_of "$out")" "yes|yes|yes|1"
+
+base_brief TESTER_FREETEXT 'Size: M · Owns: `src/app.ts` · Tester: independent (Owns src/app.ts)' "$vbody"
+out=$(lint_repo TESTER_FREETEXT)
+ok "Tester free text with spaces and parentheses fails lint" "$(has "$out" 'error: Tester:')|$(has "$out" 'test/<ID>-acceptance.sh')|$(has "$out" 'write none or a tester ID')|$(status_of "$out")" "yes|yes|yes|1"
+
+base_brief TESTER_EMPTY 'Size: M · Owns: `src/app.ts` · Tester:' "$vbody"
+out=$(lint_repo TESTER_EMPTY)
+ok "Tester empty header fails lint" "$(has "$out" 'error: Tester:')|$(has "$out" 'write none or a tester ID')|$(status_of "$out")" "yes|yes|1"
+
+TT="$T/tester-repo"; git_init "$TT"
+mkdir -p "$TT/src" "$TT/test" "$TT/tests" "$TT/docs/tasks"
+printf 'export const x = 1\n' >"$TT/src/app.ts"
+printf 'true\n' >"$TT/test/ok.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TT/test/T1-acceptance.sh"
+printf 'print(1)\n' >"$TT/tests/T2-acceptance.py"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TT/test/yes-acceptance.sh"
+git -C "$TT" add -A && git -C "$TT" commit -qm base
+git -C "$TT" branch -M main
+
+printf '# TESTER_OK — fixture\nSize: M · Owns: `src/app.ts` · Tester: T1\n\n## Verify\n\n```sh\nbash test/ok.sh\n```\n' >"$TT/docs/tasks/TESTER_OK.md"
+out=$(lint_at "$TT" TESTER_OK)
+ok "Tester ID with existing test/<ID>-acceptance.sh passes lint" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+printf '# TESTER_TST — fixture\nSize: M · Owns: `src/app.ts` · Tester: TST-T1\n\n## Verify\n\n```sh\nbash test/ok.sh\n```\n' >"$TT/docs/tasks/TESTER_TST.md"
+out=$(lint_at "$TT" TESTER_TST)
+ok "Tester TST-prefixed ID with existing acceptance script passes lint" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+printf '# TESTER_PY — fixture\nSize: M · Owns: `src/app.ts` · Tester: T2\n\n## Verify\n\n```sh\nbash test/ok.sh\n```\n' >"$TT/docs/tasks/TESTER_PY.md"
+out=$(lint_at "$TT" TESTER_PY)
+ok "Tester ID with existing tests/<ID>-acceptance.py passes lint" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+printf '# TESTER_YES_FILE — fixture\nSize: M · Owns: `src/app.ts` · Tester: yes\n\n## Verify\n\n```sh\nbash test/ok.sh\n```\n' >"$TT/docs/tasks/TESTER_YES_FILE.md"
+out=$(lint_at "$TT" TESTER_YES_FILE)
+ok "Tester: yes fails lint even if test/yes-acceptance.sh exists" "$(has "$out" 'error: Tester:')|$(status_of "$out")" "yes|1"
+
 # Task-worktree path resolution cases live in test/brief-lint-paths.sh (sourced).
 . "$HERE/test/brief-lint-paths.sh"
 
