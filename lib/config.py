@@ -72,6 +72,7 @@ DEFAULTS = {
     ],
     "quality.checklist": "",
     "caps.token_hard": False,
+    "hostlock.selftest": False,
     "notify.os": True,
     "notify.sound": True,
     "workspace.repos": [],
@@ -87,7 +88,7 @@ DEFAULTS = {
     "tracker.deploy_env": "",
 }
 ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "review.shell"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell"}
 QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count"}
 QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent"}
 ENUMS = {

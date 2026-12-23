@@ -38,6 +38,7 @@ jail-wrappers	bash test/jail-wrappers.sh
 prcomments	bash test/prcomments.sh
 ci	bash test/ci.sh
 forge	bash test/forge.sh
+hostlock	bash test/hostlock.sh
 cache	bash test/cache.sh
 task-ws	bash test/task-ws.sh
 gitlab	bash test/gitlab.sh
