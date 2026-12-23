@@ -77,6 +77,13 @@ case "${FAKE_CASE:-}" in
         printf 'x\n' > "$PWD/reviewer-wrote.txt"
         exit 75
         ;;
+    metadata-ws)
+        printf 'changed\n' >> "$FAKE_ROOT/ws/a/.git/config"
+        ;;
+    nonzero-verdict)
+        printf '%s\n' '{"type":"text","part":{"text":"VERDICT: FIX"}}'
+        exit 4
+        ;;
     edit-ws)
         printf 'edited\n' >> "$FAKE_ROOT/ws/a/f.txt"
         ;;
@@ -416,6 +423,35 @@ grep -qxF 'NO VERDICT: reviewer modified the worktree (reviewer-wrote.txt)' buil
 ! grep -q '^VERDICT:' build/logs/MODIFIED.out
 rm -f reviewer-wrote.txt
 printf 'ok review-shell-modified\n'
+# review-log-portable-hash: a failing sha256sum must not hide a newly written verdict.
+printf '#!/bin/sh\nexit 127\n' > "$T/bin/sha256sum"; chmod +x "$T/bin/sha256sum"
+set +e
+FAKE_CASE=nonzero-verdict agent-opencode PORTABLE --role review hello >/dev/null 2>&1; rc_port=$?
+set -e
+[[ $rc_port != 0 ]]
+grep -qx 'VERDICT: FIX' build/logs/PORTABLE.out
+rm "$T/bin/sha256sum"
+printf 'ok review-log-portable-hash\n'
+# review-snapshot-read-error: inject EACCES independently of the test user privileges.
+mkdir -p "$T/pyhook"
+cat > "$T/pyhook/sitecustomize.py" <<'PYHOOK'
+import builtins, os
+original = builtins.open
+def checked(path, *args, **kwargs):
+    if isinstance(path, (str, bytes)) and os.fsdecode(path).endswith('/unreadable-snapshot'):
+        raise PermissionError('injected read failure')
+    return original(path, *args, **kwargs)
+builtins.open = checked
+PYHOOK
+printf data > unreadable-snapshot
+rm -f "$T/started"
+set +e
+PYTHONPATH="$T/pyhook" agent-opencode READFAIL --role review hello > /dev/null 2>"$T/readfail.err"; rc_read=$?
+set -e
+[[ $rc_read == 2 && ! -e "$T/started" ]]
+grep -q 'cannot record worktree state' "$T/readfail.err"
+rm unreadable-snapshot
+printf 'ok review-snapshot-read-error\n'
 # review-shell-snapshot: edits to an existing untracked file and to a tracked file under build/ are detected.
 printf 'orig\n' > pre-existing.txt
 set +e
@@ -496,6 +532,15 @@ git -C "$W/a" checkout -q f.txt
 set +e; agent-opencode NOSTATE --role review hello >/dev/null 2>"$T/ns.err"; rc_ns=$?; set -e
 [[ $rc_ns == 2 ]]; grep -q 'needs the task repos' "$T/ns.err"
 printf 'ok review-shell-workspace-snapshot\n'
+# review-workspace-git-metadata: changes to a nested repository config are detected.
+cp "$W/a/.git/config" "$T/config-backup"
+set +e
+FAKE_CASE=metadata-ws agent-opencode WS1-review --role review hello >/dev/null 2>&1; rc_meta=$?
+set -e
+[[ $rc_meta != 0 ]]
+grep -q 'NO VERDICT: reviewer modified the worktree (Git metadata:' build/logs/WS1-review.out
+mv "$T/config-backup" "$W/a/.git/config"
+printf 'ok review-workspace-git-metadata\n'
 # workspace-single-repo: task state with top-level repo and worktree fields.
 printf '{"repo":"a","worktree":"%s/a","base":"main"}' "$W" > "$W/build/tasks/WS2.json"
 printf 'a_changed\n' >> "$W/a/f.txt"
