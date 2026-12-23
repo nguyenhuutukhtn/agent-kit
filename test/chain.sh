@@ -26,7 +26,7 @@ git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
 if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings || $2 == chain.* ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
-case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == chain.max_fix_rounds ]]; then echo "${MAX_FIX_ROUNDS:-1}"; elif [[ $2 == repo.check ]]; then echo ""; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == chain.max_fix_rounds ]]; then echo "${MAX_FIX_ROUNDS:-1}"; elif [[ $2 == review.shell ]]; then echo "${REVIEW_SHELL:-false}"; elif [[ $2 == repo.check ]]; then echo ""; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -328,6 +328,8 @@ reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" REVIEWER=opencode:opencode-go
 name='chain opencode named reviewer launches picked model'; check test "$code" -eq 0; check argv_ok 1 agent-opencode task-review --model opencode-go/deepseek-v4.1-flash --role review --minutes 75; check contains build/logs/task.chain.md 'State: READY'
 reset_case; echo modified >> tracked; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:opencode-go -- agent-qwen task prompt >/dev/null 2>&1; code=$?
 name='chain opencode named reviewer diff file'; check test "$code" -eq 0; check count_is agent-opencode 1; check contains build/logs/task-review.diff 'initialmodified'; check contains "$T/review-1.argv" 'do not run git'
+reset_case; echo modified >> tracked; REVIEW_SHELL=true AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:opencode-go -- agent-qwen task prompt >/dev/null 2>&1; code=$?
+name='chain opencode reviewer prompt honours review.shell true'; check test "$code" -eq 0; check contains "$T/review-1.argv" 'may run git read commands'; check not_contains "$T/review-1.argv" 'do not run git'
 reset_case; AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer opencode:no-such-key -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?
 name='chain opencode unknown key lists valid keys'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode:no-such-key'; check contains "$T/stderr" "no-such-key"; check contains "$T/stderr" 'valid keys'; check contains "$T/stderr" 'opencode-go'; check test ! -s "$T/calls"
 reset_case; REVIEWER=opencode; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer "$REVIEWER" -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode paused refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is not active'; check test ! -s "$T/calls"

@@ -12,6 +12,12 @@ printf '{"base_url":"https://api.deploy.com/api/v1","api_key":"SECRET_TEST_KEY",
 cat > "$T/bin/agent-run" <<'SH'
 #!/usr/bin/env bash
 printf '%s\0' "$@" > "$FAKE_ROOT/agent-run.argv"
+printf '%s' "${AGENT_KIT_JAIL:-}" > "$FAKE_ROOT/agent-run.jailmode"
+# Stand-in for the real jail probe: require + failing probe stops the run like agent-run does.
+if [[ "${AGENT_KIT_JAIL:-}" == require ]]; then
+    [[ "${PROBE_STATUS:-0}" == 0 ]] || { echo "agent-run: jail unavailable: ${PROBE_REASON:-probe failed}" >&2; exit 2; }
+    export AGENT_KIT_JAIL=off
+fi
 exec "$HERE/bin/agent-run" "$@"
 SH
 chmod +x "$T/bin/agent-run"
@@ -39,12 +45,13 @@ PY
 else
     [[ ! -e "$XDG_DATA_HOME/opencode/auth.json" ]] || exit 10
 fi
-python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" "${EXPECT_BUILTIN:-0}" <<'PY'
+python3 - "$XDG_CONFIG_HOME/opencode/opencode.json" "${EXPECT_CODING:-0}" "${EXPECT_BUILTIN:-0}" "${EXPECT_BASH:-}" <<'PY'
 import json, os, sys
 p, coding, builtin = sys.argv[1], sys.argv[2] == '1', sys.argv[3] == '1'
 c=json.load(open(p))
 assert os.stat(p).st_mode & 0o777 == 0o600
 expected_perm = {'edit':'allow','bash':'allow','webfetch':'deny','external_directory':'deny'} if coding else {'edit':'deny','bash':'deny','webfetch':'deny','external_directory':'deny'}
+if sys.argv[4]: expected_perm['bash'] = sys.argv[4]
 assert c['permission'] == expected_perm, c['permission']
 assert c['experimental']['continue_loop_on_deny'] is True
 assert c['snapshot'] is False
@@ -62,6 +69,30 @@ case "${FAKE_CASE:-}" in
         ;;
     empty)
         ;;
+    commit-tracked)
+        printf 'committed\n' >> "$PWD/build/tracked.txt"
+        git -C "$PWD" -c user.name=t -c user.email=t@e.com commit -q -am 'reviewer commit'
+        ;;
+    write75)
+        printf 'x\n' > "$PWD/reviewer-wrote.txt"
+        exit 75
+        ;;
+    edit-ws)
+        printf 'edited\n' >> "$FAKE_ROOT/ws/a/f.txt"
+        ;;
+    edit-untracked)
+        printf 'changed\n' > "$PWD/pre-existing.txt"
+        ;;
+    edit-build)
+        printf 'changed\n' >> "$PWD/build/tracked.txt"
+        ;;
+    edit-build-untracked)
+        printf 'changed\n' >> "$PWD/build/extra/note.txt"
+        ;;
+    write)
+        printf 'x\n' > "$PWD/reviewer-wrote.txt"
+        printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"VERDICT: PASS"}}'
+        ;;
     *)
         printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"a:1 — fix one\nVERDICT: FIX"}}'
         ;;
@@ -69,7 +100,20 @@ esac
 printf '%s\n' '{"type":"step_finish","sessionID":"ses_test","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
 SH
 chmod +x "$T/bin/opencode"
-agent-opencode TEST --role review hello >/dev/null
+# review-shell-default: review.shell defaults to true, bash allowed and --jail requested.
+EXPECT_BASH=allow agent-opencode SHELLON --role review hello >/dev/null
+python3 - "$T/opencode.json" "$T/agent-run.argv" <<'PY'
+import sys
+raw = open(sys.argv[1], encoding='utf-8').read()
+assert '"permission": {"edit": "deny", "bash": "allow", "webfetch": "deny", "external_directory": "deny"}' in raw, raw
+args = open(sys.argv[2], 'rb').read().decode().split('\0')[:-1]
+assert '--jail' in args[:args.index('--')], args
+assert open(sys.argv[2][:-4] + 'jailmode').read() == 'require'
+PY
+printf 'ok review-shell-default\n'
+# review-shell-off: review.shell=false is the old read-only reviewer.
+printf '[review]\nshell = false\n' > .agent-kit.toml
+EXPECT_BASH=deny agent-opencode TEST --role review hello >/dev/null
 python3 - "$T/opencode.json" "$T/agent-run.argv" "$T/argv" <<'PY'
 import sys
 raw = open(sys.argv[1], encoding='utf-8').read()
@@ -80,6 +124,8 @@ assert args[args.index('--role') + 1] == 'review', args
 oc_argv = open(sys.argv[3], encoding='utf-8').read().splitlines()
 assert oc_argv[oc_argv.index('--model') + 1] == 'deploy/fake-model', oc_argv
 PY
+rm -f .agent-kit.toml
+printf 'ok review-shell-off\n'
 grep -qx "a:1 — fix one" build/logs/TEST.out
 grep -qx "VERDICT: FIX" build/logs/TEST.out
 ! grep -q '^NO VERDICT:' build/logs/TEST.out
@@ -252,7 +298,12 @@ grep -qF 'review this change' "$T/prompt"
 grep -qF "$T/repo-base/build/logs/BASEDIFF.diff" "$T/prompt"
 grep -qF "$MB_SHA" "$T/prompt"
 grep -qi 'untracked' "$T/prompt"
+grep -qi 'may run git read commands' "$T/prompt"
+! grep -qi 'do not run git' "$T/prompt"
+printf '[review]\nshell = false\n' > .agent-kit.toml
+agent-opencode BASEOFF --base main --role review "review this change" >/dev/null
 grep -qi 'do not run git' "$T/prompt"
+rm -f .agent-kit.toml
 printf 'ok base-diff\n'
 
 git checkout -q main
@@ -329,6 +380,136 @@ grep -q '+committed_change' "$T/repo-base/build/logs/BASEINST.diff"
 grep -qF "$T/repo-base/build/logs/BASEINST.diff" "$T/prompt"
 grep -qF "$MB_SHA" "$T/prompt"
 printf 'ok base-installed\n'
+
+# review-shell-jail-fail: probe failure -> review fails closed, opencode never starts.
+cd "$T/repo-base"
+rm -f "$T/started" "$T/agent-run.argv"
+set +e
+PROBE_STATUS=1 PROBE_REASON='no bwrap' agent-opencode JAILFAIL --role review hello >"$T/jf.out" 2>"$T/jf.err"
+rc_jf=$?
+set -e
+[[ $rc_jf != 0 ]]
+grep -q 'jail unavailable: no bwrap' "$T/jf.err"
+[[ "$(cat "$T/agent-run.jailmode")" == require ]]
+[[ ! -e "$T/started" ]]
+printf 'ok review-shell-jail-fail\n'
+
+# review-stale-log: stale PASS log + jail failure -> non-zero, no verdict in .out.
+mkdir -p build/logs
+printf 'VERDICT: PASS\n' > build/logs/STALE.log
+printf 'VERDICT: PASS\n' > build/logs/STALE.out
+set +e
+PROBE_STATUS=1 PROBE_REASON='no bwrap' agent-opencode STALE --role review hello >/dev/null 2>&1
+rc_st=$?
+set -e
+[[ $rc_st != 0 ]]
+! grep -q '^VERDICT: ' build/logs/STALE.out
+grep -q '^NO VERDICT' build/logs/STALE.out
+printf 'ok review-stale-log\n'
+# review-shell-modified: a reviewer that writes a file gets NO VERDICT and a non-zero exit.
+set +e
+FAKE_CASE=write agent-opencode MODIFIED --role review hello >/dev/null 2>&1
+rc_mod=$?
+set -e
+[[ $rc_mod != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (reviewer-wrote.txt)' build/logs/MODIFIED.out
+! grep -q '^VERDICT:' build/logs/MODIFIED.out
+rm -f reviewer-wrote.txt
+printf 'ok review-shell-modified\n'
+# review-shell-snapshot: edits to an existing untracked file and to a tracked file under build/ are detected.
+printf 'orig\n' > pre-existing.txt
+set +e
+FAKE_CASE=edit-untracked agent-opencode SNAP1 --role review hello >/dev/null 2>&1; rc1=$?
+set -e
+[[ $rc1 != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (pre-existing.txt)' build/logs/SNAP1.out
+rm -f pre-existing.txt
+printf 'tracked\n' > build/tracked.txt
+git add -f build/tracked.txt; git commit -q -m 'track build file'
+set +e
+FAKE_CASE=edit-build agent-opencode SNAP2 --role review hello >/dev/null 2>&1; rc2=$?
+set -e
+[[ $rc2 != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (build/tracked.txt)' build/logs/SNAP2.out
+git checkout -q build/tracked.txt
+printf 'ok review-shell-snapshot\n'
+# review-shell-untracked-build: an untracked build/ file edited by the reviewer is detected.
+mkdir -p build/extra; printf 'orig\n' > build/extra/note.txt
+set +e
+FAKE_CASE=edit-build-untracked agent-opencode SNAP3 --role review hello >/dev/null 2>&1; rc3=$?
+set -e
+[[ $rc3 != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (build/extra/note.txt)' build/logs/SNAP3.out
+rm -rf build/extra
+printf 'ok review-shell-untracked-build\n'
+# review-shell-status75: a reviewer that modifies files and exits 75 still ends as NO VERDICT.
+set +e
+FAKE_CASE=write75 agent-opencode S75 --role review hello >/dev/null 2>&1; rc75=$?
+set -e
+[[ $rc75 != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (reviewer-wrote.txt)' build/logs/S75.out
+rm -f reviewer-wrote.txt
+printf 'ok review-shell-status75\n'
+# review-shell-commit: a reviewer that commits a tracked change ends as NO VERDICT naming HEAD.
+set +e
+FAKE_CASE=commit-tracked agent-opencode SCOM --role review hello >/dev/null 2>&1; rcc=$?
+set -e
+[[ $rcc != 0 ]]
+grep -q '^NO VERDICT: reviewer modified the worktree (HEAD' build/logs/SCOM.out
+git reset -q HEAD~1; git checkout -q build/tracked.txt
+printf 'ok review-shell-commit\n'
+# workspace-base: --base in workspace mode diffs every repo of build/tasks/<ID>.json.
+W="$T/ws"; mkdir -p "$W/build/tasks"
+printf '[workspace]\nrepos = ["a", "b"]\n' > "$W/.agent-kit.toml"
+for r in a b; do
+    git init -q -b main "$W/$r"; git -C "$W/$r" config user.name t; git -C "$W/$r" config user.email t@e.com
+    printf 'base\n' > "$W/$r/f.txt"; git -C "$W/$r" add f.txt; git -C "$W/$r" commit -q -m init
+done
+printf 'a_changed\n' >> "$W/a/f.txt"
+printf 'b_new\n' > "$W/b/new.txt"
+printf '{"repos":[{"repo":"a","worktree":"%s/a"},{"repo":"b","worktree":"%s/b"}],"base":"main"}' "$W" "$W" > "$W/build/tasks/WS1.json"
+cd "$W"
+agent-opencode WS1-review --base main --role review "ws review" >/dev/null
+grep -qx '### repo: a' build/logs/WS1-review.diff
+grep -qx '### repo: b' build/logs/WS1-review.diff
+grep -q '+a_changed' build/logs/WS1-review.diff
+grep -qx 'new.txt' build/logs/WS1-review.diff
+printf 'ok workspace-base\n'
+git -C "$W/b" clean -fdq
+agent-opencode WS1-review --base main --role review "ws review" >/dev/null
+grep -qx '### repo: b' build/logs/WS1-review.diff
+grep -A1 -x '### repo: b' build/logs/WS1-review.diff | grep -qx 'no changes'
+! grep -q 'new.txt' build/logs/WS1-review.diff
+git -C "$W/a" checkout -q f.txt
+set +e; agent-opencode WS1-review --base main --role review "ws review" >/dev/null 2>&1; rc_ws=$?; set -e
+[[ $rc_ws == 2 ]]
+printf 'ok workspace-base-no-changes\n'
+# review-shell-workspace-snapshot: without --base the snapshot covers every task repo, not the workspace root.
+printf 'a_changed\n' >> "$W/a/f.txt"
+set +e
+FAKE_CASE=edit-ws agent-opencode WS1-review --role review hello >/dev/null 2>&1; rc_w=$?
+set -e
+[[ $rc_w != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (f.txt)' build/logs/WS1-review.out
+git -C "$W/a" checkout -q f.txt
+# a workspace shell review without task state fails closed
+set +e; agent-opencode NOSTATE --role review hello >/dev/null 2>"$T/ns.err"; rc_ns=$?; set -e
+[[ $rc_ns == 2 ]]; grep -q 'needs the task repos' "$T/ns.err"
+printf 'ok review-shell-workspace-snapshot\n'
+# workspace-single-repo: task state with top-level repo and worktree fields.
+printf '{"repo":"a","worktree":"%s/a","base":"main"}' "$W" > "$W/build/tasks/WS2.json"
+printf 'a_changed\n' >> "$W/a/f.txt"
+agent-opencode WS2-review --base main --role review "ws review" >/dev/null
+grep -qx '### repo: a' build/logs/WS2-review.diff
+grep -q '+a_changed' build/logs/WS2-review.diff
+set +e
+FAKE_CASE=edit-ws agent-opencode WS2-review --role review hello >/dev/null 2>&1; rc_w2=$?
+set -e
+[[ $rc_w2 != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (f.txt)' build/logs/WS2-review.out
+git -C "$W/a" checkout -q f.txt
+printf 'ok workspace-single-repo\n'
+cd "$T/repo-base"
 
 mkdir -p "$T/spy/bin" "$T/spy/lib" "$T/empty-providers"
 cp "$HERE/bin/agent-opencode" "$T/spy/bin/agent-opencode"

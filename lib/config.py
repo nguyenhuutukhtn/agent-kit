@@ -54,6 +54,7 @@ DEFAULTS = {
     "review.label": "AI review",
     "review.target_minutes": 10,
     "review.cap_minutes": 0,
+    "review.shell": True,
     "chain.max_fix_rounds": 1,
     "quality.enabled": False,
     "quality.diff_lines": 1000,
@@ -86,7 +87,7 @@ DEFAULTS = {
     "tracker.deploy_env": "",
 }
 ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "review.shell"}
 QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count"}
 QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent"}
 ENUMS = {
