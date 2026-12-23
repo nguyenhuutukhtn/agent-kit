@@ -58,9 +58,9 @@ check "lock-wait cap names holder" "$(cat "$T/verify.out")" "host lock held by h
 check "lock-wait cap is not a verify failure" "$(grep -c 'Verify FAIL' "$T/log")|$(grep -c 'Verify BLOCKED' "$T/log")" "0|1"
 wait
 
-# Full chain: reuse test/chain.sh's fixture (repo, fake agents) and run agent-chain with --verify-minutes
-sed -n '/^export AGENT_AGY_ACCOUNTS_DIR/,/^export AGENT_KIT_NOW/p' "$SOURCE/test/chain.sh" > "$T/fixture.sh"
-sed -n '/^cd "\$T\/repo"/,/^export PATH=/p' "$SOURCE/test/chain.sh" >> "$T/fixture.sh"
+# Full chain: reuse test/chain-lib.sh's fixture (repo, fake agents) and run agent-chain with --verify-minutes
+sed -n '/^export AGENT_AGY_ACCOUNTS_DIR/,/^export AGENT_KIT_NOW/p' "$SOURCE/test/chain-lib.sh" > "$T/fixture.sh"
+sed -n '/^cd "\$T\/repo"/,/^export PATH=/p' "$SOURCE/test/chain-lib.sh" >> "$T/fixture.sh"
 mkdir -p "$T/bin" "$T/repo"; export T SOURCE
 source "$T/fixture.sh"
 cd "$T/repo" || exit 1
