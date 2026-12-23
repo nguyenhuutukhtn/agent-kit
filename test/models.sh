@@ -457,7 +457,7 @@ data = json.load(open(sys.argv[1]))
 text = open(sys.argv[2]).read().splitlines()
 assert set(data) == {"role", "size", "risk", "order", "order_source", "min_quota", "quota_floor", "candidates", "skipped"}, sorted(data)
 keys = {"rank", "name", "tool", "id", "family", "cost_class", "quota_pool", "quota", "effort", "minutes",
-        "ask", "launch", "note"}
+        "ask", "launch", "note", "reviewer"}
 assert data["role"] == "coding" and data["size"] == "M" and data["risk"] == "low" and data["order"] == "coding" and data["order_source"] == "shipped" and data["min_quota"] is None and data["quota_floor"] == {"default": 10, "codex": 0}
 assert all(set(c) == keys for c in data["candidates"]), data["candidates"][0]
 numbered = [l.split()[1] for l in text if l[:1].isdigit()]
@@ -826,7 +826,7 @@ for key, names in data["routing"].items():
     assert "opencode-free" not in names, (key, names)
 row = data["model.opencode-free"]
 assert row["status"] == "active" and row["minutes_S"] == 45 and row["minutes_M"] == 60 and row["minutes_L"] == 90, row
-assert row["roles"] == ["coding", "research"], row
+assert row["roles"] == ["coding", "research", "qc"], row
 PY
 if [[ $? -eq 0 ]]; then echo 'ok opencode-free not in shipped routing'; else echo 'FAIL opencode-free not in shipped routing'; FAIL=1; fi
 
@@ -862,6 +862,8 @@ fi
 if grep -q '^  agent-opencode <ID> --role review --model opencode-go/deepseek-v4.1-flash --minutes 60$' "$T/pick-review-opencode" &&
    grep -q '^  agent-opencode <ID> --role review --minutes 60 --model opencode/alt-model$' "$T/pick-review-opencode" &&
    ! grep -q '^  agent-opencode .*--role coding' "$T/pick-review-opencode" &&
+   grep -qxF '  --reviewer opencode:opencode-go' "$T/pick-review-opencode" &&
+   grep -qxF '  --reviewer opencode:opencode-alt' "$T/pick-review-opencode" &&
    grep -q '^  agent-opencode <ID> --role qc --model opencode-go/deepseek-v4.1-flash --minutes 60$' "$T/pick-qc-opencode"; then
     echo 'ok pick review/qc prints matching role for every opencode-* row'
 else
@@ -933,5 +935,52 @@ printf '[pool_limits]\ncodex = true\n' >"$T/pool-bad-bool.toml"
 for file in pool-bad-name pool-bad-zero pool-bad-neg pool-bad-str pool-bad-bool; do
     expect_bad "$file refused" "$T/$file.toml:2:" env AGENT_KIT_MODELS="$T/$file.toml" python3 "$HERE/lib/models.py"
 done
+
+# ---- AK-pm-tool-gaps: reviewer values and role hints ----
+pick --role review --size S --no-quota --include-ask >"$T/rv.out"
+if grep -qxF '  --reviewer claude:claude-sonnet' "$T/rv.out" && grep -qxF '  --reviewer agy:agy-sonnet-55' "$T/rv.out" &&
+   grep -qxF '  --reviewer codex:codex-terra' "$T/rv.out" && grep -qxF '  --reviewer minimax' "$T/rv.out" &&
+   grep -qxF '  --reviewer deepseek' "$T/rv.out"; then
+    echo 'ok pick review prints agent-chain --reviewer values'
+else echo "FAIL pick review prints --reviewer values: $(grep -- --reviewer "$T/rv.out" | paste -sd' ')"; FAIL=1; fi
+# every printed --reviewer value must be accepted by agent-chain's resolver; unsupported rows print none
+pick --role review --size S --no-quota --include-ask >"$T/rv.out"
+rv_bad=0; rv_n=0
+while read -r _ spec; do
+    rv_n=$((rv_n + 1))
+    case $spec in deepseek|minimax|opencode) continue ;; esac
+    python3 "$HERE/lib/models.py" resolve --tool "${spec%%:*}" --name "${spec#*:}" >/dev/null 2>&1 || { rv_bad=1; echo "bad reviewer $spec"; }
+done < <(grep -- '^  --reviewer ' "$T/rv.out")
+[[ $rv_n -gt 0 ]] || { rv_bad=1; echo "no --reviewer lines checked"; }
+ok "every printed --reviewer value resolves" "$rv_bad" "0"
+cat >"$T/rv-luna.toml" <<'EOF2'
+[routing]
+review = ["luna-relay", "opencode-deploy"]
+[model.luna-relay]
+roles = ["coding", "research", "review", "qc"]
+status = "active"
+[model.opencode-deploy]
+status = "active"
+EOF2
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/rv-luna.toml" pick --role review --size S --no-quota) >"$T/rv-luna.out"
+ok "pick review lists luna-relay but prints no --reviewer for it" "$(grep -c '^[0-9]* luna-relay ' "$T/rv-luna.out")/$(grep -c -- '--reviewer .*luna' "$T/rv-luna.out")" "1/0"
+ok "pick review prints bare opencode for deploy row" "$(grep -cxF '  --reviewer opencode' "$T/rv-luna.out")" "1"
+cat >"$T/rv-custom.toml" <<'EOF2'
+[routing]
+review = ["opencode-custom", "opencode-deploy"]
+[model.opencode-custom]
+like = "opencode-deploy"
+id = "acme/custom-model"
+roles = ["coding", "research", "review", "qc"]
+status = "active"
+[model.opencode-deploy]
+status = "paused"
+EOF2
+(cd "$T/outside" && AGENT_KIT_MODELS="$T/rv-custom.toml" pick --role review --size S --no-quota) >"$T/rv-custom.out"
+ok "pick review lists custom opencode row but prints no --reviewer for it" "$(grep -c '^[0-9]* opencode-custom ' "$T/rv-custom.out")/$(grep -c -- '--reviewer' "$T/rv-custom.out")" "1/0"
+ok "pick review prints --reviewer after the launch line" "$(awk '/^[0-9]/{c=1;next} c==1&&/^  agent-/{c=2;next} c==2&&/^  --reviewer/{n++} END{print n+0}' "$T/rv.out" | awk '$1>0{print "yes"}')" "yes"
+pick --role coding --size S --no-quota >"$T/rv-coding.out"
+ok "pick coding prints no --reviewer line" "$(grep -c -- '--reviewer' "$T/rv-coding.out")" "0"
+expect_bad "routing role hint names the roles entry to add" 'add "research" to roles of [model.codex-terra]' env AGENT_KIT_MODELS="$T/bad-routing-role.toml" python3 "$HERE/lib/models.py"
 
 exit "$FAIL"

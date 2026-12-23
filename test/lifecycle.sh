@@ -248,4 +248,46 @@ agent-run KEPT --minutes 1 -- bash -c 'sleep 0.1' >/dev/null 2>&1; kept_code=$?
 kept_link=no; [[ -L build/logs/KEPT.ask ]] && kept_link=yes
 kept_status="$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["AGENT_RUNS_DIR"], "KEPT.run.json")))["status"])')"
 ok "stale ask symlink kept" "$kept_code|$kept_link|$(cat "$T/symtarget")|$kept_status" "0|yes|untouched|exit 0"
+# ---- AK-pm-tool-gaps: agent-task defaults and --help ----
+mk_task_repo() { # name -> repo path with origin and a committed brief
+    local name=$1 origin="$T/origins/$1.git" repo="$T/$1"
+    mkdir -p "$T/origins"
+    git init -q --bare "$origin"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name test
+    mkdir -p "$repo/docs/tasks"
+    printf '# W1 — Test\n\n## Goal\nG\n' >"$repo/docs/tasks/W1.md"
+    git -C "$repo" add docs
+    git -C "$repo" commit -qm init
+    git -C "$repo" branch -M main
+    git -C "$repo" remote add origin "$origin"
+    git -C "$repo" push -q -u origin main
+    printf '%s\n' "$repo"
+}
+for mode in default no-worktree; do
+    R=$(mk_task_repo "skl-$mode")
+    H="$T/home-$mode"; mkdir -p "$H/.claude/skills" "$R/skill/pm-core"
+    ln -s "$R/skill/pm-core" "$H/.claude/skills/pm-core"
+    flag=(); [[ $mode == default ]] || flag=(--no-worktree)
+    (cd "$R" && HOME="$H" agent-task start W1 ${flag[@]+"${flag[@]}"} >"$T/skl.out" 2>"$T/skl.err"); skl_rc=$?
+    if [[ $mode == default ]]; then
+        ok "start defaults to worktree when skills link to the main checkout" \
+            "$skl_rc|$(git -C "$R" branch --show-current)|$([[ -d $R-W1 ]] && echo wt || echo none)" "0|main|wt"
+    else
+        ok "start --no-worktree keeps the old in-place switch" \
+            "$skl_rc|$(git -C "$R" branch --show-current)|$([[ -d $R-W1 ]] && echo wt || echo none)" "0|task/W1|none"
+    fi
+done
+R=$(mk_task_repo skl-codex)
+H="$T/home-codex"; mkdir -p "$H/.codex/skills" "$R/skill/pm-core"
+ln -s "$R/skill/pm-core" "$H/.codex/skills/pm-core"
+(cd "$R" && HOME="$H" CODEX_HOME="$H/.codex" agent-task start W1 >"$T/skl.out" 2>"$T/skl.err"); skl_rc=$?
+ok "start defaults to worktree for Codex-only skill links" "$skl_rc|$(git -C "$R" branch --show-current)|$([[ -d $R-W1 ]] && echo wt || echo none)" "0|main|wt"
+for helpargs in "--help" "start --help" "check --help" "start W1 --help" "close --help"; do
+    # shellcheck disable=SC2086
+    help_out=$(cd "$REPO" && agent-task $helpargs 2>"$T/help.err"); help_rc=$?
+    ok "agent-task $helpargs prints usage, exit 0" "$help_rc|$([[ $help_out == usage:* ]] && echo usage)|$(wc -c <"$T/help.err" | tr -d ' ')" "0|usage|0"
+done
+
 exit "$FAIL"

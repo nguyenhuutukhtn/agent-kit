@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+# --help is never a task ID: print usage on stdout and succeed.
+for arg in "$@"; do
+    [[ $arg == --help || $arg == -h ]] || continue
+    usage_text=$(usage 2>&1) || true
+    printf '%s\n' "$usage_text"
+    exit 0
+done
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
 verbose=no
 comments_action=list comments_run= ci_route=no
-worktree_flag=no dry_run=no bug_url=
+worktree_flag=no no_worktree=no dry_run=no bug_url=
 base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -15,6 +22,7 @@ while [[ $# -gt 0 ]]; do
         --route) ci_route=yes; shift ;;
         --run) [[ $# -ge 2 && -n ${2:-} ]] || usage; comments_run=$2; shift 2 ;;
         --worktree) worktree_flag=yes; shift ;;
+        --no-worktree) no_worktree=yes; shift ;;
         --dry-run) dry_run=yes; shift ;;
         --bug)
             [[ $# -ge 2 && -n ${2:-} ]] || { echo "agent-task: --bug needs a URL" >&2; exit 2; }
@@ -48,6 +56,8 @@ done
 [[ $ci_route == no || $action == ci ]] || usage
 [[ -z $comments_run || $action == comments || $action == ci && $ci_route == yes ]] || usage
 [[ $worktree_flag == no || $action == start ]] || { echo "agent-task: --worktree is only valid with start" >&2; exit 2; }
+[[ $no_worktree == no || $action == start ]] || { echo "agent-task: --no-worktree is only valid with start" >&2; exit 2; }
+[[ $no_worktree == no || $worktree_flag == no ]] || { echo "agent-task: --worktree and --no-worktree conflict" >&2; exit 2; }
 [[ $dry_run == no || $action == start ]] || { echo "agent-task: --dry-run is only valid with start" >&2; exit 2; }
 [[ -z $bug_url || $action == start ]] || { echo "agent-task: --bug is only valid with start" >&2; exit 2; }
 [[ -z $bug_url || $worktree_flag == no ]] || { echo "agent-task: --bug cannot be used with --worktree" >&2; exit 2; }

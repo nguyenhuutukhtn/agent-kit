@@ -137,6 +137,10 @@ branch_hint() {
 start_task() {
     local rel current
     if [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
+    if [[ $worktree_flag == no && $no_worktree == no && $mode == repo ]] && skills_linked_from_main; then
+        worktree_flag=yes
+        echo "agent-task: skills are linked from the main checkout; starting in a worktree (--no-worktree to switch this checkout instead)" >&2
+    fi
     if [[ $worktree_flag == yes ]]; then
         [[ $mode == repo ]] || { echo "agent-task: --worktree is only valid for single-repo tasks" >&2; exit 2; }
         [[ -f $brief_path ]] || { echo "missing brief: $brief_path" >&2; exit 1; }
