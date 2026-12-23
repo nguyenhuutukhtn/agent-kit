@@ -29,6 +29,10 @@ USAGE = (
 )
 
 BASE_RE = re.compile(r"^(origin/)?[A-Za-z0-9._/-]+$")
+TESTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+TESTER_DISALLOWED = {"yes", "no", "true", "false"}
+TESTER_DIRS = ("test", "tests")
+TESTER_EXTS = (".sh", ".py", ".mjs", ".js", ".ts")
 ALLOWED_STAGES = ("code", "verify", "test", "review", "quality", "join", "check", "pr")
 TOOL_NAMES = {"agy", "codex", "deepseek", "glm", "qwen", "claude"}
 BASH_KEYWORDS = {
@@ -446,6 +450,7 @@ class Linter:
             return self.report()
         if not self.check_parent(text):
             return self.report()
+        self.check_tester(text)
         self.check_owns(text)
         self.check_read_only(text)
         self.check_verify(text)
@@ -609,6 +614,60 @@ class Linter:
             self.error("Parent", f"branch {parent_branch} does not exist")
             return False
         return True
+
+    def check_tester(self, text: str) -> None:
+        raw = header_segment(text, "Tester")
+        if raw is None:
+            return
+        value = unwrap_backticks(raw).strip()
+        if not value:
+            self.error("Tester", "Tester header is empty (expected test/<ID>-acceptance.sh); write none or a tester ID")
+            return
+        if value.lower() == "none":
+            return
+        if value.lower() in TESTER_DISALLOWED or not TESTER_ID_RE.match(value):
+            self.error(
+                "Tester",
+                f"invalid tester ID {value!r} (expected test/<ID>-acceptance.sh); write none or a tester ID",
+            )
+            return
+        if not any(ref.valid for ref in self.refs):
+            return
+        slugs = [value[4:], value] if len(value) > 4 and value[:4].upper() == "TST-" else [value]
+        candidates = [
+            f"{directory}/{slug}-acceptance{ext}"
+            for slug in slugs
+            for directory in TESTER_DIRS
+            for ext in TESTER_EXTS
+        ]
+        if self.tester_script_exists(candidates):
+            return
+        expected = [f"{directory}/{slug}-acceptance.sh" for slug in slugs for directory in TESTER_DIRS]
+        expected_str = expected[0] if len(expected) == 1 else ", ".join(expected[:-1]) + " or " + expected[-1]
+        self.error(
+            "Tester",
+            f"no acceptance script for {value} (expected {expected_str}); write none or a tester ID",
+        )
+
+    def tester_script_exists(self, candidates: list[str]) -> bool:
+        task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
+        task_refs = []
+        for ref in self.refs:
+            task_ref = Ref(ref.repo, "", name="refs/heads/" + self.args.branch_prefix + task_id)
+            task_ref.resolve()
+            task_refs.append(task_ref)
+        for path in candidates:
+            for index, candidate in self.stripped_forms(path):
+                wt = self.worktrees.get(self.repo_rel[index], "")
+                if wt:
+                    full = self.worktree_in(wt, candidate)
+                    if full is not None and os.path.isfile(full):
+                        return True
+                else:
+                    for ref in self.refs_for_repo(index) + [task_refs[index]]:
+                        if ref.kind(candidate) == "blob":
+                            return True
+        return False
 
     def refs_for_repo(self, index: int) -> list[Ref]:
         """Refs to search for repository index: parent branch first (if set and valid), then base."""
