@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
+# agent-chain cases on flow, providers (see test/chain-lib.sh for the shared fixture)
+. "$(dirname "$0")/chain-lib.sh"
+if case_wanted 'chain routes precise findings once | chain fix minutes default for agy coder'; then
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; run_chain; name='chain routes precise findings once'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'a:1 — fix one' 'b:2 — fix two' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "a:1 — fix one"; check contains "$T/routed" "b:2 — fix two"; check contains build/logs/task.chain.md "READY (1 fix round)"
+name='chain fix minutes default for agy coder'; check grep -q $'^agent-route\ttask\t.*\t--minutes\t20$' "$T/calls"
+fi
+if case_wanted 'chain routes bulleted backticked findings'; then
+reset_case; REVIEW_VERDICT=BULLETS; export REVIEW_VERDICT; run_chain; name='chain routes bulleted backticked findings'; check test "$code" -eq 0; check count_is agent-notify 1; check count_is agent-route 1; printf '%s\n' 'src/x.tsx:25 — fix it' 'src/y.ts:3 — fix too' > "$T/expected"; check cmp -s "$T/expected" "$T/routed"; check test "$(cat "$T/check-count")" -eq 2; check contains "$T/routed" "src/x.tsx:25 — fix it"; check contains "$T/routed" "src/y.ts:3 — fix too"; check contains build/logs/task.chain.md "READY (1 fix round)"
+fi
+if case_wanted 'chain fix minutes 60 for deepseek coder'; then
+reset_case; REVIEW_VERDICT=FIX; export REVIEW_VERDICT; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-x -- agent-deepseek task prompt >/dev/null 2>&1; code=$?; name='chain fix minutes 60 for deepseek coder'; check grep -q $'^agent-route\ttask\t.*\t--minutes\t60$' "$T/calls"
+fi
+if case_wanted 'chain design finding needs pm'; then
+reset_case; REVIEW_VERDICT=DESIGN; export REVIEW_VERDICT; run_chain; name='chain design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md 'DESIGN: decide'
+fi
+if case_wanted 'chain bulleted design finding needs pm'; then
+reset_case; REVIEW_VERDICT=BULLET_DESIGN; export REVIEW_VERDICT; run_chain; name='chain bulleted design finding needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'NEEDS-PM: design finding'; check contains build/logs/task.chain.md '- DESIGN: decide'
+fi
+if case_wanted 'chain missing verdict needs pm'; then
+reset_case; REVIEW_VERDICT=none; export REVIEW_VERDICT; run_chain; name='chain missing verdict needs pm'; check count_is agent-deepseek 2; check resume_ok agent-deepseek; check count_is agent-route 0; check test "$code" -eq 6
+fi
+if case_wanted 'chain reviewer resume yields verdict'; then
+reset_case; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain reviewer resume yields verdict'; check test "$code" -eq 0; check count_is agent-deepseek 2; check contains build/logs/task.chain.md 'State: READY'
+fi
+if case_wanted 'chain stale review session not resumed'; then
+# Issue #114: the review log still holds the previous chain run's session, and a start-failing
+# reviewer must not resume it. The retry runs the reviewer fresh (no --resume), and its verdict wins.
+reset_case; stale_review_log; REVIEW_START_FAIL=once; export REVIEW_START_FAIL; run_chain
+name='chain stale review session not resumed'; check test "$code" -eq 0; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'Reviewer start failed; retrying fresh'; check contains build/logs/task.chain.md 'State: READY'
+fi
+if case_wanted 'chain reviewer start fails twice needs pm'; then
+reset_case; stale_review_log; REVIEW_START_FAIL=always; export REVIEW_START_FAIL; run_chain
+name='chain reviewer start fails twice needs pm'; check test "$code" -eq 6; check count_is agent-deepseek 2; check not_contains "$T/calls" '--resume'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (reviewer start failed)'
+unset REVIEW_START_FAIL
+fi
+if case_wanted 'chain reviewer no session without marker not retried'; then
+# A reviewer that ran without recording a session and without a start-failure marker produced no
+# verdict; that is not a start failure, so it is not retried.
+reset_case; stale_review_log; REVIEW_NO_SESSION=1; export REVIEW_NO_SESSION; run_chain
+name='chain reviewer no session without marker not retried'; check test "$code" -eq 6; check count_is agent-deepseek 1; check not_contains build/logs/task.chain.md 'retrying fresh'; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+fi
+if case_wanted 'chain-providers reviewer flags'; then
+reset_case; provider_env
+run_chain
+name='chain-providers reviewer flags'; check contains build/logs/task.chain.md '--providers default\,gateway'
+fi
+if case_wanted 'chain-providers resume passes providers | chain-providers down after resume fresh retry PASS | chain-providers down after resume fresh retry none'; then
+reset_case; provider_env; REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain
+name='chain-providers resume passes providers'; check test "$code" -eq 0; check resume_ok agent-deepseek providers; check contains "$T/calls" '--providers'; check contains build/logs/task.chain.md 'State: READY'
+for retry_verdict in PASS none; do
+    reset_case; provider_env; rm -f "$AGENT_KIT_CACHE/provider-health.json"
+    REVIEW_VERDICT=none RESUME_VERDICT=none DOWN_ON_RESUME=1 FRESH_RETRY_VERDICT=$retry_verdict
+    export REVIEW_VERDICT RESUME_VERDICT DOWN_ON_RESUME FRESH_RETRY_VERDICT
+    run_chain
+    name="chain-providers down after resume fresh retry $retry_verdict"; check count_is agent-deepseek 3; check contains build/logs/task.chain.log 'Reviewer provider default down after resume; retrying fresh'
+    if [[ $retry_verdict == PASS ]]; then check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+    else check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict (provider down)'; fi
+done
+unset DOWN_ON_RESUME FRESH_RETRY_VERDICT
+rm -f "$AGENT_KIT_CACHE/provider-health.json"
+fi
+suite_done
