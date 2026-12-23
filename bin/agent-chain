@@ -1713,8 +1713,12 @@ PYDIFF
         if [[ -n $WORKSPACE_BASE ]]; then REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
     fi
 fi
-# opencode has no shell: it must not be told to run git.
-if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
+# opencode reviewers get a jailed shell only when review.shell is true; otherwise they must not be told to run git.
+if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
+    OC_SHELL=$(review_config review.shell) || exit 2
+    if [[ $OC_SHELL == true ]]; then REVIEW_SOURCE="$REVIEW_SOURCE; you may run git read commands (git diff, log, show, status) and the repo's tests in a jailed shell; do not modify files"
+    else REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
+fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
 DECISIONS_TEXT=""
 if [[ -s $DECISIONS ]]; then

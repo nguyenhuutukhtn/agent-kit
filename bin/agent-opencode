@@ -23,6 +23,8 @@ SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"; [[ -f "$LIB/provider.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 cd "$ROOT" || exit 2
+REVIEW_SHELL=$(agent-kit config review.shell) || exit 2
+[[ "$REVIEW_SHELL" == true || "$REVIEW_SHELL" == false ]] || { echo 'agent-opencode: invalid review.shell' >&2; exit 2; }
 footer() {
     printf "\n\nCheck the PM inbox only by prefixing a command you already run: agent-ask %s --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
     printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
@@ -48,8 +50,69 @@ registry_addendum() {
     if [[ -n "$output" ]]; then local chars; chars="$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.read()))')"; printf 'agent-opencode: addendum %s (%s chars)\n' "${name#addendum: }" "$chars" >&2; printf '%s' "$output"; fi
 }
 PROMPT="$1"
-if [[ -n "$BASE_REF" ]]; then
-    [[ "$BASE_REF" != -* ]] || { echo "agent-opencode: invalid base ref: $BASE_REF" >&2; exit 2; }
+# diff_repo DIR: write one repo's diff against $BASE_REF (merge-base rule) to stdout; 3 = no changes.
+diff_repo() {
+    local dir=$1 target mb rc untracked has_diff=0
+    target=$(git -C "$dir" rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null) && [[ -n "$target" ]] || {
+        echo "agent-opencode: base ref does not resolve to a commit in $dir: $BASE_REF" >&2; return 2; }
+    mb=$(git -C "$dir" merge-base HEAD "$target" 2>/dev/null) && [[ -n "$mb" ]] || {
+        echo "agent-opencode: no merge base between HEAD and $BASE_REF in $dir" >&2; return 2; }
+    git -C "$dir" diff --no-color --no-ext-diff --no-textconv --quiet "$mb" || {
+        rc=$?; [[ $rc == 1 ]] || { echo "agent-opencode: git diff failed in $dir" >&2; return "$rc"; }
+        has_diff=1
+    }
+    untracked=$(git -C "$dir" ls-files --others --exclude-standard) || { echo "agent-opencode: git ls-files failed in $dir" >&2; return 2; }
+    [[ $has_diff == 1 || -n "$untracked" ]] || return 3
+    printf 'merge-base %s\n' "$mb"
+    git -C "$dir" diff --no-color --no-ext-diff --no-textconv "$mb" || return 2
+    printf '\nUntracked files:\n%s\n' "$untracked"
+}
+WS_REPOS=; WS_MODE=; WS_ERR=
+[[ -z "$BASE_REF" || "$BASE_REF" != -* ]] || { echo "agent-opencode: invalid base ref: $BASE_REF" >&2; exit 2; }
+if [[ -n "$BASE_REF" || "$REVIEW_SHELL" == true ]]; then
+    if [[ $(agent-kit root --mode) == workspace ]]; then
+        WS_MODE=1
+        # The run ID names the task, optionally with a role suffix (T1-review -> T1).
+        task=$ID
+        while [[ ! -f "$ROOT/build/tasks/$task.json" && "$task" == *-* ]]; do task=${task%-*}; done
+        if [[ -f "$ROOT/build/tasks/$task.json" ]]; then
+            WS_REPOS=$(python3 - "$ROOT/build/tasks/$task.json" <<'PY'
+import json, os, sys
+try:
+    v = json.load(open(sys.argv[1], encoding='utf-8'))
+    repos = v['repos'] if 'repos' in v else [{'repo': v['repo'], 'worktree': v['worktree']}]
+    assert isinstance(repos, list) and repos
+    for r in repos:
+        assert isinstance(r['repo'], str) and r['repo'] and '\t' not in r['repo'] and '\n' not in r['repo']
+        assert isinstance(r['worktree'], str) and os.path.isdir(r['worktree']) and '\n' not in r['worktree']
+        print(r['repo'] + '\t' + r['worktree'])
+except (OSError, ValueError, KeyError, TypeError, AssertionError):
+    sys.exit(1)
+PY
+) || { WS_REPOS=; WS_ERR="invalid workspace task state: build/tasks/$task.json"; }
+        else WS_ERR="no workspace task state: build/tasks/$task.json"
+        fi
+    fi
+fi
+if [[ -n "$BASE_REF" && -n "$WS_MODE" ]]; then
+    [[ -z "$WS_ERR" || "$WS_ERR" == no\ workspace* ]] || { echo "agent-opencode: $WS_ERR" >&2; exit 2; }
+fi
+if [[ -n "$BASE_REF" && -n "$WS_REPOS" ]]; then
+    ws_all_empty=1
+    ws_tmp=$(mktemp) || exit 2
+    while IFS=$'\t' read -r name wt; do
+        printf '### repo: %s\n' "$name" >> "$ws_tmp"
+        out=$(diff_repo "$wt"); rc=$?
+        if [[ $rc == 3 ]]; then printf 'no changes\n\n' >> "$ws_tmp"
+        elif [[ $rc == 0 ]]; then ws_all_empty=0; printf 'worktree %s\n%s\n\n' "$wt" "$out" >> "$ws_tmp"
+        else rm -f "$ws_tmp"; exit "$rc"; fi
+    done <<< "$WS_REPOS"
+    if [[ $ws_all_empty == 1 ]]; then rm -f "$ws_tmp"; echo "agent-opencode: no changes relative to $BASE_REF" >&2; exit 2; fi
+    python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.diff" < "$ws_tmp"; rc=$?
+    rm -f "$ws_tmp"; [[ $rc == 0 ]] || exit $rc
+    DIFF_PATH="$ROOT/build/logs/$ID.diff"
+    DIFF_NOTE="Read ${DIFF_PATH}: it holds one section per repo of the task (### repo: <name>, with its worktree path and merge-base against ${BASE_REF}) with the diff and untracked file list."
+elif [[ -n "$BASE_REF" ]]; then
     TARGET_COMMIT=$(git rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null) || {
         echo "agent-opencode: base ref does not resolve to a commit: $BASE_REF" >&2
         exit 2
@@ -81,7 +144,7 @@ if [[ -n "$BASE_REF" ]]; then
         git ls-files --others --exclude-standard
     ) | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.diff" || exit $?
     DIFF_PATH="$ROOT/build/logs/$ID.diff"
-    PROMPT="${PROMPT}"$'\n\n'"Read ${DIFF_PATH} (merge-base ${MERGE_BASE}): it holds the diff and untracked file list. Untracked files must be read with file tools; do not run git."
+    DIFF_NOTE="Read ${DIFF_PATH} (merge-base ${MERGE_BASE}): it holds the diff and untracked file list."
 fi
 if [[ -n "$RESUME" ]]; then
     carried=$(python3 - "$RUNS/$ID.run.json" "$ROOT" <<'PY'
@@ -112,6 +175,15 @@ for line in sys.stdin:
  except ValueError: pass
 print(s if isinstance(s,str) else "")')
         [[ -n "$RESUME" ]] || { echo "agent-opencode: no session recorded for $ID" >&2; exit 2; }
+    fi
+fi
+SHELL_ON=
+[[ "$ROLE" == review && "$REVIEW_SHELL" == true ]] && SHELL_ON=1
+if [[ -n "${DIFF_NOTE:-}" ]]; then
+    if [[ -n "$SHELL_ON" ]]; then
+        PROMPT="${PROMPT}"$'\n\n'"${DIFF_NOTE} You may run git read commands (git diff, log, show, status) and the repo's tests in a jailed shell; do not modify files."
+    else
+        PROMPT="${PROMPT}"$'\n\n'"${DIFF_NOTE} Untracked files must be read with file tools; do not run git."
     fi
 fi
 BASE=
@@ -167,9 +239,9 @@ PY
     [[ $? == 0 ]] || exit 2
     chmod 600 "$SCRATCH/data/opencode/auth.json" || exit 2
 fi
-python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" "$ROLE" <<'PY'
+python3 - "$SCRATCH/config/opencode/opencode.json" "$BASE" "$MODEL" "$ROLE" "$SHELL_ON" <<'PY'
 import json, sys
-p, base, model, role = sys.argv[1:]
+p, base, model, role, shell = sys.argv[1:]
 permission = (
     {
         'edit': 'allow',
@@ -180,7 +252,7 @@ permission = (
     if role in ('coding', 'qc')
     else {
         'edit': 'deny',
-        'bash': 'deny',
+        'bash': 'allow' if shell else 'deny',
         'webfetch': 'deny',
         'external_directory': 'deny',
     }
@@ -216,12 +288,97 @@ if [[ "$ROLE" == coding || "$ROLE" == qc ]]; then
 fi
 ARGS=("$ID" --role "$ROLE" --minutes "$MIN" --model "$MODEL" --provider "$PROVIDER" --launcher agent-opencode)
 [[ -n "$RESUME" ]] && ARGS+=(--append)
-[[ "$ROLE" == coding || "$ROLE" == qc ]] && ARGS+=(--jail)
+[[ "$ROLE" == coding || "$ROLE" == qc || -n "$SHELL_ON" ]] && ARGS+=(--jail)
+if [[ -n "$SHELL_ON" ]]; then
+    # Fail closed: the jail is required in the agent-run call itself (see below), not probed separately.
+    if [[ -n "$WS_MODE" && -z "$WS_REPOS" ]]; then
+        echo "agent-opencode: review shell in a workspace needs the task repos: ${WS_ERR:-no workspace task state} (set review.shell = false for a read-only review)" >&2; exit 2
+    fi
+    WT_DIRS=()
+    if [[ -n "$WS_REPOS" ]]; then while IFS=$'\t' read -r _ wt; do WT_DIRS+=("$wt"); done <<< "$WS_REPOS"; else WT_DIRS=("$ROOT"); fi
+    # One line per fact: porcelain status, tracked diff hash (worktree + index), per-file content hashes of
+    # changed tracked files and of untracked files. Untracked files under build/ count too, except this run's own
+# artifacts (build/logs/<ID>.* and build/scratch/<ID>/).
+    wt_state() {
+        local d
+        for d in "${WT_DIRS[@]}"; do
+            printf '== %s\n' "$d"
+            python3 -c '
+import hashlib, os, subprocess, sys
+d, rid = sys.argv[1:3]
+own = ("build/logs/" + rid + ".", "build/scratch/" + rid + "/")
+def git(*a):
+    return subprocess.run(["git", "-C", d, "-c", "core.quotepath=off"] + list(a), check=True, stdout=subprocess.PIPE).stdout
+def h(data): return hashlib.sha256(data).hexdigest()
+def fh(path):
+    full = os.path.join(d, path)
+    try:
+        if os.path.islink(full): return h(os.readlink(full).encode())
+        with open(full, "rb") as f: return h(f.read())
+    except FileNotFoundError: return "missing"
+for line in git("status", "--porcelain", "--untracked-files=no").decode().splitlines(): print("S\t" + line)
+print("C\t" + subprocess.run(["git", "-C", d, "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip())
+print("H\t" + h(git("diff", "--no-ext-diff", "--no-textconv") + b"\0" + git("diff", "--cached", "--no-ext-diff", "--no-textconv")))
+tracked = set(git("diff", "--name-only", "-z").decode().split("\0")) | set(git("diff", "--cached", "--name-only", "-z").decode().split("\0"))
+for path in sorted(tracked - {""}): print("T\t" + path + "\t" + fh(path))
+# build/ is usually gitignored: list it without ignore rules so edits there are seen too.
+untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude)build").decode().split("\0") + git("ls-files", "--others", "-z", "--", "build").decode().split("\0")
+for path in sorted(set(untracked)):
+    if path and not path.startswith(own): print("U\t" + path + "\t" + fh(path))
+# Include both the per-worktree and common Git directories, even when outside the repo.
+for flag in ("--absolute-git-dir", "--git-common-dir"):
+    root = os.path.realpath(os.path.join(d, os.fsdecode(git("rev-parse", flag)).strip()))
+    def fail(error): raise error
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=fail):
+        for name in sorted(dirs + files):
+            full = os.path.join(base, name)
+            st = os.lstat(full)
+            if os.path.islink(full): value = h(os.fsencode(os.readlink(full)))
+            elif os.path.isfile(full):
+                with open(full, "rb") as f: value = h(f.read())
+            elif os.path.isdir(full): value = "directory"
+            else: raise RuntimeError("unsupported Git metadata: " + full)
+            print("G\t" + full + "\t" + str(st.st_mode) + "\t" + value)
+' "$d" "$ID" || return 1
+        done
+    }
+    WT_BEFORE=$(wt_state) || { echo 'agent-opencode: cannot record worktree state' >&2; exit 2; }
+fi
 CMD=(env "HOME=$SCRATCH/home" "XDG_CONFIG_HOME=$SCRATCH/config" "XDG_DATA_HOME=$SCRATCH/data" "XDG_CACHE_HOME=$SCRATCH/cache" OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --format json --model "$OPENCODE_MODEL")
 [[ -n "$RESUME" ]] && CMD+=(--session "$RESUME")
-agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"
+# Fingerprint of any earlier log: a verdict may only come from output this run produced.
+log_sig() { python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" 2>/dev/null | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
+LOG_BEFORE=$(log_sig)
+# A shell review requires the jail in agent-run itself: jail=auto or off would otherwise run it unjailed.
+if [[ -n "$SHELL_ON" ]]; then AGENT_KIT_JAIL=require agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"
+else agent-run "${ARGS[@]}" -- "${CMD[@]}" "$PROMPT"; fi
 status=$?
-[[ $status == 75 ]] && exit "$status"
+WT_CHANGED=
+if [[ -n "$SHELL_ON" ]]; then
+    WT_AFTER=$(wt_state) || WT_AFTER=unreadable
+    if [[ "$WT_AFTER" != "$WT_BEFORE" ]]; then
+        WT_CHANGED=$(python3 - "$WT_BEFORE" "$WT_AFTER" <<'PY'
+import sys
+b, a = (set(t.split('\n')) for t in sys.argv[1:])
+paths = set()
+for x in a ^ b:
+    f = x.split('\t')
+    if f[0] == 'S' and len(f) > 1: paths.add(f[1][3:])
+    elif f[0] in ('T', 'U') and len(f) > 1: paths.add(f[1])
+    elif f[0] == 'C': paths.add('HEAD')
+    elif f[0] == 'G' and len(f) > 1: paths.add('Git metadata: ' + f[1])
+print(', '.join(sorted(paths, key=lambda p: (p != 'HEAD', p))) or 'tracked diff changed')
+PY
+)
+        [[ -n "$WT_CHANGED" ]] || WT_CHANGED='worktree state changed'
+    fi
+fi
+[[ $status == 75 && -z "$WT_CHANGED" ]] && exit "$status"
+if [[ $ROLE == review && $status != 0 && "$(log_sig)" == "$LOG_BEFORE" ]]; then
+    # agent-run exited without writing anything: any log on disk is stale, never parse it.
+    printf 'NO VERDICT: reviewer did not start (agent-run exit %s)\n' "$status" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+    exit "$status"
+fi
 if [[ $ROLE == review ]]; then
     python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 -c '
 import json, sys
@@ -234,8 +391,10 @@ for line in sys.stdin:
         part = event.get("part")
         if isinstance(part, dict) and isinstance(part.get("text"), str):
             print(part["text"])
-' | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
-    if ! python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.out" | python3 -c '
+' | { if [[ -n "$WT_CHANGED" ]]; then { grep -vxE 'VERDICT: (PASS|FIX)' || true; }; else cat; fi; } | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
+    if [[ -n "$WT_CHANGED" ]]; then
+        printf 'NO VERDICT: reviewer modified the worktree (%s)\n' "$WT_CHANGED" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out" || exit 3
+    elif ! python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.out" | python3 -c '
 import sys
 lines = {line.rstrip("\r\n") for line in sys.stdin}
 sys.exit(0 if ("VERDICT: PASS" in lines or "VERDICT: FIX" in lines) else 1)
@@ -263,4 +422,5 @@ fi
 line=$(python3 "$LIB/safefile.py" --root "$ROOT" read "$ID.log" | python3 "$LIB/usage.py" opencode --log - --model "$MODEL" --provider "$PROVIDER" --registry "$RUNS/$ID.run.json")
 printf '%s\n' "$line" | python3 "$LIB/safefile.py" --root "$ROOT" append "$ID.out" || true
 python3 "$LIB/ledger.py" append "$ROOT/build/logs" "$ID" "$line" "$RUNS/$ID.run.json" || true
+[[ -z "$WT_CHANGED" || $status != 0 ]] || status=1
 exit "$status"
