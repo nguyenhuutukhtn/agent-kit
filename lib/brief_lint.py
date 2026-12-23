@@ -434,7 +434,8 @@ class Linter:
         self.check_stages(text)
         self.check_consumers(text)
         self.check_bug(text)
-        self.size_reason = self.size_warning(text)
+        self.size_reason = self.size_warning(text, size)
+        self.check_owns_size(text, size)
         if size == "L":
             self.size_hint = "hint: Size L with one Owns set stays one chain; set a 150 min cap"
         base = self.check_base(text)
@@ -501,19 +502,43 @@ class Linter:
             elif TODO_RE.search(body):
                 self.error("bug brief", f"{name} still TODO")
 
-    def size_warning(self, text: str) -> str:
+    def counted_owns(self, owns: str) -> tuple[list[str], list[str]]:
+        """Split Owns paths into counted and excluded (docs/, tests, locale)."""
+        counted, excluded = [], []
+        for path in owns_paths(owns):
+            base = posixpath.basename(path)
+            if path.startswith("docs/") or set(path.split("/")) & {"test", "tests", "__tests__", "locales", "locale", "i18n", "l10n"} or re.search(r"(?:\.test\.|_test\.|\.spec\.)", base) or re.fullmatch(r"test_.*\.py", base):
+                excluded.append(path)
+            else:
+                counted.append(path)
+        return counted, excluded
+
+    def check_owns_size(self, text: str, size: str) -> None:
+        limit = {"S": 4, "M": 10}.get(size)
+        if limit is None:
+            return
+        counted, excluded = self.counted_owns(header_segment(unfenced(text), "Owns") or "")
+        count = len(counted)
+        if count > limit:
+            hint = "split the task" if size == "M" or count > 10 else "size M or split the task"
+            msg = f"Size {size} owns {count} files (docs, tests and locale not counted; more than {limit}): use {hint}"
+            if count > 10:
+                msg += f"; {count} Owns paths ({len(excluded)} test/locale excluded)"
+                if self.split_acceptance:
+                    msg += f" ({self.split_acceptance})"
+            self.warn("Size", msg)
+
+    def size_warning(self, text: str, size: str = "") -> str:
         body = unfenced(text)
         do_section = section_text(body, "Do") or ""
         do_count = len(re.findall(r"^\d+[.)]\s", do_section, re.M))
-        owns = header_segment(body, "Owns") or ""
-        paths = owns_paths(owns)
-        excluded = [p for p in paths if set(p.split("/")) & {"test", "tests", "__tests__", "locales", "locale", "i18n", "l10n"} or re.search(r"(?:\.test\.|_test\.|\.spec\.)", posixpath.basename(p)) or re.fullmatch(r"test_.*\.py", posixpath.basename(p))]
-        count = len(paths) - len(excluded)
+        counted, excluded = self.counted_owns(header_segment(body, "Owns") or "")
+        count = len(counted)
         reasons = []
         if do_count > 8: reasons.append(f"{do_count} numbered Do items")
-        if count > 10:
+        if count > 10 and size not in ("S", "M"):  # S/M get one merged line from check_owns_size
             reason = f"{count} Owns paths"
-            if excluded: reason += f" ({len(excluded)} test/locale excluded)"
+            if excluded: reason += f" ({len(excluded)} docs/test/locale excluded)"
             reasons.append(reason)
         return ", ".join(reasons)
 
