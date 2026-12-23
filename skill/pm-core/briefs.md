@@ -25,8 +25,13 @@
 
 - Before writing a brief, estimate it from the spec: split for parallel disjoint Owns, a contract the user must check
   first, or the 150 min time cap, and not by size alone. Check the `agent-brief lint` thresholds: more than 8 numbered
-  Do items or more than 10 Owns paths (test and locale paths excluded). If any applies, split first (contract/port task,
+  Do items or more than 10 Owns paths (paths under `docs/`, test paths and locale paths are not counted). If any applies, split first (contract/port task,
   then UI task) and draft each part; do not draft an oversized brief and split after lint warns.
+- `agent-brief lint` also warns when `Size: S` owns more than 4 files or `Size: M` more than 10 (same
+  exclusions: `docs/`, tests, locale); it prints one count line per brief, merged with the split warning: raise the size to M or split.
+- Simple S rule: a `Size: S`, `Risk: low` brief runs coder, automatic gate and the Verify for the touched files only; no
+  separate tester (`--no-tester`, or a `Stages:` header without `test`). Security, money, state or contract changes still
+  need a different-family or fresh independent review.
 
 # Bug briefs
 

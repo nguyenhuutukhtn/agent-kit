@@ -1252,4 +1252,29 @@ bash test/ok.sh
 out=$(lint_repo STAGES_QUALITY)
 ok "Stages: quality is a valid stage" "$(body_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
 
+# ---- Owns file-count vs Size ----
+vbody='## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+f5='`src/a1`, `src/a2`, `src/a3`, `src/a4`, `src/a5`'
+f4='`src/a1`, `src/a2`, `src/a3`, `src/a4`'
+base_brief S_FIVE "Size: S · Owns: $f5" "$vbody"
+out=$(lint_repo S_FIVE); ok "size rule: S with 5 owned files warns" "$(has "$out" 'warn: Size: Size S owns 5 files')|$(status_of "$out")" 'yes|0'
+base_brief S_FOUR "Size: S · Owns: $f4" "$vbody"
+out=$(lint_repo S_FOUR); out5=$(lint_repo S_FIVE); ok "size rule: S with 4 owned files does not warn, 5 does" "$(has "$out" 'warn: Size:')|$(status_of "$out")|$(has "$out5" 'warn: Size: Size S owns 5 files')" 'no|0|yes'
+base_brief M_ELEVEN "Size: M · Owns: $paths9, "'`src/a10`, `src/a11`' "$vbody"
+out=$(lint_repo M_ELEVEN); ok "size rule: M with 11 owned files warns" "$(has "$out" 'warn: Size: Size M owns 11 files')|$(status_of "$out")" 'yes|0'
+base_brief S_DOCS_TESTS "Size: S · Owns: $f4, "'`docs/tasks/n1.md` (new), `docs/tasks/n2.md` (new), `test/a`, `test/ok.sh`' "$vbody"
+base_brief S_DOCS_FIVE "Size: S · Owns: $f5, "'`docs/tasks/n1.md` (new), `test/a`, `test/ok.sh`' "$vbody"
+out5=$(lint_repo S_DOCS_FIVE)
+out=$(lint_repo S_DOCS_TESTS); ok "size rule: docs and tests are not counted" "$(has "$out" 'warn: Size:')|$(status_of "$out")|$(has "$out5" 'warn: Size: Size S owns 5 files')" 'no|0|yes'
+
+base_brief M_DOCS_SPLIT "Size: M · Owns: $paths9, "'`docs/tasks/n1.md` (new), `docs/tasks/n2.md` (new)' "$vbody"
+out=$(lint_repo M_DOCS_SPLIT); ok "size rule: docs do not trigger split before launch" "$(has "$out" 'split before launch')|$(has "$out" 'warn: Size:')" 'no|no'
+
+out=$(lint_repo M_ELEVEN); ok "size rule: M with 11 counted files prints exactly one count warning" "$(printf '%s\n' "$out" | grep -c -E 'owns 11 files|11 Owns paths')|$(has "$out" 'split before launch')" '1|no'
+
 exit "$FAIL"
