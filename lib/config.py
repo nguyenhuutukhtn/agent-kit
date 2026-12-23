@@ -181,9 +181,11 @@ def resolve_root(cwd: str | None = None) -> tuple[str, str]:
     current = os.path.realpath(cwd or os.getcwd())
     git = git_toplevel(current)
     candidate = current
+    first_config = None
     while True:
         config = os.path.join(candidate, ".agent-kit.toml")
         if os.path.isfile(config):
+            first_config = first_config or candidate
             try:
                 is_workspace, repos, repos_error = workspace_header_info(config)
             except (ConfigError, OSError, UnicodeError):
@@ -210,6 +212,7 @@ def resolve_root(cwd: str | None = None) -> tuple[str, str]:
         candidate = parent
     if git:
         return git, "repo"
+    if first_config: load(first_config, "repo")  # invalid config names itself, not the generic message
     raise ConfigError("not inside a git repository or workspace")
 
 
@@ -342,7 +345,7 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
             try:
                 line = strip_comment(original)
             except ConfigError as exc:
-                raise ConfigError(f"{path}:{number}: {exc}") from exc
+                raise ConfigError(f"{path}:{number}: {section + '.' if section else ''}{original.split('=')[0].strip()}: {exc} (got {original.strip()}); expected key = \"value\"") from exc
             if not line:
                 continue
             match = SECTION.match(line)
@@ -365,11 +368,11 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                     raise ConfigError(f"{path}:{number}: duplicate key {key}")
                 raw_value = match.group(2)
                 if not (raw_value.startswith("[") and raw_value.endswith("]")):
-                    raise ConfigError(f"{path}:{number}: {key}: expected an array of strings")
+                    raise ConfigError(f"{path}:{number}: {key}: expected an array of strings (got {raw_value})")
                 try:
                     value = split_array(raw_value)
                 except ConfigError as exc:
-                    raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
+                    raise ConfigError(f"{path}:{number}: {key}: {exc} (got {raw_value})") from exc
                 routing[raw_key] = value
                 routing_lines[raw_key] = number
                 seen.add(key)
@@ -400,45 +403,45 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                 else:
                     value = parse_value(raw_value)
             except ConfigError as exc:
-                raise ConfigError(f"{path}:{number}: {key}: {exc}") from exc
+                raise ConfigError(f"{path}:{number}: {key}: {exc} (got {raw_value})") from exc
             if mode == "repo" and key.startswith("workspace."):
                 raise ConfigError(f"{path}:{number}: {key}: not allowed in repo mode")
             if key in BOOL_KEYS:
                 if not isinstance(value, bool):
-                    raise ConfigError(f"{path}:{number}: {key}: expected a boolean")
+                    raise ConfigError(f"{path}:{number}: {key}: expected a boolean (got {raw_value})")
             elif key == "pm.status_keep_days":
                 if type(value) is not int or value < 0:
-                    raise ConfigError(f"{path}:{number}: {key}: expected a nonnegative integer")
+                    raise ConfigError(f"{path}:{number}: {key}: expected a nonnegative integer (got {raw_value})")
             elif key == "pm.max_workers":
                 if type(value) is not int or value < 0:
-                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected an integer >= 0")
+                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected an integer >= 0 (got {raw_value})")
             elif key == "chain.max_fix_rounds":
                 if type(value) is not int or not 1 <= value <= 2:
-                    raise ConfigError(f"{path}:{number}: chain.max_fix_rounds: expected 1..2")
+                    raise ConfigError(f"{path}:{number}: chain.max_fix_rounds: expected 1..2 (got {raw_value})")
             elif key == "providers.down_minutes":
                 if type(value) is not int or value < 1:
-                    raise ConfigError(f"{path}:{number}: {key}: expected positive integer")
+                    raise ConfigError(f"{path}:{number}: {key}: expected positive integer (got {raw_value})")
             elif key in QUALITY_INT_KEYS:
                 low = 0 if key in QUALITY_ZERO_OK_KEYS else 1
                 if type(value) is not int or value < low:
-                    raise ConfigError(f"{path}:{number}: {key}: expected {'nonnegative' if low == 0 else 'positive'} integer")
+                    raise ConfigError(f"{path}:{number}: {key}: expected {'nonnegative' if low == 0 else 'positive'} integer (got {raw_value})")
             elif key in ("review.target_minutes", "review.cap_minutes"):
                 if not isinstance(value, int) or isinstance(value, bool) or value < (1 if key.endswith('target_minutes') else 0):
-                    raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer")
+                    raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer (got {raw_value})")
             elif (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
                 expected = "an array of strings" if key in ARRAY_KEYS else "a string"
-                raise ConfigError(f"{path}:{number}: {key}: expected {expected}")
+                raise ConfigError(f"{path}:{number}: {key}: expected {expected} (got {raw_value})")
             if key in ENUMS and value not in ENUMS[key]:
                 choices = ", ".join(choice or '""' for choice in sorted(ENUMS[key]))
-                raise ConfigError(f"{path}:{number}: {key}: expected one of {choices}")
+                raise ConfigError(f"{path}:{number}: {key}: expected one of {choices} (got {raw_value})")
             if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in value):
-                raise ConfigError(f"{path}:{number}: agy.allow: empty or control character in rule")
+                raise ConfigError(f"{path}:{number}: agy.allow: expected non-empty rules without control characters (got {value!r})")
             if key in ("sandbox.jail_rw", "sandbox.jail_hide"):
                 if any(not (os.path.isabs(item) or item.startswith("~/")) or ".." in item.split("/") or any(c in item for c in "\n\r\t") or not os.path.exists(os.path.expanduser(item)) for item in value):
-                    raise ConfigError(f"{path}:{number}: {key}: expected existing absolute or ~/ paths without .. components")
+                    raise ConfigError(f"{path}:{number}: {key}: expected existing absolute or ~/ paths without .. components (got {raw_value})")
             if key == "sandbox.mise_dir":
                 if os.path.isabs(value) or ".." in value.split(os.sep):
-                    raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT")
+                    raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT (got {raw_value})")
             if key == "sandbox.net_checks":
                 names = set()
                 for entry in value:
@@ -455,7 +458,7 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
             values[key] = value
             seen.add(key)
     if values['review.cap_minutes'] and values['review.target_minutes'] >= values['review.cap_minutes']:
-        raise ConfigError(f"{path}: review.target_minutes must be below review.cap_minutes")
+        raise ConfigError(f"{path}: review.target_minutes must be below review.cap_minutes (got target {values['review.target_minutes']}, cap {values['review.cap_minutes']})")
     return effective_paths(values, root), routing, routing_lines, path
 
 
@@ -821,6 +824,7 @@ def main() -> int:
     try:
         root, mode = resolve_root()
         if requested == "--root":
+            load(root, mode)
             if len(sys.argv) == 3:
                 if sys.argv[2] not in ("--mode", "--both"):
                     raise ConfigError("invalid arguments")

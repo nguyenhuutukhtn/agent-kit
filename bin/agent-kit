@@ -183,7 +183,7 @@ if [[ "${1:-}" == "warm" ]]; then
     [[ $# -eq 3 ]] || { echo "usage: agent-kit warm go|pnpm|flutter|npm <dir>" >&2; exit 2; }
     warm_tool=$2; warm_dir=$3
     case "$warm_tool" in go|pnpm|flutter|npm) ;; *) echo "usage: agent-kit warm go|pnpm|flutter|npm <dir>" >&2; exit 2 ;; esac
-    ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)" || exit 2
+    ROOT_INFO="$(python3 "$LIB/config.py" --root --both)" || exit 2
     ROOT=${ROOT_INFO%$'\n'*}
     warm_target=$(python3 - "$ROOT" "$warm_dir" <<'PY'
 import os, sys
@@ -488,7 +488,7 @@ with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
     handle.write("[workspace]\n")
 PY
 }
-if ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)"; then
+if ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>&1)"; then
     ROOT=${ROOT_INFO%$'\n'*}
     MODE=${ROOT_INFO##*$'\n'}
     if ((MAKE_WORKSPACE)) && [[ $MODE != workspace ]]; then
@@ -497,6 +497,10 @@ if ROOT_INFO="$(python3 "$LIB/config.py" --root --both 2>/dev/null)"; then
         echo ".agent-kit.toml: empty workspace added"
     fi
 else
+    if [[ -n $ROOT_INFO && $ROOT_INFO != *"not inside a git repository or workspace"* ]]; then
+        echo "$ROOT_INFO" >&2
+        exit 2
+    fi
     if ((!MAKE_WORKSPACE)); then
         echo "agent-kit init: not inside a git repository or workspace (use --workspace to make this directory one)" >&2
         exit 2

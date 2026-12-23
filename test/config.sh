@@ -37,6 +37,13 @@ check_contains() {
     fi
 }
 
+# run_err LABEL DIR NEEDLE [FORBID] -- cmd...: run cmd in DIR, then check stderr/rc
+run_err() {
+    local label=$1 dir=$2 needle=$3 forbid=$4; shift 4
+    (cd "$dir" && "$@" >"$T/ev.out" 2>"$T/ev.err"); local rc=$?
+    check_contains "$label" "$rc" "$T/ev.err" "$needle" "$forbid"
+}
+
 new_repo() {
     local name=$1
     local origin="$T/origins/$name.git"
@@ -154,5 +161,43 @@ for bad in '0' '3' '"x"' 'x'; do
     (cd "$RCHAIN" && agent-kit config chain.max_fix_rounds >"$T/cm.out" 2>"$T/cm.err"); rc=$?
     check_contains "chain.max_fix_rounds = $bad rejected" "$rc" "$T/cm.err" "$RCHAIN_REAL/.agent-kit.toml:2: chain.max_fix_rounds: expected 1..2"
 done
+
+# ---- 5. invalid values name file, key, bad value and allowed values; non-repo keeps old message ----
+RV=$(new_repo errval)
+RV_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RV")
+printf '[pm]\nmax_workers = -1\n' >"$RV/.agent-kit.toml"
+run_err "err: pm.max_workers=-1 names key, value, allowed" "$RV" "$RV_REAL/.agent-kit.toml:2: pm.max_workers: expected an integer >= 0 (got -1)" "not inside a git repository" agent-kit config pm.max_workers
+printf '[review]\npost = "zzz"\n' >"$RV/.agent-kit.toml"
+run_err "err: review.post=zzz names key, value, allowed" "$RV" "review.post: expected one of inline, none, summary (got \"zzz\")" "not inside a git repository" agent-kit config review.post
+printf '[pm]\nmax_workers = 2\n' >"$RV/.agent-kit.toml"
+ok "err: valid config unaffected" "$(cd "$RV" && agent-kit config pm.max_workers)" "2"
+
+NG="$T/nogit"; mkdir -p "$NG"
+NG_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$NG")
+printf '[review]\npost = "zzz"\n' >"$NG/.agent-kit.toml"
+run_err "err: non-git dir with invalid config names the config" "$NG" "$NG_REAL/.agent-kit.toml:2: review.post: expected one of" "not inside a git repository" agent-kit config review.post
+printf '[pm]\nmax_workers = -1\n' >"$RV/.agent-kit.toml"
+run_err "err: warm preserves --root config error" "$RV" "pm.max_workers: expected an integer >= 0 (got -1)" "not inside a git repository" agent-kit warm go "$RV"
+rm "$NG/.agent-kit.toml"
+run_err "err: non-repo dir keeps old message" "$NG" "not inside a git repository or workspace" "" agent-kit config review.post
+
+printf '[review]\npost = "zzz"\n' >"$NG/.agent-kit.toml"
+run_err "err: init keeps config error in non-git dir" "$NG" "review.post: expected one of" "not inside a git repository" agent-kit init
+printf '[agy]\nallow = [""]\n' >"$NG/.agent-kit.toml"
+run_err "err: agy.allow names value" "$NG" "agy.allow: expected non-empty rules without control characters (got ['']" "" agent-kit config agy.allow
+printf '[review]\ntarget_minutes = 20\ncap_minutes = 10\n' >"$NG/.agent-kit.toml"
+run_err "err: review minutes names values" "$NG" "(got target 20, cap 10)" "" agent-kit config review.cap_minutes
+
+
+# review fixes: --root/init validate config; init --workspace propagates errors; unterminated string names key
+RR=$(new_repo rootval)
+printf '[pm]\nmax_workers = -1\n' >"$RR/.agent-kit.toml"
+run_err "err: agent-kit root fails on invalid repo config" "$RR" "pm.max_workers: expected an integer >= 0 (got -1)" "not inside a git repository" agent-kit root
+run_err "err: agent-kit init fails on invalid repo config" "$RR" "pm.max_workers: expected an integer >= 0 (got -1)" "not inside a git repository" agent-kit init
+printf '[review]\npost = "zzz"\n' >"$NG/.agent-kit.toml"
+run_err "err: init --workspace propagates config error" "$NG" "review.post: expected one of" "not inside a git repository" agent-kit init --workspace
+printf '[review]\npost = "zzz\n' >"$RR/.agent-kit.toml"
+run_err "err: unterminated string names key, value, form" "$RR" "review.post: unterminated string (got post = \"zzz); expected key = \"value\"" "" agent-kit config review.post
+ls "${TMPDIR:-/tmp}"/ak-init.* >/dev/null 2>&1 && { echo "FAIL init left predictable temp file"; FAIL=1; } || echo "ok init leaves no predictable temp file"
 
 exit "$FAIL"
