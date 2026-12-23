@@ -2320,6 +2320,98 @@ assert 'build/logs/REP.out' in labels and 'docs/custom/REP.md' in labels, labels
 PY
 ok "acceptance gate report path named by the brief is read" "$gate_path_ok"
 
+# ==============================================================================
+# 35b. Acceptance gate: Output mapping markdown table, Output-section scoping, arrow prose, formats
+# ==============================================================================
+python3 - "$SOURCE/lib" <<'PY' && gate_table_ok=1 || gate_table_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+brief = "# T\n## Output\n" + "".join(f"- Deliverable {i}\n" for i in range(1, 9))
+table = "## Output mapping\n| Output | Evidence |\n|---|---|\n" + "".join(
+    f"| Reworded item {i} | test/gate.sh:{i} |\n" for i in range(1, 9)
+)
+assert pipeline.check_acceptance_gate(brief, table) == (True, []), pipeline.check_acceptance_gate(brief, table)
+# A stray bullet after the table is not a mapping row.
+assert pipeline.check_acceptance_gate(brief, table + "\n- Note outside rows\n") == (True, [])
+
+bad_table = table.replace("test/gate.sh:5", "named test without path")
+passed, missing = pipeline.check_acceptance_gate(brief, bad_table)
+assert not passed and len(missing) == 1 and "bullet 5" in missing[0] and "row 5" in missing[0], missing
+assert "missing evidence" in missing[0], missing
+refusal = pipeline.format_acceptance_refusal(missing)
+assert "numbered list" in refusal and "N. <item>" in refusal and "2-column table" in refusal, refusal
+assert "| Output | Evidence |" in refusal and "\n" not in refusal, refusal
+PY
+ok "acceptance gate table: 8-row Output table passes; missing-path row fails naming item and formats" "$gate_table_ok"
+
+python3 - "$SOURCE/lib" <<'PY' && gate_scope_ok=1 || gate_scope_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+brief = "# T\n## Output\n" + "".join(f"- Output {i}\n" for i in range(1, 9))
+mapping = "".join(f"{i}. Reworded {i} — test/a.sh:{i}\n" for i in range(1, 9))
+later = "".join(f"{i}. Acceptance {i} — test/b.sh:{i}\n" for i in range(1, 4))
+report = "## Output mapping\n" + mapping + "\n## Acceptance mapping\n" + later
+assert pipeline.check_acceptance_gate(brief, report) == (True, []), pipeline.check_acceptance_gate(brief, report)
+# A different-headed later section still stops the Output mapping scope.
+report_nested = "# Output mapping\n" + mapping + "\n### Acceptance mapping\n" + later
+assert pipeline.check_acceptance_gate(brief, report_nested) == (True, []), pipeline.check_acceptance_gate(brief, report_nested)
+# Real gap still fails and names accepted formats.
+passed, missing = pipeline.check_acceptance_gate(brief, report.replace("8. Reworded 8 — test/a.sh:8\n", ""))
+assert not passed and any("bullet 8" in m for m in missing), missing
+refusal = pipeline.format_acceptance_refusal(missing)
+assert "N. <item>" in refusal and "| Output | Evidence |" in refusal, refusal
+PY
+ok "acceptance gate sections: later numbered Acceptance mapping ignored; gaps name formats" "$gate_scope_ok"
+
+python3 - "$SOURCE/lib" <<'PY' && gate_arrow_ok=1 || gate_arrow_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+brief = "# T\n## Output\n- First\n- Second\n"
+for line in (
+    "- First — test/a.sh:1\n- Second — test/b.sh:1 -> checked\n",
+    "- First — test/a.sh:1\n- Second: test/b.sh:1 -> checked\n",
+    "- First — test/a.sh:1\n- Second -> test/b.sh:1 -> checked\n",
+    "- First — test/a.sh:1\n- Second — test/b.sh:1 — checked\n",
+    "1. First — test/a.sh:1\n2. Second — `check_acceptance_gate`\n",
+):
+    assert pipeline.check_acceptance_gate(brief, line) == (True, []), line
+PY
+ok "acceptance gate separators: arrow or dash inside evidence prose does not change parsing" "$gate_arrow_ok"
+
+python3 - "$SOURCE/lib" <<'PY' && gate_formats_ok=1 || gate_formats_ok=0
+import sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+
+brief = "# T\n## Output\n- First\n- Second\n"
+cases = (
+    ("- First — test/a.sh:1\n", "Second"),
+    ("- First — test/a.sh:1\n- Second — not done\n", "not done"),
+    ("- First — test/a.sh:1\n- Second — named test only\n", "missing evidence"),
+)
+for report, needle in cases:
+    passed, missing = pipeline.check_acceptance_gate(brief, report)
+    assert not passed and missing and needle in " ".join(missing), (report, missing)
+    refusal = pipeline.format_acceptance_refusal(missing)
+    assert "Rule:" in refusal and "N. <item>" in refusal and "| Output | Evidence |" in refusal, refusal
+PY
+ok "acceptance gate failures name numbered-list and 2-column table formats" "$gate_formats_ok"
+
+python3 - "$SOURCE/skill/pm-core/templates/report.md" <<'PY' && gate_template_ok=1 || gate_template_ok=0
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+matches = [ln for ln in lines if "N. <item>" in ln and "| Output | Evidence |" in ln]
+assert len(matches) == 1, matches
+assert "numbered list" in matches[0] and "2-column table" in matches[0], matches[0]
+PY
+ok "report template shows accepted Output mapping formats on one line" "$gate_template_ok"
+
 
 # ==============================================================================
 # Quality gate: tier 1, tier 2 threshold and stage, levels, opt-in, second repo

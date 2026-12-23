@@ -1,4 +1,5 @@
 Report in at most 12 lines, in this shape, and nothing else:
+Output mapping: numbered list `N. <item> — <evidence with path>` or 2-column table `| Output | Evidence |` (one row per brief Output item, in order).
 
 Result: done | blocked (why) | partial (what's missing)
 Verified: <commands run> → <pass/fail counts>; device: <what, how> or "not run"

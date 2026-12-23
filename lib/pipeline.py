@@ -70,8 +70,9 @@ PLACEHOLDER_RE = re.compile(
 )
 _BARE_CLAIM_RE = re.compile(r"^(?:verified|tested|pass(?:ed)?|done|ok|yes)$", re.I)
 ACCEPTANCE_MAPPING_RULE = (
-    "Map report items 1-to-1 to brief Output items by ID/number or in order "
-    "(wording may differ), each with concrete evidence (file path, line reference, or code span) "
+    "Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ) as a "
+    "numbered list `N. <item> — <evidence with path>` or a 2-column table `| Output | Evidence |` "
+    "(one row per item, in order), each with concrete evidence (file path, line reference, or code span) "
     "and none marked not done."
 )
 _NOT_DONE_RE = re.compile(
@@ -82,6 +83,13 @@ _NOT_DONE_RE = re.compile(
 _EVIDENCE_REF_RE = re.compile(
     r"`[^`]{2,}`"
     r"|(?:^|[\s(\[])[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+"
+    r"|(?<![A-Za-z0-9_.])[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,4}(?::\d+)?(?![A-Za-z0-9_.])"
+    r"|\blines?\s+\d+(?:\s*[-–]\s*\d+)?\b"
+    r"|\bL\d+(?:-L?\d+)?\b",
+    re.I,
+)
+_PATH_REF_RE = re.compile(
+    r"(?:^|[\s(`])[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+"
     r"|(?<![A-Za-z0-9_.])[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,4}(?::\d+)?(?![A-Za-z0-9_.])"
     r"|\blines?\s+\d+(?:\s*[-–]\s*\d+)?\b"
     r"|\bL\d+(?:-L?\d+)?\b",
@@ -1994,20 +2002,68 @@ def _has_concrete_ref(text: str, bullet_lower: str = "", bullet_tokens: set[str]
     return False
 
 
+def _report_heading(line: str) -> tuple[int, str] | None:
+    m = re.match(r"^(#{1,6})\s+(.+?)\s*$", line.strip())
+    if not m:
+        return None
+    text = re.sub(r"[*_`]+", "", m.group(2)).strip()
+    return len(m.group(1)), text
+
+
+_OTHER_SECTION_RE = re.compile(
+    r"^(?:acceptance|verify|verification|tests?|files|changes?|summary|result|"
+    r"deviations?|needs|biggest|notes?|evidence)\b",
+    re.I,
+)
+
+
+def _mapping_table_bounds(lines: list[str]) -> tuple[int, int] | None:
+    for i in range(len(lines) - 1):
+        header = lines[i].strip()
+        if not (header.startswith("|") and header.endswith("|") and header.count("|") >= 3):
+            continue
+        sep = lines[i + 1].strip()
+        if not (sep.startswith("|") and sep.endswith("|") and sep.count("|") >= 3):
+            continue
+        cells = [c.strip() for c in sep.strip("|").split("|")]
+        if not cells or not all(re.fullmatch(r":?-+:?", c) for c in cells):
+            continue
+        end = i + 2
+        while end < len(lines):
+            row = lines[end].strip()
+            if row.startswith("|") and row.endswith("|") and row.count("|") >= 3:
+                end += 1
+                continue
+            break
+        return i, end
+    return None
+
+
 def _select_report_output_text(report_text: str) -> str:
-    """Scope to the report's ## Output section when present."""
+    """Scope to the report's Output mapping section or mapping table."""
     cleaned = unfenced(report_text)
     lines = cleaned.splitlines()
     for i, line in enumerate(lines):
-        m = re.match(r"^(#{1,6})\s+(.+?)\s*$", line.strip())
-        if m and re.match(r"^(?:brief\s+)?outputs?\b", m.group(2).strip("*` "), re.I):
-            level = len(m.group(1))
-            end = next(
-                (j for j in range(i + 1, len(lines))
-                 if (nm := re.match(r"^(#{1,6})\s+", lines[j].strip())) and len(nm.group(1)) <= level),
-                len(lines),
-            )
-            return "\n".join(lines[i + 1 : end])
+        head = _report_heading(line)
+        if not head:
+            continue
+        level, text = head
+        if _OTHER_SECTION_RE.match(text) or not re.search(r"\boutputs?\b", text, re.I):
+            continue
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            nxt = _report_heading(lines[j])
+            if not nxt:
+                continue
+            nlevel, ntext = nxt
+            if nlevel <= level or _OTHER_SECTION_RE.match(ntext):
+                end = j
+                break
+        return "\n".join(lines[i + 1 : end])
+    bounds = _mapping_table_bounds(lines)
+    if bounds:
+        start, end = bounds
+        return "\n".join(lines[start:end])
     return cleaned
 
 
@@ -2070,6 +2126,9 @@ def _parse_report_entries(report_text: str) -> list[dict]:
     scoped = _select_report_output_text(report_text)
     entries: list[dict] = []
     lines = scoped.splitlines()
+    bounds = _mapping_table_bounds(lines)
+    if bounds:
+        lines = lines[bounds[0] : bounds[1]]
     i = 0
     subsection = 0
     while i < len(lines):
@@ -2089,7 +2148,13 @@ def _parse_report_entries(report_text: str) -> list[dict]:
             if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
                 continue
             head0 = re.sub(r"[*`]+", "", cells[0]).strip().lower()
-            if len(cells) >= 2 and head0 in ("output", "bullet", "item", "requirement", "criterion", "criteria", "deliverable", "id", "#"):
+            next_is_sep = False
+            if i < len(lines):
+                ns = lines[i].strip()
+                if ns.startswith("|") and ns.endswith("|") and ns.count("|") >= 3:
+                    ns_cells = [c.strip() for c in ns.strip("|").split("|")]
+                    next_is_sep = bool(ns_cells) and all(re.fullmatch(r":?-+:?", c) for c in ns_cells if c)
+            if next_is_sep or (len(cells) >= 2 and head0 in ("output", "bullet", "item", "requirement", "criterion", "criteria", "deliverable", "id", "#")):
                 continue
             eid, enum, _pnum, rem = _parse_entry_id(cells[0], allow_bare_number=True)
             entries.append({
@@ -2103,6 +2168,7 @@ def _parse_report_entries(report_text: str) -> list[dict]:
                 "checkbox_unchecked": False,
                 "has_explicit_sep": True,
                 "cont_lines": [],
+                "is_table": True,
                 "subsection": subsection,
             })
             continue
@@ -2145,17 +2211,17 @@ def _parse_report_entries(report_text: str) -> list[dict]:
         evidence = " ".join(cont_lines)
         has_explicit_sep = bool(cont_lines)
         if not has_explicit_sep:
-            for sep in (" — ", " -- ", " -> ", " => ", " | "):
-                if sep in body:
-                    _, rhs = body.rsplit(sep, 1)
-                    evidence, has_explicit_sep = rhs.strip(), True
-                    break
-            if not has_explicit_sep:
-                ev_m = re.search(r"\b(?:evidence|proof|verified|tested)\s*[:=]\s*(.+)$", body, re.I)
-                if ev_m:
-                    evidence, has_explicit_sep = ev_m.group(1).strip(), True
-                elif ": " in body:
-                    evidence = body.rsplit(": ", 1)[1].strip()
+            candidates: list[tuple[int, int, str]] = []
+            for rank, sep in enumerate((" — ", " -- ", " -> ", " => ", " | ", ": ")):
+                pos = body.find(sep)
+                if pos >= 0:
+                    candidates.append((pos, rank, body[pos + len(sep) :].strip()))
+            ev_m = re.search(r"\b(?:evidence|proof|verified|tested)\s*[:=]\s*(.+)$", body, re.I)
+            if ev_m:
+                candidates.append((ev_m.start(), 0, ev_m.group(1).strip()))
+            if candidates:
+                candidates.sort(key=lambda c: (c[0], c[1]))
+                evidence, has_explicit_sep = candidates[0][2], True
         entries.append({
             "full": full,
             "body": body,
@@ -2167,6 +2233,7 @@ def _parse_report_entries(report_text: str) -> list[dict]:
             "checkbox_unchecked": checkbox_unchecked,
             "has_explicit_sep": has_explicit_sep,
             "cont_lines": cont_lines,
+            "is_table": False,
             "subsection": subsection,
         })
     return entries
@@ -2182,6 +2249,8 @@ def _entry_has_evidence_for_bullet(entry: dict, bullet: str, bullet_tokens: set[
             return False
         ev_tokens = _significant_tokens(evidence)
         if ev_tokens and ev_tokens.issubset(bullet_tokens) and evidence.lower() in bullet_lower:
+            return False
+        if entry.get("is_table") and not _PATH_REF_RE.search(evidence):
             return False
         return _has_concrete_ref(evidence) or bool(re.search(r"\bexit\s+0\b", evidence, re.I))
     body = (entry.get("body") or entry["full"]).strip()
@@ -2265,7 +2334,10 @@ def check_acceptance_gate(brief_text: str, report_text: str) -> tuple[bool, list
         if _entry_is_not_done(entry):
             missing.append(f"bullet {b_idx} (not done): {bullet[:80]}")
         elif not _entry_has_evidence_for_bullet(entry, bullet, b_tokens):
-            missing.append(f"bullet {b_idx} (missing evidence): {bullet[:80]}")
+            if entry.get("is_table"):
+                missing.append(f"bullet {b_idx} (row {b_idx}, missing evidence): {bullet[:80]}")
+            else:
+                missing.append(f"bullet {b_idx} (missing evidence): {bullet[:80]}")
     if not use_id_mode and len(entries) > len(bullets):
         missing.append(f"count mismatch: {len(entries)} unnumbered report items for {len(bullets)} brief Output items")
     return not missing, missing
