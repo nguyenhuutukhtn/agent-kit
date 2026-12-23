@@ -16,6 +16,19 @@ import sys
 import tempfile
 
 
+
+def shipped_share_file(relative: str) -> "str | None":
+    """First existing shipped `share/<relative>` file (checkout, AGENT_KIT_SHARE, user install, AGENT_KIT_LIB)."""
+    candidates = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "share", relative)]
+    env_share = os.environ.get("AGENT_KIT_SHARE")
+    if env_share:
+        candidates.append(os.path.join(os.path.expanduser(env_share), "share", relative))
+    candidates.append(os.path.join(os.path.expanduser("~/.local/share/agent-kit/share"), relative))
+    env_lib = os.environ.get("AGENT_KIT_LIB")
+    if env_lib:
+        candidates.append(os.path.join(os.path.dirname(os.path.realpath(os.path.expanduser(env_lib))), "share", relative))
+    return next((c for c in candidates if os.path.isfile(c)), None)
+
 DEFAULTS = {
     "repo.forge": "github",
     "repo.forge_host": "",
@@ -42,6 +55,21 @@ DEFAULTS = {
     "review.target_minutes": 10,
     "review.cap_minutes": 0,
     "chain.max_fix_rounds": 1,
+    "quality.enabled": False,
+    "quality.diff_lines": 1000,
+    "quality.max_file_lines": 800,
+    "quality.max_function_lines": 120,
+    "quality.max_growth_lines": 100,
+    "quality.max_growth_percent": 5,
+    "quality.duplicate_lines": 8,
+    "quality.literal_count": 5,
+    "quality.exclude_paths": [
+        "build/*", "docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jsonl",
+        "docs/HISTORY.md", "docs/tasks/*", "docs/reports/*", "test/fixtures/*",
+        "**/fixtures/*", "**/__snapshots__/*", "**/package-lock.json",
+        "**/pnpm-lock.yaml", "**/yarn.lock", "*.min.js", "*.min.css", "*.snap", "*.lock",
+    ],
+    "quality.checklist": "",
     "caps.token_hard": False,
     "notify.os": True,
     "notify.sound": True,
@@ -57,8 +85,10 @@ DEFAULTS = {
     "tracker.deploy_check": "",
     "tracker.deploy_env": "",
 }
-ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post"}
+ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled"}
+QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count"}
+QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
@@ -358,6 +388,10 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                     if not re.fullmatch(r"-?[0-9]+", raw_value):
                         raise ConfigError("expected 1..2")
                     value = int(raw_value)
+                elif key in QUALITY_INT_KEYS:
+                    if not re.fullmatch(r"-?[0-9]+", raw_value):
+                        raise ConfigError("expected a positive integer")
+                    value = int(raw_value)
                 elif key in ("pm.status_keep_days", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
                     try:
                         value = int(raw_value)
@@ -384,6 +418,10 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
             elif key == "providers.down_minutes":
                 if type(value) is not int or value < 1:
                     raise ConfigError(f"{path}:{number}: {key}: expected positive integer")
+            elif key in QUALITY_INT_KEYS:
+                low = 0 if key in QUALITY_ZERO_OK_KEYS else 1
+                if type(value) is not int or value < low:
+                    raise ConfigError(f"{path}:{number}: {key}: expected {'nonnegative' if low == 0 else 'positive'} integer")
             elif key in ("review.target_minutes", "review.cap_minutes"):
                 if not isinstance(value, int) or isinstance(value, bool) or value < (1 if key.endswith('target_minutes') else 0):
                     raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer")
