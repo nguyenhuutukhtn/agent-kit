@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+export AGENT_KIT_JAIL=off
+set -uo pipefail
+SOURCE=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/hostlock-test.XXXXXX")
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
+export AGENT_RUNS_DIR="$T/runs"
+HL="$SOURCE/lib/hostlock.py"
+fails=0
+check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fails=$((fails + 1)); fi; }
+waitfor() { local n=0; while [[ ! -e $1 && $n -lt 100 ]]; do sleep 0.1; n=$((n + 1)); done; }
+# lock NAME CLASS LABEL SLEEP: holds heavy, appends label to $T/order once held
+lock() { AGENT_HOSTLOCK_CLASS=$2 AGENT_HOSTLOCK_LABEL=$3 python3 "$HL" run heavy -- bash -c "echo $3 >> '$T/order'; sleep $4" 2>/dev/null; }
+reset() { rm -rf "$T/runs" "$T/order"; }
+
+# priority: selftest waits first, other-repo second; other goes first on release
+reset
+lock x other holder 1.5 & waitfor "$T/order"
+lock x selftest self 0.2 & sleep 0.3
+lock x other other1 0.2 & wait
+check "priority: other-repo before earlier selftest" "$(paste -sd, "$T/order")" "holder,other1,self"
+
+# FIFO within a class
+reset
+lock x other holder 1.5 & waitfor "$T/order"
+lock x selftest selfA 0.2 & sleep 0.2
+lock x selftest selfB 0.2 & sleep 0.2
+lock x other otherA 0.2 & sleep 0.2
+lock x other otherB 0.2 & wait
+check "fifo within a class" "$(paste -sd, "$T/order")" "holder,otherA,otherB,selfA,selfB"
+
+# starvation bound: a selftest waiter past the bound takes its FIFO turn
+reset
+export AGENT_HOSTLOCK_STARVE_SECONDS=1
+lock x other holder 2.5 & waitfor "$T/order"
+lock x selftest self 0.2 & sleep 1.5
+lock x other late 0.2 & wait
+unset AGENT_HOSTLOCK_STARVE_SECONDS
+check "starvation bound: old selftest not passed" "$(paste -sd, "$T/order")" "holder,self,late"
+
+# chain Verify: extract the embedded verify() program and run it against a stub holder
+sed -n "/^verify() {/,/^}/p" "$SOURCE/bin/agent-chain" | sed -n "/<<'PY'/,/^PY\$/p" | sed '1d;$d' > "$T/verify.py"
+verify() { # $1 = command, $2 = override seconds, $3 = lock cap seconds
+  printf '[[%s, "%s"]]' "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$T" > "$T/pairs.json"
+  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" > "$T/verify.out" 2>/dev/null
+  echo $?
+}
+reset; : > "$T/log"
+lock x other holder 4 & waitfor "$T/order"
+check "wait excluded from verify deadline" "$(verify 'sleep 0.5' 2 30)" 0
+wait
+check "log shows lock wait and holder" "$(grep -c 'Verify lock wait: .*held by holder' "$T/log")|$(grep -c 'Verify PASS' "$T/log")" "1|1"
+
+reset; : > "$T/log"
+lock x other holder 4 & waitfor "$T/order"
+check "lock-wait cap exit status" "$(verify 'true' 5 1)" 3
+check "lock-wait cap names holder" "$(cat "$T/verify.out")" "host lock held by holder"
+check "lock-wait cap is not a verify failure" "$(grep -c 'Verify FAIL' "$T/log")|$(grep -c 'Verify BLOCKED' "$T/log")" "0|1"
+wait
+
+# Full chain: reuse test/chain.sh's fixture (repo, fake agents) and run agent-chain with --verify-minutes
+sed -n '/^export AGENT_AGY_ACCOUNTS_DIR/,/^export AGENT_KIT_NOW/p' "$SOURCE/test/chain.sh" > "$T/fixture.sh"
+sed -n '/^cd "\$T\/repo"/,/^export PATH=/p' "$SOURCE/test/chain.sh" >> "$T/fixture.sh"
+mkdir -p "$T/bin" "$T/repo"; export T SOURCE
+source "$T/fixture.sh"
+cd "$T/repo" || exit 1
+printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\ntouch "$T/verify-ran"\n```\n' > brief.md
+reset; rm -f "$T/verify-ran"
+lock x other holder 6 & waitfor "$T/order"
+AGENT_CHAIN_LOCK_WAIT_SECONDS=1 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1; code=$?
+check "chain exits NEEDS-PM on lock-wait cap" "$code" 6
+check "chain state is verify blocked" "$(grep -m1 '^State:' build/logs/task.chain.md)" "State: NEEDS-PM: verify blocked: host lock held by holder"
+check "chain did not run Verify" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" no
+wait
+
+# Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
+printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
+reset; rm -f "$T/verify-ran"
+lock x other holder 4 & waitfor "$T/order"
+AGENT_CHAIN_VERIFY_SECONDS=2 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1; code=$?
+check "full chain: Verify ran after a wait longer than its deadline" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" ran
+check "full chain: no verify failure" "$(grep -c 'verify failed\|Verify FAIL' build/logs/task.chain.md)" 0
+check "full chain: log shows wait" "$(grep -c 'Verify lock wait: .*held by holder' build/logs/task.chain.md)" 1
+wait
+exit $((fails > 0))
