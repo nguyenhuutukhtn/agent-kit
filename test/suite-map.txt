@@ -15,6 +15,7 @@ test/fake_agent.sh                  all
 test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers
+test/hostlock.sh                    hostlock
 test/*.test.js                      node
 test/brief-lint-paths.sh           brief-lint
 test/*.sh                           @self
@@ -65,7 +66,7 @@ lib/config.py                       addendum all-selftest chain check-reuse ci f
 lib/flutter-sdk.sh                  cache
 lib/forge-github.sh                 forge prcomments ci check-reuse
 lib/forge-gitlab.sh                 gitlab
-lib/hostlock.py                     chain forge
+lib/hostlock.py                     chain forge hostlock
 lib/jail.py                         jail-wrappers run
 lib/ledger.py                       close run
 lib/models.py                       addendum chain models opencode provider-failover quota
