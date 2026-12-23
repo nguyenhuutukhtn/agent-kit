@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Lint an agent-kit brief against its base ref and run its Verify commands.
 
-Verify checks read the matching task branch HEAD or the base through git.
-Owns and Read only retain their base-oriented checks.
+Owns and Read only resolve against the started task's worktree (falling back to
+the base ref); Verify existence checks read worktree files, else the task branch
+HEAD or the base through git.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import brief as brief_lib  # noqa: E402
 
 USAGE = (
     "usage: brief_lint.py lint --root R --mode repo|workspace --brief PATH "
-    "[--id ID] [--tool T] [--base-branch B] [--branch-prefix P] [--repo REL]... | "
+    "[--id ID] [--tool T] [--base-branch B] [--branch-prefix P] [--repo REL]... [--worktree DIR] | "
     "verify --root R --id ID --brief PATH [--index N]"
 )
 
@@ -383,6 +384,8 @@ class Linter:
         else:
             self.repos = [args.root]
             self.repo_rel = [""]
+        self.worktrees = self.load_worktrees()
+        self.verify_wt = ""
         self.refs: list[Ref] = []
         self.parent_refs: list[Ref] = []
         self.parent_id = ""
@@ -628,15 +631,17 @@ class Linter:
             self.warn("Owns", "Owns not checked (no backticked paths)")
             return
         for path, is_new in owns:
+            if path.startswith("/") or ".." in path.split("/"):
+                self.error("Owns", f"{path} is not a repo-relative path")
+                continue
             state = self.path_state(path)
             if state:
                 continue
+            if self.worktree_has(path):
+                continue
             if is_new and self.has_existing_ancestor_dir(path, allow_root=True):
                 continue
-            if self.has_existing_ancestor_dir(path):
-                self.warn("Owns", f"{path} will be created")
-            else:
-                self.error("Owns", f"{path} does not exist (and neither does its parent)")
+            self.warn("Owns", f"{path} will be created")
 
     def has_existing_ancestor_dir(self, path: str, allow_root: bool = False) -> bool:
         """True when an ancestor directory of path exists on a ref."""
@@ -702,6 +707,48 @@ class Linter:
                     return True
         return False
 
+    def load_worktrees(self) -> dict[str, str]:
+        """Task worktree per repo (key "" in repo mode) for a started task, else {}."""
+        if not self.workspace:
+            wt = getattr(self.args, "worktree", "") or ""
+            return {"": wt} if wt else {}
+        task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
+        try:
+            with open(os.path.join(self.args.root, "build", "tasks", task_id + ".json"), encoding="utf-8") as handle:
+                state = json.load(handle)
+            items = state["repos"] if "repos" in state else [{"repo": state["repo"], "worktree": state["worktree"]}]
+            return {item["repo"]: item["worktree"] for item in items
+                    if isinstance(item["repo"], str) and isinstance(item["worktree"], str)
+                    and os.path.isdir(item["worktree"])}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+
+    def worktree_in(self, wt: str, path: str) -> str | None:
+        if not wt or not path or path.startswith("/") or ".." in path.split("/"):
+            return None
+        full = os.path.join(wt, path)
+        if not os.path.exists(full):
+            return None
+        root = os.path.realpath(wt)
+        try:
+            inside = os.path.commonpath((root, os.path.realpath(full))) == root
+        except ValueError:
+            inside = False
+        return full if inside else None
+
+    def worktree_file(self, path: str) -> str | None:
+        """Absolute path of a file inside the task worktree, or None (no worktree or escape)."""
+        if not self.worktrees:
+            return None
+        for index, candidate in self.stripped_forms(path):
+            full = self.worktree_in(self.worktrees.get(self.repo_rel[index], ""), candidate)
+            if full is not None:
+                return full
+        return None
+
+    def worktree_has(self, path: str) -> bool:
+        return self.worktree_file(path) is not None
+
     def workspace_root_path(self, path: str) -> bool:
         if not self.workspace:
             return False
@@ -744,18 +791,27 @@ class Linter:
                 continue
             content = None
             for index, candidate in self.stripped_forms(path):
-                for ref in self.refs_for_repo(index):
-                    content = ref.show(candidate)
-                    if content is not None:
-                        break
+                wt = self.worktrees.get(self.repo_rel[index], "")
+                if wt:  # a known task worktree is authoritative for this repository
+                    full = self.worktree_in(wt, candidate)
+                    if full is not None and os.path.isfile(full):
+                        try:
+                            with open(full, encoding="utf-8", errors="replace") as handle:
+                                content = handle.read()
+                        except (OSError, UnicodeError):
+                            content = None
+                    elif full is not None:
+                        content = "\n"  # a directory in the worktree: exists, no line count to check
+                else:
+                    for ref in self.refs_for_repo(index) + [task_refs[index]]:
+                        content = ref.show(candidate)
+                        if content is not None:
+                            break
                 if content is not None:
                     break
-            if content is None:
-                for index, candidate in self.stripped_forms(path):
-                    content = task_refs[index].show(candidate)
-                    if content is not None:
-                        break
-            if content is None and self.workspace_root_path(path):
+            in_known_wt = any(self.worktrees.get(repo) and (path == repo or path.startswith(repo + "/"))
+                              for repo in self.repo_rel)
+            if content is None and not in_known_wt and self.workspace_root_path(path):
                 try:
                     with open(os.path.join(self.args.root, path), encoding="utf-8") as handle:
                         content = handle.read()
@@ -824,12 +880,14 @@ class Linter:
             verify_ref_groups.append(refs)
         for command, cwd in pairs:
             self.verify_refs = verify_ref_groups[0]
+            self.verify_wt = self.worktrees.get(self.repo_rel[0], "")
             if self.workspace and len(self.repo_rel) > 1:
                 repo = next((name for name in sorted(self.repo_rel, key=len, reverse=True)
                              if cwd == name or cwd.startswith(name + "/")), None)
                 relative = cwd[len(repo):].lstrip("/") or "." if repo else cwd
                 if repo is not None:
                     self.verify_refs = verify_ref_groups[self.repo_rel.index(repo)]
+                    self.verify_wt = self.worktrees.get(repo, "")
                 if repo is None or not self.verify_path_exists(relative, kind="tree"):
                     self.error("Verify", "Verify cwd must be a relative existing directory: " + cwd)
                     continue
@@ -852,6 +910,11 @@ class Linter:
     def verify_path_exists(self, path: str, kind: str | None = None) -> bool:
         if path in ("", "."):
             return any(ref.valid for ref in self.verify_refs) and kind in (None, "tree")
+        if self.verify_wt:  # a known task worktree is authoritative for existence
+            wt_full = self.worktree_in(self.verify_wt, path)
+            if wt_full is None:
+                return False
+            return kind != "tree" or os.path.isdir(wt_full)
         for ref in self.verify_refs:
             found = ref.kind(path)
             if found and (kind is None or found == kind):
@@ -931,10 +994,18 @@ class Linter:
     def package_scripts(self, cwd: str) -> dict | None:
         path = posixpath.join(cwd, "package.json") if cwd not in ("", ".") else "package.json"
         text = None
-        for ref in self.verify_refs:
-            text = ref.show(path)
-            if text is not None:
-                break
+        full = self.worktree_in(self.verify_wt, path)
+        if full is not None and os.path.isfile(full):
+            try:
+                with open(full, encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except (OSError, UnicodeError):
+                text = None
+        if text is None and not self.verify_wt:
+            for ref in self.verify_refs:
+                text = ref.show(path)
+                if text is not None:
+                    break
         if text is None:
             return None
         try:
@@ -1126,12 +1197,13 @@ def parse(argv: list[str]):
     args.base_branch = "main"
     args.branch_prefix = "task/"
     args.repo = []
+    args.worktree = ""
     args.index = None
     index = 0
     while index < len(rest):
         item = rest[index]
         if item in ("--root", "--mode", "--brief", "--id", "--tool", "--base-branch",
-                    "--branch-prefix", "--repo", "--index"):
+                    "--branch-prefix", "--repo", "--index", "--worktree"):
             if index + 1 >= len(rest):
                 print(USAGE, file=sys.stderr)
                 raise SystemExit(2)
@@ -1153,6 +1225,8 @@ def parse(argv: list[str]):
                 args.branch_prefix = value or "task/"
             elif item == "--repo":
                 args.repo.append(value)
+            elif item == "--worktree":
+                args.worktree = value
             else:
                 if not value.isdigit():
                     print(USAGE, file=sys.stderr)

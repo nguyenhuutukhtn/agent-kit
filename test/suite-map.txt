@@ -16,6 +16,7 @@ test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers
 test/*.test.js                      node
+test/brief-lint-paths.sh           brief-lint
 test/*.sh                           @self
 
 # --- Binaries (bin/) ---
