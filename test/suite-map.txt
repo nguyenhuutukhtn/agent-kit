@@ -109,7 +109,7 @@ hooks/install_hooks.py              node statusline
 # --- Extension, 3D office, Paseo plugins ---
 extension/package.json              node run
 extension/*                         node
-office3d/*                          node
+office3d/*                          all
 paseo-plugin/*.md                   none
 paseo-plugin/*                      paseo-quota
 paseo-agy-accounts/*.md             none
