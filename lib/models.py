@@ -148,7 +148,7 @@ def validate(data, lines, origins, section_origins):
                     if model_key not in data:
                         fail(path, line, f"routing {role} names unknown model {name!r}")
                     if base_role not in data[model_key].get("roles", []):
-                        fail(path, line, f"routing {role} model {name!r} lacks role {base_role}")
+                        fail(path, line, f"routing {role} model {name!r} lacks role {base_role}; add \"{base_role}\" to roles of [model.{name}]")
             continue
         missing = MODEL_KEYS - values.keys()
         path, line = section_origins[section]
@@ -459,6 +459,19 @@ def normalize_opencode_launch(launch, role, model_id):
     return " ".join(arg if arg == "<ID>" else shlex.quote(arg) for arg in argv)
 
 
+def reviewer_spec(name, model):
+    """The agent-chain --reviewer value for a row, or "" when agent-chain would reject the row."""
+    if name == "minimax":
+        return "minimax"
+    if model["tool"] == "deepseek":
+        return "deepseek"
+    if model["tool"] == "opencode" and not model["id"].startswith(("opencode/", "opencode-go/")):
+        return "opencode" if name == "opencode-deploy" else ""
+    if model["tool"] in ("opencode", "codex", "agy", "claude") and "--provider" not in model["launch"]:
+        return f"{model['tool']}:{name}"
+    return ""
+
+
 def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
     key = routing_key(data, role, size, risk)
@@ -519,6 +532,7 @@ def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
                 role, model["id"]) if model["tool"] == "opencode" else
                 launch.replace("{ID}", "<ID>").replace("{effort}", effort).replace("{minutes}", str(minutes)).replace("{model}", model["id"]),
             "note": model["note"],
+            "reviewer": reviewer_spec(name, model),
         }
         if "accounts" in model:
             cand["accounts"] = model["accounts"]
@@ -686,7 +700,7 @@ def pick_main(argv):
             "min_quota": min_quota,
             "quota_floor": data["quota_floor"],
             "candidates": [{key: c[key] for key in ("rank", "name", "tool", "id", "family", "cost_class",
-                                                    "quota_pool", "quota", "effort", "minutes", "ask", "launch", "note")}
+                                                    "quota_pool", "quota", "effort", "minutes", "ask", "launch", "note", "reviewer")}
                            for c in candidates],
             "skipped": skipped,
         }, ensure_ascii=False))
@@ -699,6 +713,8 @@ def pick_main(argv):
                   f"quota={candidate['quota']} effort={candidate['effort'] or '-'} "
                   f"minutes={candidate['minutes']} ask={candidate['ask']}")
             print(f"  {candidate['launch']}")
+            if role == "review" and candidate["reviewer"]:
+                print(f"  --reviewer {candidate['reviewer']}")
         for row in skipped:
             print(f"skip {row['name']} {row['reason']}")
     return 0 if candidates else 4

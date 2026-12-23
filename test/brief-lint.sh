@@ -288,7 +288,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo GHOSTOWN)
-ok "lint owns missing parent" "$(has "$out" 'error: Owns: ghost/dir/file.ts')|$(status_of "$out")" "yes|1"
+ok "lint owns missing parent" "$(has "$out" 'warn: Owns: ghost/dir/file.ts')|$(has "$out" 'error: Owns:')|$(status_of "$out")" "yes|no|0"
 
 base_brief BRACE 'Owns: `ghost/{a,b}.ts`, `ghost/**`' '## Verify
 
@@ -297,7 +297,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo BRACE)
-ok "lint owns brace and glob" "$(has "$out" 'error: Owns: ghost/a.ts')|$(has "$out" 'error: Owns: ghost/b.ts')|$(has "$out" 'error: Owns: ghost/**')|$(has "$out" 'Owns: ghost/ does not exist')" "yes|yes|no|no"
+ok "lint owns brace and glob" "$(has "$out" 'warn: Owns: ghost/a.ts')|$(has "$out" 'warn: Owns: ghost/b.ts')|$(has "$out" 'warn: Owns: ghost/**')|$(has "$out" 'Owns: ghost/ does not exist')" "yes|yes|no|no"
 
 base_brief UNQUOTED 'Owns: src/app.ts, src/a.ts' '## Verify
 
@@ -586,7 +586,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo OWNSTYPO)
-ok "unmarked Owns missing parent rejected" "$(has "$out" 'Owns: pkgg/existing.py does not exist (and neither does its parent)')|$(status_of "$out")" "yes|1"
+ok "unmarked Owns missing parent is a note" "$(has "$out" 'warn: Owns: pkgg/existing.py will be created')|$(status_of "$out")" "yes|0"
 base_brief OWNMARK 'Owns: `deep/x/y.ts`, `src/app.ts` (new)' '## Verify
 
 ```sh
@@ -594,7 +594,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo OWNMARK)
-ok "Owns new marker does not leak" "$(has "$out" 'Owns: deep/x/y.ts does not exist (and neither does its parent)')|$(status_of "$out")" "yes|1"
+ok "Owns new marker does not leak" "$(has "$out" 'warn: Owns: deep/x/y.ts will be created')|$(status_of "$out")" "yes|0"
 mkdir -p "$R/pkg"; printf 'pkg\n' >"$R/pkg/file.ts"
 rm -rf "$R/newdir"; rm -f "$R/src/added.ts"
 
@@ -854,7 +854,7 @@ S1="$T/start-findings"; start_repo "$S1"
 printf '# S1\nSuggested agent: agent-codex\nOwns: `ghost/x.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S1/docs/tasks/S1.md"
 start_status=0
 (cd "$S1" && agent-task start S1 >"$T/s1.out" 2>"$T/s1.err") || start_status=$?
-ok "start prints lint findings" "$(grep -c '^lint: error: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 1 errors, 0 warnings$' "$T/s1.err")|$start_status" "1|1|0"
+ok "start prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/s1.err")|$start_status" "1|1|0"
 
 S2="$T/start-clean"; start_repo "$S2"
 printf '# S2\nSuggested agent: agent-codex\nOwns: `src/keep.ts`, `src/new.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S2/docs/tasks/S2.md"
@@ -874,7 +874,7 @@ S4="$T/start-many"; start_repo "$S4"
 { printf '# S4\nOwns:'; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf ' `ghost/n%s.ts`' "$n"; done; printf '\n\n## Verify\n\n```sh\ntrue\n```\n'; } >"$S4/docs/tasks/S4.md"
 many_start=0
 (cd "$S4" && agent-task start S4 >"$T/s4.out" 2>"$T/s4.err") || many_start=$?
-ok "start caps lint findings at ten" "$(grep -c '^lint: error:' "$T/s4.err")|$(grep -c '^lint: 12 errors, 1 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
+ok "start caps lint findings at ten" "$(grep -c '^lint: warn:' "$T/s4.err")|$(grep -c '^lint: 0 errors, 13 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
 
 # Workspace start: the same advisory lint, resolved through the workspace root.
 WS="$T/workspace-start"; mkdir -p "$WS/app/a" "$WS/lib/b" "$WS/docs/tasks"
@@ -890,7 +890,7 @@ done
 printf '# WS1\nRepo: app/a, lib/b · Base: main\nOwns: `ghost/never.ts`\n\n## Verify\n\nVerify cwd: app/a\n\n```sh\ntrue\n```\n' >"$WS/docs/tasks/WS1.md"
 ws_start=0
 (cd "$WS" && AGENT_KIT_FAKE_MODE=workspace agent-task start WS1 >"$T/ws1.out" 2>"$T/ws1.err") || ws_start=$?
-ok "start workspace prints lint findings" "$(grep -c '^lint: error: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 1 errors, 0 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
+ok "start workspace prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
 
 # ---- installed layout: bin dir without a sibling lib/ ----
 mkdir -p "$T/installed-bin" "$T/installed-lib"
@@ -1016,7 +1016,7 @@ bash test/ok.sh
 Steps.
 '
 out=$(lint_repo BUG_BAD_OWNS)
-ok "bug brief keeps Owns and Lane checks" "$(has "$out" 'error: Lane: quick lane requires Size S or M')|$(has "$out" 'error: Owns: ghost/nope/x.ts')|$(status_of "$out")" "yes|yes|1"
+ok "bug brief keeps Owns and Lane checks" "$(has "$out" 'error: Lane: quick lane requires Size S or M')|$(has "$out" 'warn: Owns: ghost/nope/x.ts')|$(status_of "$out")" "yes|yes|1"
 
 # ---- follow-up briefs (Parent: header segment) and new template form ----
 p1_wt="$T/p1-wt"
@@ -1085,7 +1085,7 @@ bash test/p1-check.sh
 ```
 '
 out=$(lint_repo P1-no-parent)
-ok "same brief without Parent behaves as today" "$(has "$out" 'error: Owns: p1only/only-on-p1.ts')|$(has "$out" 'error: Read only: p1only/only-on-p1.ts does not exist')|$(has "$out" 'error: Verify: test/p1-check.sh does not exist')|$(status_of "$out")" "yes|yes|yes|1"
+ok "same brief without Parent behaves as today" "$(has "$out" 'warn: Owns: p1only/only-on-p1.ts')|$(has "$out" 'error: Read only: p1only/only-on-p1.ts does not exist')|$(has "$out" 'error: Verify: test/p1-check.sh does not exist')|$(status_of "$out")" "yes|yes|yes|1"
 
 base_brief P1-nope 'Suggested agent: agy · Session: new · Size: S · Lane: chain · Parent: NOPE
 Wave: none · Owns: `p1only/only-on-p1.ts` · Depends on: none · Tester: none · Checkpoint after: no' '## Verify
@@ -1136,7 +1136,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo OWNS_NO_ANCESTOR_BASE)
-ok "absent Owns path with no non-root ancestor errors" "$(has "$out" 'error: Owns: nowhere/deep/out.ts does not exist (and neither does its parent)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
+ok "absent Owns path with no non-root ancestor warns" "$(has "$out" 'warn: Owns: nowhere/deep/out.ts will be created')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
 
 base_brief OWNS_PARENT_IMMEDIATE 'Parent: P1 · Owns: `p1only/fresh-on-p1.ts`' '## Verify
 
@@ -1163,7 +1163,7 @@ bash test/ok.sh
 ```
 '
 out=$(lint_repo OWNS_PARENT_NO_ANCESTOR)
-ok "Parent Owns path with no non-root ancestor errors" "$(has "$out" 'error: Owns: nowhere/deep/out.ts does not exist (and neither does its parent)')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 1 errors, 0 warnings|1"
+ok "Parent Owns path with no non-root ancestor warns" "$(has "$out" 'warn: Owns: nowhere/deep/out.ts will be created')|$(summary_of "$out")|$(status_of "$out")" "yes|lint: 0 errors, 1 warnings|0"
 
 # Stages header lint checks
 base_brief STAGES_VALID 'Size: M · Stages: code, test, review, check, pr · Owns: `src/app.ts`' '## Verify
@@ -1276,5 +1276,8 @@ base_brief M_DOCS_SPLIT "Size: M · Owns: $paths9, "'`docs/tasks/n1.md` (new), `
 out=$(lint_repo M_DOCS_SPLIT); ok "size rule: docs do not trigger split before launch" "$(has "$out" 'split before launch')|$(has "$out" 'warn: Size:')" 'no|no'
 
 out=$(lint_repo M_ELEVEN); ok "size rule: M with 11 counted files prints exactly one count warning" "$(printf '%s\n' "$out" | grep -c -E 'owns 11 files|11 Owns paths')|$(has "$out" 'split before launch')" '1|no'
+
+# Task-worktree path resolution cases live in test/brief-lint-paths.sh (sourced).
+. "$HERE/test/brief-lint-paths.sh"
 
 exit "$FAIL"

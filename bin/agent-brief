@@ -76,6 +76,25 @@ BRANCH_PREFIX=${BRANCH_PREFIX:-task/}
 args=(lint --root "$ROOT" --mode "$MODE" --brief "$BRIEF" --base-branch "$BASE_BRANCH" --branch-prefix "$BRANCH_PREFIX")
 [[ -n $ID ]] && args+=(--id "$ID")
 [[ -n $TOOL ]] && args+=(--tool "$TOOL")
+wid=$ID
+[[ -n $wid ]] || { wid=$(basename "$BRIEF" .md); [[ $wid =~ ^[A-Za-z0-9._-]+$ ]] || wid=; }
+if [[ $MODE == repo && -n $wid ]]; then
+    # A started task has a sibling worktree (same naming as agent-task); lint resolves paths there.
+    common=$(git rev-parse --git-common-dir 2>/dev/null) || common=
+    if [[ -n $common ]]; then
+        [[ $common == /* ]] || common="$PWD/$common"
+        main=$(cd "$(dirname "$common")" && pwd -P)
+        wt="$(dirname "$main")/$(basename "$main")-$wid"
+        if [[ -d $wt ]]; then
+            wt=$(cd "$wt" && pwd -P)
+            # Only a registered worktree of this repo on the task branch counts.
+            git -C "$main" worktree list --porcelain | awk -v target="$wt" -v branch="refs/heads/$BRANCH_PREFIX$wid" '
+                /^worktree / { good=(substr($0, 10) == target); next }
+                /^branch / && good && substr($0, 8) == branch { found=1 }
+                END { exit !found }' && args+=(--worktree "$wt")
+        fi
+    fi
+fi
 if [[ $MODE == workspace ]]; then
     # A brief without a usable Repo header is a lint finding, so its parser error is not fatal here.
     repo_out=$(python3 "$LIB/brief.py" "$BRIEF" Repo 2>/dev/null) || repo_out=""

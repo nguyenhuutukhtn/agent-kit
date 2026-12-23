@@ -8,6 +8,19 @@ main_root() {
     (cd "$(dirname "$common_dir")" && pwd -P)
 }
 
+# True when an installed skill link resolves into the main checkout, so switching it off main breaks the skills.
+skills_linked_from_main() {
+    local checkout_root skill target
+    checkout_root=$(main_root) || return 1
+    for skill in "$HOME/.claude/skills/agent-orchestration" "$HOME/.claude/skills/pm-core" \
+        "${CODEX_HOME:-$HOME/.codex}/skills/agent-orchestration" "${CODEX_HOME:-$HOME/.codex}/skills/pm-core"; do
+        [[ -L $skill ]] || continue
+        target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$skill") || continue
+        case $target in "$checkout_root"/*) return 0 ;; esac
+    done
+    return 1
+}
+
 task_worktree_path() {
     local task_id=$1 checkout_root
     checkout_root=$(main_root)

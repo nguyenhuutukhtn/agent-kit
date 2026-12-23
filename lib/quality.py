@@ -97,17 +97,30 @@ def base_commit(wt: str, base_branch: str) -> str | None:
     return None
 
 
-def changed_paths(wt: str, base_branch: str, patterns: list[str]) -> list[str]:
+def require_base(wt: str, base_branch: str) -> str:
+    """The merge-base with the chain's base branch; an unresolvable base is an error, never an empty diff."""
     base = base_commit(wt, base_branch)
+    if not base:
+        raise ValueError(f"cannot resolve base branch {base_branch!r} in {wt}")
+    return base
+
+
+def _diff_output(wt: str, *args: str) -> str:
+    proc = git(wt, "diff", *args)
+    if proc.returncode != 0:
+        raise ValueError(f"git diff failed: {proc.stderr.strip() or 'exit ' + str(proc.returncode)}")
+    return proc.stdout
+
+
+def changed_paths(wt: str, base_branch: str, patterns: list[str]) -> list[str]:
+    base = require_base(wt, base_branch)
     paths: list[str] = []
     seen: set[str] = set()
     if base:
-        proc = git(wt, "diff", "--name-only", "--no-renames", base)
-        if proc.returncode == 0:
-            for path in proc.stdout.splitlines():
-                if path and not excluded(path, patterns) and path not in seen:
-                    seen.add(path)
-                    paths.append(path)
+        for path in _diff_output(wt, "--name-only", "--no-renames", base).splitlines():
+            if path and not excluded(path, patterns) and path not in seen:
+                seen.add(path)
+                paths.append(path)
     proc = git(wt, "ls-files", "--others", "--exclude-standard")
     if proc.returncode == 0:
         for path in proc.stdout.splitlines():
@@ -118,22 +131,20 @@ def changed_paths(wt: str, base_branch: str, patterns: list[str]) -> list[str]:
 
 
 def changed_line_count(wt: str, base_branch: str, patterns: list[str]) -> int:
-    base = base_commit(wt, base_branch)
+    base = require_base(wt, base_branch)
     total = 0
     if base:
-        proc = git(wt, "diff", "--numstat", "--no-renames", base)
-        if proc.returncode == 0:
-            for raw in proc.stdout.splitlines():
-                parts = raw.split("\t")
-                if len(parts) < 3:
-                    continue
-                added, deleted, path = parts[0], parts[1], parts[2]
-                if excluded(path, patterns) or added == "-" or deleted == "-":
-                    continue
-                try:
-                    total += int(added) + int(deleted)
-                except ValueError:
-                    continue
+        for raw in _diff_output(wt, "--numstat", "--no-renames", base).splitlines():
+            parts = raw.split("\t")
+            if len(parts) < 3:
+                continue
+            added, deleted, path = parts[0], parts[1], parts[2]
+            if excluded(path, patterns) or added == "-" or deleted == "-":
+                continue
+            try:
+                total += int(added) + int(deleted)
+            except ValueError:
+                continue
     proc = git(wt, "ls-files", "--others", "--exclude-standard")
     if proc.returncode == 0:
         for path in proc.stdout.splitlines():
@@ -153,26 +164,25 @@ def changed_line_count(wt: str, base_branch: str, patterns: list[str]) -> int:
 def _added_lines_by_file(wt: str, base: str | None, patterns: list[str]) -> dict[str, list[tuple[int, str]]]:
     result: dict[str, list[tuple[int, str]]] = {}
     if base:
-        proc = git(wt, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--no-renames", base)
-        if proc.returncode == 0:
-            current = ""
-            new_line = 0
-            for raw in proc.stdout.splitlines():
-                if raw.startswith("+++ b/"):
-                    current = raw[6:]
-                    continue
-                if raw.startswith("--- "):
-                    continue
-                if raw.startswith("@@ "):
-                    match = re.search(r"\+([0-9]+)(?:,[0-9]+)?", raw)
-                    new_line = int(match.group(1)) if match else 0
-                    continue
-                if raw.startswith("+") and not raw.startswith("+++") and current:
-                    if not excluded(current, patterns):
-                        result.setdefault(current, []).append((new_line, raw[1:]))
-                    new_line += 1
-                elif raw.startswith(" "):
-                    new_line += 1
+        out = _diff_output(wt, "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--no-renames", base)
+        current = ""
+        new_line = 0
+        for raw in out.splitlines():
+            if raw.startswith("+++ b/"):
+                current = raw[6:]
+                continue
+            if raw.startswith("--- "):
+                continue
+            if raw.startswith("@@ "):
+                match = re.search(r"\+([0-9]+)(?:,[0-9]+)?", raw)
+                new_line = int(match.group(1)) if match else 0
+                continue
+            if raw.startswith("+") and not raw.startswith("+++") and current:
+                if not excluded(current, patterns):
+                    result.setdefault(current, []).append((new_line, raw[1:]))
+                new_line += 1
+            elif raw.startswith(" "):
+                new_line += 1
     proc = git(wt, "ls-files", "--others", "--exclude-standard")
     if proc.returncode == 0:
         for path in proc.stdout.splitlines():
@@ -252,83 +262,23 @@ def _base_text(wt: str, base: str | None, path: str) -> str:
     return proc.stdout if proc.returncode == 0 and "\0" not in proc.stdout else ""
 
 
-def tier1_findings(wt: str, root: str) -> dict:
-    """Judge growth, not whole pre-existing files: a file/function already over its limit in base is only SHOULD when it grew."""
-    values = quality_values(root)
-    base_branch = str(kit_config.load(root, _mode(root)).get("repo.base_branch") or "main")
-    patterns = list(values.get("exclude_paths") or [])
-    max_file = int(values.get("max_file_lines") or kit_config.DEFAULTS["quality.max_file_lines"])
-    max_fn = int(values.get("max_function_lines") or kit_config.DEFAULTS["quality.max_function_lines"])
-    grow_lines = int(values.get("max_growth_lines") if values.get("max_growth_lines") is not None else kit_config.DEFAULTS["quality.max_growth_lines"])
-    grow_pct = float(values.get("max_growth_percent") if values.get("max_growth_percent") is not None else kit_config.DEFAULTS["quality.max_growth_percent"])
-
-    def over_allowance(base_size: int, size: int) -> bool:
-        return size - base_size > max(grow_lines, base_size * grow_pct / 100)
-
-    dup_len = int(values.get("duplicate_lines") or kit_config.DEFAULTS["quality.duplicate_lines"])
-    lit_count = int(values.get("literal_count") or kit_config.DEFAULTS["quality.literal_count"])
-    findings: list[dict] = []
-
-    def add(level: str, path: str, line: int, message: str) -> None:
-        findings.append({
-            "level": level,
-            "path": path,
-            "line": int(line),
-            "message": message,
-            "text": f"{path}:{int(line)} — {level}: {message}",
-        })
-
-    base = base_commit(wt, base_branch)
-    added = _added_lines_by_file(wt, base, patterns)
-    added_nos = {path: {no for no, _ in entries} for path, entries in added.items()}
-    paths = changed_paths(wt, base_branch, patterns)
-    texts: dict[str, str] = {}
-    for path in paths:
-        text = _read_text(os.path.join(wt, path))
-        if text is None:
-            continue
-        texts[path] = text
-        if not base:
-            added_nos.setdefault(path, set(range(1, len(text.splitlines()) + 1)))
-        base_text = _base_text(wt, base, path)
-        count = len(text.splitlines())
-        base_count = len(base_text.splitlines())
-        if count > max_file:
-            if base_count <= max_file:
-                add("BLOCK", path, max_file + 1, f"file has {count} lines (limit {max_file})")
-            elif over_allowance(base_count, count):
-                add("BLOCK", path, max_file + 1,
-                    f"file already over limit ({base_count} lines in base) grew to {count} lines, past the growth allowance "
-                    f"(max {grow_lines} lines or {grow_pct:g}%); split the file")
-            elif count > base_count:
-                add("SHOULD", path, max_file + 1,
-                    f"file already over limit ({base_count} lines in base) grew to {count} lines (limit {max_file})")
-        # Same-named functions are matched by occurrence order, so duplicates do not collapse into one.
-        base_fns: dict[tuple[str, int], int] = {}
-        base_seen: dict[str, int] = {}
-        for name, _, length in _functions(path, base_text):
-            base_fns[(name, base_seen.get(name, 0))] = length
-            base_seen[name] = base_seen.get(name, 0) + 1
-        touched = added_nos.get(path, set())
-        seen_now: dict[str, int] = {}
-        for name, start, length in _functions(path, text):
-            nth = seen_now.get(name, 0)
-            seen_now[name] = nth + 1
-            if length <= max_fn or not any(start <= no < start + length for no in touched):
-                continue
-            base_len = base_fns.get((name, nth), 0)
-            if base_len <= max_fn:
-                add("BLOCK", path, start, f"function {name} has {length} lines (limit {max_fn})")
-            elif over_allowance(base_len, length):
-                add("BLOCK", path, start,
-                    f"function {name} already over limit ({base_len} lines in base) grew to {length} lines, past the growth "
-                    f"allowance (max {grow_lines} lines or {grow_pct:g}%); split the function")
-            elif length > base_len:
-                add("SHOULD", path, start,
-                    f"function {name} already over limit ({base_len} lines in base) grew to {length} lines (limit {max_fn})")
-
+def _duplicate_findings(wt, texts, added_nos, patterns, dup_len, add) -> None:
     # Duplicate windows are reported only when they overlap added lines (the added side is where the finding lands).
     seen: dict[tuple[str, ...], tuple[str, int, bool]] = {}
+    # Unchanged tracked files are only a source to copy from: seed their windows so an added block matching one is flagged.
+    for path in git(wt, "ls-files").stdout.splitlines():
+        if path in texts or excluded(path, patterns):
+            continue
+        full = os.path.join(wt, path)
+        other = _read_text(full)
+        if other is None:
+            continue
+        lines = [re.sub(r"\s+", " ", line.strip()) for line in other.splitlines()]
+        for i in range(len(lines) - dup_len + 1):
+            window = lines[i:i + dup_len]
+            if any(not item for item in window) or len(set(window)) < 2:
+                continue
+            seen.setdefault(tuple(window), (path, i + 1, False))
     for path, text in texts.items():
         norm = [re.sub(r"\s+", " ", line.strip()) for line in text.splitlines()]
         touched = added_nos.get(path, set())
@@ -352,6 +302,93 @@ def tier1_findings(wt: str, root: str) -> dict:
             else:
                 seen[key] = (path, i + 1, is_added)
             i += 1
+
+
+def resolve_base_arg(root: str, explicit: str | None) -> str:
+    return explicit or str(kit_config.load(root, _mode(root)).get("repo.base_branch") or "main")
+
+
+def _growth_findings(path, text, base_text, touched, limits, add) -> None:
+    max_file, max_fn, grow_lines, grow_pct = limits
+    count = len(text.splitlines())
+    base_count = len(base_text.splitlines())
+
+    def over_allowance(base_size: int, size: int) -> bool:
+        return size - base_size > max(grow_lines, base_size * grow_pct / 100)
+
+    if count > max_file:
+        if base_count <= max_file:
+            add("BLOCK", path, max_file + 1, f"file has {count} lines (limit {max_file})")
+        elif over_allowance(base_count, count):
+            add("BLOCK", path, max_file + 1,
+                f"file already over limit ({base_count} lines in base) grew to {count} lines, past the growth allowance "
+                f"(max {grow_lines} lines or {grow_pct:g}%); split the file")
+        elif count > base_count:
+            add("SHOULD", path, max_file + 1,
+                f"file already over limit ({base_count} lines in base) grew to {count} lines (limit {max_file})")
+    # Same-named functions are matched by occurrence order, so duplicates do not collapse into one.
+    base_fns: dict[tuple[str, int], int] = {}
+    base_seen: dict[str, int] = {}
+    for name, _, length in _functions(path, base_text):
+        base_fns[(name, base_seen.get(name, 0))] = length
+        base_seen[name] = base_seen.get(name, 0) + 1
+    seen_now: dict[str, int] = {}
+    for name, start, length in _functions(path, text):
+        nth = seen_now.get(name, 0)
+        seen_now[name] = nth + 1
+        if length <= max_fn or not any(start <= no < start + length for no in touched):
+            continue
+        base_len = base_fns.get((name, nth), 0)
+        if base_len <= max_fn:
+            add("BLOCK", path, start, f"function {name} has {length} lines (limit {max_fn})")
+        elif over_allowance(base_len, length):
+            add("BLOCK", path, start,
+                f"function {name} already over limit ({base_len} lines in base) grew to {length} lines, past the growth "
+                f"allowance (max {grow_lines} lines or {grow_pct:g}%); split the function")
+        elif length > base_len:
+            add("SHOULD", path, start,
+                f"function {name} already over limit ({base_len} lines in base) grew to {length} lines (limit {max_fn})")
+
+
+def tier1_findings(wt: str, root: str, base_branch: str | None = None) -> dict:
+    """Judge growth, not whole pre-existing files: a file/function already over its limit in base is only SHOULD when it grew."""
+    values = quality_values(root)
+    base_branch = resolve_base_arg(root, base_branch)
+    patterns = list(values.get("exclude_paths") or [])
+    max_file = int(values.get("max_file_lines") or kit_config.DEFAULTS["quality.max_file_lines"])
+    max_fn = int(values.get("max_function_lines") or kit_config.DEFAULTS["quality.max_function_lines"])
+    grow_lines = int(values.get("max_growth_lines") if values.get("max_growth_lines") is not None else kit_config.DEFAULTS["quality.max_growth_lines"])
+    grow_pct = float(values.get("max_growth_percent") if values.get("max_growth_percent") is not None else kit_config.DEFAULTS["quality.max_growth_percent"])
+
+    dup_len = int(values.get("duplicate_lines") or kit_config.DEFAULTS["quality.duplicate_lines"])
+    lit_count = int(values.get("literal_count") or kit_config.DEFAULTS["quality.literal_count"])
+    findings: list[dict] = []
+
+    def add(level: str, path: str, line: int, message: str) -> None:
+        findings.append({
+            "level": level,
+            "path": path,
+            "line": int(line),
+            "message": message,
+            "text": f"{path}:{int(line)} — {level}: {message}",
+        })
+
+    base = require_base(wt, base_branch)
+    added = _added_lines_by_file(wt, base, patterns)
+    added_nos = {path: {no for no, _ in entries} for path, entries in added.items()}
+    paths = changed_paths(wt, base_branch, patterns)
+    texts: dict[str, str] = {}
+    for path in paths:
+        text = _read_text(os.path.join(wt, path))
+        if text is None:
+            continue
+        texts[path] = text
+        if not base:
+            added_nos.setdefault(path, set(range(1, len(text.splitlines()) + 1)))
+        base_text = _base_text(wt, base, path)
+        _growth_findings(path, text, base_text, added_nos.get(path, set()), (max_file, max_fn, grow_lines, grow_pct), add)
+
+    _duplicate_findings(wt, texts, added_nos, patterns, dup_len, add)
 
     literals: dict[str, list[tuple[str, int]]] = {}
     for path, entries in added.items():
@@ -387,14 +424,15 @@ def finding_lines(text: str, level: str | None = None) -> list[str]:
 
 def parse_quality_output(text: str) -> dict:
     level_findings = {level: finding_lines(text, level) for level in LEVELS}
-    impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:\s*|##\s+Impact\b.*)$", text, re.M))
-    verdicts = re.findall(r"^VERDICT: (PASS|FIX)$", text, re.M)
-    if level_findings["BLOCK"]:
+    impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:.*|##\s+Impact\b.*)$", text, re.M))
+    last = next((ln.rstrip("\r") for ln in reversed(text.splitlines()) if ln.strip()), "")
+    final = re.fullmatch(r"VERDICT: (PASS|FIX)", last)
+    if not final or not impact:
+        verdict = "MISSING"
+    elif level_findings["BLOCK"]:
         verdict = "FIX"
-    elif verdicts or any(level_findings.values()) or impact:
-        verdict = "PASS"
     else:
-        verdict = ""
+        verdict = final.group(1)
     return {"verdict": verdict, "impact": impact, **level_findings}
 
 
@@ -418,14 +456,14 @@ def main(argv: list[str]) -> int:
         if cmd == "diff-lines":
             root, wt = argv[1], argv[2]
             values = quality_values(root)
-            base_branch = str(kit_config.load(root, _mode(root)).get("repo.base_branch") or "main")
+            base_branch = resolve_base_arg(root, argv[3] if len(argv) > 3 else None)
             print(changed_line_count(wt, base_branch, list(values.get("exclude_paths") or [])))
             return 0
         if cmd == "findings":  # findings [LEVEL] < text -> normalized finding lines
             sys.stdout.writelines(line + "\n" for line in finding_lines(sys.stdin.read(), argv[1] if len(argv) > 1 else None))
             return 0
         if cmd == "tier1":
-            print(json.dumps(tier1_findings(argv[2], argv[1])))
+            print(json.dumps(tier1_findings(argv[2], argv[1], argv[3] if len(argv) > 3 else None)))
             return 0
         if cmd == "parse":
             with open(argv[1], encoding="utf-8", errors="replace") as handle:

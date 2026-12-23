@@ -1917,7 +1917,7 @@ return 0
 
 run_tier1() { # tier 1 gate: findings -> QUALITY_FINDINGS, BLOCK lines -> $PRIVATE/tier1.block; sets QUALITY_DIFF_T1
     local t1_json
-    t1_json=$(python3 "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" 2>>"$LOG") || return 1
+    t1_json=$(python3 "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/tier1.err") || { cat "$PRIVATE/tier1.err" >> "$LOG"; QUALITY_T1_CAUSE=$(head -1 "$PRIVATE/tier1.err" | cut -c1-200); return 1; }
     printf '%s' "$t1_json" > "$PRIVATE/tier1.json"
     : > "$PRIVATE/tier1.block"
     python3 - "$PRIVATE/tier1.json" "$QUALITY_FINDINGS" "$PRIVATE/tier1.block" <<'PYT1' || true
@@ -2039,13 +2039,13 @@ PYQPARSE
     if [[ -s $PRIVATE/quality-lines ]]; then cat "$PRIVATE/quality-lines" >> "$QUALITY_FINDINGS"; fi
     local q_verdict
     q_verdict=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict") or "")' "$PRIVATE/quality.parsed.json" 2>/dev/null) || q_verdict=""
-    if [[ -z $q_verdict ]]; then
-        QUALITY_ERROR='NEEDS-PM: no quality verdict'
+    if [[ -z $q_verdict || $q_verdict == MISSING ]]; then
+        QUALITY_ERROR='NEEDS-PM: no quality verdict (VERDICT line and Impact section required)'
         p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
         return 1
     fi
     q_block_count=$(wc -l < "$QUALITY_BLOCK_FILE" | tr -d ' ')
-    if [[ $q_block_count -gt 0 ]]; then
+    if [[ $q_block_count -gt 0 || $q_verdict == FIX ]]; then
         QUALITY_VERDICT=FIX
         p_stage quality fail --ended now --edge quality-block --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
     else
@@ -2292,10 +2292,11 @@ else
             : > "$QUALITY_BLOCK_FILE"
             : > "$QUALITY_FINDINGS"
             if [[ $QUALITY_MODE != off ]]; then
-                QUALITY_DIFF=$(python3 "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" 2>>"$LOG") || {
-                    QUALITY_DIFF=0
-                    QUALITY_ERROR='NEEDS-PM: cannot measure quality diff'
-                    p_stage quality fail --ended now --edge quality-error --diff-lines 0
+                QUALITY_DIFF=$(python3 "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/diff-lines.err") || {
+                    QUALITY_DIFF=
+                    cat "$PRIVATE/diff-lines.err" >> "$LOG"
+                    QUALITY_ERROR="NEEDS-PM: cannot measure quality diff: $(head -1 "$PRIVATE/diff-lines.err" | cut -c1-200)"
+                    p_stage quality fail --ended now --edge quality-error
                 }
                 if [[ -z $QUALITY_ERROR ]]; then
                     if [[ $QUALITY_MODE == threshold && $QUALITY_DIFF -le $QUALITY_DIFF_LIMIT ]]; then
@@ -2312,7 +2313,7 @@ else
                     TIER1_DONE=1
                     if [[ -s $PRIVATE/tier1.block ]]; then cat "$PRIVATE/tier1.block" >> "$QUALITY_BLOCK_FILE"; QUALITY_VERDICT=FIX; fi
                 else
-                    QUALITY_ERROR='NEEDS-PM: quality tier 1 failed'
+                    QUALITY_ERROR="NEEDS-PM: quality tier 1 failed: ${QUALITY_T1_CAUSE:-}"
                 fi
             fi
         else
@@ -2336,16 +2337,26 @@ else
                 REVIEW_TREE_ERR=
                 QUALITY_ERROR=
                 QUALITY_VERDICT=skipped
-                if [[ $QUALITY_MODE != off && -f $ROOT/$QUALITY_OUT ]]; then
-                    QUALITY_VERDICT=$(python3 - "$LIB" "$ROOT/$QUALITY_OUT" <<'PYQRESTORE'
+                if [[ $QUALITY_MODE != off ]]; then
+                    q_prior=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline; r = pipeline.read_pipeline(sys.argv[2]) or {}; print(next((s.get("status") or "" for s in r.get("stages", []) if isinstance(s, dict) and s.get("name") == "quality"), ""))' "$LIB" "$ID" 2>/dev/null) || q_prior=
+                    if [[ $q_prior != skipped ]]; then
+                        QUALITY_VERDICT=none
+                        if [[ ( $q_prior == pass || $q_prior == fail ) && -f $ROOT/$QUALITY_OUT ]]; then
+                            QUALITY_VERDICT=$(python3 - "$LIB" "$ROOT/$QUALITY_OUT" <<'PYQRESTORE'
 import sys
 sys.path.insert(0, sys.argv[1])
 import quality
 with open(sys.argv[2], encoding='utf-8', errors='replace') as f:
     parsed = quality.parse_quality_output(f.read())
-print('FIX' if parsed['BLOCK'] else 'PASS')
+print(parsed['verdict'])
 PYQRESTORE
-) || QUALITY_VERDICT=none
+) || QUALITY_VERDICT=MISSING
+                            if [[ $q_prior == fail && $QUALITY_VERDICT == PASS ]]; then QUALITY_VERDICT=FIX; fi
+                        fi
+                        if [[ $QUALITY_VERDICT != PASS && $QUALITY_VERDICT != FIX ]]; then
+                            QUALITY_ERROR='NEEDS-PM: no quality verdict (reviewer output, VERDICT line and Impact section required)'
+                        fi
+                    fi
                 fi
             fi
         fi
@@ -2693,7 +2704,7 @@ else
         if [[ ${TIER1_DONE:-0} != 1 ]]; then
             run_tier1 || {
                 p_stage check fail --started now --ended now --inc-attempt --edge quality-error --tree "$CURRENT_TREE_HASH"
-                STATE='NEEDS-PM: quality tier 1 failed'; finish
+                STATE="NEEDS-PM: quality tier 1 failed: ${QUALITY_T1_CAUSE:-}"; finish
             }
             QUALITY_DIFF=$QUALITY_DIFF_T1
         else
