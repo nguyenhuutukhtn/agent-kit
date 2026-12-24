@@ -55,7 +55,7 @@ RULES="You are a read-only reviewer. Run git in the current working directory, n
 Check the PM inbox only by prefixing a command you already run: agent-ask $ID --inbox; <command>. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output.
 Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
 if [[ $ROLE == coding ]]; then
-    RULES="You are a coder. Stay inside the brief's Owns, run the brief's Verify, and leave changes uncommitted. Never edit STATUS.md or token_log.md. Write the report where the prompt or brief says.
+    RULES="You are a coder. Treat Owns as a planning hint (edit outside it without asking and list those files on a report line 'Outside Owns: <files or none>'), run the brief's Verify, and leave changes uncommitted. Never edit STATUS.md or token_log.md. Write the report where the prompt or brief says.
 Check the PM inbox only by prefixing a command you already run: agent-ask $ID --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).
 Missing information? Run: agent-ask $ID \"<question>\" and use its answer instead of guessing.
 Large output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw.

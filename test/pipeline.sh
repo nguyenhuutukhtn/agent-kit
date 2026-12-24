@@ -128,7 +128,7 @@ test -f okfile
 ```
 MD
 touch okfile
-export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\nOutside Owns: okfile\n'
 "$SOURCE/bin/agent-chain" RVF --brief "$T/brief-verify-fail.md" --reviewer deepseek -- agent-agy RVF prompt >"$T/rvf1.out" 2>&1
 rvf_rc=$?
 rm -f okfile

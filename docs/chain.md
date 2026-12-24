@@ -174,7 +174,7 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 
 ## Prompt Templates
 
-- Shipped plain-text templates live in `share/prompts/` (`code`, `fix`, `test`, `review`) with placeholders such as `{{id}}`, `{{brief}}`, `{{base}}`, `{{worktree}}`, `{{result_file}}`, `{{findings_file}}`, `{{acceptance}}`, `{{review_source}}`, `{{review_target}}`, `{{decisions}}`, and `{{fix_instructions}}`.
+- Shipped plain-text templates live in `share/prompts/` (`code`, `fix`, `test`, `review`) with placeholders such as `{{id}}`, `{{brief}}`, `{{base}}`, `{{worktree}}`, `{{result_file}}`, `{{findings_file}}`, `{{acceptance}}`, `{{review_source}}`, `{{review_target}}`, `{{decisions}}`, `{{outside_owns}}`, and `{{fix_instructions}}`.
 - A repository may override any stage template with a same-named file under `<pm.pm_dir>/prompts/<stage>` (default `docs/prompts/<stage>`), affecting that repository only.
 - Before launching a stage, `agent-chain` renders its template and saves the rendered prompt to `build/logs/<ID>.<stage>.prompt` (`code`, `fix`, `test`, `review`) with no unresolved `{{...}}`.
 - An unknown placeholder fails stage start before launch with `<file>:<line>: unknown placeholder {{x}}`.
@@ -210,3 +210,7 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 - Chain Verify and `agent-task check` share one host lock (`~/.agent-runs/locks/heavy.lock`). Waiters queue by ticket: a repo with `hostlock.selftest = true` (agent-kit itself, see `docs/config.md`) goes after waiting holders from other repos; same-class waiters keep FIFO order. A self-test waiter older than `AGENT_HOSTLOCK_STARVE_SECONDS` (default 1800) takes its normal turn.
 - Lock wait time does not count against the Verify deadline (`--verify-minutes`). The chain log records `Verify lock wait: <seconds>s (was held by <label>)`.
 - The lock wait has its own cap, `AGENT_CHAIN_LOCK_WAIT_SECONDS` (default 7200). Exceeding it ends the chain as `NEEDS-PM: verify blocked: host lock held by <holder>`; recover with `agent-chain --rerun <ID> --from verify`.
+
+## Owns is a planning hint
+
+`Owns` never blocks a launch or an edit. `agent-chain` starts a chain whose `Owns` overlaps a running chain and prints one warning naming the other chain and the overlapping paths (globs match as globs, never widened to the parent directory). The coder may edit outside `Owns` without asking and ends the report with `Outside Owns: <files or none>`; the reviewer prompt lists those files for checking, and a report without that line while the diff touches paths outside `Owns` fails the acceptance gate with a named reason. `agent-brief lint` warns when `Owns` lists only single files; write `Owns` at area level.

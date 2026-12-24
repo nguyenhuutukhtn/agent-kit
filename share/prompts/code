@@ -4,4 +4,5 @@ Map every Output bullet in the brief to concrete evidence in your report (build/
 Run only the focused Verify commands (agent-brief verify {{id}}), never the full repository check.
 Never edit docs/STATUS.md or docs/token_log.md.
 Leave all changes uncommitted.
+Owns is a planning hint: edit any file the change needs, outside Owns too, without asking. End the report with one line `Outside Owns: <files outside Owns you changed, or none>`.
 If information is missing or a decision is needed, ask with agent-ask {{id}} "<question>" instead of guessing.

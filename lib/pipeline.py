@@ -23,6 +23,8 @@ from brief_lint import (
     ALLOWED_STAGES,
     header_segment,
     header_text,
+    owns_covers_path,
+    owns_paths,
     parse_stages,
     section_text,
     unfenced,
@@ -38,6 +40,7 @@ STATUSES = ("pending", "running", "pass", "fail", "held", "skipped")
 PROMPT_STAGES = ("code", "fix", "test", "review", "quality")
 PROMPT_PLACEHOLDER_RE = re.compile(r"\{\{([^{}\r\n]+?)\}\}")
 KNOWN_PLACEHOLDERS = {
+    "outside_owns",
     "id",
     "brief",
     "base",
@@ -2490,6 +2493,47 @@ def acceptance_report_files(brief_text: str, root: str, ident: str) -> list[tupl
     return result
 
 
+def outside_owns_files(brief_text: str, worktree: str, ident: str, brief_path: str = "", root: str = "") -> list[str]:
+    """Changed paths in the worktree (vs HEAD, plus untracked) that lie outside the brief's Owns."""
+    owns = [re.sub(r"^(?:\./)+", "", p).rstrip("/") for p in owns_paths(header_segment(brief_text, "Owns") or "")]
+    if not owns:
+        return []
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=worktree, stderr=subprocess.DEVNULL
+        ).split(b"\0")
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    paths: list[str] = []
+    i = 0
+    while i < len(out) and out[i]:
+        item = out[i]
+        i += 1
+        paths.append(os.fsdecode(item[3:]))
+        if item[:2].find(b"R") >= 0 or item[:2].find(b"C") >= 0:
+            if i < len(out):
+                paths.append(os.fsdecode(out[i]))
+                i += 1
+    skip = ("build/logs/", "docs/STATUS.md", "docs/token_log.md")
+    report_rels = set()
+    for _label, full in acceptance_report_files(brief_text, root or worktree, ident):
+        if full:
+            report_rels.add(os.path.relpath(os.path.realpath(full), os.path.realpath(worktree)))
+    brief_rel = os.path.relpath(os.path.realpath(brief_path), os.path.realpath(worktree)) if brief_path else ""
+    result = []
+    for path in sorted(set(paths)):
+        if path.startswith(skip) or path == brief_rel or path in report_rels:
+            continue
+        if not owns_covers_path(owns, path):
+            result.append(path)
+    return result
+
+
+def outside_owns_report_line(report_text: str) -> str | None:
+    match = re.search(r"^\W*Outside Owns:\s*(.*)$", report_text or "", re.M | re.I)
+    return match.group(1).strip() if match else None
+
+
 def question_state(root: str, ident: str) -> dict:
     ask_name = ident + ".ask"
     ans_name = ident + ".answer"
@@ -2865,13 +2909,19 @@ def main(argv: list[str]) -> int:
         with open(argv[1], encoding="utf-8") as handle:
             print(extract_acceptance(handle.read()))
         return 0
+    if cmd == "outside-owns":
+        with open(argv[1], encoding="utf-8") as handle:
+            print("\n".join(outside_owns_files(handle.read(), argv[2], argv[3], argv[1], argv[2])))
+        return 0
     if cmd == "acceptance-gate":
         brief_path, root, ident = argv[1], argv[2], argv[3]
         with open(brief_path, encoding="utf-8") as handle:
             brief_text = handle.read()
+        outside = outside_owns_files(brief_text, argv[4], ident, brief_path, root) if len(argv) > 4 and argv[4] else []
         files = acceptance_report_files(brief_text, root, ident)
         read_names: list[str] = []
         best_missing: list[str] | None = None
+        outside_reason = ""
         for label, full in files:
             read_names.append(label)
             if full is None:
@@ -2879,10 +2929,16 @@ def main(argv: list[str]) -> int:
             else:
                 text = _safe_read_repo_file(root, full, 262144) or ""
             passed, missing = check_acceptance_gate(brief_text, text)
+            if passed and outside and outside_owns_report_line(text) is None:
+                passed, missing = False, []
+                outside_reason = "report has no `Outside Owns:` line but the diff touches paths outside Owns: " + ", ".join(outside[:10])
             if passed:
                 return 0
             if best_missing is None or len(missing) < len(best_missing):
                 best_missing = missing
+        if outside_reason:
+            print("acceptance gate: " + outside_reason + ". Add the line `Outside Owns: <files or none>` to the report. Files read: " + ", ".join(read_names))
+            return 1
         print(format_acceptance_refusal(best_missing or []) + " Files read: " + ", ".join(read_names))
         return 1
     if cmd == "question-state":

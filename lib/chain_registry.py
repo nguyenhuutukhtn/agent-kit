@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from brief_lint import header_segment, owns_paths
+from brief_lint import header_segment, owns_overlap, owns_paths
 import models
 import pipeline
 import runstatus
@@ -171,6 +171,7 @@ def admit(args):
     with open(brief, encoding='utf-8') as f:
         segment = header_segment(f.read(), 'Owns') or ''
     owns = []
+    raw_owns = [re.sub(r'^(?:\./)+', '', p).rstrip('/') for p in owns_paths(segment)]
     for path in owns_paths(segment):
         path = re.sub(r'^(?:\./)+', '', path).rstrip('/')
         parts = path.split('/')
@@ -192,12 +193,10 @@ def admit(args):
         name = other['id']
         if {os.path.realpath(path) for path in other.get('roots', [other['root']])} & set(roots):
             return refuse(name + ' needs its own worktree: agent-task start ' + ident + ' --worktree')
-        if not owns or not other.get('owns'):
-            return refuse(name + ' has unknown Owns')
-        for a in owns:
-            for b in other['owns']:
-                if not a or not b or a == b or a.startswith(b + '/') or b.startswith(a + '/'):
-                    return refuse('%s Owns overlap: %s and %s' % (name, a, b))
+        # Owns is a planning hint: overlap warns and never blocks the launch.
+        shared = sorted({a if len(a) >= len(b) else b for a in raw_owns for b in other.get('owns_raw', other.get('owns', [])) if owns_overlap(a, b)})
+        if shared:
+            print('agent-chain: warning: %s Owns overlap with %s: %s' % (ident, name, ', '.join(shared)), file=sys.stderr)
     if all_live:
         if not pool:
             return refuse('%s has unknown quota pool (coder line has no resolvable --model)' % ident)
@@ -223,7 +222,7 @@ def admit(args):
     if not pid_start:
         return refuse('cannot determine chain process start time')
     old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] in ('replace', 'rerun') else None
-    record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, owns_raw=raw_owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
     if account:
         record['account'] = account
     if len(args) > 10 and args[10] == 'none':
