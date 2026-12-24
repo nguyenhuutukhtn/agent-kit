@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--detach] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|verify|gate|test|review|quality|join|check [--detach] [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
+usage() { echo 'usage: agent-chain --wait ID [ID...] [--minutes N] [--new] | agent-chain --smoke ID --brief path | agent-chain --replace-reviewer ID --reviewer R [--detach] [--tester T] [--review-effort E] [--review-minutes N] [--review-target N] [--allow-peak] [--no-tester] | agent-chain --rerun ID --from code|rebase|verify|gate|test|review|quality|join|check [--detach] [--reviewer R] [--tester T] [--no-tester] [--review-effort E] [--review-minutes N] [--review-target N] [--verify-minutes N] [--fix-minutes N] [--allow-peak] | agent-chain ID [--detach] [--smoke] [--no-tester] --brief path [(--reviewer deepseek|minimax|opencode|opencode:<model|key>|codex:<model|key>|agy:<model|key>|claude:<model|key> [--tester T] [--allow-peak] | --no-review)] [options] [-- agent-agy|agent-codex|agent-deepseek|agent-glm|agent-qwen|agent-claude|agent-opencode ID [options] [prompt]]' >&2; exit 2; }
 [[ $# -gt 0 ]] || usage
 ORIGINAL_DIR=$PWD
 CHAIN_SCRIPT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -13,6 +13,7 @@ SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
+REBASE_REQUESTED=0 REBASE_NOTE= REBASE_UNDO= REBASE_ORIG= REBASE_WIP= REBASE_FILES= REBASE_OTHERS= REBASE_OTHERS_TEXT= REBASE_INDEX= REBASE_REF= REBASE_BEHIND= REBASE_ERR=
 REPLACE=0 RERUN=0 SMOKE_ONLY=0 SMOKE_FLAG=0 FROM_STAGE=
 if [[ $1 == --replace-reviewer ]]; then
     REPLACE=1; shift; [[ $# -ge 1 ]] || usage
@@ -69,7 +70,8 @@ if [[ $SMOKE_ONLY == 1 ]]; then
 fi
 if [[ $RERUN == 1 ]]; then
     [[ $# == 0 && -z $BRIEF && -n $FROM_STAGE ]] || usage
-    case $FROM_STAGE in code|verify|gate|test|review|quality|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|verify|gate|test|review|quality|join|check)" >&2; exit 2 ;; esac
+    [[ $FROM_STAGE != rebase ]] || { FROM_STAGE=verify; REBASE_REQUESTED=1; }
+    case $FROM_STAGE in code|verify|gate|test|review|quality|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|rebase|verify|gate|test|review|quality|join|check)" >&2; exit 2 ;; esac
     RESTORE=$(python3 - "$LIB" "$ID" <<'PYRERUNRESTORE'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
@@ -711,10 +713,14 @@ PYUNANS
             STATE='NEEDS-PM: unanswered question'
         fi
     fi
+    if [[ -n $REBASE_UNDO && $STATE == NEEDS-PM* ]]; then
+        rebase_undo
+        STATE="NEEDS-PM: rebase conflict: ${REBASE_FILES:-unknown} (${STATE#NEEDS-PM: }; branch left as before the rebase)"
+    fi
     p_top --state "$STATE" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -1474,10 +1480,136 @@ PYCODECMD
     fi
 fi
 
+# Rebase stage: a branch behind the base catches up before Verify; a coder run resolves conflicts.
+REBASE_WIP_MSG='agent-chain: WIP before rebase'
+rebase_undo() {
+    [[ -n $REBASE_ORIG && -n $REBASE_UNDO ]] || return 0
+    local wd=${WORKTREE:-$ROOT} target=${REBASE_WIP:-$REBASE_ORIG}
+    git -C "$wd" rebase --abort >/dev/null 2>&1 || true
+    git -C "$wd" reset -q --hard "$target" >>"$LOG" 2>&1 || true
+    [[ $target == "$REBASE_ORIG" ]] || git -C "$wd" reset -q --mixed "$REBASE_ORIG" >>"$LOG" 2>&1 || true
+    [[ -z ${REBASE_INDEX:-} ]] || git -C "$wd" read-tree "$REBASE_INDEX" >>"$LOG" 2>&1 || true
+    REBASE_UNDO=
+}
+rebase_fail() { # $1 = reason
+    rebase_undo
+    p_stage code fail --ended now --edge rebase-conflict
+    STATE="NEEDS-PM: rebase conflict: ${REBASE_FILES:-unknown} ($1; branch left as before the rebase)"
+    finish
+}
+rebase_block() { # $1 = reason; the base cannot be checked, so the chain must not report READY
+    rebase_undo
+    p_stage code fail --ended now --edge rebase-blocked
+    STATE="NEEDS-PM: rebase blocked: $1"
+    finish
+}
+rebase_probe() { # sets REBASE_REF and REBASE_BEHIND; returns 1 when the base cannot be checked, 2 when not applicable
+    [[ -z $WORKSPACE_BASE ]] || return 2
+    local wd=${WORKTREE:-$ROOT} base
+    base=$(resolve_base_branch)
+    if git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || git -C "$wd" remote get-url origin >/dev/null 2>&1; then
+        local src=origin; git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || src=$(git -C "$wd" remote get-url origin) # no tracking ref yet: fetch by URL so the probe does not create it
+        git -C "$wd" fetch -q "$src" "$base" >>"$LOG" 2>&1 || { REBASE_ERR="cannot fetch origin/$base"; return 1; }
+        REBASE_REF=$(git -C "$wd" rev-parse -q --verify FETCH_HEAD 2>/dev/null) || { REBASE_ERR="cannot resolve origin/$base after fetch"; return 1; } # the commit just fetched, never a possibly stale origin/<base>
+    elif git -C "$wd" rev-parse -q --verify "refs/heads/$base" >/dev/null 2>&1; then REBASE_REF=refs/heads/$base
+    else REBASE_ERR="base branch $base not found"; return 1; fi
+    REBASE_BEHIND=$(git -C "$wd" rev-list --count "HEAD..$REBASE_REF" 2>/dev/null) || { REBASE_ERR="cannot compare HEAD with $REBASE_REF"; return 1; }
+}
+rebase_resolve() { # $1 = worktree, $2 = base ref, $3... = conflicted files; one coder run over them
+    local wd=$1 ref=$2 files
+    shift 2
+    files=$(printf '%s ' "$@")
+    REBASE_FILES=$(printf '%s\n' "${REBASE_FILES//,/$'\n'}" "$@" | sed '/^$/d' | sort -u | paste -sd,)
+    printf 'Rebase conflict for %s: %s was rebased onto %s and stopped on conflicts.\nConflicted files (resolve every conflict marker, keep both sides'"'"' intent): %s\nThis task brief: %s\nBriefs that landed on the base meanwhile (the other side): %s\n%s\nEdit only to resolve conflicts, run no git rebase/commit/add yourself, leave changes uncommitted, and keep your report (build/logs/%s.out) current.\n' \
+        "$ID" "$ID" "$ref" "$files" "$BRIEF" "${REBASE_OTHERS:-none}" "$REBASE_OTHERS_TEXT" "$ID" >"$PRIVATE/rebase.prompt"
+    if [[ $AUTO_CODER == 1 ]]; then
+        if [[ ! -s $PRIVATE/coder.base.json ]]; then
+            local pj; pj=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || pj=""
+            [[ -n $pj ]] || rebase_fail 'no coding route available'
+            python3 -c 'import json,sys; json.dump(json.loads(sys.argv[1])["argv"], open(sys.argv[2],"w"))' "$pj" "$PRIVATE/coder.base.json"
+        fi
+        python3 - "$PRIVATE/coder.base.json" "$PRIVATE/rebase.prompt" "$PRIVATE/rebase.cmd.json" <<'PYRB'
+import json, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
+json.dump(argv, open(sys.argv[3], 'w', encoding='utf-8'))
+PYRB
+    else
+        python3 - "$LIB" "$ROOT" "$ID" "$PRIVATE/rebase.prompt" "$PRIVATE/coder.cmd.json" "$PRIVATE/rebase.cmd.json" <<'PYRB' || rebase_fail 'cannot build coder command'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import pipeline
+orig = json.load(open(sys.argv[5], encoding='utf-8'))
+json.dump(pipeline.build_resume_cmd(orig, sys.argv[2], sys.argv[3], open(sys.argv[4], encoding='utf-8').read()), open(sys.argv[6], 'w', encoding='utf-8'))
+PYRB
+    fi
+    run_coder_with_held "$PRIVATE/rebase.cmd.json" rebase rebase-conflict 0
+    [[ $CODER_EXIT -eq 0 ]] || rebase_fail "coder exit $CODER_EXIT"
+}
+rebase_in_progress() { [[ -d $(git -C "$1" rev-parse --git-path rebase-merge) || -d $(git -C "$1" rev-parse --git-path rebase-apply) ]]; }
+run_rebase_stage() {
+    local wd=${WORKTREE:-$ROOT} ref behind rounds=0 f
+    local -a unmerged=()
+    rebase_probe; rc=$?
+    [[ $rc -ne 2 ]] || return 0
+    [[ $rc -eq 0 ]] || rebase_block "$REBASE_ERR"
+    ref=$REBASE_REF; behind=$REBASE_BEHIND
+    [[ $behind -gt 0 ]] || return 0
+    echo "Rebase: $behind commit(s) behind $ref" >> "$LOG"
+    REBASE_ORIG=$(git -C "$wd" rev-parse HEAD) || rebase_block 'cannot read HEAD'
+    REBASE_WIP=$REBASE_ORIG
+    # The base-side briefs come from the original branch and base, before the rebase moves HEAD.
+    REBASE_OTHERS=$(git -C "$wd" log --format= --name-only "HEAD..$ref" -- docs/tasks 2>/dev/null | sort -u | paste -sd' ')
+    REBASE_OTHERS_TEXT=
+    for f in $REBASE_OTHERS; do # contents from the fetched base; a removed brief comes from the base history
+        REBASE_OTHERS_TEXT+="--- $f"$'\n'"$( { git -C "$wd" show "$ref:$f" 2>/dev/null || git -C "$wd" log -p --format= -n 1 "$ref" -- "$f" 2>/dev/null; } | head -c 6000)"$'\n'
+    done
+    REBASE_INDEX=$(git -C "$wd" write-tree 2>>"$LOG") || rebase_block 'cannot save the index'
+    if [[ -n $(git -C "$wd" status --porcelain 2>/dev/null) ]]; then
+        if ! { git -C "$wd" add -A >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify -m "$REBASE_WIP_MSG" >>"$LOG" 2>&1; }; then
+            git -C "$wd" reset -q --mixed "$REBASE_ORIG" >/dev/null 2>&1; git -C "$wd" read-tree "$REBASE_INDEX" >/dev/null 2>&1
+            REBASE_ORIG=; rebase_block 'cannot save the working tree'
+        fi
+        REBASE_WIP=$(git -C "$wd" rev-parse HEAD)
+    fi
+    REBASE_UNDO=1
+    if git -C "$wd" rebase "$ref" >>"$LOG" 2>&1; then
+        REBASE_NOTE=clean
+    else
+        rebase_in_progress "$wd" || rebase_fail 'git rebase failed'
+        while rebase_in_progress "$wd"; do
+            rounds=$((rounds + 1))
+            (( rounds <= 5 )) || rebase_fail 'too many conflict rounds'
+            unmerged=()
+            while IFS= read -r -d '' f; do unmerged+=("$f"); done < <(git -C "$wd" diff --name-only --diff-filter=U -z)
+            (( ${#unmerged[@]} > 0 )) || rebase_fail 'rebase stopped without conflicted files'
+            rebase_resolve "$wd" "$ref" "${unmerged[@]}"
+            for f in "${unmerged[@]}"; do
+                if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+            done
+            git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
+            GIT_EDITOR=true git -C "$wd" -c core.editor=true rebase --continue >>"$LOG" 2>&1 || true
+        done
+        git -C "$wd" merge-base --is-ancestor "$ref" HEAD 2>/dev/null || rebase_fail 'git rebase did not complete'
+        REBASE_NOTE="resolved $REBASE_FILES"
+    fi
+    if [[ $REBASE_WIP != "$REBASE_ORIG" && $(git -C "$wd" log -1 --format=%s) == "$REBASE_WIP_MSG" ]]; then
+        git -C "$wd" reset -q --mixed HEAD~1 >>"$LOG" 2>&1 || rebase_fail 'cannot restore the working tree'
+    fi
+    echo "Rebase: $REBASE_NOTE" >> "$LOG"
+    tree "$PRIVATE/coded.json" || rebase_fail 'cannot snapshot the rebased tree'
+    CURRENT_TREE_HASH=$(record_stage_tree code "$PRIVATE/coded.json") || CURRENT_TREE_HASH=
+    [[ $REBASE_NOTE == clean ]] || p_stage code pass --ended now --edge rebase-resolved --tree "${CURRENT_TREE_HASH:-__NULL__}"
+}
+
 if [[ $RERUN == 1 && $RERUN_GATE_FIRST == 1 ]]; then
     echo "Rerun: acceptance gate" >> "$LOG"
     run_acceptance_gate
     p_stage code pass --ended now --edge gate-rerun --tree "${CURRENT_TREE_HASH:-__NULL__}"
+fi
+
+if [[ $RUN_VERIFY_STAGE == 1 || $REBASE_REQUESTED == 1 ]]; then
+    RUN_VERIFY_STAGE=1
+    run_rebase_stage
 fi
 
 if [[ $RUN_VERIFY_STAGE == 1 ]]; then
@@ -1489,6 +1621,7 @@ if [[ $RUN_VERIFY_STAGE == 1 ]]; then
         run_verify_stage verify "$PRIVATE/verified.json" checkpoint
     fi
 fi
+REBASE_UNDO=
 
 if [[ $REPLACE == 1 ]]; then
     CODER_EXIT=$RESTORED_EXIT
@@ -1678,7 +1811,9 @@ PYPICKREV
 fi
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
 BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) || {
-    if [[ ${TEST_HELD_HARNESS:-0} == 1 ]]; then
+    if [[ -n ${REBASE_REF:-} && $REBASE_REF != origin/* ]] && ! git -C "$WORKTREE" rev-parse -q --verify "refs/remotes/origin/$BASE_BRANCH" >/dev/null 2>&1; then
+        BASE=$(cd "$WORKTREE" && git merge-base HEAD "$REBASE_REF" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; } # no tracking ref: the rebase stage fetched the base by URL
+    elif [[ ${TEST_HELD_HARNESS:-0} == 1 ]]; then
         BASE=$(cd "$WORKTREE" && git merge-base HEAD "refs/heads/$BASE_BRANCH" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
     else
         REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
@@ -2782,6 +2917,15 @@ print(",".join(h(e) for e in r), ",".join(h(e,"--short") for e in r))' "$PRIVATE
     fi
 fi
 
+# The base may have moved while the chain ran (or a rerun from a later stage skipped the rebase): catch up, then Verify and review rerun.
+rebase_probe; rc=$?
+if [[ $rc -eq 1 ]]; then rebase_block "$REBASE_ERR"; fi
+if [[ $rc -eq 0 && $REBASE_BEHIND -gt 0 ]]; then
+    if [[ ${AGENT_CHAIN_REBASE_RETRY:-0} -ge 2 ]]; then rebase_block "base moved again after ${AGENT_CHAIN_REBASE_RETRY} retries; still behind $REBASE_REF"; fi
+    echo "Rebase: base moved during the chain; rerunning from rebase" >> "$LOG"
+    safe_write "$ID.chain.log" < "$LOG" || true
+    AGENT_CHAIN_REBASE_RETRY=$(( ${AGENT_CHAIN_REBASE_RETRY:-0} + 1 )) AGENT_CHAIN_DETACHED=1 exec "$0" --rerun "$ID" --from rebase
+fi
 if [[ $NO_REVIEW == 1 ]]; then
     STATE='READY (no review)'
 elif (( FIX_ROUNDS == 1 )); then

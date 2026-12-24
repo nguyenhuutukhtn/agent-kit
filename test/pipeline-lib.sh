@@ -2,6 +2,7 @@
 # Offline acceptance tests for the AK-pipeline-core state machine, HELD, acceptance gate,
 # check reuse, --rerun, fork/join (test || review), fix budget, and round-2 escalation.
 export AGENT_KIT_JAIL=off
+unset AGENT_CHAIN_DETACHED AGENT_CHAIN_OWNER  # tests launch their own chains; an outer detached chain must not leak in
 set -uo pipefail
 
 SOURCE=$(cd "$(dirname "$0")/.." && pwd)
