@@ -465,7 +465,8 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
     return True, also_reset, ""
 
 
-def read_check_cache(ident: str, repo: str, current_hash: str) -> dict | None:
+def read_check_cache(ident: str, repo: str, current_hash: str, head: str = "") -> dict | None:
+    """Return the cached chain check only when it passed on this repo, tree hash and HEAD."""
     try:
         with open(check_cache_path(ident), encoding="utf-8") as handle:
             data = json.load(handle)
@@ -473,7 +474,8 @@ def read_check_cache(ident: str, repo: str, current_hash: str) -> dict | None:
             isinstance(data, dict)
             and data.get("tree") == current_hash
             and data.get("repo") == repo
-            and isinstance(data.get("exit_code"), int)
+            and data.get("head", "") == head
+            and data.get("exit_code") == 0
         ):
             return data
     except (OSError, ValueError, TypeError):
@@ -481,7 +483,7 @@ def read_check_cache(ident: str, repo: str, current_hash: str) -> dict | None:
     return None
 
 
-def write_check_cache(ident: str, repo: str, current_hash: str, exit_code: int) -> None:
+def write_check_cache(ident: str, repo: str, current_hash: str, exit_code: int, head: str = "") -> None:
     with record_lock(ident):
         atomic_write_json(
             check_cache_path(ident),
@@ -489,11 +491,37 @@ def write_check_cache(ident: str, repo: str, current_hash: str, exit_code: int) 
                 "id": ident,
                 "repo": repo,
                 "tree": current_hash,
+                "head": head,
                 "exit_code": int(exit_code),
                 "checked_at": now_iso(),
             },
             prefix=".check-",
         )
+
+
+def check_content_key(cwd: str, check_cmd: str, ignore_patterns: list[str], base_sha: str = "") -> str:
+    """Key of a `repo.check` run: the check command, the base merge-base SHA, and every non-ignored file the
+    worktree would commit (tracked edits, deletions and untracked files, as `git add -A`
+    stages them into a throwaway index). A clean tree has the key of its HEAD tree, so a
+    pass recorded on the uncommitted chain tree is reused once exactly that tree is committed."""
+    import fnmatch
+
+    with tempfile.TemporaryDirectory(prefix="agent-check-key.") as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        for args in (["read-tree", "HEAD"], ["add", "-A"]):
+            subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        listing = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=cwd, env=env, check=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    digest = hashlib.sha256(b"cmd\0" + check_cmd.encode("utf-8") + b"\0base\0" + base_sha.encode("utf-8") + b"\0")
+    for item in sorted(listing.split(b"\0")):
+        if not item:
+            continue
+        path = item.split(b"\t", 1)[-1].decode("utf-8", "surrogateescape")
+        if any(fnmatch.fnmatchcase(path, pat) for pat in ignore_patterns):
+            continue
+        digest.update(item + b"\0")
+    return digest.hexdigest()
 
 
 def brief_size(brief_text: str) -> str:
@@ -2868,14 +2896,29 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "check-cache-get":
         ident, repo, cur_hash = argv[1], argv[2], argv[3]
-        cached = read_check_cache(ident, repo, cur_hash)
+        cached = read_check_cache(ident, repo, cur_hash, argv[4] if len(argv) > 4 else "")
         if cached is None:
             return 1
-        print(cached["exit_code"])
+        print(str(cached.get("checked_at") or "")[:10] or "unknown")
         return 0
     if cmd == "check-cache-set":
         ident, repo, cur_hash, rc = argv[1], argv[2], argv[3], int(argv[4])
-        write_check_cache(ident, repo, cur_hash, rc)
+        write_check_cache(ident, repo, cur_hash, rc, argv[5] if len(argv) > 5 else "")
+        return 0
+    if cmd == "check-cache-clear":
+        with record_lock(argv[1]):
+            try:
+                os.unlink(check_cache_path(argv[1]))
+            except FileNotFoundError:
+                pass
+        return 0
+    if cmd == "check-key":
+        cwd, check_cmd = argv[1], argv[2]
+        patterns = [line for line in (argv[3] if len(argv) > 3 else "").splitlines() if line]
+        try:
+            print(check_content_key(cwd, check_cmd, patterns, argv[4] if len(argv) > 4 else ""))
+        except (OSError, subprocess.CalledProcessError):
+            return 1
         return 0
     if cmd == "validate-rerun":
         ident, from_stage, cur_hash, entry_path = argv[1], argv[2], argv[3], argv[4]

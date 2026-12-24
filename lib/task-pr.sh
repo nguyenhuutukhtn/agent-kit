@@ -59,6 +59,8 @@ section() {
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
+    local pr_check_cmd; pr_check_cmd=$(config repo.check)
+    [[ -z $pr_check_cmd ]] || check_reuse_print "$root" "$base" "$pr_check_cmd" >&2 || true
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
 
     local in_repo rel brief_commit pr_state

@@ -14,7 +14,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | repo.forge_host | "" | GitLab hostname passed to `glab auth status`; empty uses the glab default. |
 | repo.base_branch | "main" | Branch from which tasks start and into which PRs merge. |
 | repo.branch_prefix | "task/" | Prefix placed before the task ID. |
-| repo.check | "" | Check command for manual `agent-task check <ID>` (`agent-task pr` does not run or reuse it; CI runs the full check). Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
+| repo.check | "" | Check command for `agent-task check <ID>`. A pass is recorded per repo (git common dir) + content key: the check command, the merge-base SHA with `origin/<Base>` (what `AGENT_TASK_BASE` carries; a changed Base or base override misses) and every file the tree would commit (`git add -A` into a throwaway index), minus `repo.check_ignore_paths`. It is reused only on a clean tree, where the key equals the committed HEAD tree, so a pass recorded on the uncommitted chain tree is reused after that exact tree is committed. `agent-task check`, the chain check stage and `agent-task pr` then print `check reused (<HEAD short>, <date>)` instead of rerunning; workspace check and pr never record or reuse. A commit that changes content, a dirty tree, another repo, another base, a different command or a failed run leaves nothing to reuse; a commit that changes only ignored paths (or only the message) keeps the record. `agent-task check <ID> --force` reruns anyway. `agent-task pr` never runs the check itself; CI runs the full check. Records live in `<git common dir>/agent-kit-check/`. Sets `AGENT_TASK_BASE` to the merge-base with `origin/<Base>`; unset if missing. |
 | repo.code_delta | "" | Shell command that prints the code-map delta; an empty value omits the section. |
 | repo.regen_paths | [] | Legacy config key (retained for compatibility; `agent-task pr` no longer runs `repo.check` or commits regenerated paths). |
 | repo.check_ignore_paths | [] | `fnmatch` globs of paths ignored by changed-path test selection and `agent-task pr` dirty-tree checks. |
@@ -241,7 +241,7 @@ branch, `origin/<branch>`, or `origin/<branch>@<commit>` and is normalized to th
 `no` (default `no`), and `Version` is free text. In repository mode, `Base` overrides `repo.base_branch`, while
 `Repo` is rejected.
 
-In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), `agent-task check <ID>` runs `repo.check` as a separate manual command, and `agent-task pr <ID>` pushes the branch and opens or updates the PR without running or reusing `repo.check`.
+In single-repo mode, `agent-task start <ID>` creates the task branch (`--dry-run` previews; pre-created branches refuse with a recovery hint), `agent-task check <ID>` runs `repo.check` as a separate manual command, and `agent-task pr <ID>` pushes the branch and opens or updates the PR without running `repo.check` (it only prints `check reused` when a record for the clean HEAD exists).
 
 In both repo and workspace modes, `agent-task start <ID> --bug <meegle-url>` fetches a Meegle bug via the `meegle` CLI in memory (no raw JSON on disk), masks secrets and `goapi` file URLs, downloads attachments and inline images to `build/scratch/<ID>/`, and writes a `bug` brief stub at `<pm.briefs_dir>/<ID>.md` without creating a branch, worktree, or commit (`--dry-run --bug` prints the stub to stdout and writes nothing; refuses an existing brief or `--worktree`). Complete `Owns`, `Cause`, `Fix`, and `Verify`, then run `agent-task start <ID>`.
 
@@ -265,7 +265,7 @@ Lifecycle state is stored at `ROOT/build/tasks/<ID>.json` with `id`, normalized 
 `branch`, `created`, and an ordered `repos` array of `{repo, worktree}` entries. Readers also accept the older
 top-level `repo`/`worktree` shape. Before any push, `agent-task pr` requires every worktree to be clean and every
 existing MR to be open. A repository with no commits ahead of `origin/<Base>` is skipped; if all are skipped the
-command refuses. For each participant it pushes the branch and creates or updates a Draft PR/MR without running or reusing `repo.check`.
+command refuses. For each participant it pushes the branch and creates or updates a Draft PR/MR without ever running or reusing `repo.check`.
 When two or more participate, every description gets a `Linked MRs` section containing all participating
 repositories and URLs. The workspace brief stays outside the repositories and is never committed or removed. Workspace
 `agent-task check` sets `AGENT_TASK_BASE` to each worktree's merge-base SHA with `origin/<Base>` while running `repo.check`.

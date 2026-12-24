@@ -157,7 +157,9 @@ on `Size: M`/`L` or `Risk: high` briefs. `agent-brief lint` warns (`warn: Consum
 ## Check Stage & Caching
 
 - After `join` passes (or after `verify` on `--no-review`), `check` runs `agent-task check <ID>`.
-- The result is cached per `(repo, tree hash)` in `<registry>/chains/<ID>.check.json`. A subsequent run on the same tree hash reuses the cached result with `edge: "check-reuse"`; any tree change reruns `agent-task check <ID>`.
+- The full check runs once, at `check`, on the final tree. Fix rounds never run it: `verify-fix` runs only the brief's Verify lines (no per-diff selection, no `repo.check`).
+- `check` runs `agent-task check <ID>`, which records a pass keyed by repo + base merge-base + the content the tree would commit (see `repo.check` in `docs/config.md`). Coder changes are uncommitted at this point, so the record matches once exactly that tree is committed: the PM's manual `agent-task check` and `agent-task pr` then print `check reused (<HEAD short>, <date>)` instead of rerunning. A rerun of `check` on a clean HEAD reuses the same record (edge `check-reuse`). A failed single-repo `agent-task check` (manual or `--force`; workspace checks do not record) also deletes `<ID>.check.json`, so the chain cache cannot return an older pass. Workspace check and pr never record or reuse.
+- A rerun on the same uncommitted tree uses `<registry>/chains/<ID>.check.json`: a pass for the same repo, tree hash and HEAD(s) is reused with `edge: "check-reuse"` and the same `check reused (...)` line; a failed result, a new commit or any tree change reruns `agent-task check <ID>`.
 
 ## Rerun & Crash Recovery
 
