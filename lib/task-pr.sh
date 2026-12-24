@@ -59,7 +59,7 @@ section() {
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
-    if git rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || git remote get-url origin >/dev/null 2>&1; then
+    if [[ -f $root/build/logs/$id.chain.md ]] && git remote get-url origin >/dev/null 2>&1; then
         git fetch -q origin "$base" || { echo "refusing: cannot fetch origin/$base to check whether $branch is behind" >&2; exit 1; }
         local behind_ref behind_n
         behind_ref=$(git rev-parse -q --verify FETCH_HEAD) || { echo "refusing: cannot resolve origin/$base after fetch" >&2; exit 1; }
