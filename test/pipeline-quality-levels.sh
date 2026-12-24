@@ -114,7 +114,7 @@ MD
 )
 cat > "$T/qother-brief.md" <<'MD'
 # QOTHER — python repo
-Size: S · Owns: `app.py`
+Size: S · Owns: `app.py`, `excluded/huge.py`
 ## Output
 - Add greeting output
 ## Verify

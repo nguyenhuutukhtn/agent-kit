@@ -231,6 +231,8 @@ case "$name" in
         fi
         if [[ -n ${FAKE_CODER_REPORT:-} ]]; then
             printf '%b' "$FAKE_CODER_REPORT" > "build/logs/$id.out"
+            # the acceptance gate wants an Outside Owns line; fixtures that do not set one get "none"
+            grep -qi 'Outside Owns:' "build/logs/$id.out" || printf 'Outside Owns: none\n' >> "build/logs/$id.out"
         fi
         exit "${FAKE_CODER_EXIT:-0}"
         ;;
