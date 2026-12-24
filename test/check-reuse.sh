@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 export AGENT_KIT_JAIL=off
-# Acceptance tests for repo.check_ignore_paths and pr skipping repo.check in single-repo and workspace modes.
+# Acceptance tests for repo.check_ignore_paths, check record reuse (manual check, pr, chain) and the fix round running Verify lines only.
 export AGENT_NOTIFY=0
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -116,13 +116,163 @@ printf 'dirty code\n' >>"$REPO/file.txt"
 dirty_nonign_count=$([[ -e $T/dirty-nonign.count ]] && wc -l <"$T/dirty-nonign.count" | tr -d ' ' || echo 0)
 result "dirty non-ignored path still blocks pr and never runs check" test "$st_dirty|$dirty_nonign_count|$(grep -c 'working tree is dirty' "$T/dirty-nonign.pr.err")" = "1|0|1"
 
-# 4. Manual check runs repo.check once without writing a stamp; pr skips check even after new commits or with regen_paths.
-setup_check_repo check-then-pr "echo run >> $T/check-then-pr.count; echo CHECK-OK" "$(printf 'check_ignore_paths = ["docs/STATUS.md"]\nregen_paths = ["gen.txt"]')"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>"$T/check-then-pr.chk.err"); st_chk=$?
-printf 'more code\n' >>"$REPO/file.txt"
-git -C "$REPO" commit -qam 'more code'
-(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/check-then-pr.pr.err"); st_pr=$?
-result "check runs once without stamp and pr skips check even after new commit" test "$st_chk|$st_pr|$([[ -e "$REPO/build/logs/R1.check.json" ]] && echo stamp || echo none)|$(wc -l <"$T/check-then-pr.count" | tr -d ' ')|$(grep -c 'reusing check' "$T/check-then-pr.pr.err")" = "0|0|none|1|0"
+# 4. Manual check records a pass; reuse across check and pr; invalidation; failure; --force.
+# Every case first proves a reuse, so each fails where no record exists (the base branch).
+cnt() { [[ -e $1 ]] && wc -l <"$1" | tr -d ' ' || echo 0; }
+reused() { grep -c '^check reused (' "$1"; }
+setup_check_repo reuse "echo run >> $T/reuse.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md"]'
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o1" 2>&1); r1=$?
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o2" 2>&1); r2=$?
+short=$(git -C "$REPO" rev-parse --short HEAD)
+result "manual check reuses a passing record for the same HEAD" test "$r1|$r2|$(cnt "$T/reuse.count")|$(grep -c "^check reused ($short, [0-9-]*)$" "$T/reuse.o2")" = "0|0|1|1"
+(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/reuse.pr.err"); rp=$?
+result "pr reuses the record for the same HEAD" test "$rp|$(cnt "$T/reuse.count")|$(reused "$T/reuse.pr.err")" = "0|1|1"
+(cd "$REPO" && agent-task check R1 --force >"$T/reuse.o3" 2>&1); r3=$?
+result "check --force reruns despite a record" test "$(reused "$T/reuse.o2")|$r3|$(cnt "$T/reuse.count")|$(grep -c 'reused' "$T/reuse.o3")" = "1|0|2|0"
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o4" 2>&1)
+printf 'more\n' >>"$REPO/file.txt"
+git -C "$REPO" commit -qam more
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o5" 2>&1)
+result "new commit invalidates the record" test "$(reused "$T/reuse.o4")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o5")" = "1|3|0"
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o6" 2>&1)
+printf 'dirty\n' >>"$REPO/file.txt"
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o7" 2>&1)
+(cd "$REPO" && agent-task check R1 >"$T/reuse.o8" 2>&1)
+git -C "$REPO" checkout -q -- file.txt
+result "dirty tree invalidates the record and is never reused" test "$(reused "$T/reuse.o6")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o7")$(reused "$T/reuse.o8")" = "1|5|00"
+setup_check_repo failing "echo run >> $T/fail.count; if [ -e $T/fail.flag ]; then exit 1; fi"
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1); f1=$?
+(cd "$REPO" && agent-task check R1 >"$T/fail.o2" 2>&1); f2=$?
+touch "$T/fail.flag"
+(cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); f3=$?
+(cd "$REPO" && agent-task check R1 >"$T/fail.o4" 2>&1); f4=$?
+rm -f "$T/fail.flag"
+(cd "$REPO" && agent-task check R1 >"$T/fail.o5" 2>&1); f5=$?
+result "failed check is never reused" test "$f1|$f2|$(reused "$T/fail.o2")|$f3|$f4|$f5|$(cnt "$T/fail.count")|$(reused "$T/fail.o4")$(reused "$T/fail.o5")" = "0|0|1|1|1|0|4|00"
+setup_check_repo repoA "echo run >> $T/other.count; echo OK"
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+(cd "$REPO" && agent-task check R1 >"$T/other.oA" 2>&1)
+setup_check_repo repoB "echo run >> $T/other.count; echo OK"
+(cd "$REPO" && agent-task check R1 >"$T/other.oB" 2>&1)
+result "record from a different repo is not reused" test "$(reused "$T/other.oA")|$(reused "$T/other.oB")|$(cnt "$T/other.count")" = "1|0|2"
+# Record store is best-effort; reuse rejects an empty or corrupt record.
+setup_check_repo storefail "echo run >> $T/storefail.count; echo CHECK-OK"
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+(cd "$REPO" && agent-task check R1 >"$T/storefail.o0" 2>&1)
+store="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check"
+rm -rf "$store"; : >"$store"
+(cd "$REPO" && agent-task check R1 >"$T/storefail.o1" 2>&1); sf=$?
+(cd "$REPO" && agent-task check R1 >"$T/storefail.o2" 2>&1)
+result "unwritable record store keeps a passing check at exit 0" test "$(reused "$T/storefail.o0")|$sf|$(grep -c 'CHECK PASS' "$T/storefail.o1")|$(reused "$T/storefail.o2")|$(cnt "$T/storefail.count")" = "1|0|1|0|3"
+setup_check_repo corrupt "echo run >> $T/corrupt.count; echo CHECK-OK"
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+(cd "$REPO" && agent-task check R1 >"$T/corrupt.o1" 2>&1)
+rec=$(printf '%s\n' "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"/agent-kit-check/*)
+: >"$rec"
+(cd "$REPO" && agent-task check R1 >"$T/corrupt.o2" 2>&1)
+printf 'garbage\n' >"$rec"
+(cd "$REPO" && agent-task check R1 >"$T/corrupt.o3" 2>&1)
+result "empty or corrupt record is not reused" test "$(reused "$T/corrupt.o1")|$(cnt "$T/corrupt.count")|$(reused "$T/corrupt.o2")$(reused "$T/corrupt.o3")" = "1|3|00"
+# Record key includes the base merge-base: moving origin/<base> under the same HEAD misses.
+setup_check_repo basekey "echo run >> $T/basekey.count; echo OK"
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+(cd "$REPO" && agent-task check R1 >"$T/basekey.o1" 2>&1)
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD~3
+(cd "$REPO" && agent-task check R1 >"$T/basekey.o2" 2>&1)
+result "record key includes the base merge-base" test "$(reused "$T/basekey.o1")|$(reused "$T/basekey.o2")|$(cnt "$T/basekey.count")" = "1|0|2"
+# A failed manual or --force check drops the chain cache <ID>.check.json.
+setup_check_repo cachefail "echo run >> $T/cachefail.count; if [ -e $T/cachefail.flag ]; then exit 1; fi"
+cache_file=$(cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; print(pipeline.check_cache_path("R1"))')
+(cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; pipeline.write_check_cache("R1", "r", "h", 0, "head1")')
+had=$([[ -e $cache_file ]] && echo 1 || echo 0)
+touch "$T/cachefail.flag"
+(cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); cf=$?
+rm -f "$T/cachefail.flag"
+result "failed check removes the chain check cache" test "$had|$cf|$([[ -e $cache_file ]] && echo 1 || echo 0)" = "1|1|0"
+# Chain cache: only a pass on the same tree hash and HEAD is reused.
+result "chain cache ignores a failed result or another HEAD" bash -c 'cd "$1" && export AGENT_RUNS_DIR="$2" && python3 -c "
+import sys; sys.path.insert(0, \"lib\")
+import pipeline
+pipeline.write_check_cache(\"X1\", \"r\", \"h\", 1, \"head1\")
+assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head1\") is None
+pipeline.write_check_cache(\"X1\", \"r\", \"h\", 0, \"head1\")
+assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head1\")
+assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head2\") is None
+"' _ "$HERE" "$T/runs"
+
+# 4b. Chain: the check stage records its pass on the uncommitted tree; after commit, manual
+# check and pr reuse it; a fix round runs only the brief Verify lines.
+export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts" AGENT_KIT_NO_ADDENDUM=1 AGENT_AGY_NO_MODEL_CHECK=1
+export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_NOW=2026-11-26T11:00:00Z
+export AGENT_CHAIN_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_REGISTER_SECONDS=5
+export AGENT_KIT_MODELS="$T/models.toml" FAKE_T="$T"
+printf '[routing]\ncoding_high = ["codex-terra"]\n' >"$AGENT_KIT_MODELS"
+cat >"$FAKEBIN/chain-fake" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+case $name in
+    agent-status|agent-notify) exit 0 ;;
+    agent-route)
+        [[ ${1:-} != pick ]] || exit 1
+        printf 'fixed\n' >>"$FAKE_FIX_TOUCH"; exit 0 ;;
+esac
+id=$1; shift; prompt=
+while [[ $# -gt 0 ]]; do case $1 in --*) shift 2 ;; *) prompt=$1; shift ;; esac; done
+mkdir -p build/logs
+if [[ $id == *-review ]]; then
+    n=$(( $(cat "$FAKE_T/review.$id" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_T/review.$id"
+    set -- $FAKE_REVIEW_VERDICTS; shift $((n - 1)); v=${1:-PASS}
+    if [[ $v == FIX ]]; then printf 'session: s\nfile.txt:1 — fix it\nVERDICT: FIX\n' >"build/logs/$id.out"
+    else printf 'session: s\nVERDICT: PASS\n' >"build/logs/$id.out"; fi
+    exit 0
+fi
+printf 'coded\n' >>file.txt
+printf '%s\n' '- Change file — file.txt:1' >"build/logs/$id.out"
+SH
+chmod +x "$FAKEBIN/chain-fake"
+for x in agent-agy agent-deepseek agent-route agent-status agent-notify; do ln -sf chain-fake "$FAKEBIN/$x"; done
+setup_chain_repo() {
+    local name=$1
+    REPO=$(new_repo "$name")
+    mkdir -p "$REPO/test"
+    printf 'echo v-file >> %s/%s.verify # covers file.txt\n' "$T" "$name" >"$REPO/test/v-file.sh"
+    printf 'echo v-other >> %s/%s.verify # covers other.txt\n' "$T" "$name" >"$REPO/test/v-other.sh"
+    cat >"$REPO/.agent-kit.toml" <<TOML
+[repo]
+forge = "github"
+base_branch = "main"
+check = "echo run >> $T/$name.count; echo CHECK-OK"
+check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]
+
+[pm]
+pm_dir = "docs"
+briefs_dir = "docs/tasks"
+attribution = "none"
+TOML
+    git -C "$REPO" add .agent-kit.toml test
+    git -C "$REPO" commit -qm config
+    git -C "$REPO" push -q -u origin main
+    printf '# C1 — Chain reuse\nSize: S · Owns: `file.txt`\n\n## Output\n- Change file\n\n## Verify\n```sh\nbash test/v-file.sh\nbash test/v-other.sh\n```\n' >"$REPO/docs/tasks/C1.md"
+    (cd "$REPO" && agent-task start C1 >/dev/null 2>&1)
+}
+setup_chain_repo chainreuse
+export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain1.out" 2>&1); c1=$?
+git -C "$REPO" add -A && git -C "$REPO" commit -qm coded
+chain_head=$(git -C "$REPO" rev-parse --short HEAD)
+(cd "$REPO" && agent-task check C1 >"$T/chain1.check" 2>&1); c2=$?
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/chain1b.out" 2>&1); c4=$?
+(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chain1.pr"); c3=$?
+result "chain check pass is reused by manual check and pr after commit" test "$c1|$c2|$c3|$(cnt "$T/chainreuse.count")|$(reused "$T/chain1.check")|$(reused "$T/chain1.pr")" = "0|0|0|1|1|1"
+result "chain check stage reuses the HEAD record" test "$c4|$(grep -c "^check reused ($(git -C "$REPO" rev-parse --short HEAD~1), " "$REPO/build/logs/C1.chain.md")" = "0|1"
+
+setup_chain_repo chainfix
+rm -f "$T/review.C1-review"
+export FAKE_REVIEW_VERDICTS='FIX PASS' FAKE_FIX_TOUCH="$REPO/file.txt"
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain2.out" 2>&1); f1=$?
+fx="$(grep -c "^v-file$" "$T/chainfix.verify")|$(grep -c "^v-other$" "$T/chainfix.verify")"
+result "fix round runs the brief Verify lines only; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|2|1"
+unset FAKE_REVIEW_VERDICTS FAKE_FIX_TOUCH
 
 # 5. Workspace mode: pr skips check and allows dirty ignored tracked/untracked files without committing them.
 WS="$T/ws"
@@ -181,5 +331,11 @@ export GH_STATE=OPEN GH_URL=https://example.test/pr/1
 (cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.dirty.err"); ws_dirty=$?
 ws_count2=$([[ -e $T/ws.count ]] && wc -l <"$T/ws.count" | tr -d ' ' || echo 0)
 result "workspace pr refuses dirty non-ignored file without running check" test "$ws_dirty|$ws_count2|$(grep -c 'working tree is dirty' "$T/ws.dirty.err")" = "1|0|1"
+
+git -C "$wt" checkout -q -- file.txt
+(cd "$WS" && agent-task check W1 >"$T/ws.c1" 2>&1); w1=$?
+(cd "$WS" && agent-task check W1 >"$T/ws.c2" 2>&1); w2=$?
+(cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.c3"); w3=$?
+result "workspace check and pr never record or reuse" test "$w1|$w2|$w3|$(cnt "$T/ws.count")|$(cat "$T/ws.c1" "$T/ws.c2" "$T/ws.c3" | grep -c 'check reused')" = "0|0|0|2|0"
 
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse"; else exit 1; fi

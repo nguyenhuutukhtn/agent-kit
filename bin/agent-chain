@@ -2723,7 +2723,7 @@ PYESCCMD
     done
 fi
 
-# Check stage: run `agent-task check <ID>` once per unchanged tree (reuse on matching tree hash).
+# Check stage: the full check runs once per tree; a recorded pass (same HEAD + tree) is reused.
 if [[ $PLAN_RUN_CHECK == 0 ]]; then
     p_stage check skipped --edge "$PLAN_CHECK_SKIP_EDGE"
 else
@@ -2745,29 +2745,33 @@ else
             STATE='NEEDS-PM: quality BLOCK in check'; finish
         fi
     fi
-    CACHED_CHECK_RC=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" 2>/dev/null); CACHE_HIT=$?
-    if [[ $CACHE_HIT == 0 ]]; then
-        if [[ $CACHED_CHECK_RC == 0 ]]; then
-            p_stage check pass --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
-            echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): pass" >> "$LOG"
-        else
-            p_stage check fail --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
-            echo "Check REUSED (tree ${CURRENT_TREE_HASH:0:12}): fail (exit $CACHED_CHECK_RC)" >> "$LOG"
-            STATE="NEEDS-PM: check failed (exit $CACHED_CHECK_RC)"
-            finish
-        fi
+    # The chain cache only covers a rerun on the same uncommitted tree and HEAD; any other case asks
+    # `agent-task check`, which reuses the repo record for a clean HEAD and records its own pass.
+    CHECK_HEADS= CHECK_SHORT=
+    read -r CHECK_HEADS CHECK_SHORT < <(python3 -c 'import json,subprocess,sys
+r=json.load(open(sys.argv[1])) or [{"worktree":sys.argv[2]}]
+h=lambda e,*a: subprocess.check_output(["git","-C",e["worktree"],"rev-parse",*a,"HEAD"],text=True).strip()
+print(",".join(h(e) for e in r), ",".join(h(e,"--short") for e in r))' "$PRIVATE/repos.json" "$WORKTREE" 2>/dev/null) || true
+    CACHE_DAY=
+    [[ -z $CHECK_HEADS ]] || CACHE_DAY=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_HEADS" 2>/dev/null) || CACHE_DAY=
+    if [[ -n $CACHE_DAY ]]; then
+        p_stage check pass --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
+        echo "check reused ($CHECK_SHORT, $CACHE_DAY)" >> "$LOG"
     else
         p_stage check running --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "$CURRENT_TREE_HASH"
         python3 "$LIB/chain_registry.py" phase "$ID" check || true
-        agent-task check "$ID" >>"$LOG" 2>&1; CHECK_RC=$?
-        python3 "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_RC" || true
+        agent-task check "$ID" >"$PRIVATE/check.out" 2>&1; CHECK_RC=$?
+        cat "$PRIVATE/check.out" >> "$LOG"
+        [[ $CHECK_RC -ne 0 || -z $CHECK_HEADS ]] || python3 "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" 0 "$CHECK_HEADS" || true
         if [[ $CHECK_RC -ne 0 ]]; then
             p_stage check fail --ended now --edge check-fail --tree "$CURRENT_TREE_HASH"
             STATE="NEEDS-PM: check failed (exit $CHECK_RC)"
             finish
         fi
+        CHECK_EDGE=pass
+        if grep -q '^check reused (' "$PRIVATE/check.out"; then CHECK_EDGE=check-reuse; fi
         record_stage_tree check "$PRIVATE/check-tree.json" >/dev/null || true
-        p_stage check pass --ended now --edge pass --tree "$CURRENT_TREE_HASH"
+        p_stage check pass --ended now --edge "$CHECK_EDGE" --tree "$CURRENT_TREE_HASH"
     fi
 fi
 

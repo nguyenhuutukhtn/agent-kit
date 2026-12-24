@@ -66,6 +66,53 @@ os.close(directory)
     return "$check_status"
 }
 
+# A passing check is recorded per repo (git common dir) + content key (check command and the
+# non-ignored files the tree would commit; see `check-key` in lib/pipeline.py). It is reused only
+# on a clean tree, where the key is the committed HEAD tree; the chain check stage runs on the
+# uncommitted tree, so its pass is reused once exactly that tree is committed.
+check_record_path() { # $1 cwd $2 base $3 check_cmd; the key includes the merge-base with origin/<base> (AGENT_TASK_BASE)
+    local common key base_sha
+    base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
+    common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    key=$(python3 "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" 2>/dev/null) || return 1
+    [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s/agent-kit-check/%s\n' "$common" "$key"
+}
+
+check_reuse_print() { # $1 cwd $2 base $3 check_cmd [$4 label]; prints the reuse line and returns 0 when a valid record exists
+    local rec head marker day
+    [[ ${check_force:-} != yes ]] || return 1
+    check_tracked_clean "$1" all || return 1
+    rec=$(check_record_path "$1" "$2" "$3") || return 1
+    [[ -f $rec ]] || return 1
+    read -r marker day <"$rec" || true
+    [[ $marker == pass && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+    head=$(git -C "$1" rev-parse --short HEAD) || return 1
+    printf 'check reused (%s, %s)%s\n' "$head" "$day" "${4:+ $4}"
+}
+
+check_record_store() { # $1 record path taken before the run $2 cwd $3 base $4 check_cmd $5 exit status
+    local rec=$1 after
+    [[ -n $rec ]] || return 0
+    after=$(check_record_path "$2" "$3" "$4") || after=
+    # Drop the record on failure, or when the check changed the tree it was keyed on.
+    if [[ $5 != 0 || $after != "$rec" ]]; then rm -f "$rec" 2>/dev/null; return 0; fi
+    # best-effort: a failed store never changes the check result; temp file + mv keeps the record atomic
+    { mkdir -p "${rec%/*}" && printf 'pass %s\n' "$(date +%Y-%m-%d)" >"$rec.$$" && mv -f "$rec.$$" "$rec"; } 2>/dev/null || rm -f "$rec.$$" 2>/dev/null
+    return 0
+}
+
+check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $6 id
+    local rec rc=0
+    check_reuse_print "$1" "$2" "$3" "$5" && return 0
+    rec=$(check_record_path "$1" "$2" "$3") || rec=
+    run_check_log "$1" "$2" "$3" "$4" "$5" "$6" || rc=$?
+    check_record_store "$rec" "$1" "$2" "$3" "$rc"
+    # A failed check also drops the chain's cached pass for this ID, so it cannot outlive the failure.
+    ((rc == 0)) || python3 "$lib/pipeline.py" check-cache-clear "$6" 2>/dev/null || true
+    return "$rc"
+}
+
 check_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
     local check_cmd rel brief_commit
@@ -75,7 +122,7 @@ check_task() {
     elif [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
     check_cmd=$(config repo.check)
     [[ -n $check_cmd ]] || { echo "agent-task: repo.check is empty"; return 0; }
-    run_check_log "$root" "$base" "$check_cmd" "$id.check.txt" "" "$id"
+    check_run_recorded "$root" "$base" "$check_cmd" "$id.check.txt" "" "$id"
 }
 
 workspace_check_task() {
