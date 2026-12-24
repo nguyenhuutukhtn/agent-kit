@@ -318,6 +318,34 @@ def owns_paths(value: str) -> list[str]:
     return paths
 
 
+def owns_overlap(a: str, b: str) -> bool:
+    """True when two Owns paths (directories, files or globs) can cover the same file.
+
+    Compared segment by segment: a glob segment matches by fnmatch, never widened to its parent.
+    """
+    import fnmatch
+    left, right = a.strip("/").split("/"), b.strip("/").split("/")
+    if not a.strip("/") or not b.strip("/"):
+        return True
+    for x, y in zip(left, right):
+        if x != y and not fnmatch.fnmatchcase(x, y) and not fnmatch.fnmatchcase(y, x):
+            return False
+    return True
+
+
+def owns_covers_path(owns: list[str], path: str) -> bool:
+    """True when a repo-relative file path lies under one of the Owns entries (globs matched as globs)."""
+    import fnmatch
+    parts = path.split("/")
+    for entry in owns:
+        pattern = entry.strip("/").split("/")
+        if not entry.strip("/"):
+            return True
+        if len(pattern) <= len(parts) and all(fnmatch.fnmatchcase(p, q) for p, q in zip(parts, pattern)):
+            return True
+    return False
+
+
 def clean_segment(segment: str) -> str:
     """Drop the grouping parens/braces that wrap a whole segment before tokenising."""
     previous = None
@@ -689,6 +717,8 @@ class Linter:
         if not self.owns:
             self.warn("Owns", "Owns not checked (no backticked paths)")
             return
+        if all(not re.search(r"[*?\[{]", path) and self.owns_is_file(path) for path in self.owns):
+            self.warn("Owns", "Owns lists only single files: write Owns at area level (a directory or glob); it is a planning hint, not a limit")
         for path, is_new in owns:
             if path.startswith("/") or ".." in path.split("/"):
                 self.error("Owns", f"{path} is not a repo-relative path")
@@ -701,6 +731,13 @@ class Linter:
             if is_new and self.has_existing_ancestor_dir(path, allow_root=True):
                 continue
             self.warn("Owns", f"{path} will be created")
+
+    def owns_is_file(self, path: str) -> bool:
+        """True when the path is a file on a ref or in the task worktree (never guessed from its name)."""
+        if self.path_exists(path, "blob"):
+            return True
+        full = self.worktree_file(path)
+        return full is not None and os.path.isfile(full)
 
     def has_existing_ancestor_dir(self, path: str, allow_root: bool = False) -> bool:
         """True when an ancestor directory of path exists on a ref."""

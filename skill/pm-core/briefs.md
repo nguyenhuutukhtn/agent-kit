@@ -7,7 +7,7 @@
 - Outcome, not design (user 2026-12-21, AK-test-time): Output states observable behaviour and the command that
   proves it. It names no mechanism (e.g. "a map file"), no location for new code and no exact message text unless
   another tool or a user already reads that text (a contract). Input gives symptoms and evidence, not a code-level
-  diagnosis. Owns may be a backticked directory or glob when exact files are unknown (overlap checks still need paths).
+  diagnosis. Write `Owns` at area level (a backticked directory or glob) by default; never guess single files. `Owns` informs planning and review and never blocks a launch or an edit.
   When research comes back thin, send a cheap worker for an as-is report; the PM does not probe code to fill the gap.
 
 - Specify outcome, contracts (CLI flags, output formats, state, config), Owns, Acceptance and Verify. The worker reads the code and decides the implementation: PM reading is
@@ -130,10 +130,7 @@
 - Compare large outputs (bundles, fixtures, binary assets) by sha256 in tests, never with `deepStrictEqual` on the
   buffers: a stale 700 KB bundle made Node allocate 6–9 GB and crashed Cursor. Run node suites with
   `NODE_OPTIONS=--max-old-space-size=2048`.
-- `Owns` lists every file the change forces, not only the files it targets: tests that assert the behaviour being
-  changed (grep `test/` for the command or output) and build outputs bundled from an owned source (for example
-  `extension/media/office3d.js` from `extension/scene.js`, rebuilt only by its build script). AK-close-a: both were
-  missing, the worker stopped twice to ask.
+- `Owns` names the area the change touches (directories or globs, never a guessed list of single files); tests that assert the behaviour being changed and bundled build outputs belong in it. The coder may edit outside it without asking and lists those files on an `Outside Owns:` report line; the reviewer checks them.
 - Every wait in a test is bounded so a regression fails instead of hanging: pass `--minutes` to `agent-status --wait`,
   poll with a deadline instead of `sleep N` then assert, and kill the whole process tree in the trap. AK-close-b1: an
   unbounded `--wait` turned mutation M1 into a 60-minute hang and the worker was killed at its cap mid-mutation.

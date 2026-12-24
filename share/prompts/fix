@@ -3,4 +3,4 @@ Brief: {{brief}}
 {{fix_instructions}}
 Review findings file: {{findings_file}}
 Tester result file: {{result_file}}
-Read the brief and the code yourself, fix the failing items, run only the focused Verify commands (agent-brief verify {{id}}), update your report (build/logs/{{id}}.out) mapping every Output bullet to concrete evidence, never edit docs/STATUS.md or docs/token_log.md, and leave all changes uncommitted.
+Read the brief and the code yourself, fix the failing items, run only the focused Verify commands (agent-brief verify {{id}}), update your report (build/logs/{{id}}.out) mapping every Output bullet to concrete evidence, never edit docs/STATUS.md or docs/token_log.md, and leave all changes uncommitted. Editing outside Owns needs no question; keep the report line `Outside Owns: <files or none>` current.

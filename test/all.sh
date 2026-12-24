@@ -47,6 +47,7 @@ chain-cli	bash test/chain-cli.sh
 chain-flow	bash test/chain-flow.sh
 chain-peak	bash test/chain-peak.sh
 chain-ready	bash test/chain-ready.sh
+chain-owns-soft	bash test/chain-owns-soft.sh
 chain-reviewers	bash test/chain-reviewers.sh
 chain-opencode	bash test/chain-opencode.sh
 chain-workspace	bash test/chain-workspace.sh

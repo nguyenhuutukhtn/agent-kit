@@ -1,6 +1,6 @@
 # <ID> — <title>
 Suggested agent: <tool/model (effort)> · Session: <new or run ID> · Size: <S/M/L> · Lane: <chain (default) or quick> · Device check: <user (default) or agent (one scripted command)>
-Wave: <name or none> · Owns: <backticked files, directories or globs (area level is fine); write "do not edit STATUS.md or token_log.md"> · Depends on: <IDs or none> · Tester: <tester task ID or none> · Checkpoint after: <yes/no>
+Wave: <name or none> · Owns: <backticked files, directories or globs (write area level by default; never guess single files; Owns is a planning hint and never blocks); write "do not edit STATUS.md or token_log.md"> · Depends on: <IDs or none> · Tester: <tester task ID or none> · Checkpoint after: <yes/no>
 <!-- Tester: <tester task ID or none> (separate tester task with test/<ID>-acceptance.sh; the chain's built-in tester stage comes from Stages/Size) -->
 <!-- optional: Stages: code, test, review, check, pr (omitted = Size/Risk default: S skips test; M/L or Risk: high runs test; test on S is honored) -->
 <!-- workspace mode only: Repo: <path>[, <path>…] · Base: <branch> · Hotfix: no · Version: <row> — remove the comment markers to use -->

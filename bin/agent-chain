@@ -1095,6 +1095,8 @@ if [[ $REPLACE == 0 && $RERUN == 0 && ${AGENT_CHAIN_DETACHED:-0} != 1 ]]; then
     p_init
 fi
 if [[ $DETACH == 1 ]]; then
+    # Forward admission warnings (Owns overlap) before the launcher exits; the detached child must not repeat them.
+    if [[ -f $PRIVATE/admission.err ]]; then grep '^agent-chain: warning' "$PRIVATE/admission.err" >&2 || true; rm -f "$PRIVATE/admission.err"; fi
     AGENT_CHAIN_TREE_MODE=${TREE_MODE:-} AGENT_CHAIN_POST_FIX=${POST_FIX:-0} AGENT_CHAIN_PM_FIX_STATE=${PM_FIX_STATE:-} \
     python3 - "$LIB" "$ID" "$ROOT/build/logs/$ID.detach.log" "$ORIGINAL_DIR" "$CHAIN_SCRIPT" "${ORIGINAL_ARGS[@]}" <<'PYDETACH'
 import os, signal, subprocess, sys, time
@@ -1293,8 +1295,10 @@ PYRES
 }
 
 run_acceptance_gate() {
-    local reason
-    reason=$(python3 "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" 2>>"$LOG")
+    local reason GATE_WORKTREE=$WORKTREE
+    # Workspace Owns are workspace-relative; the outside-Owns check only applies to a single repo.
+    [[ $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -eq 0 ]] || GATE_WORKTREE=""
+    reason=$(python3 "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" "$GATE_WORKTREE" 2>>"$LOG")
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."
@@ -1724,11 +1728,14 @@ DECISIONS_TEXT=""
 if [[ -s $DECISIONS ]]; then
     DECISIONS_TEXT=$(printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS")
 fi
-python3 - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" <<'PYREVCTX'
+OUTSIDE_TEXT=""
+[[ $MULTI == True || $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$(python3 "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
+[[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
+python3 - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" <<'PYREVCTX'
 import json, sys
 ctx = {
     'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
-    'review_source': sys.argv[5], 'review_target': sys.argv[6], 'decisions': sys.argv[7],
+    'review_source': sys.argv[5], 'review_target': sys.argv[6], 'decisions': sys.argv[7], 'outside_owns': sys.argv[9],
 }
 with open(sys.argv[8], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)

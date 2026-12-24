@@ -84,11 +84,16 @@ git -C "$N" add -A; git -C "$N" commit -qm base
 git -C "$N" branch -M main
 mkdir -p "$N/docs/tasks"
 
+# Most fixtures use single-file Owns; hide that one warning (and its count) unless SHOW_OWNS_HINT=1.
+hide_owns_hint() {
+    if [[ ${SHOW_OWNS_HINT:-} == 1 ]]; then cat; return; fi
+    awk '/^warn: Owns: Owns lists only single files/ {n++; next} {lines[++c]=$0} END {for (i=1;i<=c;i++) {l=lines[i]; if (n && match(l,/^lint: [0-9]+ errors, [0-9]+ warnings/)) {split(l,a," "); l="lint: " a[2] " errors, " a[4]-n " warnings"}; print l}}'
+}
 lint_at() { # dir name [extra args...]
     local dir=$1 name=$2; shift 2
     local out status=0
     out=$(cd "$dir" && "$HERE/bin/agent-brief" lint --brief "$dir/docs/tasks/$name.md" "$@" 2>&1) || status=$?
-    printf '%s\n' "$out"
+    printf '%s\n' "$out" | hide_owns_hint
     printf 'STATUS=%s\n' "$status"
 }
 lint_repo() { lint_at "$R" "$@"; }
@@ -96,7 +101,7 @@ lint_id() { # name [extra args...]
     local name=$1; shift
     local out status=0
     out=$(cd "$R" && "$HERE/bin/agent-brief" lint "$name" "$@" 2>&1) || status=$?
-    printf '%s\n' "$out"
+    printf '%s\n' "$out" | hide_owns_hint
     printf 'STATUS=%s\n' "$status"
 }
 status_of() { printf '%s\n' "$1" | sed -n 's/^STATUS=//p'; }
@@ -659,7 +664,7 @@ ws_lint() { # name
     local status=0
     local out
     out=$(cd "$W" && AGENT_KIT_FAKE_MODE=workspace "$HERE/bin/agent-brief" lint "$1" 2>&1) || status=$?
-    printf '%s\n' "$out"
+    printf '%s\n' "$out" | hide_owns_hint
     printf 'STATUS=%s\n' "$status"
 }
 
@@ -857,7 +862,7 @@ start_status=0
 ok "start prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/s1.err")|$start_status" "1|1|0"
 
 S2="$T/start-clean"; start_repo "$S2"
-printf '# S2\nSuggested agent: agent-codex\nOwns: `src/keep.ts`, `src/new.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S2/docs/tasks/S2.md"
+printf '# S2\nSuggested agent: agent-codex\nOwns: `src/`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S2/docs/tasks/S2.md"
 clean_start=0
 (cd "$S2" && agent-task start S2 >"$T/s2.out" 2>"$T/s2.err") || clean_start=$?
 ok "start clean brief is quiet" "$(grep -c 'lint:' "$T/s2.err")|$clean_start" "0|0"
@@ -897,12 +902,12 @@ mkdir -p "$T/installed-bin" "$T/installed-lib"
 cp "$HERE/bin/agent-brief" "$T/installed-bin/"
 cp "$HERE"/lib/*.py "$T/installed-lib/"
 installed_status=0
-installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1) || installed_status=$?
+installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1 | hide_owns_hint) || installed_status=$?
 ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 installed_status=0
 printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffold.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
-installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1) || installed_status=$?
+installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1 | hide_owns_hint) || installed_status=$?
 ok "verify installed committed scaffold" "$installed_out|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 # ---- bug briefs (Bug: header segment) ----
@@ -1328,7 +1333,23 @@ printf '# TESTER_YES_FILE — fixture\nSize: M · Owns: `src/app.ts` · Tester: 
 out=$(lint_at "$TT" TESTER_YES_FILE)
 ok "Tester: yes fails lint even if test/yes-acceptance.sh exists" "$(has "$out" 'error: Tester:')|$(status_of "$out")" "yes|1"
 
+# ---- Owns is a planning hint: single-file-only Owns warns, area level does not ----
+printf '# AREA1\nOwns: `src/app.ts`, `src/a.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA1.md"
+printf '# AREA2\nOwns: `src/`, `src/app.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA2.md"
+printf '# AREA3\nOwns: `src/*.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA3.md"
+out1=$(SHOW_OWNS_HINT=1 lint_repo AREA1); out2=$(SHOW_OWNS_HINT=1 lint_repo AREA2); out3=$(SHOW_OWNS_HINT=1 lint_repo AREA3)
+ok "lint warns (not errors) on single-file-only Owns" "$(has "$out1" 'warn: Owns: Owns lists only single files: write Owns at area level')|$(has "$out1" 'error:')|$(status_of "$out1")" "yes|no|0"
+ok "lint does not warn on area-level Owns" "$(has "$out2" 'only single files')|$(has "$out3" 'only single files')" "no|no"
+
+mkdir -p "$R/src/v1.0"; printf 'x\n' >"$R/Makefile"; printf 'x\n' >"$R/src/v1.0/x.txt"
+git -C "$R" add -A; git -C "$R" commit -qm "owns fixtures"; git -C "$R" update-ref refs/remotes/origin/main HEAD 2>/dev/null || true
+printf '# AREA4\nOwns: `Makefile`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA4.md"
+printf '# AREA5\nOwns: `src/v1.0/`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA5.md"
+out4=$(SHOW_OWNS_HINT=1 lint_repo AREA4); out5=$(SHOW_OWNS_HINT=1 lint_repo AREA5)
+ok "lint warns on an extensionless single file, not on a dotted directory" "$(has "$out4" 'only single files')|$(has "$out5" 'only single files')" "yes|no"
+
 # Task-worktree path resolution cases live in test/brief-lint-paths.sh (sourced).
 . "$HERE/test/brief-lint-paths.sh"
 
 exit "$FAIL"
+

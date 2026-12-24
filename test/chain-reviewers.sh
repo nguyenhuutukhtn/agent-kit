@@ -25,9 +25,8 @@ fi
 if case_wanted 'chain claude reviewer resume'; then
 reset_case; REVIEWER=claude:opus REVIEW_VERDICT=none RESUME_VERDICT=PASS; export REVIEW_VERDICT RESUME_VERDICT; run_chain; name='chain claude reviewer resume'; check test "$code" -eq 0; check count_is agent-claude 2; check resume_ok agent-claude
 fi
-if case_wanted 'chain agy reviewer argv | chain agy reviewer claude flag negative'; then
+if case_wanted 'chain agy reviewer argv'; then
 reset_case; REVIEWER=agy:gemini-4-argon-medium; run_chain; name='chain agy reviewer argv'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
-name='chain agy reviewer claude flag negative'; check argv_ok 1 agent-agy task-review --model gemini-4-argon-medium --role review --minutes 15
 fi
 if case_wanted 'chain agy reviewer claude flag'; then
 reset_case; REVIEWER=agy:claude-sonnet-4-5; run_chain; name='chain agy reviewer claude flag'; check argv_ok 1 agent-agy task-review --model claude-sonnet-4-5 --role review --minutes 15 --allow-claude

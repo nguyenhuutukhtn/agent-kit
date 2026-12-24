@@ -15,8 +15,7 @@
 ## Waves and checkpoints
 
 Plan three to six ordered tasks in a WAVE file created from [the wave template](templates/wave.md). Each task
-names `Owns`, `Depends on`, and `Checkpoint after`. Run every task whose `Owns` are disjoint and whose
-dependencies are met at once; only overlap, a dependency or a pool limit serializes tasks.
+names `Owns`, `Depends on`, and `Checkpoint after`. Run every task whose dependencies are met at once; overlapping `Owns` only prints a warning (merge conflicts are resolved later by a worker rebase stage), while a dependency or a pool limit serializes tasks.
 
 Checkpoint immediately after a contract or schema change and after any task that later work depends on; also
 checkpoint at wave end. At a checkpoint:
