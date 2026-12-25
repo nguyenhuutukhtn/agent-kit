@@ -19,6 +19,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 `agent-kit init --workspace` to explicitly create a workspace at a non-git root.
 
 ## Commands
+- `agent-kit orient [--size S|M|L]`: STATUS Now, git state, briefs, quota and route picks in one call. In workspace mode `== git ==` has one line per workspace repo (branch, dirty count, ahead/behind upstream or `no upstream`, last fetch age; no network fetch). Quota is read once and shared by both route picks, which run concurrently.
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](config.md).
 - Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.

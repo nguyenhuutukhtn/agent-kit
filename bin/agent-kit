@@ -105,6 +105,21 @@ else:
 PYBLOCK
 }
 
+orient_repo_line() {
+    local dir=$1/$2 branch dirty ab sync fetch_file fetch_ts age
+    branch=$(git -C "$dir" branch --show-current 2>/dev/null) || return 1
+    [[ -n $branch ]] || branch="(detached)"
+    dirty=$(git -C "$dir" status --porcelain 2>/dev/null | wc -l) || return 1
+    if ab=$(git -C "$dir" rev-list --left-right --count '@{upstream}...HEAD' 2>/dev/null); then
+        sync="ahead $(awk '{print $2}' <<<"$ab") behind $(awk '{print $1}' <<<"$ab")"
+    else sync='no upstream'; fi
+    fetch_file=$(git -C "$dir" rev-parse --git-path FETCH_HEAD 2>/dev/null)
+    case $fetch_file in /*) ;; *) fetch_file=$dir/$fetch_file;; esac
+    fetch_ts=$(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$fetch_file" 2>/dev/null) || fetch_ts=
+    if [[ -n $fetch_ts ]]; then age="fetched $(( ($(date +%s) - fetch_ts) / 60 ))m ago"; else age='never fetched'; fi
+    printf '%s %s dirty %s %s %s\n' "$2" "$branch" "${dirty// /}" "$sync" "$age"
+}
+
 if [[ "${1:-}" == "orient" ]]; then
     shift
     orient_size=M
@@ -118,7 +133,15 @@ if [[ "${1:-}" == "orient" ]]; then
         now=$(awk '/^## Now[[:space:]]*$/ {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' "$pm_dir/STATUS.md" 2>/dev/null) && printf '%s\n' "$now" || echo 'unavailable: Now section'
     else echo 'unavailable: STATUS.md'; fi
     printf '== git ==\n'
-    if branch=$(git branch --show-current 2>/dev/null) && state=$(git status --short 2>/dev/null); then
+    if [[ $(python3 "$LIB/config.py" --root --mode 2>/dev/null) == workspace ]]; then
+        if ws_root=$(python3 "$LIB/config.py" --root 2>/dev/null) && ws_repos=$(python3 "$LIB/config.py" --workspace-repos 2>/dev/null); then
+            while IFS= read -r ws_repo; do
+                [[ -n $ws_repo ]] || continue
+                ws_line=$(orient_repo_line "$ws_root" "$ws_repo") || ws_line="$ws_repo unavailable: git state"
+                printf '%s\n' "$ws_line"
+            done <<<"$ws_repos"
+        else echo 'unavailable: workspace repos'; fi
+    elif branch=$(git branch --show-current 2>/dev/null) && state=$(git status --short 2>/dev/null); then
         printf '%s\n' "$branch"
         if [[ -n $state ]]; then printf '%s\n' "$state"; else echo clean; fi
     else echo 'unavailable: git state'; fi
@@ -133,17 +156,26 @@ if [[ "${1:-}" == "orient" ]]; then
         done
         [[ $found_brief -eq 1 ]] || echo none
     else echo 'unavailable: briefs directory'; fi
+    # One quota read per run: agent-quota fills the cache, both route picks reuse it concurrently.
+    orient_tmp=$(mktemp -d 2>/dev/null) || orient_tmp=
+    if [[ -n $orient_tmp ]]; then export AGENT_KIT_QUOTA_CACHE=$orient_tmp/quota.json; fi
     printf '== quota ==\n'
     if quota=$(agent-quota 2>/dev/null); then
         printf '%s\n' "$quota" | awk '$3 == "not-logged-in" || $3 == "n/a" || $4 == "not-logged-in" || $4 == "n/a" {next} {print}'
     else echo 'unavailable: agent-quota'; fi
     printf '== route ==\n'
-    if coding=$(agent-route pick --role coding --size "$orient_size" --risk low 2>/dev/null) && review=$(agent-route pick --role review --size "$orient_size" --risk low 2>/dev/null); then
+    if [[ -n $orient_tmp ]]; then
+        agent-route pick --role coding --size "$orient_size" --risk low >"$orient_tmp/coding" 2>/dev/null & coding_pid=$!
+        agent-route pick --role review --size "$orient_size" --risk low >"$orient_tmp/review" 2>/dev/null & review_pid=$!
+        wait "$coding_pid"; coding_rc=$?; wait "$review_pid"; review_rc=$?
+        if ((coding_rc == 0 && review_rc == 0)); then route_ok=1; else route_ok=0; fi
+    else route_ok=0; fi
+    if ((route_ok)); then
         for role in coding review; do
-            if [[ $role == coding ]]; then route=$coding; else route=$review; fi
-            printf '%s\n' "$route" | awk -v role="$role" '/^[[:space:]]*skip([[:space:]]|$)/ {next} /^[[:space:]]*1[[:space:]]/ {print role ": " $0; found=1; next} found {print; exit}'
+            printf '%s\n' "$(<"$orient_tmp/$role")" | awk -v role="$role" '/^[[:space:]]*skip([[:space:]]|$)/ {next} /^[[:space:]]*1[[:space:]]/ {print role ": " $0; found=1; next} found {print; exit}'
         done
     else echo 'unavailable: agent-route'; fi
+    [[ -z $orient_tmp ]] || rm -rf "$orient_tmp"
     exit 0
 fi
 
