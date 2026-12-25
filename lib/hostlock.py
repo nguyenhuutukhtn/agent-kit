@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 POLL = 0.1
 WAIT_CAP_EXIT = 75
@@ -75,13 +76,16 @@ def main(args):
         return 2
     name = args[1]
     held = [h for h in os.environ.get('AGENT_HOSTLOCK_HELD', '').split(':') if h]
-    if name in held:  # nested run inside our own hold: waiting would deadlock on ourselves
+    directory = os.path.realpath(os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks'))
+    default_directory = os.path.realpath(os.path.join(os.path.expanduser('~/.agent-runs'), 'locks'))
+    entry = name + '@' + quote(directory, safe='/')
+    # Older hostlock versions recorded a bare name; that only identifies the default lock directory.
+    if entry in held or (directory == default_directory and name in held):
         try:
             return run_child(args[3:], child_env(held))
         except OSError as exc:
             print(f'hostlock: {exc}', file=sys.stderr)
             return 127
-    directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks')
     os.makedirs(directory, exist_ok=True)
     if os.path.islink(directory):
         print('hostlock: locks directory must not be a symlink', file=sys.stderr)
@@ -144,7 +148,7 @@ def main(args):
             except OSError:
                 pass
             try:
-                return run_child(args[3:], child_env(held + [name]))
+                return run_child(args[3:], child_env(held + [entry]))
             except OSError as exc:
                 print(f'hostlock: {exc}', file=sys.stderr)
                 return 127
