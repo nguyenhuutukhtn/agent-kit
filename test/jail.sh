@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 set -uo pipefail
 SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$SOURCE/build"

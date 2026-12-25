@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Review severity: only BLOCK findings start a fix round; SHOULD/NOTE are follow-ups; diverging rounds stop (see test/chain-lib.sh)
 . "$(dirname "$0")/chain-lib.sh"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 set -euo pipefail
 export AGENT_KIT_JAIL=off
 HERE=$(cd "$(dirname "$0")/.." && pwd)
