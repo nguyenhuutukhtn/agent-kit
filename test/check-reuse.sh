@@ -227,9 +227,11 @@ if [[ $id == *-review ]]; then
     exit 0
 fi
 printf 'coded\n' >>file.txt
+printf '# C1 report\n' >"docs/reports/$id.md"
+printf '1. Change file — file.txt:1\n' >>"docs/reports/$id.md"
 if [[ -n ${FAKE_EDIT_OUTSIDE:-} ]]; then
     printf 'coded-outside\n' >>outside.txt
-    printf '# C1 report\n1. Change file — file.txt:1\nOutside Owns: outside.txt\n' >"docs/reports/$id.md"
+    printf 'Outside Owns: outside.txt\n' >>"docs/reports/$id.md"
 fi
 printf '%s\n' '- Change file — file.txt:1' >"build/logs/$id.out"
 SH
