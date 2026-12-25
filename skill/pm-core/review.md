@@ -42,3 +42,7 @@ never at a stale main checkout.
   finding in the code before it drives a decision.
 - A read-only reviewer cannot write files: ask for the review in its final message and save it under the reports dir.
 - Check both the short and weekly quota windows; with a precise spec, run at medium effort.
+
+## Chain review severity
+
+The chain reviewer grades each finding `BLOCK`, `SHOULD` or `NOTE`; only BLOCK findings start a fix round, SHOULD/NOTE go to `Follow-ups (not blocking)` in `ID.chain.md` and the PR body. Triage `NEEDS-PM: BLOCK after N fix rounds` and `NEEDS-PM: fix rounds diverging` from the summary tables (finding, level, round first seen; round, diff lines, BLOCK count, findings by file) and read code only for findings that keep recurring.

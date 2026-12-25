@@ -67,7 +67,7 @@ SH
 chmod +x "$T/stub-route-esc-ask.sh"
 
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_ROUTE_PICK_SCRIPT="$T/stub-route-esc-ask.sh"
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 export FAKE_REVIEW_VERDICT=FIX2

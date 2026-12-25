@@ -637,6 +637,9 @@ def parse_summary(full):
         if raw.strip() == 'Reviewer output:':
             section = 'reviewer'
             continue
+        if raw.strip() in ('Follow-ups (not blocking):', 'Fix rounds:', 'Open BLOCK findings:') or raw.startswith('Review levels:'):
+            section = None
+            continue
         if raw.strip() == 'Fix round diff stat:':
             section = None
             continue

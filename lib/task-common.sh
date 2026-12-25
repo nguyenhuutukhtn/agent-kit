@@ -174,6 +174,10 @@ else:
 PYCODE
 }
 
+chain_followups() { # $1 = chain.md; prints the reviewer follow-up bullets
+    awk '$0 == "Follow-ups (not blocking):" { f = 1; next } f && /^- / { print; next } f { exit }' "$1"
+}
+
 pr_short_body() {
     AK_LIB_DIR=${BASH_SOURCE[0]%/*} python3 - "$@" <<'PYCODE'
 import os, re, shlex, subprocess, sys
@@ -203,7 +207,7 @@ FIELD_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?(Result|Verified|Changed|Deviations|Needs user|Biggest consumer)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$",
     re.IGNORECASE,
 )
-CHAIN_FOOTER_HEADERS = {"Findings:", "Reviewer output:", "Fix round diff stat:"}
+CHAIN_FOOTER_HEADERS = {"Findings:", "Follow-ups (not blocking):", "Reviewer output:", "Fix round diff stat:"}
 
 
 def clean_worker_text(text: str, limit: int = 200) -> str:
@@ -455,7 +459,7 @@ def parse_chain_log(text: str) -> tuple[str, str, int, int]:
 brief_text = read_text(brief_file)
 report_text = read_text(report_file)
 chain_text = read_text(chain_file)
-should_lines = [clean_worker_text(CTRL_RE.sub("", line).strip(), 200) for line in quality.finding_lines(chain_text, "SHOULD")]
+should_lines = [clean_worker_text(CTRL_RE.sub("", line).strip(), 200) for line in quality.finding_lines(chain_text.split("\nFindings:\n", 1)[0], "SHOULD")]
 
 goal = first_sentence(extract_section(brief_text, "Goal"))
 owner_check = brief_device_check(brief_text)
@@ -513,6 +517,18 @@ if meta:
     blocks.append(meta)
 
 blocks.append([f"Brief: {brief_display} · logs: build/logs/{task_id}.*"])
+
+followups: list[str] = []
+in_followups = False
+for raw in chain_text.splitlines():
+    if raw == "Follow-ups (not blocking):":
+        in_followups = True
+    elif in_followups and raw.startswith("- "):
+        followups.append(clean_worker_text(raw[2:], 300))
+    elif in_followups:
+        break
+if followups:
+    blocks.append(["## Follow-ups (not blocking)", ""] + [f"- {item}" for item in followups])
 
 if body_mode == "workspace" and linked == "yes" and len(linked_flat) >= 2:
     linked_lines = ["## Linked MRs", ""]

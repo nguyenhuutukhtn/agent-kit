@@ -4,4 +4,6 @@ Base ref: origin/{{base}} (when git is allowed, inspect git diff origin/{{base}}
 {{decisions}}
 {{outside_owns}}
 If the brief or the review diff cannot be read, write one line MISSING: <what> and VERDICT: FIX; never report a missing input as a finding.
-One finding per line as path:line — <fix>, design questions as DESIGN: <text>, last line exactly VERDICT: PASS or VERDICT: FIX.
+One finding per line as `path:line — LEVEL: <fix>`, design questions as DESIGN: <text>.
+LEVEL BLOCK = wrong behaviour, security, broken contract, a brief Output item not met, or a regression. LEVEL SHOULD or NOTE = everything else, including pre-existing issues and improvements outside the brief. Inspect the whole diff; only BLOCK findings start a fix round.
+Last line exactly VERDICT: PASS or VERDICT: FIX (FIX only when a BLOCK finding exists).

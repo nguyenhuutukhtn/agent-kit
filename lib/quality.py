@@ -408,14 +408,18 @@ def tier1_findings(wt: str, root: str, base_branch: str | None = None) -> dict:
     return {"changed_lines": changed_line_count(wt, base_branch, patterns), "findings": findings}
 
 
+def normalize_line(raw: str) -> str:
+    """One output line without bullet or backticks around the path."""
+    norm = re.sub(r"^(?:[-*] |[0-9]+\. )", "", raw.rstrip("\r\n"))
+    ticked = re.match(r"^`([^`]+)`(.*)$", norm)
+    return ticked.group(1) + ticked.group(2) if ticked else norm
+
+
 def finding_lines(text: str, level: str | None = None) -> list[str]:
     """Normalized `path:N — LEVEL: msg` lines (bullets and backticked paths stripped); the one finding-line parser."""
     out: list[str] = []
     for raw in text.splitlines():
-        norm = re.sub(r"^(?:[-*] |[0-9]+\. )", "", raw.rstrip("\r\n"))
-        ticked = re.match(r"^`([^`]+)`(.*)$", norm)
-        if ticked:
-            norm = ticked.group(1) + ticked.group(2)
+        norm = normalize_line(raw)
         match = FINDING_RE.match(norm)
         if match and (level is None or match.group(3) == level):
             out.append(norm)
