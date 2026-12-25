@@ -59,6 +59,8 @@ DEFAULTS = {
     "review.shell": True,
     "chain.max_fix_rounds": 1,
     "verify.max_suites": 4,
+    "verify.parallel": 3,
+    "verify.retry_max_minutes": 3,
     "chain.diverge_growth_pct": 30,
     "quality.enabled": False,
     "quality.diff_lines": 1000,
@@ -94,8 +96,8 @@ DEFAULTS = {
 ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
 BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell"}
 QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count", "chain.diverge_growth_pct"}
-QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites"}
-QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct"}
+QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites", "verify.parallel", "verify.retry_max_minutes"}
+QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct", "verify.retry_max_minutes"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
