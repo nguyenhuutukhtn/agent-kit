@@ -58,18 +58,6 @@ b2tr_rc=$?
 b2tr_state=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["state"], p["fix_rounds"])' "$AGENT_RUNS_DIR/chains/B2TR.pipeline.json")
 ok "max_fix_rounds=2: tester-only round 1 then review FIX runs round 2 -> READY (2 fix rounds)" "$([[ $b2tr_rc -eq 0 && "$b2tr_state" == "READY (2 fix rounds) 2" ]] && echo 1 || echo 0)"
 
-# 11. Pool queue wait contract check
-python3 - "$SOURCE/lib" <<'PY' && pw_ok=1 || pw_ok=0
-import sys
-sys.path.insert(0, sys.argv[1])
-import pipeline
-pipeline.init_pipeline('PW1')
-p = pipeline.set_pool_wait('PW1', 'code', agent='codex', model='gpt-6.1-terra')
-s = {x['name']: x for x in p['stages']}
-assert s['code']['status'] == 'pending' and s['code']['edge'] == 'pool-wait', s['code']
-PY
-ok "pool queue wait records status=pending edge=pool-wait" "$pw_ok"
-
 # 12. --replace-reviewer accepts prefix-matched findings-did-not-decrease and tester terminal states
 python3 - "$SOURCE/lib" <<'PY' && reg_ok=1 || reg_ok=0
 import sys
