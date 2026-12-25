@@ -53,6 +53,7 @@ chain-rebase	bash test/chain-rebase.sh
 chain-fix-scope	bash test/chain-fix-scope.sh
 chain-severity	bash test/chain-severity.sh
 chain-reviewers	bash test/chain-reviewers.sh
+chain-guard-metadata	bash test/chain-guard-metadata.sh
 chain-opencode	bash test/chain-opencode.sh
 chain-workspace	bash test/chain-workspace.sh
 chain-admission	bash test/chain-admission.sh

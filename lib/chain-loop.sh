@@ -1,5 +1,15 @@
 # agent-chain module: fork/join and fix-round loop, check, final rebase and finish. Sourced by bin/agent-chain; defines chain_flow_loop() only, sets no traps or shell options.
 chain_flow_loop() {
+    collect_test_result() {
+        if [[ -f $PRIVATE/test.result ]]; then
+            TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
+            TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
+            TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
+        else
+            TEST_VERDICT=none
+        fi
+        tree "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    }
 # Fork/join and fix-round loop: (test || review) -> join -> [fix -> verify -> ...] -> check
 if [[ $NO_REVIEW == 1 ]]; then
     p_stage test skipped --edge no-review
@@ -69,31 +79,18 @@ else
 
             if [[ $RUN_TEST == 1 && $RUN_REVIEW == 1 ]]; then
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
-                run_tester "$PRIVATE/test.result" &
-                TEST_PID=$!
-                run_review || true
-                wait "$TEST_PID"; TEST_PID=
+                # The tester may write tests: finish it first, re-baseline the tree guard, then review the result.
+                run_tester "$PRIVATE/test.result" || true
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                if [[ -f $PRIVATE/test.result ]]; then
-                    TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
-                    TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
-                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
-                else
-                    TEST_VERDICT=none
-                fi
+                collect_test_result
+                run_review || true
             elif [[ $RUN_REVIEW == 1 ]]; then
                 run_review || true
             elif [[ $RUN_TEST == 1 ]]; then
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
                 run_tester "$PRIVATE/test.result"
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                if [[ -f $PRIVATE/test.result ]]; then
-                    TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
-                    TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
-                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
-                else
-                    TEST_VERDICT=none
-                fi
+                collect_test_result
             fi
             if [[ $TEST_VERDICT == PASS ]]; then
                 LAST_TEST_PASS_TREE=$CURRENT_TREE_HASH

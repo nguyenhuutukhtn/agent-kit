@@ -61,7 +61,9 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 
 ## Fork / Join (`test || review` -> `join`)
 
-- `test` runs a fresh-session QC tester (`--role qc`) concurrently with `review` after `verify` passes.
+- `test` runs a fresh-session QC tester (`--role qc`) after `verify` passes. When both stages run, `test` finishes first, then the tree guard is re-baselined and `review` starts, so the reviewer's diff includes tester-written files and the review never overlaps a tree the tester can write.
+- The review worktree guard counts tracked and untracked files, `HEAD`, the index and the worktree's own Git dir (and `config`, `hooks`, `info` of a shared Git dir). It ignores shared Git metadata that other chains write: objects, refs, logs, `FETCH_HEAD`, `packed-refs` and other worktrees' Git dirs.
+- A tester route on `agy` is refused before launch (`NEEDS-PM: tester route agy:<key> refused: agy cannot run shell commands headless`) because agy cannot run shell commands headless; use `opencode:<key>` or `codex:<key>`.
 - `test` runs for briefs with header `Size: M`, `Size: L`, or `Risk: high`. `Size: S` (without `Risk: high`) marks `test` as `skipped`.
 - `agent-chain <ID> --no-tester` skips `test` on any brief: the stage is marked `status: "skipped"` with `edge: "no-tester"` and `build/logs/<ID>.chain.md` prints `test: skipped (no-tester)`. A `Stages:` header without `test` does the same with `edge: "not-in-stages"` and `test: skipped (not-in-stages)`; passing `--no-tester` as well produces the same result as the header alone.
 - Simple S rule: a `Size: S`, `Risk: low` brief runs coder, the automatic gate and the Verify for the touched files only, with no separate tester (`--no-tester` or a `Stages:` header without `test`). Security, money, state or contract changes still require a different-family or fresh independent review. `agent-brief lint` warns when `Size: S` owns more than 4 files or `Size: M` more than 10 (paths under `docs/`, test paths and locale paths are not counted, by one shared predicate also used by the split check); it prints one owned-file count line per brief.

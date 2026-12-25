@@ -325,11 +325,15 @@ for path in sorted(tracked - {""}): print("T\t" + path + "\t" + fh(path))
 untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude)build").decode().split("\0") + git("ls-files", "--others", "-z", "--", "build").decode().split("\0")
 for path in sorted(set(untracked)):
     if path and not path.startswith(own): print("U\t" + path + "\t" + fh(path))
-# Include both the per-worktree and common Git directories, even when outside the repo.
-for flag in ("--absolute-git-dir", "--git-common-dir"):
-    root = os.path.realpath(os.path.join(d, os.fsdecode(git("rev-parse", flag)).strip()))
-    def fail(error): raise error
+# Per-worktree Git dir (own index, HEAD, hooks): everything except what other chains write to the shared dir.
+# Common Git dir: only config, hooks and info; objects, refs, logs, FETCH_HEAD and other worktrees change under parallel chains.
+gitdir = os.path.realpath(os.path.join(d, os.fsdecode(git("rev-parse", "--absolute-git-dir")).strip()))
+common = os.path.realpath(os.path.join(d, os.fsdecode(git("rev-parse", "--git-common-dir")).strip()))
+shared = {"objects", "refs", "logs", "worktrees", "FETCH_HEAD", "ORIG_HEAD", "packed-refs", "gc.log", "gc.pid", "modules", "lfs", "rr-cache", "branches"}
+def fail(error): raise error
+def emit(root, top):
     for base, dirs, files in os.walk(root, followlinks=False, onerror=fail):
+        if base == root: dirs[:] = [x for x in dirs if top(x)]; files = [x for x in files if top(x)]
         for name in sorted(dirs + files):
             full = os.path.join(base, name)
             st = os.lstat(full)
@@ -339,6 +343,10 @@ for flag in ("--absolute-git-dir", "--git-common-dir"):
             elif os.path.isdir(full): value = "directory"
             else: raise RuntimeError("unsupported Git metadata: " + full)
             print("G\t" + full + "\t" + str(st.st_mode) + "\t" + value)
+if gitdir == common: emit(gitdir, lambda x: x not in shared)
+else:
+    emit(gitdir, lambda x: True)
+    emit(common, lambda x: x in ("config", "hooks", "info"))
 ' "$d" "$ID" || return 1
         done
     }

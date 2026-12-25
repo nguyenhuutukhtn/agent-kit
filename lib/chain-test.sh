@@ -35,6 +35,11 @@ PYPICKTEST
             fi
         fi
     fi
+    if [[ $t_spec == agy:* || $t_agent == agent-agy || $t_agent == agy ]]; then
+        p_stage test fail --ended now --edge no-shell
+        printf 'route-error\nnone\ntester route %s refused: agy cannot run shell commands headless (use opencode:<key> or codex:<key>)\n' "${t_spec:-$t_agent}" > "$res_file"
+        return 1
+    fi
     t_base=$(resolve_base_branch)
     acc_text=$(python3 "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
     python3 - "$ID" "$BRIEF" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
