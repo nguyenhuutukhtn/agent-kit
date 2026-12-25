@@ -29,8 +29,12 @@
   then UI task) and draft each part; do not draft an oversized brief and split after lint warns.
 - `agent-brief lint` also warns when `Size: S` owns more than 4 files or `Size: M` more than 10 (same
   exclusions: `docs/`, tests, locale); it prints one count line per brief, merged with the split warning: raise the size to M or split.
+- Haiku brief review: before launching an M/L or high-risk brief, run a Haiku subagent (no approval needed) with the brief
+  plus the files it names; it returns at most 10 lines of gaps (ambiguous Output, missing Verify for consumers, design
+  left open that a worker must not choose). Record `brief-review: N findings, M used` per task in the close note for one
+  wave, then decide keep or drop.
 - Simple S rule: a `Size: S`, `Risk: low` brief runs coder, automatic gate and the Verify for the touched files only; no
-  separate tester (`--no-tester`, or a `Stages:` header without `test`). Security, money, state or contract changes still
+  separate tester; `agent-chain` skips it from the brief header (`Size: S`, `Risk: low`, or `Stages:` without `test`), no flag; `--tester <route>` forces it. Security, money, state or contract changes still
   need a different-family or fresh independent review.
 
 # Bug briefs
