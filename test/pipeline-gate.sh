@@ -241,7 +241,7 @@ PY
 ok "acceptance gate reads the report file when .out has no mapping" "$([[ $gate1_rc -eq 0 && $gate1_ok -eq 1 ]] && echo 1 || echo 0)"
 
 reset_repo
-export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n'
+export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n' FAKE_CODER_NO_REPORT_FILE=1
 "$SOURCE/bin/agent-chain" GATE2 --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy GATE2 prompt >"$T/gate2.out" 2>"$T/gate2.err"
 gate2_rc=$?
 gate2_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/GATE2.pipeline.json")
@@ -396,6 +396,31 @@ PY
 ok "report template shows accepted Output mapping formats on one line" "$gate_template_ok"
 
 
+
+# Report clobber: the gate needs docs/reports/<ID>.md; a report followed by a later turn still passes; two result events in one log are both kept.
+reset_repo
+mkdir -p build/logs docs/reports
+printf -- '- Printed hello banner — app.txt:1\n- Verified suite succeeds — true exit 0\n' > docs/reports/CLOB1.md
+printf 'done, tests pass\n' > build/logs/CLOB1.out
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-s.md" "$PWD" CLOB1 >"$T/clob1.out" 2>&1; clob1_rc=$?
+ok "acceptance gate keeps the coder report after a short later turn" "$([[ $clob1_rc -eq 0 ]] && echo 1 || echo 0)"
+printf -- '- Printed hello banner — app.txt:1\n- Verified suite succeeds — true exit 0\n' > build/logs/CLOB2.out
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-s.md" "$PWD" CLOB2 >"$T/clob2.out" 2>&1; clob2_rc=$?
+ok "acceptance gate names the missing report path even when .out has a mapping" "$([[ $clob2_rc -ne 0 ]] && grep -q 'Report file missing: docs/reports/CLOB2.md\.' "$T/clob2.out" && echo 1 || echo 0)"
+# Brief-named report path: the gate passes on it and the missing error names it.
+mkdir -p docs/custom
+{ cat "$T/brief-s.md"; printf '\nReport: docs/custom/CLOB3.md\n'; } > "$T/brief-named.md"
+printf 'done\n' > build/logs/CLOB3.out
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-named.md" "$PWD" CLOB3 >"$T/clob3.out" 2>&1; clob3_rc=$?
+ok "acceptance gate names the brief report path when missing" "$([[ $clob3_rc -ne 0 ]] && grep -q 'docs/custom/CLOB3.md' "$T/clob3.out" && echo 1 || echo 0)"
+printf -- '- Printed hello banner — app.txt:1\n- Verified suite succeeds — true exit 0\n' > docs/custom/CLOB3.md
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-named.md" "$PWD" CLOB3 >"$T/clob3.out" 2>&1; clob3_rc=$?
+ok "acceptance gate passes on a brief-named report path" "$([[ $clob3_rc -eq 0 ]] && echo 1 || echo 0)"
+
+# A brief without Output items passes with no report file.
+printf '# Task\n\n## Acceptance\n- works\n' > "$T/brief-noout.md"
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-noout.md" "$PWD" CLOB4 >"$T/clob4.out" 2>&1; clob4_rc=$?
+ok "acceptance gate passes a brief without Output with no report file" "$([[ $clob4_rc -eq 0 ]] && echo 1 || echo 0)"
 
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"
 exit "$FAIL"

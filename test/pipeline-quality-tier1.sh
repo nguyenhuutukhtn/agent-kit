@@ -9,7 +9,7 @@ source "$(cd "$(dirname "$0")" && pwd)/pipeline-lib.sh"
 # ==============================================================================
 quality_cfg() { # $1 = extra quality lines
     {
-        printf '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nexclude_paths = [".agent-kit.toml", "build/*", "excluded/*"]\n'
+        printf '[repo]\nbase_branch = "main"\n\n[quality]\nenabled = true\nexclude_paths = [".agent-kit.toml", "build/*", "docs/reports/*", "excluded/*"]\n'
         printf '%s\n' "$1"
     } > .agent-kit.toml
 }

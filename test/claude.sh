@@ -18,7 +18,8 @@ printf '%s\0' "$@" >"$T/argv"
 [[ ${NO_RESULT:-0} != 1 ]] || exit 0
 if [[ -n ${RATE_EVENTS:-} ]]; then printf '%b\n' "$RATE_EVENTS"; fi
 if [[ ${ERROR_RESULT:-0} == 1 ]]; then error=true; subtype=error; else error=false; subtype=success; fi
-printf '{"type":"result","subtype":"%s","is_error":%s,"result":"VERDICT: PASS","session_id":"abc-123","num_turns":2,"permission_denials":[{}],"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":20,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"modelUsage":{"claude-haiku-5-5":{}}}\n' "$subtype" "$error"
+if [[ -n ${FIRST_RESULT:-} ]]; then printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"abc-123"}\n' "$FIRST_RESULT"; fi
+printf '{"type":"result","subtype":"%s","is_error":%s,"result":"%s","session_id":"abc-123","num_turns":2,"permission_denials":[{}],"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":20,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"modelUsage":{"claude-haiku-5-5":{}}}\n' "$subtype" "$error" "${RESULT_TEXT:-VERDICT: PASS}"
 FAKE
 chmod +x "$T/bin/agent-kit" "$T/bin/claude"
 cd "$T/repo" || exit 1
@@ -200,4 +201,27 @@ printf '%s' '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' >"$C
 RATE_EVENTS='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":true,"resetsAt":1794867000}}}}\n{"type":"rate_limit_event","rate_limit_info":{}}' CLAUDE_CONFIG_DIR= AGENT_KIT_CACHE="$CACHE_TEMP" agent-claude rate-bad --minutes 1 prompt >"$T/stdout" 2>"$T/stderr"; status=$?
 [[ $status == 0 ]] || fail rate-bad-status
 [[ $(cat "$CACHE_TEMP/claude-rate.json") == '{"updated":1,"seven_day":{"used_percentage":5,"resets_at":2}}' ]] || fail rate-bad-file
+# Report clobber: a resumed turn (wake-up or fix round) keeps the earlier report in .out.
+printf -- '- Output 1 mapped — app.txt:1\nusage: model=x\n' >build/logs/keep.out
+printf '{"session_id":"keep-session","cwd":"%s","role":"coding"}\n' "$PWD" >"$AGENT_RUNS_DIR/keep.run.json"
+RESULT_TEXT='done, tests pass' agent-claude keep --resume last --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail keep-wakeup
+grep -qx -- '- Output 1 mapped — app.txt:1' build/logs/keep.out || fail keep-wakeup-report
+grep -qx 'done, tests pass' build/logs/keep.out || fail keep-wakeup-new
+RESULT_TEXT='fix round summary' agent-claude keep --resume last --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail keep-fix
+grep -qx -- '- Output 1 mapped — app.txt:1' build/logs/keep.out && grep -qx 'done, tests pass' build/logs/keep.out && grep -qx 'fix round summary' build/logs/keep.out || fail keep-fix-report
+# Fresh (non-resume) coding fix-round run keeps the earlier report too; a review-role run does not carry old output.
+printf -- '- Output 1 mapped — app.txt:1\nusage: model=x\n' >build/logs/fresh.out
+RESULT_TEXT='fix summary' agent-claude fresh --role coding --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail keep-fresh
+grep -qx -- '- Output 1 mapped — app.txt:1' build/logs/fresh.out && grep -qx 'fix summary' build/logs/fresh.out || fail keep-fresh-report
+printf 'old findings\n' >build/logs/rev.out
+RESULT_TEXT='new review' agent-claude rev --role review --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail rev-run
+! grep -q 'old findings' build/logs/rev.out || fail rev-no-carry
+# Two final messages in one run (background-task wake-up): both reach .out and the gate passes.
+FIRST_RESULT='- Output one done — app.txt:1\n- Output two done — app.txt:2' RESULT_TEXT='done, tests pass' agent-claude two --minutes 1 prompt >"$T/stdout" 2>"$T/stderr" || fail two-results
+grep -qx -- '- Output one done — app.txt:1' build/logs/two.out && grep -qx 'done, tests pass' build/logs/two.out || fail two-results-out
+mkdir -p docs/reports; cp build/logs/two.out docs/reports/two.md
+printf '# two\n\n## Output\n\n1. Output one.\n2. Output two.\n\n## Verify\n\n```sh\ntrue\n```\n' >"$T/brief-two.md"
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-two.md" "$PWD" two >"$T/gate.out" 2>&1 || { cat "$T/gate.out"; fail two-results-gate; }
+rm -f docs/reports/two.md; mv build/logs/two.out "$T/two.out"; printf 'done, tests pass\n' >build/logs/two.out
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-two.md" "$PWD" two >"$T/gate.out" 2>&1 && fail two-results-gate-neg
 printf 'ok claude launcher\n'
