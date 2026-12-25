@@ -1355,5 +1355,56 @@ ok "lint warns on an extensionless single file, not on a dotted directory" "$(ha
 # Task-worktree path resolution cases live in test/brief-lint-paths.sh (sourced).
 . "$HERE/test/brief-lint-paths.sh"
 
+# ---- brief rules: report Output item, unrun mapped suites ----
+mkdir -p "$R/lib"; printf 'x\n' >"$R/lib/mapped.py"
+for n in alpha beta gamma delta eps zeta eta; do printf 'ok\n' >"$R/test/$n.sh"; done
+printf 'lib/mapped.py alpha beta gamma delta eps zeta eta\ntest/*.sh @self\n' >"$R/test/suite-map.txt"
+rule_brief() { # name output-text verify-line
+    base_brief "$1" 'Owns: `lib/mapped.py`, `test/alpha.sh`, `test/beta.sh`, `test/gamma.sh`, `test/delta.sh`, `test/eps.sh`, `test/zeta.sh`, `test/eta.sh`' "## Output
+
+$2
+
+## Verify
+
+\`\`\`sh
+$3
+\`\`\`"
+}
+rule_brief RULE_REPORT '1. Report docs/reports/RULE_REPORT.md maps items.' 'bash test/alpha.sh\nbash test/beta.sh\nbash test/gamma.sh\nbash test/delta.sh\nbash test/eps.sh\nbash test/zeta.sh\nbash test/eta.sh'
+out=$(lint_repo RULE_REPORT); ok "lint errors on a report Output item" "$(has "$out" 'error: Output: item 1 is about writing the report')|$(has "$out" 'put the report requirement under ## Verify')|$(status_of "$out")" 'yes|yes|1'
+rule_brief RULE_OK '1. The feature works.' 'bash test/alpha.sh
+bash test/beta.sh
+bash test/gamma.sh
+bash test/delta.sh
+bash test/eps.sh
+bash test/zeta.sh
+bash test/eta.sh'
+out=$(lint_repo RULE_OK); ok "lint is quiet when Verify covers every mapped suite" "$(has "$out" 'maps to suites')|$(has "$out" 'item 1 is about')" 'no|no'
+rule_brief RULE_MISS '1. The feature works.' 'bash test/alpha.sh'
+out=$(lint_repo RULE_MISS); ok "lint warns listing missing mapped suites capped at 5" "$(has "$out" 'warn: Verify: Owns lib/mapped.py')|$(has "$out" 'bash test/beta.sh')|$(has "$out" 'bash test/eps.sh')|$(has "$out" 'bash test/eta.sh')|$(has "$out" '(+1 more)')|$(status_of "$out")" 'yes|yes|yes|no|yes|0'
+rule_brief RULE_OTHER '1. Keep the format of docs/reports/OTHER_TASK.md unchanged.' 'bash test/alpha.sh'
+out=$(lint_repo RULE_OTHER); ok "lint ignores an Output item naming another task's report" "$(has "$out" 'item 1 is about')" 'no'
+printf 'lib/none.py none\nlib/*.py alpha\n' >>"$R/test/suite-map.txt"; printf 'x\n' >"$R/lib/none.py"
+base_brief RULE_NONE 'Owns: `lib/none.py`' "## Verify
+
+\`\`\`sh
+bash test/beta.sh
+\`\`\`"
+out=$(lint_repo RULE_NONE); ok "suite map is first-match-wins for an explicit file" "$(has "$out" 'maps to suites')" 'no'
+rm -f "$R/lib/none.py"
+base_brief RULE_SELF 'Owns: `test/alpha.sh`' "## Verify
+
+\`\`\`sh
+bash test/beta.sh
+\`\`\`"
+out=$(lint_repo RULE_SELF); ok "an explicit @self test file counts as a mapped suite" "$(has "$out" 'maps to suites no Verify command runs')|$(has "$out" 'bash test/alpha.sh')" 'yes|yes'
+base_brief RULE_SELFDIR 'Owns: `test/`' "## Verify
+
+\`\`\`sh
+bash test/beta.sh
+\`\`\`"
+out=$(lint_repo RULE_SELFDIR); ok "a directory Owns never expands to @self suites" "$(has "$out" 'bash test/alpha.sh')|$(has "$out" 'bash test/eta.sh')" 'no|no'
+rm -f "$R/test/suite-map.txt" "$R/lib/mapped.py"
+
 exit "$FAIL"
 

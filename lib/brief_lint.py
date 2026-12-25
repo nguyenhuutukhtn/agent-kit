@@ -485,7 +485,99 @@ class Linter:
         self.check_owns(text)
         self.check_read_only(text)
         self.check_verify(text)
+        self.check_output_report(text)
+        self.check_mapped_suites(text)
         return self.report()
+
+    def check_output_report(self, text: str) -> None:
+        """An Output item that asks for the brief's own report makes the report cite itself; it belongs under Verify."""
+        output = section_text(unfenced(text), "Output")
+        if not output:
+            return
+        task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
+        own = re.compile(r"(?<![\w./-])docs/reports/" + re.escape(task_id) + r"\.md(?![\w-])")
+        items = re.split(r"^(?=\d+[.)]\s)", output, flags=re.M)
+        for item in items:
+            match = re.match(r"(\d+)[.)]\s+(.*)", item, re.S)
+            if match and (re.match(r"Report\b", match.group(2)) or own.search(match.group(2))):
+                self.error("Output", f"item {match.group(1)} is about writing the report, so the acceptance gate "
+                           "cannot check it: put the report requirement under ## Verify")
+
+    def mapped_suites(self, path: str) -> list[str]:
+        """Named suites test/suite-map.txt maps to an Owns path.
+
+        A single explicit file takes its first matching rule only (as test/all.sh does); a directory or glob
+        collects every overlapping rule. '@self' counts only for an explicit test/<suite>.sh file.
+        """
+        import fnmatch
+        suites: list[str] = []
+        try:
+            with open(os.path.join(self.args.root, "test", "suite-map.txt"), encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except (OSError, UnicodeError):
+            return suites
+        explicit = not any(c in path for c in "*?[") and "." in path.rsplit("/", 1)[-1]
+        self_suite = re.fullmatch(r"test/([\w.-]+)\.sh", path) if explicit else None
+        for line in lines:
+            fields = line.split("#", 1)[0].split()
+            if len(fields) < 2:
+                continue
+            if explicit:
+                if not fnmatch.fnmatchcase(path, fields[0]):
+                    continue
+            elif not owns_overlap(path, fields[0]):
+                continue
+            for suite in fields[1:]:
+                if suite == "@self" and self_suite:
+                    suite = self_suite.group(1)
+                if (suite not in ("all", "none", "@self", "all-selftest") and suite not in suites
+                        and os.path.isfile(os.path.join(self.args.root, "test", suite + ".sh"))):
+                    suites.append(suite)
+            if explicit:
+                break
+        return suites
+
+    def verify_suites(self, text: str) -> set[str] | None:
+        """Suite names whose test/<name>.sh a Verify command runs through bash/sh (None when Verify cannot be parsed)."""
+        try:
+            if self.workspace and len(self.repo_rel) > 1:
+                pairs = brief_lib.verify_spec(text, {repo: repo for repo in self.repo_rel}, must_exist=False)
+                commands = [command for command, _ in pairs]
+            else:
+                commands = brief_lib.verify_spec(text, self.args.root, must_exist=False)[0]
+        except brief_lib.BriefError:
+            return None
+        found: set[str] = set()
+        for command in commands:
+            for segment in split_segments(command):
+                words = self.tokens(clean_segment(segment))
+                while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                    words = words[1:]
+                if len(words) > 1 and words[0] in ("bash", "sh"):
+                    rest = [w for w in words[1:] if not w.startswith("-")]
+                    match = re.fullmatch(r"(?:\./)?test/([\w.-]+)\.sh", rest[0]) if rest else None
+                    if match:
+                        found.add(match.group(1))
+        return found
+
+    def check_mapped_suites(self, text: str) -> None:
+        if not self.owns or header_segment(text, "Verify-full") is not None:
+            return
+        run = self.verify_suites(text)
+        if run is None:
+            return
+        missing: list[str] = []
+        paths: list[str] = []
+        for path in self.owns:
+            gaps = [s for s in self.mapped_suites(path) if s not in run]
+            if gaps:
+                paths.append(path)
+                missing += [s for s in gaps if s not in missing]
+        if missing:
+            lines = [f"bash test/{s}.sh" for s in missing[:5]]
+            more = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+            self.warn("Verify", f"Owns {', '.join(paths)} maps to suites no Verify command runs; add: "
+                      + "; ".join(lines) + more)
 
     def check_stages(self, text: str) -> None:
         _, errors = parse_stages(text)
