@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 export AGENT_KIT_JAIL=off
+unset AGENT_CHAIN_DETACHED AGENT_CHAIN_OWNER
 set -uo pipefail
 SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/chain-test.XXXXXX")
@@ -42,6 +43,7 @@ printf '\n' >> "$T/calls"
 case $name in
  agent-agy|agent-deepseek|agent-codex|agent-claude|agent-opencode)
   if [[ ( $name == agent-agy || $name == agent-claude || $name == agent-opencode ) && $1 != task-review ]]; then
+    if [[ -n ${CODER_HOOK:-} ]]; then bash "$CODER_HOOK" "$@"; fi
     if [[ ${CAPTURE_PHASE:-0} == 1 ]]; then cat "$AGENT_RUNS_DIR/chains/$1.json" > "$T/coder-phase.json"; fi
     [[ -z ${CODER_SLEEP:-} ]] || sleep "$CODER_SLEEP"
     if [[ -n ${CODER_GATE:-} ]]; then while [[ ! -e $CODER_GATE && -d $T ]]; do sleep 0.2; done; fi
