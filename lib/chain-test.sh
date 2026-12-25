@@ -1,0 +1,95 @@
+# agent-chain module: tester stage. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+run_tester() { # $1 = result file path
+    local res_file=$1
+    local acc_text tprompt t_provider_flags t_verdict t_base t_pick_json t_pick_ask t_pick_name t_pick_note t_cmd_str
+    local -a t_args
+    local t_agent=$TESTER_AGENT t_model=$TESTER_MODEL t_account=$TESTER_ACCOUNT t_spec=$TESTER
+    local t_use_pick=0
+    if [[ $AUTO_TESTER == 1 ]]; then
+        t_pick_json=$(python3 "$LIB/pipeline.py" pick-route qc "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-test" 2>>"$PRIVATE/test.log") || t_pick_json=""
+        if [[ -z $t_pick_json ]]; then
+            p_stage test fail --ended now --edge no-route
+            printf 'route-error\nnone\nno qc route available\n' > "$res_file"
+            return 1
+        fi
+        eval "$(python3 - "$t_pick_json" "$PRIVATE/test.argv.json" <<'PYPICKTEST'
+import json, shlex, sys
+pick = json.loads(sys.argv[1])
+with open(sys.argv[2], 'w', encoding='utf-8') as f:
+    json.dump(pick['argv'], f)
+print('t_agent=' + shlex.quote(pick['tool']))
+print('t_model=' + shlex.quote(pick['id']))
+print('t_account=' + shlex.quote(pick['account']))
+print('t_spec=' + shlex.quote(pick['spec']))
+print('t_pick_name=' + shlex.quote(pick['name']))
+print('t_pick_ask=' + ('1' if pick.get('ask') else '0'))
+print('t_pick_note=' + shlex.quote(pick.get('note') or ''))
+PYPICKTEST
+)"
+        t_use_pick=1
+        if [[ $t_pick_ask == 1 ]]; then
+            if ! wait_for_ask_approval test "$t_agent" "$t_model" "$t_account" "$t_pick_name" "$t_pick_note"; then
+                p_stage test fail --ended now --edge ask-declined
+                printf 'declined\nnone\nroute pick declined for test\n' > "$res_file"
+                return 1
+            fi
+        fi
+    fi
+    t_base=$(resolve_base_branch)
+    acc_text=$(python3 "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
+    python3 - "$ID" "$BRIEF" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
+import json, sys
+ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4], 'acceptance': sys.argv[5]}
+with open(sys.argv[6], 'w', encoding='utf-8') as f:
+    json.dump(ctx, f)
+PYTESTCTX
+    if ! render_and_save_prompt test "$PRIVATE/test.prompt" "$PRIVATE/test.ctx.json"; then
+        p_stage test fail --ended now --edge template-error
+        printf 'template-error\nnone\n%s\n' "$TPL_ERR" > "$res_file"
+        return 1
+    fi
+    tprompt=$(cat "$PRIVATE/test.prompt")
+    p_stage test running --agent "${t_agent:-__NULL__}" --model "${t_model:-__NULL__}" --account "${t_account:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    if [[ -e $TEST_OUT || -L $TEST_OUT ]]; then
+        python3 "$SAFEFILE" --root "$ROOT" remove "$ID-test.out" >/dev/null 2>&1 || true
+    fi
+    if [[ $t_use_pick == 1 ]]; then
+        t_cmd_str=$(python3 - "$PRIVATE/test.argv.json" "$PRIVATE/test.prompt" <<'PYTCMDSTR'
+import json, shlex, sys
+argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
+print(' '.join(shlex.quote(a) for a in argv))
+PYTCMDSTR
+)
+        python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/test.argv.json" "$PRIVATE/test.prompt" >>"$PRIVATE/test.log" 2>&1 || true
+    else
+        t_provider_flags=""
+        case $t_spec in
+            deepseek) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool deepseek 2>/dev/null) || t_provider_flags="" ;;
+            codex:*) t_provider_flags=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${t_spec#codex:}" 2>/dev/null) || t_provider_flags="" ;;
+        esac
+        case $t_spec in
+            deepseek) t_args=(agent-deepseek "$ID-test" --role qc --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
+            opencode) t_args=(agent-opencode "$ID-test" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            opencode:*) t_args=(agent-opencode "$ID-test" --model "${t_spec#opencode:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            minimax) t_args=(agent-codex "$ID-test" --provider vercel --sandbox read-only --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
+            agy:*) t_args=(agent-agy "$ID-test" --model "${t_spec#agy:}" --role qc --minutes "$REVIEW_MIN"); [[ ${t_spec#agy:} == claude-* ]] && t_args+=(--allow-claude); t_args+=("$tprompt") ;;
+            claude:*) t_args=(agent-claude "$ID-test" --model "${t_spec#claude:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            codex:*) t_args=(agent-codex "$ID-test" --model "${t_spec#codex:}" --role qc --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && t_args+=(--effort "$EFFORT"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
+        esac
+        printf -v t_cmd_str '%q ' "${t_args[@]}"
+        "${t_args[@]}" >>"$PRIVATE/test.log" 2>&1 || true
+    fi
+    t_verdict=none
+    if [[ -f $TEST_OUT ]]; then
+        t_verdict=$(sed -nE 's/^VERDICT: (PASS|FAIL)$/\1/p' "$TEST_OUT" | tail -1)
+        t_verdict=${t_verdict:-none}
+    fi
+    if [[ $t_verdict == PASS ]]; then
+        p_stage test pass --ended now --edge verdict-pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    elif [[ $t_verdict == FAIL ]]; then
+        p_stage test fail --ended now --edge verdict-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    else
+        p_stage test fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    fi
+    printf '%s\n%s\n' "$t_verdict" "$t_cmd_str" > "$res_file"
+}
