@@ -143,7 +143,10 @@ PYRERUNRESTORE
     else
         AUTO_TESTER=0
     fi
-    [[ -n $CLI_EFFORT ]] || { EFFORT=${RESTORED_EFFORT:-low}; EFFORT_GIVEN=$RESTORED_EFFORT_GIVEN; }
+    if [[ -z $CLI_EFFORT ]]; then
+        if [[ -n $CLI_REVIEWER && $CLI_REVIEWER != "$RESTORED_REVIEWER" ]]; then EFFORT=low; EFFORT_GIVEN=0
+        else EFFORT=${RESTORED_EFFORT:-low}; EFFORT_GIVEN=$RESTORED_EFFORT_GIVEN; fi
+    fi
     [[ -n $CLI_REVIEW_MIN ]] || REVIEW_MIN=$RESTORED_REVIEW_MIN
     [[ -n $CLI_REVIEW_TARGET ]] || REVIEW_TARGET=$RESTORED_REVIEW_TARGET
     [[ -n $CLI_VERIFY_MIN ]] || VERIFY_MIN=${RESTORED_VERIFY_MIN:-20}
@@ -252,8 +255,10 @@ PYPROMPT
     [[ $CODER_HAS_PROMPT == 1 ]] || { echo "agent-chain: coder command has no prompt; launch with --brief alone to auto-route, or pass a prompt" >&2; exit 2; }
 fi
 BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
-[[ -f $BRIEF ]] || usage
-if [[ $NO_REVIEW == 1 ]]; then
+BRIEF_OPTIONAL=0
+[[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) ]] && BRIEF_OPTIONAL=1
+[[ -f $BRIEF || $BRIEF_OPTIONAL == 1 ]] || usage
+if [[ $NO_REVIEW == 1 && $BRIEF_OPTIONAL == 0 ]]; then
     python3 - "$LIB" "$BRIEF" <<'PYLANE' || exit 2
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -264,6 +269,8 @@ if lane != 'quick':
     print('agent-chain: --no-review requires Lane: quick in ' + sys.argv[2], file=sys.stderr)
     sys.exit(2)
 PYLANE
+fi
+if [[ $NO_REVIEW == 1 ]]; then
     REVIEWER=none
     TESTER=none
 fi
@@ -310,7 +317,10 @@ if [[ $REVIEWER == deepseek && $ALLOW_PEAK == 0 ]]; then
 elif [[ $NO_TESTER == 0 && $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_PEAK == 0 ]]; then
     check_deepseek_peak --tester || exit 2
 fi
-STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$BRIEF" "$NO_REVIEW" "$NO_TESTER" --sh) || exit 2
+PLAN_BRIEF=$BRIEF
+if [[ ! -f $BRIEF ]]; then PLAN_BRIEF=$(mktemp) || exit 2; fi
+STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" --sh) || exit 2
+[[ $PLAN_BRIEF == "$BRIEF" ]] || rm -f "$PLAN_BRIEF"
 eval "$STAGE_PLAN_SH"
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 CONFIG_REVIEW=$(review_config --review-settings) || exit 2
@@ -335,7 +345,7 @@ if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
 fi
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then ROOT=$RESTORED_ROOT; else ROOT=$(agent-kit root) || exit 2; fi
 cd "$ROOT" || exit 2
-[[ -f $BRIEF ]] || usage
+[[ -f $BRIEF || $BRIEF_OPTIONAL == 1 ]] || usage
 mkdir -p build/logs
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
@@ -379,7 +389,10 @@ if [[ $REPLACE == 1 || $RERUN == 1 ]]; then RESTORE_ENTRY=1; fi
 python3 - "$BRIEF" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" "$RESTORE_ENTRY" "$ID" <<'PYCODE'
 import json, os, re, sys
 brief, decisions, state_path, private, root, replace, ident = sys.argv[1:]
-s = open(brief, encoding='utf-8').read()
+try: s = open(brief, encoding='utf-8').read()
+except OSError:
+    if replace != '1': raise
+    s = ''  # rerun/replace restore decisions from the entry; an unreadable brief only matters to Verify re-read
 def fail(message):
     print('agent-chain: ' + message, file=sys.stderr)
     sys.exit(2)
@@ -428,8 +441,16 @@ PYCODE
 WORKTREE=$(cat "$PRIVATE/worktree")
 WORKSPACE_BASE=$(cat "$PRIVATE/base")
 STATE_PATH="$ROOT/build/tasks/$ID.json"
+VERIFY_JSON=
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
-    VERIFY_JSON=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["verify_pairs"]))' "$PRIVATE/entry.json") || exit 2
+    if [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) && -f $BRIEF ]]; then
+        if [[ -n $WORKSPACE_BASE ]]; then VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>/dev/null) || VERIFY_JSON=
+        else VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>/dev/null) || VERIFY_JSON=; fi
+    fi
+    if [[ -z $VERIFY_JSON ]]; then
+        [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) ]] && echo "agent-chain: warning: cannot re-read brief Verify; keeping stored commands" >&2
+        VERIFY_JSON=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["verify_pairs"]))' "$PRIVATE/entry.json") || exit 2
+    fi
 elif [[ -n $WORKSPACE_BASE ]]; then
     VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
 else

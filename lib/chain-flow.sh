@@ -86,6 +86,9 @@ pm_fix = sys.argv[3] and not (sys.argv[3].startswith(('NEEDS-PM: verify failed: 
 print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
+    if [[ $TREE_MODE == coder-failed ]] && ! python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); sys.exit(0 if str(e.get("coder_exit")) != "124" or e.get("coder_changed_tree") is True or e["tree"] != c else 1)' "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
+        echo 'agent-chain: coder hit its cap and left the tree unchanged; nothing to verify' >&2; exit 2
+    fi
     case $TREE_MODE in
         same|post-fix|coder-failed|pm-fix|changed) ;;
         *) echo 'agent-chain: cannot read review checkpoint' >&2; exit 2 ;;

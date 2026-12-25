@@ -170,8 +170,13 @@ def admit(args):
     account = args[11] if len(args) > 11 else ''
     if account == 'auto':
         account = ''
-    with open(brief, encoding='utf-8') as f:
-        segment = header_segment(f.read(), 'Owns') or ''
+    try:
+        with open(brief, encoding='utf-8') as f:
+            segment = header_segment(f.read(), 'Owns') or ''
+    except OSError:
+        # A rerun whose brief vanished keeps the Owns of the previous record.
+        previous = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) or {}
+        segment = ', '.join(previous.get('owns_raw') or previous.get('owns') or [])
     owns = []
     raw_owns = [re.sub(r'^(?:\./)+', '', p).rstrip('/') for p in owns_paths(segment)]
     for path in owns_paths(segment):

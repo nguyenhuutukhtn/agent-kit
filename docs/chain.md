@@ -180,6 +180,8 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 - Restarts from `<stage>`, preserving upstream stages and invalidating `<stage>` and downstream stages.
 - A changed tree is not an error: when an upstream stage recorded a different tree, `--rerun` and `--replace-reviewer` rerun Verify on the new tree, then review. If Verify fails on the new tree, the chain stops with the Verify result before review. An unchanged tree keeps the previous behaviour (skipping Verify when it already passed).
 - `--rerun <ID> --from gate` re-runs only the acceptance gate and, if it passes, continues to Verify and review without relaunching the coder; `--from verify` after a gate failure runs the gate first.
+- `--rerun <ID> --from verify|gate` re-reads `## Verify` from the launch brief (unreadable brief: stored commands, one warning line). `--reviewer` on rerun that differs from the stored one drops the stored review effort; without `--reviewer` both stay.
+- A worker that exits on its cap (124) with a changed tree goes on to Verify on every fix path; after a capped coder `--rerun --from verify` and `--replace-reviewer` proceed when the tree changed since, and refuse when it did not.
 - If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
 
 ## Prompt Templates
