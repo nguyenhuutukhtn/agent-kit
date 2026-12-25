@@ -111,7 +111,7 @@ if case_wanted 'chain red verify after fix needs pm'; then
 reset_case; makebrief '"$T/check" tracked'; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 fi
 if case_wanted 'chain verify cap kills a hung line'; then
-reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 120; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
+reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 120; check no_sleep; check contains build/logs/task.chain.md 'verify timeout: sleep 600'
 fi
 if case_wanted 'chain rejects bad coder command'; then
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"

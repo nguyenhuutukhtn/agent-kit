@@ -73,7 +73,7 @@ PYLOCK
 import os, sys
 sys.path.insert(0, sys.argv[1]); import chain_registry as r
 state = r.read(os.path.join(r.DIRECTORY, sys.argv[2] + '.json')).get('state', '')
-if r.review_verdict_state(state) or state.startswith('NEEDS-PM: verify failed: '):
+if r.review_verdict_state(state) or state.startswith(('NEEDS-PM: verify failed: ', 'NEEDS-PM: verify timeout: ', 'NEEDS-PM: verify env: ')):
     print(state)
 PYPMSTATE
     ) || exit 2
@@ -81,7 +81,7 @@ PYPMSTATE
 import json,sys
 entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
 # A hand fix after a Verify failure counts as a PM fix; an unchanged tree keeps the plain rerun (and its fix round).
-pm_fix = sys.argv[3] and not (sys.argv[3].startswith('NEEDS-PM: verify failed: ')
+pm_fix = sys.argv[3] and not (sys.argv[3].startswith(('NEEDS-PM: verify failed: ', 'NEEDS-PM: verify timeout: ', 'NEEDS-PM: verify env: '))
                                and (entry['tree'] == current or entry.get('coder_failed') is True))
 print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
