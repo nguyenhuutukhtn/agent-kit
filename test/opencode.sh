@@ -469,6 +469,22 @@ set -e
 grep -qxF 'NO VERDICT: reviewer modified the worktree (build/tracked.txt)' build/logs/SNAP2.out
 git checkout -q build/tracked.txt
 printf 'ok review-shell-snapshot\n'
+# review-shell-large-snapshot: a snapshot over 256 KB still names the changed path (no argv limit).
+mkdir -p bigsnap
+python3 -c "
+import os
+for i in range(3000): open('bigsnap/' + 'f' * 80 + '%05d' % i, 'w').write('x')"
+printf 'orig\n' > pre-existing.txt
+[[ $(wc -c < <(python3 -c "
+import subprocess; print(subprocess.run(['git','ls-files','--others','--exclude-standard'],capture_output=True,text=True).stdout)")) -gt 262144 ]]
+set +e
+FAKE_CASE=edit-untracked agent-opencode BIG1 --role review hello >/dev/null 2>"$T/big.err"; rcb=$?
+set -e
+[[ $rcb != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (pre-existing.txt)' build/logs/BIG1.out
+! grep -q 'Argument list too long' "$T/big.err"
+rm -rf bigsnap pre-existing.txt
+printf 'ok review-shell-large-snapshot\n'
 # review-shell-untracked-build: an untracked build/ file edited by the reviewer is detected.
 mkdir -p build/extra; printf 'orig\n' > build/extra/note.txt
 set +e
