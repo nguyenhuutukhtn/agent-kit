@@ -61,4 +61,12 @@ done
 unset DOWN_ON_RESUME FRESH_RETRY_VERDICT
 rm -f "$AGENT_KIT_CACHE/provider-health.json"
 fi
+if case_wanted 'chain skips tester for S low brief | chain runs tester for S high brief | chain tester flag forces S low'; then
+reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
+name='chain skips tester for S low brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tester: skipped (Size S, Risk low)'; check not_contains build/logs/task.chain.md 'Test verdict'
+reset_case; { printf '# t\nSize: S · Risk: high\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
+name='chain runs tester for S high brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'Test verdict'; check not_contains build/logs/task.chain.md 'tester: skipped'
+reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; EXTRA=(--tester deepseek); run_chain
+name='chain tester flag forces S low'; check contains build/logs/task.chain.md 'Test verdict'; check not_contains build/logs/task.chain.md 'tester: skipped'
+fi
 suite_done
