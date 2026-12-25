@@ -773,6 +773,7 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
      out.write('Verify FLAKY: %s\n%s' % (line, first or '(first failure produced no output)\n'))
      with open(flaky, 'a', encoding='utf-8') as f: f.write(line + '\n')
     else: out.write('Verify PASS: %s\n' % line)
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(registry), 'pipeline.py'), 'verify-record', cwd, line], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     break
    if code == 75 and not os.path.exists(status_file):
     holder = [l for l in data.splitlines() if 'wait cap exceeded' in l]

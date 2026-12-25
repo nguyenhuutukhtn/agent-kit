@@ -28,7 +28,7 @@ bin/agent-answer                    lifecycle run snapshot
 bin/agent-ask                       lifecycle run
 bin/agent-asking                    lifecycle run
 bin/agent-brief                     brief-lint bugbrief
-bin/agent-chain                     chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait
+bin/agent-chain                     chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope
 bin/agent-claude                    claude run
 bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap
@@ -46,7 +46,7 @@ bin/agent-route                     claude models run
 bin/agent-run                       agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance
 bin/agent-status                    agy-status lifecycle run
 bin/agent-stop                      chain-admission-2 chain-replace-pm run
-bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
+bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope
 bin/agent-tell                      run
 bin/agent-watch                     run
 bin/agent-wait                      wait
@@ -56,7 +56,7 @@ lib/agy_ask_mcp.py                  agy-edit-only
 lib/brief.py                        brief-lint task-ws chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief
 lib/brief_lint.py                   brief-lint chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief
 lib/bugbrief.py                     bugbrief tracker
-lib/pipeline.py                     pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2
+lib/pipeline.py                     pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-scope
 lib/quality.py                      pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2
 share/prompts/*                     pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke
 lib/chain_registry.py               chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 snapshot parallel-acceptance wait
@@ -64,7 +64,7 @@ lib/ci.py                           ci
 lib/claude_procs.py                 agy-status node run
 lib/close.py                        close agy-status snapshot
 lib/codex_proxy.py                  codex-proxy
-lib/config.py                       addendum all-selftest chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance
+lib/config.py                       addendum all-selftest chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope
 lib/flutter-sdk.sh                  cache
 lib/forge-github.sh                 forge prcomments ci check-reuse
 lib/forge-gitlab.sh                 gitlab
@@ -82,12 +82,12 @@ lib/runstatus.py                    agy-status chain-cli chain-flow chain-peak c
 lib/safefile.py                     chain-cli chain-flow chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse node run
 lib/snapshot.py                     snapshot agy-status run
 lib/status_archive.py               status-archive
-lib/task-check.sh                   check-reuse forge task-ws
+lib/task-check.sh                   check-reuse forge task-ws check-scope
 lib/task-ci.sh                      ci tracker
 lib/task-close.sh                   close
-lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
+lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope
 lib/task-done.sh                    status-archive forge gitlab task-ws tracker
-lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse chain-rebase
+lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse chain-rebase check-scope
 lib/task-start.sh                   run ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse
 lib/task-ws.sh                      task-ws forge gitlab check-reuse run
 lib/tokencap.py                     tokencap

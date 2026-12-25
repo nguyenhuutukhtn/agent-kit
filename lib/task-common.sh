@@ -89,7 +89,16 @@ run_repo_check() {
     local lock_class=other
     if [[ -n $label && $(cd "$check_cwd" && config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
     if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
-    if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
+    local tc_reused=
+    if [[ -n $label ]] && python3 "$lib/pipeline.py" verify-reused "$check_cwd" "$(cd "$check_cwd" && config repo.typecheck 2>/dev/null)" 2>/dev/null; then
+        tc_reused=1
+        # fd 4 is the caller's real stdout (run_check_log), so the line shows without --verbose.
+        if { true >&4; } 2>/dev/null; then echo "typecheck ok (reused)" >&4; else echo "typecheck ok (reused)"; fi
+    fi
+    export AGENT_TYPECHECK_REUSED=$tc_reused
+    task_base_sha=${check_scope_sha:-}
+    [[ -n $task_base_sha ]] || task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null) || task_base_sha=
+    if [[ -n $task_base_sha ]]; then
         (cd "$check_cwd" && AGENT_NOTIFY=0 AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
     else
         (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_NOTIFY=0 AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
