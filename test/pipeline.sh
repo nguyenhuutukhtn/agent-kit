@@ -150,5 +150,17 @@ rm -f okfile
 ok "changed tree + failing Verify stops before review" "$([[ $rvf_rc -eq 0 && $rvf_rerun_rc -eq 6 && $rvf_ok -eq 1 ]] && echo 1 || echo 0)"
 
 
+# Prompt scope: rendered code and fix prompts carry the scope rule and the resolved report path
+ps_ok=1
+printf '{"id":"PS1","brief":"b","base":"main"}' > "$T/ps-ctx.json"
+for f in code fix; do
+  python3 "$SOURCE/lib/pipeline.py" render-prompt "$f" "$SOURCE" "$T/ps-$f.prompt" "$T/ps-ctx.json" || ps_ok=0
+  grep -q 'docs/reports/PS1.md' "$T/ps-$f.prompt" || ps_ok=0
+done
+grep -q 'Do the Output items only' "$T/ps-code.prompt" || ps_ok=0
+grep -q 'Gaps' "$T/ps-code.prompt" || ps_ok=0
+grep -q 'Change only what a finding names' "$T/ps-fix.prompt" || ps_ok=0
+ok "code and fix prompts contain scope rule and report path" "$ps_ok"
+
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"
 exit "$FAIL"
