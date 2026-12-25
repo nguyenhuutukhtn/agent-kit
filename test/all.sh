@@ -96,6 +96,7 @@ statusline	bash test/statusline.sh
 addendum	bash test/addendum.sh
 init-block	bash test/init-block.sh
 codex-proxy	bash test/codex-proxy.sh
+codex-loopback	bash test/codex-loopback.sh
 check-reuse	bash test/check-reuse.sh
 check-scope	bash test/check-scope.sh
 all-selftest	bash test/all-selftest.sh

@@ -24,7 +24,7 @@ PEAK_DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 
 ROLES = {"coding", "review", "research", "qc"}
 HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
-CONSTRAINTS = {"verify_one_command_per_line", "no_localhost", "no_shell_probe", "small_patches"}
+CONSTRAINTS = {"verify_one_command_per_line", "no_shell_probe", "small_patches"}
 ENUMS = {
     "tool": {"opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
     "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},

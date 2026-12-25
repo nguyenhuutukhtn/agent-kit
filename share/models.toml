@@ -19,7 +19,7 @@
 #   launch      command template; {ID} {effort} {minutes} are filled in
 #   prompt_addendum         appended to every prompt for this model
 #   prompt_addendum_review  appended only for --role review
-#   constraints subset of verify_one_command_per_line, no_localhost, no_shell_probe, small_patches
+#   constraints subset of verify_one_command_per_line, no_shell_probe, small_patches
 #   ask_first   true when the user must approve each launch
 #   tool_default  optional bool; when true, models pool uses this row when --model is omitted (at most one per tool)
 #   status      active | paused | removed
@@ -80,7 +80,7 @@ minutes_L = 90
 launch = "agent-codex {ID} --model gpt-6.1-terra --effort {effort} --minutes {minutes}"
 prompt_addendum = ""
 prompt_addendum_review = ""
-constraints = ["no_localhost"]
+constraints = []
 ask_first = false
 status = "active"
 until = ""
@@ -100,7 +100,7 @@ minutes_L = 90
 launch = "agent-codex {ID} --model gpt-6.1-sol --effort {effort} --minutes {minutes}"
 prompt_addendum = ""
 prompt_addendum_review = ""
-constraints = ["no_localhost"]
+constraints = []
 ask_first = false
 status = "active"
 until = ""
@@ -120,7 +120,7 @@ minutes_L = 45
 launch = "agent-codex {ID} --model gpt-6-luna --effort {effort} --minutes {minutes}"
 prompt_addendum = ""
 prompt_addendum_review = ""
-constraints = ["no_localhost"]
+constraints = []
 ask_first = false
 status = "active"
 until = ""
@@ -140,7 +140,7 @@ minutes_L = 90
 launch = "agent-codex {ID} --model gpt-6-astra --effort {effort} --minutes {minutes}"
 prompt_addendum = ""
 prompt_addendum_review = ""
-constraints = ["no_localhost"]
+constraints = []
 ask_first = true
 status = "active"
 until = ""

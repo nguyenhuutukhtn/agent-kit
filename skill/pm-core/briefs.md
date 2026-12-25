@@ -168,7 +168,7 @@
   (BF-05 run 1: 8/11 hide tests only called `formatQty`). Hide/mask tests also assert the unhidden render shows the digits.
 - UI briefs carry a `Reuse` header line naming the shared components the worker must use, so the worker builds states
   and navigation from existing pieces instead of hand-rolling them.
-- Workers have no network: when a task adds a dependency, the PM installs it (exact version) before launch and the
+- Do not rely on worker network (Codex has none by default; jailed workers share the host network): when a task adds a dependency, the PM installs it (exact version) before launch and the
   brief says never to run `pnpm install`/`add` (a forced install wipes shared node_modules).
 - Deleting CSS rules as "unused": Verify must run a whole-word class grep over all source files (`grep -rnw '<class>'
   <src> --include='*.tsx' --include='*.ts'`) for every deleted selector and fail on any hit; a PM survey grep is not
