@@ -1,0 +1,9 @@
+$ agent-asking --help
+exit 2
+
+$ agent-asking no arguments
+exit 2
+usage: agent-asking <ID>
+
+$ agent-asking unknown flag
+exit 2

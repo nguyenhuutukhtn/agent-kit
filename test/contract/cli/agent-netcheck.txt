@@ -1,0 +1,11 @@
+$ agent-netcheck --help
+exit 2
+usage: agent-netcheck <ID> <name>
+
+$ agent-netcheck no arguments
+exit 2
+usage: agent-netcheck <ID> <name>
+
+$ agent-netcheck unknown flag
+exit 2
+usage: agent-netcheck <ID> <name>

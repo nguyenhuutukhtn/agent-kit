@@ -1,0 +1,11 @@
+$ agent-port-stop --help
+exit 2
+bad port: --help
+
+$ agent-port-stop no arguments
+exit 2
+usage: agent-port-stop <port>
+
+$ agent-port-stop unknown flag
+exit 2
+bad port: --zzz-unknown

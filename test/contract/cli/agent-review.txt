@@ -1,0 +1,11 @@
+$ agent-review --help
+exit 2
+usage: agent-review <PR> <findings-file> [--reviewer NAME]
+
+$ agent-review no arguments
+exit 2
+usage: agent-review <PR> <findings-file> [--reviewer NAME]
+
+$ agent-review unknown flag
+exit 2
+usage: agent-review <PR> <findings-file> [--reviewer NAME]

@@ -1,0 +1,11 @@
+$ agent-route --help
+exit 2
+usage: agent-route <ID> <findings-file> [--minutes N]
+
+$ agent-route no arguments
+exit 2
+usage: agent-route <ID> <findings-file> [--minutes N]
+
+$ agent-route unknown flag
+exit 2
+usage: agent-route <ID> <findings-file> [--minutes N]

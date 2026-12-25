@@ -1,0 +1,16 @@
+$ agent-quota --help
+exit 0
+usage: quota.py [-h] [--pool POOL] [--json] [--gate POOL PCT]
+
+options:
+  -h, --help       show this help message and exit
+  --pool POOL
+  --json
+  --gate POOL PCT
+
+$ agent-quota no arguments
+SKIPPED
+$ agent-quota unknown flag
+exit 2
+usage: quota.py [-h] [--pool POOL] [--json] [--gate POOL PCT]
+quota.py: error: unrecognized arguments: --zzz-unknown

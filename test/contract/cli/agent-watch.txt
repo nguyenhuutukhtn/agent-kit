@@ -1,0 +1,17 @@
+$ agent-watch --help
+exit 2
+usage: safefile.py [-h] --root ROOT [--launcher LAUNCHER]
+                   {read,append,write,publish,tail,mtime,remove} names
+                   [names ...]
+safefile.py: error: the following arguments are required: names
+
+$ agent-watch no arguments
+exit 1
+bin/agent-watch: line N: 1: usage: agent-watch <ID>
+
+$ agent-watch unknown flag
+exit 2
+usage: safefile.py [-h] --root ROOT [--launcher LAUNCHER]
+                   {read,append,write,publish,tail,mtime,remove} names
+                   [names ...]
+safefile.py: error: the following arguments are required: names
