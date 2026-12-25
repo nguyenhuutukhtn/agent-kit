@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Acceptance tests for repo.check_ignore_paths, check record reuse (manual check, pr, chain) and the fix round running Verify lines only.
 export AGENT_NOTIFY=0

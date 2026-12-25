@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline escalation selection and fix-round-1 route pick
 export AGENT_KIT_JAIL=off
 set -uo pipefail

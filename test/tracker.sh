@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Offline acceptance tests for `lib/tracker.py` and `agent-task done` Meegle tracker sync.
 export AGENT_NOTIFY=0

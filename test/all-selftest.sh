@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 set -eu
 export AGENT_KIT_JAIL=off
 unset AGENT_TASK_BASE AGENT_TEST_ALL AGENT_TEST_DRY AGENT_TEST_JOBS AGENT_TEST_CHECK_MAP
@@ -21,8 +22,9 @@ grep -q '^ALL PASS 2 suites ' "$t/pass" && ! grep -q '^SELECT ' "$t/pass" || fai
 a=$(cat "$t/first"); b=$(cat "$t/second")
 [ "$a" != "$b" ] && [ ! -e "$(dirname "$a")" ] && [ ! -e "$(dirname "$b")" ] || fail 'temporary directories'
 status=0
-AGENT_TEST_SUITES="notifier${tab}notify-send hello" bash test/all.sh >"$t/notify" || status=$?
-[ "$status" = 1 ] && grep -q '^RED: notify-guard$' "$t/notify" && grep -q 'notify-send <hello>' "$t/notify" || fail 'notification guard'
+AGENT_TEST_SUITES="notifier${tab}notify-send hello
+player${tab}paplay x" bash test/all.sh >"$t/notify" || status=$?
+[ "$status" = 1 ] && grep -q '^RED:.* notify-guard$' "$t/notify" && grep -q '\[notifier\] notify-send <hello>' "$t/notify" && grep -q '\[player\] paplay <x>' "$t/notify" || fail 'notification guard'
 # Remove the retained guard run after checking its output.
 find "$t" -type d -name 'agent-tests.*' -prune -exec rm -rf {} \;
 suites="one${tab}sleep 1
@@ -58,6 +60,7 @@ AGENT_TEST_CHECK_MAP=1 bash test/all.sh || fail 'repo suite-map guard'
 realmap="$t/realmap"
 mkdir -p "$realmap/test" "$realmap/lib"
 cp test/all.sh "$realmap/test/all.sh"
+cp test/quiet.sh "$realmap/test/quiet.sh"
 cp test/suite-map.txt "$realmap/test/suite-map.txt"
 cp lib/config.py "$realmap/lib/config.py"
 cp .agent-kit.toml "$realmap/.agent-kit.toml"
@@ -75,6 +78,7 @@ grep -q '^SELECT 1/[0-9][0-9]* suites .*: all-selftest$' "$t/sel-realmap" || fai
 repo="$t/selrepo"
 mkdir -p "$repo/test/fixtures" "$repo/lib" "$repo/bin" "$repo/share" "$repo/docs"
 cp test/all.sh "$repo/test/all.sh"
+cp test/quiet.sh "$repo/test/quiet.sh"
 cp lib/config.py "$repo/lib/config.py"
 cat >"$repo/.agent-kit.toml" <<'TOML'
 [repo]
@@ -83,6 +87,7 @@ TOML
 cat >"$repo/test/suite-map.txt" <<'MAP'
 test/all.sh all
 test/fake_agent.sh all
+test/quiet.sh all
 test/fixtures/* all
 test/suite-map.txt alpha
 test/*.test.js node

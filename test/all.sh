@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Run the repository's check suites with isolated temporary directories.
 export AGENT_KIT_JAIL=off
 set -u
@@ -9,12 +10,12 @@ rundir=$(mktemp -d "${TMPDIR:-/tmp}/agent-tests.XXXXXX") || exit 1
 mkdir -p "$rundir/guard"
 export AGENT_NOTIFY=0
 export AGENT_TEST_NOTIFY_LOG="$rundir/notify-calls.log"
-for notifier in notify-send osascript; do
+for notifier in notify-send osascript paplay pw-play canberra-gtk-play aplay play; do
     cat >"$rundir/guard/$notifier" <<'STUB'
 #!/usr/bin/env bash
-printf '%s' "${0##*/}" >> "$AGENT_TEST_NOTIFY_LOG"
-printf ' <%s>' "$@" >> "$AGENT_TEST_NOTIFY_LOG"
-printf '\n' >> "$AGENT_TEST_NOTIFY_LOG"
+args=''; for a in "$@"; do args="$args <$a>"; done
+printf '[%s] %s%s\n' "${AGENT_TEST_SUITE:-?}" "${0##*/}" "$args" >> "$AGENT_TEST_NOTIFY_LOG"
+exit 99
 STUB
     chmod +x "$rundir/guard/$notifier"
 done
@@ -381,7 +382,7 @@ pids=() names=() starts=()
 run_suite() {
     local name=$1 command=$2 idx=$3
     mkdir -p "$rundir/tmp-$idx"
-    ( export TMPDIR="$rundir/tmp-$idx"; nice -n 10 bash -c "$command" ) >"$rundir/$name.log" 2>&1
+    ( export TMPDIR="$rundir/tmp-$idx" AGENT_TEST_SUITE="$name"; nice -n 10 bash -c "$command" ) >"$rundir/$name.log" 2>&1
     printf '%s\n' "$?" >"$rundir/status-$idx"
 }
 collect() {

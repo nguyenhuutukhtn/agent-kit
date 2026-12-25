@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 set -uo pipefail
 export AGENT_KIT_JAIL=auto  # the line above satisfies the suite-wide check; this suite stubs agent-run and tests the probe path
@@ -151,8 +152,19 @@ for option in review edit; do
     agy_check no || fail "agy jail $option args"
     echo "ok agy jail $option"
 done
-for file in "$HERE"/test/*.sh; do
-    [[ "${file##*/}" == jail.sh ]] && continue
-    grep -q '^export AGENT_KIT_JAIL=off' "$file" || fail "missing jail override: $file"
-done
+# Every test/*.sh must source quiet.sh within its first two lines (fake_agent.sh is a worker, not a test).
+quiet_missing() {
+    local file
+    for file in "$1"/*.sh; do
+        case "${file##*/}" in quiet.sh|fake_agent.sh) continue ;; esac
+        head -n 2 "$file" | grep -q 'quiet\.sh' || echo "${file##*/}"
+    done
+}
+missing=$(quiet_missing "$HERE/test")
+[[ -z "$missing" ]] || fail "missing quiet.sh source in first two lines: $missing"
+mkdir -p "$T/quietcase"
+printf '#!/usr/bin/env bash\n. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"\n' >"$T/quietcase/good.sh"
+printf '#!/usr/bin/env bash\nset -e\necho no-source\n' >"$T/quietcase/nosource-test.sh"
+[[ $(quiet_missing "$T/quietcase") == nosource-test.sh ]] || fail 'quiet.sh check does not name a test missing the source'
+echo 'ok quiet.sh source check'
 echo 'jail wrapper tests passed'
