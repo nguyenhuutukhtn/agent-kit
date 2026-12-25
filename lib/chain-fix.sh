@@ -1,4 +1,28 @@
 # agent-chain module: coder runs and fix-round routing. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+# Fingerprint of the working tree (tracked diff plus untracked files, build/logs ignored): did a worker change anything?
+tree_fingerprint() {
+    python3 - "$PRIVATE/repos.json" "${WORKTREE:-.}" <<'PYFP'
+import hashlib, json, os, subprocess, sys
+try: repos = [r['worktree'] for r in json.load(open(sys.argv[1]))]
+except (OSError, ValueError, KeyError, TypeError): repos = []
+h = hashlib.sha1()
+for wt in repos or [sys.argv[2]]:
+    ex = ['--', '.', ':(exclude)build/logs']
+    h.update(subprocess.run(['git', '-C', wt, 'diff', 'HEAD'] + ex, capture_output=True).stdout)
+    for name in sorted(subprocess.run(['git', '-C', wt, 'ls-files', '-o', '--exclude-standard', '-z'] + ex, capture_output=True).stdout.split(b'\0')):
+        if not name: continue
+        h.update(name)
+        try: h.update(open(os.path.join(wt, os.fsdecode(name)), 'rb').read())
+        except OSError: pass
+print(h.hexdigest())
+PYFP
+}
+# A worker killed by its cap (124) that changed the tree since $1 (a fingerprint) goes on to Verify.
+cap_continue() {
+    [[ $(tree_fingerprint) != "$1" ]] || return 1
+    echo "Worker hit its cap (exit 124) with a changed tree; continuing to Verify" >> "$LOG"
+    CAP_CONTINUED=1
+}
 # Run a coder command JSON file with HELD question monitoring and post-exit answer resume.
 run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 = edge (optional), $4 = clear_stale_ask (1|0)
     local cmd_json=$1 phase_name=$2 stage_edge=${3:-__NULL__} clear_ask=${4:-0}
@@ -8,6 +32,8 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
     fi
     p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge "$stage_edge" --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
     python3 "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
+    local fp_before; fp_before=$(tree_fingerprint)
+    CAP_CONTINUED=0
     while true; do
         python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1])); os.execvp(argv[0], argv)' "$cmd_json" >>"$LOG" 2>&1 &
         CODER_PID=$!
@@ -79,6 +105,8 @@ PYRES
         fi
         break
     done
+    # A worker killed by its wall-clock cap after editing still gets judged by Verify; an unchanged tree stays a failure.
+    if [[ $CODER_EXIT -eq 124 ]] && cap_continue "$fp_before"; then CODER_EXIT=0; fi
     return "$CODER_EXIT"
 }
 

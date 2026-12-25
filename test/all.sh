@@ -45,6 +45,7 @@ gitlab	bash test/gitlab.sh
 claude	bash test/claude.sh
 chain-cli	bash test/chain-cli.sh
 chain-flow	bash test/chain-flow.sh
+chain-verify-output	bash test/chain-verify-output.sh
 chain-peak	bash test/chain-peak.sh
 chain-ready	bash test/chain-ready.sh
 chain-owns-soft	bash test/chain-owns-soft.sh

@@ -22,7 +22,7 @@ def generated(path):
   or rest.startswith('.route.')
   or rest.endswith('.check.txt')
   or rest.endswith('.prompt')
-  or rest in ('.pm', '.ask', '.answer', '.log', '.out', '.brief.md', '.detach.log', '.killed')
+  or rest in ('.pm', '.ask', '.answer', '.log', '.out', '.brief.md', '.detach.log', '.killed', '.verify.log', '.verify-fail.txt')
  )
 result={}; outside=[]
 for entry in repos:
