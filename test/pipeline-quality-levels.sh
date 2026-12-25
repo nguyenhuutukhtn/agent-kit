@@ -98,7 +98,7 @@ max_file_lines = 4
 max_function_lines = 100
 duplicate_lines = 10
 literal_count = 1
-exclude_paths = ["excluded/*", "build/*", ".agent-kit.toml"]
+exclude_paths = ["excluded/*", "build/*", "docs/reports/*", ".agent-kit.toml"]
 checklist = "docs/custom-checklist.md"
 TOML
     cat > docs/custom-checklist.md <<'MD'

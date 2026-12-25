@@ -234,6 +234,8 @@ case "$name" in
             printf '%b' "$FAKE_CODER_REPORT" > "build/logs/$id.out"
             # the acceptance gate wants an Outside Owns line; fixtures that do not set one get "none"
             grep -qi 'Outside Owns:' "build/logs/$id.out" || printf 'Outside Owns: none\n' >> "build/logs/$id.out"
+            # the gate also requires the coder report file; FAKE_CODER_NO_REPORT_FILE=1 leaves it absent
+            if [[ -z ${FAKE_CODER_NO_REPORT_FILE:-} && ! -e "docs/reports/$id.md" ]]; then mkdir -p docs/reports; cp "build/logs/$id.out" "docs/reports/$id.md"; fi
         fi
         exit "${FAKE_CODER_EXIT:-0}"
         ;;
@@ -267,7 +269,7 @@ reset_repo() {
     unset FAKE_TASK_CHECK_FAIL FAKE_FIX_TOUCH FAKE_TEST_SLEEP FAKE_TEST_VERDICT FAKE_TEST_VERDICT_2 FAKE_TEST_VERDICT_3
     unset FAKE_REVIEW_GATE FAKE_REVIEW_SLEEP FAKE_REVIEW_VERDICT FAKE_REVIEW_VERDICT_2 FAKE_REVIEW_VERDICT_3
     unset FAKE_QUALITY_VERDICT FAKE_QUALITY_VERDICT_2
-    unset FAKE_CODER_SLEEP FAKE_CODER_ASK_NOWAIT FAKE_CODER_TOUCH_ON_RESUME FAKE_CODER_REPORT FAKE_CODER_EXIT
+    unset FAKE_CODER_SLEEP FAKE_CODER_ASK_NOWAIT FAKE_CODER_TOUCH_ON_RESUME FAKE_CODER_REPORT FAKE_CODER_NO_REPORT_FILE FAKE_CODER_EXIT
     unset FAKE_ROUTE_PICK_SCRIPT FAKE_PICK_ASK_CODE
 }
 

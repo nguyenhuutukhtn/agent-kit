@@ -58,11 +58,29 @@ def number(name, default):
         return float(default)
 
 
+def child_env(held):
+    env = {k: v for k, v in os.environ.items() if k not in ('AGENT_HOSTLOCK_STATUS', 'AGENT_HOSTLOCK_MAX_WAIT')}
+    env['AGENT_HOSTLOCK_HELD'] = ':'.join(held)
+    return env
+
+
+def run_child(command, env):
+    result = subprocess.run(command, env=env).returncode
+    return 128 - result if result < 0 else result
+
+
 def main(args):
     if len(args) < 4 or args[0] != 'run' or not re.fullmatch(r'[A-Za-z0-9._-]+', args[1]) or args[2] != '--':
         print('usage: hostlock.py run NAME -- COMMAND...', file=sys.stderr)
         return 2
     name = args[1]
+    held = [h for h in os.environ.get('AGENT_HOSTLOCK_HELD', '').split(':') if h]
+    if name in held:  # nested run inside our own hold: waiting would deadlock on ourselves
+        try:
+            return run_child(args[3:], child_env(held))
+        except OSError as exc:
+            print(f'hostlock: {exc}', file=sys.stderr)
+            return 127
     directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks')
     os.makedirs(directory, exist_ok=True)
     if os.path.islink(directory):
@@ -126,8 +144,7 @@ def main(args):
             except OSError:
                 pass
             try:
-                result = subprocess.run(args[3:]).returncode
-                return 128 - result if result < 0 else result
+                return run_child(args[3:], child_env(held + [name]))
             except OSError as exc:
                 print(f'hostlock: {exc}', file=sys.stderr)
                 return 127

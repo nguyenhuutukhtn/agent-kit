@@ -2923,6 +2923,10 @@ def main(argv: list[str]) -> int:
         read_names: list[str] = []
         best_missing: list[str] | None = None
         outside_reason = ""
+        report_files = [(label, full) for label, full in files[1:] if full is not None]
+        if report_files and extract_output_bullets(brief_text) and not any(os.path.exists(full) for _label, full in report_files):
+            print("Report file missing: " + " or ".join(label for label, _full in report_files) + ". Files read: " + ", ".join(label for label, _full in files))
+            return 1
         for label, full in files:
             read_names.append(label)
             if full is None:

@@ -55,7 +55,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 ## Acceptance Gate
 
 - Mapping rule: map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (a file path, line reference, or code span; bare words such as `verified`, `tested`, or `passed` do not count) and none marked not done.
-- If the brief contains `## Output` items, the coder report (`build/logs/<ID>.out`) plus the report file `<pm_dir>/reports/<ID>.md` (or the report path the brief names) are checked against this rule (scoping to the report's Output section when present); a mapping found in either passes.
+- If the brief contains `## Output` items, the report file is required and the mapping is checked against it (and the coder report `build/logs/<ID>.out`, scoping to the report's Output section when present); a mapping in `.out` alone does not pass. The report file: `<pm_dir>/reports/<ID>.md`, or the path the brief names (any named path that exists counts); if none exists the gate fails naming the path(s). A coding-role `agent-claude` run (resumed or fresh fix round) appends to an existing `<ID>.out` after a `--- resumed turn ---` marker instead of replacing it; fix workers append a `## Fix round N` section to the report and never delete items.
 - A missing report, missing/unmapped item, item marked not done, or placeholder-only entry fails the acceptance gate—naming the missing item, stating the mapping rule, and naming the files read—and ends the chain in `NEEDS-PM`, never `READY`.
 - After a gate failure, `--rerun <ID> --from gate` re-runs only the gate and, if it passes, continues to Verify and review without relaunching the coder; `--rerun <ID> --from verify` runs the gate first.
 
