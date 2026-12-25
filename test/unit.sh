@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Run all stdlib unittest tests of the agentkit package (agentkit/tests). Exit non-zero on any failure.
 set -u
