@@ -58,6 +58,7 @@ DEFAULTS = {
     "review.cap_minutes": 0,
     "review.shell": True,
     "chain.max_fix_rounds": 1,
+    "chain.catch_up": "auto",
     "verify.max_suites": 4,
     "verify.parallel": 3,
     "verify.retry_max_minutes": 3,
@@ -105,6 +106,7 @@ ENUMS = {
     "pr.body": {"short", "full"},
     "review.post": {"inline", "summary", "none"},
     "tracker.kind": {"", "meegle"},
+    "chain.catch_up": {"auto", "merge", "rebase", "off"},
 }
 ROUTING_ROLES = ("coding", "review", "research", "qc")
 ROUTING_KEYS = {

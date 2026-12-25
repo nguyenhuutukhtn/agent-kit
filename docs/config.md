@@ -35,6 +35,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | sandbox.jail_hide | [] | Existing absolute or `~/` paths, without `..` components, hidden in the jail after writable mounts. |
 | caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
 | hostlock.selftest | false | Marks this repo as an agent-kit self-test repo: its `agent-task check` and chain Verify queue behind other repos for the shared `heavy` host lock. Waiting longer than `AGENT_HOSTLOCK_STARVE_SECONDS` (default 1800) restores its normal FIFO turn. |
+| chain.catch_up | "auto" | How `agent-chain` catches a branch behind `origin/<base>` up before Verify: `auto` merges `origin/<base>` into a pushed branch (the remote has a branch of the same name, or it has an upstream; no history rewrite) and rebases an unpushed one; `merge` and `rebase` force that method; `off` skips catch-up (`agent-task pr` still refuses a behind branch). Other values are a config error. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | review.target_minutes | 10 | Positive soft review target in minutes; must be below the review cap. |

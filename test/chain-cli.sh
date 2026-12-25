@@ -132,4 +132,23 @@ if case_wanted 'chain stops on red verify | verify fails twice needs-pm'; then
 reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0
 name='verify fails twice needs-pm'; check test "$code" -eq 6; check test "$(cat "$T/check-count")" -eq 2
 fi
+if case_wanted 'repo config chain.catch_up off skips catch-up'; then
+reset_case
+git init -q --bare "$T/bare-catchup.git"
+git remote set-url origin "$T/bare-catchup.git"
+git push -q --force "$T/bare-catchup.git" main:main
+git checkout -qb task-catchup
+printf 'task\n' > tracked; git commit -qam 'task work'
+git checkout -q main
+printf 'base\n' >> tracked; git commit -qam 'main moves'
+git update-ref refs/remotes/origin/main main
+git push -q --force "$T/bare-catchup.git" main:main
+git checkout -q task-catchup
+printf '[chain]\ncatch_up = "off"\n' > .agent-kit.toml
+export AGENT_TEST_REAL_CONFIG=1
+before=$(git rev-parse HEAD); makebrief 'true'; run_chain
+name='repo .agent-kit.toml chain.catch_up=off skips catch-up'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'catch-up off (chain.catch_up)'; check test "$(git rev-parse HEAD)" = "$before"; check not_contains build/logs/task.chain.md 'Rebase:'
+unset AGENT_TEST_REAL_CONFIG; rm -f .agent-kit.toml; git checkout -q main; git branch -qD task-catchup
+fi
 suite_done
