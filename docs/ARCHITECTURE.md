@@ -4,7 +4,7 @@ The rules every change follows. Status markers: **now** = true in the code today
 (`docs/refactor-plan.md`, slices R0-R7) is taking the code. New code follows the target; old code moves when its slice
 runs. A slice that changes the structure updates this file in the same PR.
 
-Enforced by `agentkit/tests/test_architecture.py` (AK-arch-guard): a rule marked *(checked)* fails `bash test/unit.sh`.
+Enforced by `agentkit/tests/test_architecture.py` (AK-arch-guard): a rule marked *(checked)* fails `bash test/unit.sh`. Baseline of today's offenders: `agentkit/tests/architecture_baseline.json`; lower it with `python3 -m agentkit.tests.arch_guard --rewrite-baseline` (refuses to raise a number).
 
 ## Principles
 
