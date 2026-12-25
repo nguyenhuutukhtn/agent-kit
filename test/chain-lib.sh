@@ -169,7 +169,7 @@ status = "active"
 TOML
 mkdir -p "$T/old-install/bin" "$T/old-install/lib" "$T/old-install/share"
 cp "$SOURCE/bin/agent-chain" "$T/old-install/bin/agent-chain"
-cp "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$T/old-install/lib/"
+cp "$SOURCE"/lib/chain-*.sh "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$T/old-install/lib/"
 python3 - "$SOURCE/share/models.toml" "$T/old-install/share/models.toml" <<'PYOLD'
 import re, sys
 text = open(sys.argv[1]).read()

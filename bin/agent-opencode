@@ -357,9 +357,11 @@ WT_CHANGED=
 if [[ -n "$SHELL_ON" ]]; then
     WT_AFTER=$(wt_state) || WT_AFTER=unreadable
     if [[ "$WT_AFTER" != "$WT_BEFORE" ]]; then
-        WT_CHANGED=$(python3 - "$WT_BEFORE" "$WT_AFTER" <<'PY'
+        WT_SNAP=$(mktemp -d) || exit 2
+        printf '%s' "$WT_BEFORE" > "$WT_SNAP/before"; printf '%s' "$WT_AFTER" > "$WT_SNAP/after"
+        WT_CHANGED=$(python3 - "$WT_SNAP/before" "$WT_SNAP/after" <<'PY'
 import sys
-b, a = (set(t.split('\n')) for t in sys.argv[1:])
+b, a = (set(open(p).read().split('\n')) for p in sys.argv[1:])
 paths = set()
 for x in a ^ b:
     f = x.split('\t')
@@ -370,6 +372,7 @@ for x in a ^ b:
 print(', '.join(sorted(paths, key=lambda p: (p != 'HEAD', p))) or 'tracked diff changed')
 PY
 )
+        rm -rf "$WT_SNAP"
         [[ -n "$WT_CHANGED" ]] || WT_CHANGED='worktree state changed'
     fi
 fi

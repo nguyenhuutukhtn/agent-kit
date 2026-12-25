@@ -1,6 +1,7 @@
 Implement {{brief}} for task {{id}} (base: origin/{{base}}).
 Read the brief and find the code yourself.
-Map every Output bullet in the brief to concrete evidence in your report (build/logs/{{id}}.out).
+Do the Output items only, with the simplest change that satisfies Acceptance: no extra features, options or edge cases beyond them. A gap or idea goes under a `Gaps` heading in the report, not into code.
+Write the report to docs/reports/{{id}}.md; it must exist at task end and map every Output bullet to concrete evidence. A missing report is never a reason to ask the PM.
 Run only the focused Verify commands (agent-brief verify {{id}}), never the full repository check.
 Never edit docs/STATUS.md or docs/token_log.md.
 Leave all changes uncommitted.

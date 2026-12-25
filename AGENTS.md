@@ -4,6 +4,7 @@ A PM session (pm-core loaded) follows pm-core; of these notes only the test, bas
 
 - Tests: `bash test/all.sh` (default 2 jobs; set `AGENT_TEST_JOBS` to change it; `AGENT_TEST_ALL=1` forces the full list when `AGENT_TASK_BASE` is set). Each suite must finish within 60 s, except `test/run.sh` (about 120 s on the host) and the `test/chain-*.sh` suites (each under 120 s); a worker's sandbox cannot run the full check, so the PM runs it once on the host.
 - Chain tests are split by topic into `test/chain-*.sh` (shared fixture `test/chain-lib.sh`), each with its own state, so one can run alone and `test/all.sh` runs them in parallel (`AGENT_TEST_JOBS=4`). Run one case or a name pattern with `CHAIN_CASE='<glob>' bash test/chain-<topic>.sh` (matches the case names, parameterized ones expanded, e.g. `CHAIN_CASE='stop chain'`; a pattern matching no case in that suite exits 3). A new chain case must wait on its condition, not on a fixed sleep or fixed-budget poll, and must not rely on an earlier case's state (`reset_case` starts clean).
+- `bin/agent-chain` is split into sourced stage modules `lib/chain-<stage>.sh` (common, verify, tree, fix, rebase, test, review, quality, flow, loop); each file stays at most 800 lines. Layout: `docs/chain.md` "Code layout".
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - A new `test/*.sh` suite needs a line exactly `export AGENT_KIT_JAIL=off` (enforced by `test/jail-wrappers.sh`).
