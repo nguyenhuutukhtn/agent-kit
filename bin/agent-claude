@@ -51,7 +51,7 @@ ADDENDUM=''
 if [[ ${AGENT_KIT_NO_ADDENDUM:-} != 1 ]]; then
     ADDENDUM=$(python3 "$LIB/models.py" addendum --tool claude --model "$MODEL" --role "$ROLE") || { echo 'agent-claude: registry addendum skipped' >&2; ADDENDUM=''; }
 fi
-RULES="You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings as path:line — text and a last VERDICT line.
+RULES="You are a read-only reviewer. Run git in the current working directory, never with -C. Produce the final message in English, with findings one per line as path:line — BLOCK|SHOULD|NOTE: <fix> and a last VERDICT line.
 Check the PM inbox only by prefixing a command you already run: agent-ask $ID --inbox; <command>. Missing information? Run: agent-ask $ID \"<question>\" and use its answer. Filter large output.
 Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
 if [[ $ROLE == coding ]]; then

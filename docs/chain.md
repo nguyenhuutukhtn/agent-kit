@@ -75,6 +75,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
   ```toml
   [chain]
   max_fix_rounds = 1 # default 1; allowed 1..2
+  diverge_growth_pct = 30 # default 30; fix rounds diverge when the diff grows more than this percent
   ```
   Values outside `1..2` or non-integers are rejected with `<file>:<line>: chain.max_fix_rounds: expected 1..2`.
 - Tester `FAIL` consumes a fix round: the coder receives `build/logs/<ID>-test.out`, then `verify`, `test`, and `review` rerun.
@@ -82,6 +83,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
   - With `max_fix_rounds = 2`, a tester `FAIL` after round 1 (or a review `FIX` after a tester-only round 1 that had no prior review findings) skips the findings-count comparison and runs round 2 with the next-higher coding model (passing `build/logs/<ID>-test.out` and any precise review findings); if tester `FAIL` persists after round 2, the chain ends in `NEEDS-PM: tester FAIL after 2 fix rounds`.
 - Review `FIX` with precise `path:line — <fix>` findings consumes a fix round: `verify` and `review` rerun (and `test` reruns if the tree changed).
 - `DESIGN:` findings or imprecise `FIX` verdicts immediately end in `NEEDS-PM`.
+- Review severity: the reviewer (every route) writes one finding per line as `path:line — BLOCK|SHOULD|NOTE: <fix>` and may inspect the whole diff. BLOCK = wrong behaviour, security, broken contract, a brief Output item not met, or a regression; SHOULD/NOTE = everything else (pre-existing issues, improvements outside the brief). Only BLOCK findings make the verdict `FIX` and start a fix round, and the fix prompt carries only them; SHOULD/NOTE from every round are deduplicated into the summary (`Follow-ups (not blocking):`) and `agent-task pr` copies them into the PR body under "Follow-ups (not blocking)". A finding line without a level (old format) counts as BLOCK and the summary says so. When the fix-round cap is spent with BLOCKs left, the chain ends `NEEDS-PM: BLOCK after N fix rounds` with a table (finding, level, round first seen). Each review records the diff size against the base and the BLOCK count; before a fix round the chain ends `NEEDS-PM: fix rounds diverging` when the diff grew more than `chain.diverge_growth_pct` (default 30) over the previous round or the BLOCK count did not drop, and the summary shows a table of round, diff lines, BLOCK count and findings by file.
 - Round 2 on review `FIX` after a review-`FIX` round 1 (when `chain.max_fix_rounds = 2`) runs only if:
   1. findings are precise with no `DESIGN:` finding,
   2. the finding count is strictly fewer than round 1, and

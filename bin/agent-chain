@@ -380,6 +380,8 @@ read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
 MAX_FIX_ROUNDS=$(review_config chain.max_fix_rounds) || exit 2
 LOCK_CLASS=other; [[ $(review_config hostlock.selftest 2>/dev/null) == true ]] && LOCK_CLASS=selftest
 [[ $MAX_FIX_ROUNDS =~ ^[12]$ ]] || MAX_FIX_ROUNDS=1
+DIVERGE_PCT=$(review_config chain.diverge_growth_pct 2>/dev/null) || DIVERGE_PCT=30
+[[ $DIVERGE_PCT =~ ^[0-9]+$ ]] || DIVERGE_PCT=30
 [[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
 [[ -n $REVIEW_TARGET ]] || REVIEW_TARGET=$CONFIG_TARGET
 [[ -n $FIX_MIN ]] || { if [[ ${1:-} == agent-deepseek || ${1:-} == agent-opencode ]]; then FIX_MIN=60; else FIX_MIN=20; fi; }
@@ -399,6 +401,9 @@ LIB="$SCRIPT_ROOT/lib"
 SAFEFILE="$LIB/safefile.py"
 [[ -f $SAFEFILE ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 PRIVATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-chain.XXXXXX") || exit 2
+RLDIR=${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-rl # review-level history; survives --replace-reviewer
+if [[ $REPLACE != 1 && $RERUN != 1 ]]; then rm -rf "$RLDIR"; fi
+mkdir -p "$RLDIR" || exit 2
 LOG=$PRIVATE/log FINDINGS=$PRIVATE/findings OUT=build/logs/$ID-review.out TEST_OUT=build/logs/$ID-test.out
 QUALITY_OUT=build/logs/$ID-quality.out
 QUALITY_FINDINGS=$PRIVATE/quality-findings
@@ -720,7 +725,7 @@ PYUNANS
     p_top --state "$STATE" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; python3 "$LIB/review_levels.py" summary "$RLDIR" "$STATE"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
@@ -2623,20 +2628,21 @@ PYQRESTORE
             finish
         fi
 
+        RL_BLOCKS=0
+        if [[ $VERDICT == PASS || $VERDICT == FIX ]]; then
+            # Severity decides: only BLOCK findings (and unlevelled lines, the safe default) make FIX.
+            RL_OTHER=0 RL_UNLEV=0
+            read -r RL_BLOCKS RL_OTHER RL_UNLEV < <(python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 "$LIB/review_levels.py" classify "$RLDIR" "$FIX_ROUNDS" "$ROOT" "$PRIVATE/repos.json" "$WORKTREE" "$(resolve_base_branch)")
+            RL_BLOCKS=${RL_BLOCKS:-0} RL_OTHER=${RL_OTHER:-0}
+            if (( RL_BLOCKS > 0 )); then VERDICT=FIX
+            elif grep -qE '^([-*] )?DESIGN:|^MISSING:' "$OUT"; then VERDICT=FIX
+            elif [[ $VERDICT == FIX ]] && (( RL_OTHER > 0 )); then VERDICT=PASS; fi
+        fi
         CUR_FINDINGS_COUNT=0
         if [[ $VERDICT == FIX || ( $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX ) ]]; then
             : > "$FINDINGS"
             if [[ $VERDICT == FIX ]]; then
-                python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 -c '
-import re, sys
-for line in open(0, encoding="utf-8", errors="replace"):
-    line = re.sub(r"^(?:[-*] |[0-9]+\. )", "", line.rstrip("\r\n"))
-    m = re.match(r"^`([^`]+)`(.*)$", line)
-    if m:
-        line = m.group(1) + m.group(2)
-    if re.match(r"^(.+):([0-9]+) — (.+)$", line):
-        print(line)
-' > "$FINDINGS"
+                cp "$RLDIR/rl.block" "$FINDINGS" 2>/dev/null || : > "$FINDINGS"
             fi
             if [[ $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX && -s $QUALITY_BLOCK_FILE ]]; then
                 cat "$QUALITY_BLOCK_FILE" >> "$FINDINGS"
@@ -2685,7 +2691,9 @@ PYMISSING
 
         # Fix budget enforcement
         if (( FIX_ROUNDS >= MAX_FIX_ROUNDS )); then
-            if [[ $MAX_FIX_ROUNDS == 1 ]]; then
+            if [[ $VERDICT == FIX && $RL_BLOCKS -gt 0 ]]; then
+                STATE="NEEDS-PM: BLOCK after $MAX_FIX_ROUNDS fix rounds"
+            elif [[ $MAX_FIX_ROUNDS == 1 ]]; then
                 if [[ $TEST_VERDICT == FAIL && $VERDICT != FIX ]]; then
                     STATE='NEEDS-PM: tester FAIL after one fix round'
                 else
@@ -2699,6 +2707,11 @@ PYMISSING
                 fi
             fi
             finish
+        fi
+
+        if DIVERGE_WHY=$(python3 "$LIB/review_levels.py" diverge "$RLDIR" "$DIVERGE_PCT"); then
+            echo "Fix rounds diverging: $DIVERGE_WHY" >> "$LOG"
+            STATE='NEEDS-PM: fix rounds diverging'; finish
         fi
 
         # Build and save fix prompt from template for every fix round

@@ -6,7 +6,7 @@ source "$(cd "$(dirname "$0")" && pwd)/pipeline-lib.sh"
 
 # 10f. max_fix_rounds = 2: tester-only FAIL in round 1 + tester FAIL after round 1 -> runs round 2 escalated coder without findings-count comparison
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
 export FAKE_REVIEW_VERDICT=PASS
 export FAKE_TEST_VERDICT=FAIL
@@ -32,7 +32,7 @@ ok "max_fix_rounds=2: tester FAIL runs round 2 with escalated coder -> READY (2 
 
 # 10g. max_fix_rounds = 2: tester FAIL persists through round 2 -> NEEDS-PM: tester FAIL after 2 fix rounds
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
 export FAKE_REVIEW_VERDICT=PASS
 export FAKE_TEST_VERDICT=FAIL
@@ -45,7 +45,7 @@ ok "max_fix_rounds=2: tester FAIL after round 2 -> NEEDS-PM: tester FAIL after 2
 
 # 10h. max_fix_rounds = 2: round 1 tester-only FAIL (PREV_FINDINGS_COUNT=0), post-round-1 review FIX -> runs round 2 instead of 'did not decrease'
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
 export FAKE_TEST_VERDICT=FAIL
 export FAKE_TEST_VERDICT_2=PASS
