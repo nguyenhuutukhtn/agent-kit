@@ -618,6 +618,34 @@ AGY_POOLS = ("agy-gemini", "agy-claude")
 
 
 def collect_rows(pools):
+    """collect_rows_uncached, reusing per-pool results from AGENT_KIT_QUOTA_CACHE (one orient run)."""
+    path = os.environ.get("AGENT_KIT_QUOTA_CACHE")
+    if not path:
+        return collect_rows_uncached(pools)
+    if os.path.isdir(path):
+        path = os.path.join(path, "quota.json")
+    try:
+        cache = json.loads(Path(path).read_text())
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    missing = [p for p in pools if p not in cache]
+    if missing:
+        got_rows, got_errors = collect_rows_uncached(missing)
+        for pool in missing:
+            cache[pool] = {"rows": [r for r in got_rows if r["pool"] == pool], "error": pool in got_errors}
+        try:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            Path(tmp).write_text(json.dumps(cache))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    rows = [r for p in pools for r in cache[p]["rows"]]
+    return rows, [p for p in pools if cache[p]["error"]]
+
+
+def collect_rows_uncached(pools):
     """Rows for pools, plus the pools whose source failed (one agy read at most)."""
     rows = []
     errors = []
