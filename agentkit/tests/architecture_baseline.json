@@ -2,10 +2,10 @@
  "file_lines": {
   "bin/agent-agy": 1484,
   "bin/agent-run": 1068,
-  "lib/brief_lint.py": 1421,
-  "lib/config.py": 895,
+  "lib/brief_lint.py": 1513,
+  "lib/config.py": 902,
   "lib/models.py": 923,
-  "lib/pipeline.py": 3092,
+  "lib/pipeline.py": 3096,
   "lib/snapshot.py": 896
  },
  "func_lines": {
@@ -15,11 +15,11 @@
   "lib/chain_registry.py::wait": 134,
   "lib/ci.py::main": 194,
   "lib/close.py::pm_usage": 137,
-  "lib/config.py::load_full": 132,
+  "lib/config.py::load_full": 136,
   "lib/config.py::snapshot_manifest": 122,
   "lib/pipeline.py::_extract_shell_commands": 237,
   "lib/pipeline.py::_process_segment": 133,
-  "lib/pipeline.py::main": 349,
+  "lib/pipeline.py::main": 350,
   "lib/prcomments.py::main": 132,
   "lib/task-common.sh::pr_short_body": 367,
   "lib/task-pr.sh::pr_task": 151

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # agent-codex passes sandbox_workspace_write.network_access=true only for modes in sandbox.loopback_modes.
 export AGENT_KIT_JAIL=off
 set -uo pipefail
