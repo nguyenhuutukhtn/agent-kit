@@ -76,7 +76,8 @@ def main(args):
         return 2
     name = args[1]
     held = [h for h in os.environ.get('AGENT_HOSTLOCK_HELD', '').split(':') if h]
-    directory = os.path.realpath(os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks'))
+    configured = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks')
+    directory = os.path.realpath(configured)
     default_directory = os.path.realpath(os.path.join(os.path.expanduser('~/.agent-runs'), 'locks'))
     entry = name + '@' + quote(directory, safe='/')
     # Older hostlock versions recorded a bare name; that only identifies the default lock directory.
@@ -86,8 +87,8 @@ def main(args):
         except OSError as exc:
             print(f'hostlock: {exc}', file=sys.stderr)
             return 127
-    os.makedirs(directory, exist_ok=True)
-    if os.path.islink(directory):
+    os.makedirs(configured, exist_ok=True)
+    if os.path.islink(configured):
         print('hostlock: locks directory must not be a symlink', file=sys.stderr)
         return 2
     queue = os.path.join(directory, name + '.queue')
