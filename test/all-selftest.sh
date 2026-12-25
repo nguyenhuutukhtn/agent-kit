@@ -51,6 +51,44 @@ max_active=$(python3 -c 'import glob, sys; vals = [int(open(p).read().strip()) f
 [ "$max_active" = 2 ] || fail "default jobs expected max concurrency 2, got $max_active"
 ! grep -q '^SELECT ' "$t/defjobs" || fail 'unexpected SELECT without AGENT_TASK_BASE'
 
+# Timing: TIMING line on every run, SLOWEST sorted descending, capped at 10, seconds equal the PASS lines.
+grep -q '^TIMING ' "$t/pass" && grep -q '^TIMING ' "$t/fail" || fail 'TIMING line missing'
+grep -q '^SLOWEST:$' "$t/pass" && grep -q '^  first [0-9]*s pass$' "$t/pass" || fail 'slowest list'
+grep -q '^  bad-suite [0-9]*s fail$' "$t/fail" || fail 'slowest list (fail)'
+tsuites=''
+for n in 1 2 3 4 5 6 7 8 9 10 11; do tsuites="$tsuites${tsuites:+
+}t$n${tab}true"; done
+tsuites="$tsuites
+slow${tab}sleep 2"
+AGENT_TEST_SUITES="$tsuites" AGENT_TEST_JOBS=12 bash test/all.sh >"$t/timing" || fail 'timing run'
+python3 - "$t/timing" <<'PY' || fail 'slowest ordering/limit/consistency'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+passed = dict((m.group(1), int(m.group(2))) for m in (re.match(r'PASS (\S+) (\d+)s$', l) for l in lines) if m)
+i = lines.index('SLOWEST:')
+rows = [re.match(r'  (\S+) (\d+)s pass$', l) for l in lines[i + 1:] if l.startswith('  ')]
+assert all(rows) and len(rows) == 10, rows
+secs = [int(m.group(2)) for m in rows]
+assert secs == sorted(secs, reverse=True), secs
+assert rows[0].group(1) == 'slow', rows[0].group(0)
+assert all(passed[m.group(1)] == int(m.group(2)) for m in rows)
+PY
+dry=$(AGENT_TEST_DRY=1 AGENT_TASK_BASE=HEAD bash test/all.sh) || fail 'dry run'
+printf '%s\n' "$dry" | grep -q '^TIMING ' || fail 'TIMING line missing on dry run'
+# Unit runner: a deliberately failing unit test makes all.sh red; a passing tree is green.
+ur="$t/unitrepo"
+mkdir -p "$ur/test" "$ur/agentkit/tests"
+cp test/unit.sh "$ur/test/unit.sh"
+: >"$ur/agentkit/__init__.py"; : >"$ur/agentkit/tests/__init__.py"
+printf 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n' >"$ur/agentkit/tests/test_ok.py"
+AGENT_TEST_SUITES="unit${tab}bash '$ur/test/unit.sh'" bash test/all.sh >"$t/unit-ok" || fail 'unit runner green case'
+printf 'import unittest\nclass F(unittest.TestCase):\n    def test_bad(self): self.fail("deliberate-unit-failure")\n' >"$ur/agentkit/tests/test_bad.py"
+status=0
+AGENT_TEST_SUITES="unit${tab}bash '$ur/test/unit.sh'" bash test/all.sh >"$t/unit-bad" || status=$?
+[ "$status" = 1 ] && grep -q '^FAIL unit exit ' "$t/unit-bad" && grep -q '^RED: unit$' "$t/unit-bad" && grep -q deliberate-unit-failure "$t/unit-bad" || fail 'failing unit test must turn all.sh red'
+find "$t" -type d -name 'agent-tests.*' -prune -exec rm -rf {} \;
+grep -q '^unit	bash test/unit.sh$' test/all.sh && grep -q '^contract	bash test/contract.sh$' test/all.sh || fail 'unit/contract suites registered in all.sh'
+
 # Real-repo guard: every tracked file under bin/, lib/, share/, test/ is mapped and every map suite exists.
 AGENT_TEST_CHECK_MAP=1 bash test/all.sh || fail 'repo suite-map guard'
 

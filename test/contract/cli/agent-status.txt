@@ -1,0 +1,9 @@
+$ agent-status --help
+exit 2
+
+$ agent-status no arguments
+exit 2
+bad ID: 
+
+$ agent-status unknown flag
+exit 2

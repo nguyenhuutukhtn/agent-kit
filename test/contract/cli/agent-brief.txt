@@ -1,0 +1,14 @@
+$ agent-brief --help
+exit 2
+usage: agent-brief lint <ID>|--brief <path> [--tool agy|codex|deepseek|glm|qwen|claude]
+       agent-brief verify <ID> [n] [--brief <path>]
+
+$ agent-brief no arguments
+exit 2
+usage: agent-brief lint <ID>|--brief <path> [--tool agy|codex|deepseek|glm|qwen|claude]
+       agent-brief verify <ID> [n] [--brief <path>]
+
+$ agent-brief unknown flag
+exit 2
+usage: agent-brief lint <ID>|--brief <path> [--tool agy|codex|deepseek|glm|qwen|claude]
+       agent-brief verify <ID> [n] [--brief <path>]

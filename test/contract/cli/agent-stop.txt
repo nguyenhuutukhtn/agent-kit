@@ -1,0 +1,11 @@
+$ agent-stop --help
+exit 1
+stopped 0 run(s)
+no run file for --help
+
+$ agent-stop no arguments
+SKIPPED
+$ agent-stop unknown flag
+exit 1
+stopped 0 run(s)
+no run file for --zzz-unknown

@@ -1,0 +1,11 @@
+$ agent-glm --help
+exit 2
+agent-kit: not inside a git repository or workspace
+
+$ agent-glm no arguments
+exit 1
+bin/agent-glm: line N: 1: usage: agent-glm <ID> [flags] "<prompt>"
+
+$ agent-glm unknown flag
+exit 2
+agent-kit: not inside a git repository or workspace

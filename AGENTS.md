@@ -3,6 +3,9 @@
 A PM session (pm-core loaded) follows pm-core; of these notes only the test, bash 3.2 and `timeout` rules apply to it.
 
 - Tests: `bash test/all.sh` (default 2 jobs; set `AGENT_TEST_JOBS` to change it; `AGENT_TEST_ALL=1` forces the full list when `AGENT_TASK_BASE` is set). Each suite must finish within 60 s, except `test/run.sh` (about 120 s on the host) and the `test/chain-*.sh` suites (each under 120 s); a worker's sandbox cannot run the full check, so the PM runs it once on the host.
+- Unit tests (stdlib `unittest`, no new dependency) live in `agentkit/tests/`; run them with `bash test/unit.sh` (<10 s).
+- CLI contract snapshots (`bin/agent-*` help/exit codes, `run.json`/`pipeline.json` field types) are in `test/contract/`; check with `bash test/contract.sh`, regenerate with `AGENT_CONTRACT_UPDATE=1 bash test/contract.sh`.
+- `test/all.sh` writes per-suite timing to the `TIMING <file>` path it prints (`name<TAB>seconds<TAB>pass|fail`) and lists the 10 slowest.
 - Chain tests are split by topic into `test/chain-*.sh` (shared fixture `test/chain-lib.sh`), each with its own state, so one can run alone and `test/all.sh` runs them in parallel (`AGENT_TEST_JOBS=4`). Run one case or a name pattern with `CHAIN_CASE='<glob>' bash test/chain-<topic>.sh` (matches the case names, parameterized ones expanded, e.g. `CHAIN_CASE='stop chain'`; a pattern matching no case in that suite exits 3). A new chain case must wait on its condition, not on a fixed sleep or fixed-budget poll, and must not rely on an earlier case's state (`reset_case` starts clean).
 - `bin/agent-chain` is split into sourced stage modules `lib/chain-<stage>.sh` (common, verify, tree, fix, rebase, test, review, quality, flow, loop); each file stays at most 800 lines. Layout: `docs/chain.md` "Code layout".
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
