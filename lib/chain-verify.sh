@@ -6,7 +6,7 @@ verify_setting() { # $1 = config key, $2 = default; a non-integer or missing val
 }
 verify() {
     if [[ $1 == verify ]]; then : | safe_write "$ID.verify.log" || return 1; fi; rm -f "$PRIVATE/verify-detail"
-    python3 "$LIB/verify.py" "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-}" "$PRIVATE/verify-pass.json" "$ROOT/build/logs/$ID.verify.log" "build/logs/$ID.verify.log" "$(verify_setting verify.parallel 3)" "$(verify_setting verify.retry_max_minutes 3)" "$(grep -qiE '^Verify-serial:[[:space:]]*yes' "$BRIEF" 2>/dev/null && echo yes || echo no)" "$LIB/verify_run.py" "$PRIVATE/verify-detail" 
+    python3 "$LIB/verify.py" "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-$(( $(verify_setting verify.lock_wait_minutes 60) * 60 ))}" "$PRIVATE/verify-pass.json" "$ROOT/build/logs/$ID.verify.log" "build/logs/$ID.verify.log" "$(verify_setting verify.parallel 3)" "$(verify_setting verify.retry_max_minutes 3)" "$(grep -qiE '^Verify-serial:[[:space:]]*yes' "$BRIEF" 2>/dev/null && echo yes || echo no)" "$LIB/verify_run.py" "$PRIVATE/verify-detail" 
 }
 
 run_acceptance_gate() {

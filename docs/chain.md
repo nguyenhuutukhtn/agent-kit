@@ -221,7 +221,7 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 
 - Chain Verify and `agent-task check` share one host lock (`~/.agent-runs/locks/heavy.lock`). Waiters queue by ticket: a repo with `hostlock.selftest = true` (agent-kit itself, see `docs/config.md`) goes after waiting holders from other repos; same-class waiters keep FIFO order. A self-test waiter older than `AGENT_HOSTLOCK_STARVE_SECONDS` (default 1800) takes its normal turn.
 - Lock wait time does not count against the Verify deadline (`--verify-minutes`). The chain log records `Verify lock wait: <seconds>s (was held by <label>)`.
-- The lock wait has its own cap, `AGENT_CHAIN_LOCK_WAIT_SECONDS` (default 7200). Exceeding it ends the chain as `NEEDS-PM: verify blocked: host lock held by <holder>`; recover with `agent-chain --rerun <ID> --from verify`.
+- The Verify cap counts from lock acquisition. The lock wait has its own cap, `verify.lock_wait_minutes` (default 60; `AGENT_CHAIN_LOCK_WAIT_SECONDS` overrides it). Exceeding it ends the chain as `NEEDS-PM: verify blocked: host lock held by <holder>`; recover with `agent-chain --rerun <ID> --from verify` after a `verify blocked` state. A Verify killed while it waits leaves no `hostlock.py run heavy` wrapper: the wrapper leaves the queue when its parent exits.
 
 ## Owns is a planning hint
 
