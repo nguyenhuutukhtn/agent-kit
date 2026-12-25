@@ -83,9 +83,38 @@ bounded python3 "$HL" run heavy -- python3 "$HL" run heavy -- true; code=$?
 check "nested same-name run: exit 0" "$code" 0
 check "nested same-name run: under 2 s" "$((SECONDS - start < 2))" 1
 bounded python3 "$HL" run heavy -- python3 "$HL" run heavy -- bash -c 'exit 7'; check "nested exit code passed through" "$?" 7
-check "child env drops STATUS and MAX_WAIT" "$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')" "u/u/heavy"
-check "nested same-name child env drops STATUS and MAX_WAIT" "$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 AGENT_HOSTLOCK_HELD=heavy python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')" "u/u/heavy"
-check "nested different name still locks" "$(python3 "$HL" run heavy -- python3 "$HL" run other -- bash -c 'echo $AGENT_HOSTLOCK_HELD')" "heavy:other"
+D=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$T/runs/locks")
+out=$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')
+check "child env drops STATUS and MAX_WAIT" "$(rest=${out#u/u/}; [[ $out == u/u/* && ${rest##*:} == "heavy@$D" ]] && echo ok || echo "$out")" ok
+check "nested same-name child env drops STATUS and MAX_WAIT" "$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 AGENT_HOSTLOCK_HELD="heavy@$D" python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')" "u/u/heavy@$D"
+out=$(python3 "$HL" run heavy -- python3 "$HL" run other -- bash -c 'echo $AGENT_HOSTLOCK_HELD')
+check "nested different name still locks" "$([[ $out == *"heavy@$D:other@$D" ]] && echo ok || echo "$out")" ok
+
+# held scope: same lock name in a different lock directory is a different lock and must wait
+reset; rm -rf "$T/runsB"
+B="$T/runsB"
+AGENT_RUNS_DIR="$B" AGENT_HOSTLOCK_LABEL=holderB python3 "$HL" run heavy -- bash -c "echo holderB >> '$T/order'; sleep 1; echo holderB-done >> '$T/order'" 2>/dev/null &
+waitfor "$T/order"
+AGENT_HOSTLOCK_LABEL=parent python3 "$HL" run heavy -- bash -c "AGENT_RUNS_DIR='$B' python3 '$HL' run heavy -- bash -c \"echo child >> '$T/order'\"" 2>/dev/null
+wait
+check "different lock dir is a different lock" "$(paste -sd, "$T/order")" "holderB,holderB-done,child"
+
+# held scope: a bare name from an older outer hostlock counts only in the default lock directory
+reset; rm -rf "$T/home"
+mkdir -p "$T/home"
+env -u AGENT_RUNS_DIR HOME="$T/home" AGENT_HOSTLOCK_LABEL=holderD python3 "$HL" run heavy -- bash -c "echo holderD >> '$T/order'; sleep 1; echo holderD-done >> '$T/order'" 2>/dev/null &
+waitfor "$T/order"
+env -u AGENT_RUNS_DIR HOME="$T/home" AGENT_HOSTLOCK_HELD=heavy python3 "$HL" run heavy -- bash -c "echo childD >> '$T/order'" 2>/dev/null
+wait
+check "bare held entry counts in default lock dir" "$(paste -sd, "$T/order")" "holderD,childD,holderD-done"
+
+reset; rm -rf "$T/runsB"
+B="$T/runsB"
+AGENT_RUNS_DIR="$B" AGENT_HOSTLOCK_LABEL=holderB python3 "$HL" run heavy -- bash -c "echo holderB >> '$T/order'; sleep 1; echo holderB-done >> '$T/order'" 2>/dev/null &
+waitfor "$T/order"
+AGENT_HOSTLOCK_HELD=heavy AGENT_RUNS_DIR="$B" python3 "$HL" run heavy -- bash -c "echo childB >> '$T/order'" 2>/dev/null
+wait
+check "bare held entry does not count for another lock dir" "$(paste -sd, "$T/order")" "holderB,holderB-done,childB"
 
 # Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
