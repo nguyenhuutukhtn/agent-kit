@@ -227,6 +227,10 @@ if [[ $id == *-review ]]; then
     exit 0
 fi
 printf 'coded\n' >>file.txt
+if [[ -n ${FAKE_EDIT_OUTSIDE:-} ]]; then
+    printf 'coded-outside\n' >>outside.txt
+    printf '# C1 report\n1. Change file — file.txt:1\nOutside Owns: outside.txt\n' >"docs/reports/$id.md"
+fi
 printf '%s\n' '- Change file — file.txt:1' >"build/logs/$id.out"
 SH
 chmod +x "$FAKEBIN/chain-fake"
@@ -274,6 +278,42 @@ export FAKE_REVIEW_VERDICTS='FIX PASS' FAKE_FIX_TOUCH="$REPO/file.txt"
 fx="$(grep -c "^v-file$" "$T/chainfix.verify")|$(grep -c "^v-other$" "$T/chainfix.verify")"
 result "fix round reruns the Verify line covering the changed file, reuses the other; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|1|1"
 unset FAKE_REVIEW_VERDICTS FAKE_FIX_TOUCH
+
+# Outside-Owns edit after a passing check changes the tree hash: rerun --from check reruns the check, --from join re-Verifies.
+setup_chain_repo chainout
+rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/out.chain" 2>&1)
+th() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["tree_hash"])' "$AGENT_RUNS_DIR/chains/C1.entry"; }
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out0.out" 2>&1); o0=$?
+h_before=$(th); n0=$(cnt "$T/chainout.count")
+result "unchanged tree: rerun --from check reuses the check" test "$o0|$(grep -c 'check reused' "$REPO/build/logs/C1.chain.md")|$n0" = "0|1|1"
+printf 'outside\n' >"$REPO/outside.txt"
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out1.out" 2>&1); o1=$?
+result "outside-Owns edit changes the tree hash" test "$h_before" != "$(th)"
+result "outside-Owns edit: rerun --from check runs check again" test "$o1|$(cnt "$T/chainout.count")" = "0|$((n0 + 1))"
+rm -f "$T/chainout.verify"
+printf 'outside2\n' >>"$REPO/outside.txt"
+(cd "$REPO" && agent-chain --rerun C1 --from join >"$T/out2.out" 2>&1)
+result "outside-Owns edit: rerun --from join re-runs Verify" test -s "$T/chainout.verify"
+# Deleting a clean tracked outside-Owns file also changes the hash and reruns the check.
+git -C "$REPO" add outside.txt && git -C "$REPO" commit -qm tracked-outside
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out3.out" 2>&1)
+h_tracked=$(th); n1=$(cnt "$T/chainout.count")
+rm -f "$REPO/outside.txt"
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out4.out" 2>&1); o4=$?
+result "outside-Owns tracked deletion changes the tree hash" test "$h_tracked" != "$(th)"
+result "outside-Owns tracked deletion: rerun --from check runs check again" test "$o4|$(cnt "$T/chainout.count")" = "0|$((n1 + 1))"
+unset FAKE_REVIEW_VERDICTS
+
+# build/ is excluded from the hash even when it is not gitignored.
+setup_chain_repo chainbuild
+: >"$REPO/.gitignore"; git -C "$REPO" add .gitignore; git -C "$REPO" commit -qm unignore-build
+rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/outb.chain" 2>&1)
+hb=$(th); mkdir -p "$REPO/build/other"; printf 'x\n' >"$REPO/build/other/x.txt"; printf 'y\n' >"$REPO/build/logs/unrelated.txt"
+(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/outb1.out" 2>&1); ob=$?
+result "change under build/ (not ignored) keeps the tree hash and reuses the check" test "$ob|$hb|$(grep -c 'check reused' "$REPO/build/logs/C1.chain.md")" = "0|$(th)|1"
+unset FAKE_REVIEW_VERDICTS
 
 # Chain Verify PASS of the repo.typecheck command (bin/agent-chain path) records typecheck reuse.
 setup_chain_repo chaintc
@@ -349,5 +389,41 @@ git -C "$wt" checkout -q -- file.txt
 (cd "$WS" && agent-task check W1 >"$T/ws.c2" 2>&1); w2=$?
 (cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.c3"); w3=$?
 result "workspace check and pr never record or reuse" test "$w1|$w2|$w3|$(cnt "$T/ws.count")|$(cat "$T/ws.c1" "$T/ws.c2" "$T/ws.c3" | grep -c 'check reused')" = "0|0|0|2|0"
+
+# Regression for consumer outside Owns: agent-task pr reuses the chain check record
+# after commit when the checked tree included an outside-Owns edit.
+setup_chain_repo chainpr
+unset GH_STATE GH_URL
+rm -f "$T/review.C1-review"
+export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && FAKE_EDIT_OUTSIDE=1 agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainpr.out" 2>&1); p1=$?
+git -C "$REPO" add -A && git -C "$REPO" commit -qm coded-outside
+pcount=$(cnt "$T/chainpr.count")
+(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr.pr"); p2=$?
+result "consumer agent-task pr reuses chain check record with outside-Owns change" test "$p1|$p2|$(cnt "$T/chainpr.count")|$pcount|$(reused "$T/chainpr.pr")" = "0|0|1|1|1"
+# Consumer invalidation: a later outside-Owns change must not reuse the stale check record.
+printf 'outside-again\n' >>"$REPO/outside.txt"
+git -C "$REPO" commit -qam outside-again
+(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr2.pr"); p3=$?
+result "consumer agent-task pr does not reuse check after a later outside-Owns change" test "$p3|$(cnt "$T/chainpr.count")|$(reused "$T/chainpr2.pr")" = "0|1|0"
+# Consumer invalidation (manual check): a chain pass is not reused after an outside-Owns edit.
+setup_chain_repo chainmanual
+rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainmanual.out" 2>&1); m1=$?
+git -C "$REPO" add -A && git -C "$REPO" commit -qm coded
+mcount=$(cnt "$T/chainmanual.count")
+(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c1" 2>&1); m2=$?
+printf 'outside\n' >>"$REPO/outside.txt"
+(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c2" 2>&1); m3=$?
+result "consumer manual check does not reuse chain record after outside-Owns edit" test "$m1|$m2|$m3|$(reused "$T/chainmanual.c1")|$(reused "$T/chainmanual.c2")|$(cnt "$T/chainmanual.count")" = "0|0|0|1|0|$((mcount + 1))"
+# Gitignored files are excluded from the tree hash: an ignored edit keeps the hash and reuse.
+printf 'ignored.out\n' >>"$REPO/.gitignore"
+git -C "$REPO" add -A && git -C "$REPO" commit -qm settle
+(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c3" 2>&1)
+mcount2=$(cnt "$T/chainmanual.count")
+printf 'ignored\n' >"$REPO/ignored.out"
+(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c4" 2>&1); m4=$?
+result "gitignored file edit keeps the tree hash and reuses the check" test "$m4|$(reused "$T/chainmanual.c4")|$(cnt "$T/chainmanual.count")" = "0|1|$mcount2"
+unset FAKE_REVIEW_VERDICTS
 
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse"; else exit 1; fi
