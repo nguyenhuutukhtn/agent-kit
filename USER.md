@@ -29,8 +29,13 @@
   (user 2026-12-21). A different-family reviewer is required only for security, money, state or contract changes
   and for the wave-end quality review.
 - Use high review effort only for security, state, or contract changes; otherwise low (the chain default).
-- Run every task that can run in parallel at once, with no worker-count limit (user 2026-12-21); only overlapping
-  `Owns` or a dependency serializes tasks. Plan waves and review at dependency/contract checkpoints and wave end.
+- Run independent tasks in parallel, but at most 2 test-heavy chains per host at once until a queued test gate exists
+  (user 2026-12-25); overlapping `Owns` or a dependency serializes tasks. Review at dependency/contract checkpoints and
+  wave end.
+- Each task gets one review plus at most one fix round; after that the PM triages: only BLOCK findings (wrong
+  behaviour, security, contract, brief Output unmet) get another round, the rest are deferred (user 2026-12-25).
+- S/M low-risk tasks use the quick lane: one Sonnet session implements and self-tests, then one review; the full chain
+  is for high-risk tasks (user 2026-12-25).
 - Main flow for every agent-kit repo (user 2026-12-21): the PM spends tokens on clarifying input with the user and on
   acceptance criteria, not on reading code or diffs. Briefs are Input/Output, not step-by-step file instructions;
   workers verify themselves against the acceptance; an independent tester (M/L and risky tasks), a smoke run and a

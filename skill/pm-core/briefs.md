@@ -54,8 +54,10 @@
   visual layout, so leave appearance to a user check.
 - Every Acceptance bullet maps to an automated test or Verify line; a manual check by the worker never replaces
   it. If a test cannot run in the worker sandbox, the worker still writes it and names it for the PM to run.
-- Worker Verify covers only the focused tests for owned files (named suites or name-greps), never the full
-  repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
+- Test scope (user 2026-12-24, every repo): coder, chain Verify and every fix round run only the tests for the
+  feature/changed files (named suites or name-greps), never the full suite or a loop over all suites. The full suite is
+  the final gate, run once after the bugs are fixed, when creating the PR (`agent-task check`, host idle). A fix-round
+  prompt names only the failing test plus the new tests.
   Before launch, grep the tests for any text the brief edits (prompts, footers, messages) and add each matching
   suite or case to Verify and Owns (AK-pm-read-guard: an exact-match footer test in `test/run.sh` went red).
   Ladder: feature tests while working and in fix rounds, the full suite once at PR. `agent-brief lint` errors on a
