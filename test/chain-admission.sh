@@ -102,8 +102,8 @@ fi
 if case_wanted 'chain phase captures'; then
 # Capture the registry from inside each stage, including the fix Verify.
 reset_case; CAPTURE_PHASE=1; export CAPTURE_PHASE
-makebrief 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"'
-REVIEW_VERDICT=FIX; export REVIEW_VERDICT
+makebrief 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"; : tracked'
+REVIEW_VERDICT=FIX FIX_PATH=tracked; export REVIEW_VERDICT FIX_PATH
 run_chain; name='chain phase captures'; check test "$code" -eq 0
 python3 - "$T" "$AGENT_RUNS_DIR" <<'PYPHASE' || failed=$((failed+1))
 import json, os, sys
@@ -111,11 +111,11 @@ root, runs = sys.argv[1:]
 assert json.load(open(os.path.join(root, 'coder-phase.json')))['phase'] == 'coding'
 records = [json.loads(line) for line in open(os.path.join(root, 'verify-phases.jsonl'))]
 assert [r['phase'] for r in records] == ['verify', 'verify-fix']
-command = 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"'
+command = 'cat "$AGENT_RUNS_DIR/chains/task.json" >> "$T/verify-phases.jsonl"; echo >> "$T/verify-phases.jsonl"; : tracked'
 assert all(r['phase_detail'] == command and r['phase_started'] for r in records)
 assert json.load(open(os.path.join(runs, 'chains', 'task.json')))['phase'] == 'done'
 PYPHASE
-unset CAPTURE_PHASE
+unset CAPTURE_PHASE FIX_PATH
 
 fi
 if case_wanted 'resumed coder inherits quota pool from run record'; then

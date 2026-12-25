@@ -20,7 +20,7 @@ p=sys.argv[1]; r=json.load(open(p)); r.update(state='NEEDS-PM: stopped by agent-
 PYFIXSTATE
 REVIEW_VERDICT=FIX REVIEW_VERDICT_AFTER_FIX=FIX; export REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
-name='replacement respects fix budget (default 1)'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+name='replacement respects fix budget (default 1)'; check test "$swap_code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'BLOCK after 1 fix rounds'
 fi
 if case_wanted 'invalid review target'; then
 for target in 0 nope 15; do
@@ -84,7 +84,7 @@ PYACTIVITY
 fi
 if case_wanted 'default budget 1 stops on second review FIX'; then
 reset_case; REVIEW_VERDICT=FIX REVIEW_VERDICT_AFTER_FIX=FIX; export REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX; run_chain; unset REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX
-name='default budget 1 stops on second review FIX'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'FIX after one fix round'
+name='default budget 1 stops on second review FIX'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'BLOCK after 1 fix rounds'
 fi
 if case_wanted 'PM design fix verifies and reviews'; then
 # Review verdicts needing PM work can be verified and reviewed again, with the fix round spent.
@@ -100,10 +100,10 @@ fi
 if case_wanted 'PM imprecise fix cannot route again | second PM fix verifies and reviews'; then
 pm_review_chain IMPRECISE; printf changed >> tracked; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
-name='PM imprecise fix cannot route again'; check test "$code" -eq 6; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: FIX after one fix round'; check count_is agent-route 0
+name='PM imprecise fix cannot route again'; check test "$code" -eq 6; check test "$swap_code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: BLOCK after 1 fix rounds'; check count_is agent-route 0
 printf more >> tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer minimax >"$T/swap" 2>&1; swap_code=$?
-name='second PM fix verifies and reviews'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY (1 fix round)'; check contains build/logs/task.chain.md 'Replacement: rerunning Verify after PM fix (NEEDS-PM: FIX after one fix round)'; check count_is agent-route 0
+name='second PM fix verifies and reviews'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY (1 fix round)'; check contains build/logs/task.chain.md 'Replacement: rerunning Verify after PM fix (NEEDS-PM: BLOCK after 1 fix rounds)'; check count_is agent-route 0
 fi
 if case_wanted 'PM fix verify failure stops review | PM fix verify failure preserves fix round'; then
 pm_review_chain DESIGN; printf changed >> tracked; CHECK_FAIL=always; export CHECK_FAIL

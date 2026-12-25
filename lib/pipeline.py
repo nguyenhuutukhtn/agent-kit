@@ -52,6 +52,7 @@ KNOWN_PLACEHOLDERS = {
     "review_target",
     "decisions",
     "fix_instructions",
+    "verify_lines",
     "checklist",
 }
 _UNSET = object()
@@ -2967,6 +2968,68 @@ def main(argv: list[str]) -> int:
                 os.unlink(check_cache_path(argv[1]))
             except FileNotFoundError:
                 pass
+        return 0
+    if cmd in ("verify-record", "verify-reused"):
+        # A passing Verify line equal to repo.typecheck is recorded per repo + tree; check reuses it.
+        cwd, line = argv[1], argv[2]
+        def cfg(key):
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.py"), key],
+                               cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        typecheck = cfg("repo.typecheck")
+        if not typecheck or line.strip() != typecheck:
+            return 1
+        try:
+            patterns = [x for x in cfg("repo.check_ignore_paths").splitlines() if x]
+            key = check_content_key(cwd, typecheck, patterns, "typecheck")
+            common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, check=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return 1
+        rec = os.path.join(common, "agent-kit-check", "tc-" + key)
+        if cmd == "verify-reused":
+            return 0 if os.path.isfile(rec) else 1
+        os.makedirs(os.path.dirname(rec), exist_ok=True)
+        with open(rec, "w", encoding="utf-8") as handle:
+            handle.write("pass\n")
+        return 0
+    if cmd == "known-reds":
+        # known-reds <list> <log> <exit>: exit 0 only when the test step is the only failing step and every
+        # failure it reports is a `FAIL <path>` on the list. Steps announce themselves as `STEP <name> ok|FAIL`.
+        # Fail closed: no STEP lines, any other failing step, a killed/timed-out run, or no FAIL line -> not green.
+        import re
+        try:
+            listed = open(argv[1], encoding="utf-8", errors="replace").read()
+            code = int(argv[3]) if len(argv) > 3 else 1
+        except (OSError, ValueError):
+            return 1
+        known = {t[2:] if t.startswith("./") else t for t in re.findall(r"[\w@./-]+\.\w+", listed.replace("`", " "))}
+        text = re.sub(r"\x1b\[[0-9;]*m", "", open(argv[2], encoding="utf-8", errors="replace").read())
+        steps, failing = {}, []
+        for line in text.splitlines():
+            m = re.match(r"\s*STEP\s+(\S+)\s+(ok|FAIL)\s*$", line)
+            if m:
+                steps[m.group(1)] = steps.get(m.group(1)) != "FAIL" and m.group(2) or "FAIL"
+            m = re.match(r"\s*FAIL\s+(\S+)", line)
+            if m and m.group(1) not in failing:
+                failing.append(m.group(1))
+        unknown = [f for f in failing if f not in known]
+        for f in unknown:
+            print("UNKNOWN-RED " + f)
+        failed_steps = sorted(n for n, v in steps.items() if v == "FAIL")
+        if code in (124, 137, 143) or code < 0 or code > 128:
+            print("UNKNOWN-RED (check killed or timed out, exit %d)" % code)
+            return 1
+        if failed_steps != ["test"]:
+            print("UNKNOWN-RED (failing steps: %s)" % (", ".join(failed_steps) or "none reported"))
+            return 1
+        if not failing:
+            print("UNKNOWN-RED (test step failed with no FAIL <path> line)")
+            return 1
+        if unknown:
+            return 1
+        for f in failing:
+            print("KNOWN-RED " + f)
         return 0
     if cmd == "check-key":
         cwd, check_cmd = argv[1], argv[2]

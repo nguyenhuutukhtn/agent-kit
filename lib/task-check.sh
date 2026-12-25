@@ -41,6 +41,7 @@ run_check_log() {
     local check_status=0 lines log_path
     log_path="$root/build/logs/$log_name"
     python3 "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
+    exec 4>&1
     run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" 2>&1 | python3 -B -c '
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
@@ -53,8 +54,20 @@ with os.fdopen(fd, "wb") as out:
         out.write(data); out.flush()
         if sys.argv[4] == "yes": sys.stdout.buffer.write(data); sys.stdout.buffer.flush()
 os.close(directory)
-' "$safe_file" "$root" "$log_name" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; ((check_status != 0)) || return 1; }
+' "$safe_file" "$root" "$log_name" "$verbose" || { local statuses=("${PIPESTATUS[@]}"); check_status=${statuses[0]}; exec 4>&-; ((check_status != 0)) || return 1; }
+    exec 4>&-
     if ((check_status != 0)); then
+        local kr_file kr_out
+        kr_file=$(config repo.known_reds 2>/dev/null) || kr_file=
+        [[ -z $kr_file || $kr_file == /* ]] || kr_file="$check_cwd/$kr_file"
+        if [[ -n $kr_file && -s $kr_file ]]; then
+            kr_out=$(python3 "$lib/pipeline.py" known-reds "$kr_file" "$log_path" "$check_status" 2>/dev/null) && {
+                printf '%s\n' "$kr_out"
+                printf 'CHECK PASS %s%s (known reds only, log: %s)\n' "$output_id" "${repo_name:+ $repo_name}" "$log_path"
+                return 0
+            }
+            printf '%s\n' "$kr_out" | grep '^UNKNOWN-RED ' || true
+        fi
         grep -E '^(FAIL |[[:space:]]*(not ok |✖ ))' "$log_path" | head -n 40 || true
         if [[ -n $repo_name ]]; then printf 'CHECK FAIL %s %s exit %s (log: %s)\n' "$output_id" "$repo_name" "$check_status" "$log_path"
         else printf 'CHECK FAIL %s exit %s (log: %s)\n' "$output_id" "$check_status" "$log_path"; fi
@@ -72,7 +85,8 @@ os.close(directory)
 # uncommitted tree, so its pass is reused once exactly that tree is committed.
 check_record_path() { # $1 cwd $2 base $3 check_cmd; the key includes the merge-base with origin/<base> (AGENT_TASK_BASE)
     local common key base_sha
-    base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
+    base_sha=${check_scope_sha:-}
+    [[ -n $base_sha ]] || base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
     common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
     key=$(python3 "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" 2>/dev/null) || return 1
     [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -113,6 +127,23 @@ check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $
     return "$rc"
 }
 
+# A `Parent:` sub-task (-fix/-part) scopes changed-test selection to its own diff: the base is the task
+# branch HEAD before the sub-task (merge-base with the parent branch, else the commit before its brief).
+# `agent-task check <ID> --full` (the check before `agent-task pr`) keeps the origin/<base> merge-base.
+check_fix_scope_sha() {
+    local parent ref sha rel first
+    [[ ${check_full:-} != yes && -f $brief_path ]] || return 0
+    parent=$(brief_value "$brief_path" Parent 2>/dev/null) || return 0
+    [[ -n $parent && ${parent,,} != none ]] || return 0
+    for ref in "$prefix$parent" "origin/$prefix$parent"; do
+        sha=$(git merge-base HEAD "$ref" 2>/dev/null) && [[ -n $sha ]] && { printf '%s' "$sha"; return 0; }
+    done
+    if [[ $(inside_repo "$brief_path") == yes ]]; then
+        rel=${brief_path#"$root"/}; first=$(git log --reverse --format=%H HEAD -- "$rel" | sed -n '1p')
+        [[ -z $first ]] || git rev-parse --verify -q "$first^" 2>/dev/null || true
+    fi
+}
+
 check_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
     local check_cmd rel brief_commit
@@ -122,6 +153,7 @@ check_task() {
     elif [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
     check_cmd=$(config repo.check)
     [[ -n $check_cmd ]] || { echo "agent-task: repo.check is empty"; return 0; }
+    check_scope_sha=$(check_fix_scope_sha)
     check_run_recorded "$root" "$base" "$check_cmd" "$id.check.txt" "" "$id"
 }
 

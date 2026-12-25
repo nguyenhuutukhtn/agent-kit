@@ -92,6 +92,17 @@ pr_task() {
     fi
     apply_repo_headers_text "$brief"
 
+    # A `Parent:` sub-task is checked scoped by the chain; its PR needs a passing full (origin/<base>) check on this tree.
+    local pr_parent_tmp pr_parent=
+    pr_parent_tmp=$(mktemp); printf '%s\n' "$brief" >"$pr_parent_tmp"
+    pr_parent=$(brief_value "$pr_parent_tmp" Parent 2>/dev/null) || pr_parent=
+    [[ ${pr_parent,,} != none ]] || pr_parent=
+    rm -f "$pr_parent_tmp"
+    if [[ -n $pr_parent && -n $pr_check_cmd ]]; then
+        (check_force=; check_scope_sha=; check_reuse_print "$root" "$base" "$pr_check_cmd" >/dev/null) \
+            || { echo "refusing: $id has Parent: $pr_parent and no passing full check for this tree; run: agent-task check $id --full" >&2; exit 1; }
+    fi
+
     load_forge || return $?
     pr_state=$(forge_pr_state "$branch" || true)
     [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
@@ -143,8 +154,10 @@ pr_task() {
                 if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
             fi
             if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
-                quality_should=$(python3 "${safe_file%/*}/quality.py" findings SHOULD <"$chain_file" 2>/dev/null || true)
+                quality_should=$(sed '/^Findings:$/,$d' "$chain_file" | python3 "${safe_file%/*}/quality.py" findings SHOULD 2>/dev/null || true)
                 if [[ -n $quality_should ]]; then echo; echo "## Quality findings (SHOULD)"; echo; printf '%s\n' "$quality_should"; fi
+                followups=$(chain_followups "$chain_file")
+                if [[ -n $followups ]]; then echo; echo "## Follow-ups (not blocking)"; echo; printf '%s\n' "$followups"; fi
             fi
             if [[ $attribution == default ]]; then echo; echo '🤖 Generated with [Claude Code](https://claude.com/claude-code)'; fi
         } >"$body_file"

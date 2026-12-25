@@ -248,6 +248,10 @@ workspace_body_write() {
                 elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
                 else echo "(no report file)"; fi
             else echo "(no report file)"; fi
+            if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+                followups=$(chain_followups "$chain_file")
+                if [[ -n $followups ]]; then echo; echo "## Follow-ups (not blocking)"; echo; printf '%s\n' "$followups"; fi
+            fi
             if [[ $linked == yes ]]; then
                 echo; echo "## Linked MRs"; echo
                 for ((i=0; i<${#pr_repos[@]}; i++)); do

@@ -52,6 +52,9 @@ PACKAGE_SKIP = {"exec", "dlx", "install", "i", "add", "ci", "remove", "update", 
 # Package-manager flags whose value is a path/scope, not a script name.
 PACKAGE_VALUE_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace", "--cwd"}
 META_CHARS = set("*?<>[]{}()$'\"`\\|&;=!\n\r\t")
+SUITE_FILE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*tests?/[\w.-]+\.(?:sh|js|mjs|py|ts))\b")
+SUITE_GLOB = re.compile(r"(?<![\w-])\S*\btests?/\S*\*")
+FULL_CHECK = re.compile(r"\btest/all\.sh\b|\bAGENT_TEST_ALL=1\b")
 SELF_REFERENCE = re.compile(r"`?(^|[;&|(]\s*)agent-brief\s+verify\b")
 BUG_REQUIRED_SECTIONS = ("Repro", "Cause", "Fix", "Verify", "Retest")
 TODO_RE = re.compile(r"\bTODO\b")
@@ -962,6 +965,7 @@ class Linter:
         except brief_lib.BriefError as exc:
             self.error("Verify", str(exc))
             return
+        verify_full = self.verify_full_allowed(text)
         task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
         task_branch = self.args.branch_prefix + task_id
         verify_ref_groups: list[list[Ref]] = []
@@ -974,6 +978,7 @@ class Linter:
                 if head.valid:
                     refs = [head] + (refs if self.parent_id else [])
             verify_ref_groups.append(refs)
+        suite_files: dict[str, set[str]] = {}
         for command, cwd in pairs:
             self.verify_refs = verify_ref_groups[0]
             self.verify_wt = self.worktrees.get(self.repo_rel[0], "")
@@ -999,9 +1004,65 @@ class Linter:
             if SELF_REFERENCE.search(command):
                 self.error("Verify", "self-reference: agent-brief verify runs this list")
                 continue
+            if not verify_full:
+                self.check_whole_suite(command)
+                suite_files.setdefault(cwd, set()).update(SUITE_FILE.findall(command))
             current = relative
             for segment in split_segments(command):
                 current = self.check_segment(segment, current)
+        if not verify_full:
+            self.check_suite_count(suite_files)
+
+    def check_suite_count(self, suite_files: dict[str, set[str]]) -> None:
+        limit = self.kit_config("verify.max_suites")
+        limit = int(limit) if limit.isdigit() and int(limit) > 0 else 4
+        for files in suite_files.values():
+            if len(files) > limit:
+                self.error("Verify", f"whole-suite Verify ({len(files)} suite files, max {limit}): "
+                           "Verify runs the feature tests only: list the suite-map tests for the Owns paths "
+                           "(the full suite runs once at `agent-task check`); a rare exception is `Verify-full: yes — <reason>`")
+
+    def kit_config(self, key: str) -> str:
+        try:
+            done = subprocess.run(["agent-kit", "config", key], cwd=self.args.root, capture_output=True,
+                                  text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    def verify_full_allowed(self, text: str) -> bool:
+        value = header_segment(text, "Verify-full")
+        if value is None:
+            return False
+        match = re.fullmatch(r"yes(?:\s+(?:—|-)\s+(.+?))?\s*", value.strip())
+        if not match:
+            self.error("Verify-full", "must be `yes — <reason>`")
+            return False
+        reason = match.group(1) or header_segment(text, "Reason")
+        if not reason or not reason.strip():
+            self.error("Verify-full", "Verify-full: yes needs a reason (`yes — <reason>`)")
+            return False
+        return True
+
+    @staticmethod
+    def runs_check(command: str, check: str) -> bool:
+        """True when repo.check is the whole normalized command or one whole command segment of it."""
+        def norm(text: str) -> str:
+            return " ".join(text.split())
+        wanted = norm(check)
+        if norm(command) == wanted:
+            return True
+        return any(norm(part) == wanted for part in re.split(r"&&|\|\||[;|\n]", command))
+
+    def check_whole_suite(self, command: str) -> None:
+        """Verify runs the feature tests for Owns, never the whole suite (the full suite gates the PR)."""
+        hint = ("Verify runs the feature tests only: list the suite-map tests for the Owns paths "
+                "(the full suite runs once at `agent-task check`); a rare exception is `Verify-full: yes — <reason>`")
+        check = self.kit_config("repo.check")
+        if SUITE_GLOB.search(command):
+            self.error("Verify", "whole-suite Verify (loop or glob over all test files): " + hint)
+        elif FULL_CHECK.search(command) or (check and self.runs_check(command, check)):
+            self.error("Verify", "whole-suite Verify (full-check command): " + hint)
 
     def verify_path_exists(self, path: str, kind: str | None = None) -> bool:
         if path in ("", "."):

@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"
 T="$(cd "$T" && pwd -P)"
-trap 'rm -rf "$T"' EXIT
+trap '[[ -n ${KEEP:-} ]] || rm -rf "$T"' EXIT
 export AGENT_RUNS_DIR="$T/runs"
 FAIL=0
 
@@ -237,6 +237,7 @@ setup_chain_repo() {
     mkdir -p "$REPO/test"
     printf 'echo v-file >> %s/%s.verify # covers file.txt\n' "$T" "$name" >"$REPO/test/v-file.sh"
     printf 'echo v-other >> %s/%s.verify # covers other.txt\n' "$T" "$name" >"$REPO/test/v-other.sh"
+    printf 'file.txt v-file\nother.txt v-other\ntest/*.sh @self\n' >"$REPO/test/suite-map.txt"
     cat >"$REPO/.agent-kit.toml" <<TOML
 [repo]
 forge = "github"
@@ -271,8 +272,19 @@ rm -f "$T/review.C1-review"
 export FAKE_REVIEW_VERDICTS='FIX PASS' FAKE_FIX_TOUCH="$REPO/file.txt"
 (cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain2.out" 2>&1); f1=$?
 fx="$(grep -c "^v-file$" "$T/chainfix.verify")|$(grep -c "^v-other$" "$T/chainfix.verify")"
-result "fix round runs the brief Verify lines only; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|2|1"
+result "fix round reruns the Verify line covering the changed file, reuses the other; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|1|1"
 unset FAKE_REVIEW_VERDICTS FAKE_FIX_TOUCH
+
+# Chain Verify PASS of the repo.typecheck command (bin/agent-chain path) records typecheck reuse.
+setup_chain_repo chaintc
+sed -i 's|^base_branch = "main"$|base_branch = "main"\ntypecheck = "echo CVTC"|' "$REPO/.agent-kit.toml"
+printf '# C1 — Chain typecheck\nSize: S · Owns: `file.txt`\n\n## Output\n- Change file\n\n## Verify\n```sh\necho CVTC\n```\n' >"$REPO/docs/tasks/C1.md"
+git -C "$REPO" add .agent-kit.toml && git -C "$REPO" commit -qm typecheck
+export FAKE_REVIEW_VERDICTS=PASS
+(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain3.out" 2>&1); t1=$?
+(cd "$REPO" && agent-task check C1 --force >"$T/chain3.check" 2>&1)
+result "chain Verify PASS of repo.typecheck is reused by agent-task check (no --verbose)" test "$t1|$(grep -c 'typecheck ok (reused)' "$T/chain3.check")" = "0|1"
+unset FAKE_REVIEW_VERDICTS
 
 # 5. Workspace mode: pr skips check and allows dirty ignored tracked/untracked files without committing them.
 WS="$T/ws"

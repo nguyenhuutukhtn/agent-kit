@@ -89,7 +89,16 @@ run_repo_check() {
     local lock_class=other
     if [[ -n $label && $(cd "$check_cwd" && config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
     if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
-    if task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null); then
+    local tc_reused=
+    if [[ -n $label ]] && python3 "$lib/pipeline.py" verify-reused "$check_cwd" "$(cd "$check_cwd" && config repo.typecheck 2>/dev/null)" 2>/dev/null; then
+        tc_reused=1
+        # fd 4 is the caller's real stdout (run_check_log), so the line shows without --verbose.
+        if { true >&4; } 2>/dev/null; then echo "typecheck ok (reused)" >&4; else echo "typecheck ok (reused)"; fi
+    fi
+    export AGENT_TYPECHECK_REUSED=$tc_reused
+    task_base_sha=${check_scope_sha:-}
+    [[ -n $task_base_sha ]] || task_base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null) || task_base_sha=
+    if [[ -n $task_base_sha ]]; then
         (cd "$check_cwd" && AGENT_NOTIFY=0 AGENT_TASK_BASE="$task_base_sha" AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
     else
         (cd "$check_cwd" && unset AGENT_TASK_BASE && AGENT_NOTIFY=0 AGENT_HOSTLOCK_LABEL="$label" AGENT_HOSTLOCK_CLASS="$lock_class" "${command[@]}")
@@ -174,6 +183,10 @@ else:
 PYCODE
 }
 
+chain_followups() { # $1 = chain.md; prints the reviewer follow-up bullets
+    awk '$0 == "Follow-ups (not blocking):" { f = 1; next } f && /^- / { print; next } f { exit }' "$1"
+}
+
 pr_short_body() {
     AK_LIB_DIR=${BASH_SOURCE[0]%/*} python3 - "$@" <<'PYCODE'
 import os, re, shlex, subprocess, sys
@@ -203,7 +216,7 @@ FIELD_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?(Result|Verified|Changed|Deviations|Needs user|Biggest consumer)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$",
     re.IGNORECASE,
 )
-CHAIN_FOOTER_HEADERS = {"Findings:", "Reviewer output:", "Fix round diff stat:"}
+CHAIN_FOOTER_HEADERS = {"Findings:", "Follow-ups (not blocking):", "Reviewer output:", "Fix round diff stat:"}
 
 
 def clean_worker_text(text: str, limit: int = 200) -> str:
@@ -455,7 +468,7 @@ def parse_chain_log(text: str) -> tuple[str, str, int, int]:
 brief_text = read_text(brief_file)
 report_text = read_text(report_file)
 chain_text = read_text(chain_file)
-should_lines = [clean_worker_text(CTRL_RE.sub("", line).strip(), 200) for line in quality.finding_lines(chain_text, "SHOULD")]
+should_lines = [clean_worker_text(CTRL_RE.sub("", line).strip(), 200) for line in quality.finding_lines(chain_text.split("\nFindings:\n", 1)[0], "SHOULD")]
 
 goal = first_sentence(extract_section(brief_text, "Goal"))
 owner_check = brief_device_check(brief_text)
@@ -513,6 +526,18 @@ if meta:
     blocks.append(meta)
 
 blocks.append([f"Brief: {brief_display} · logs: build/logs/{task_id}.*"])
+
+followups: list[str] = []
+in_followups = False
+for raw in chain_text.splitlines():
+    if raw == "Follow-ups (not blocking):":
+        in_followups = True
+    elif in_followups and raw.startswith("- "):
+        followups.append(clean_worker_text(raw[2:], 300))
+    elif in_followups:
+        break
+if followups:
+    blocks.append(["## Follow-ups (not blocking)", ""] + [f"- {item}" for item in followups])
 
 if body_mode == "workspace" and linked == "yes" and len(linked_flat) >= 2:
     linked_lines = ["## Linked MRs", ""]

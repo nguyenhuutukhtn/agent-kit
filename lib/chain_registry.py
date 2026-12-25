@@ -113,6 +113,8 @@ def review_verdict_state(state):
         'NEEDS-PM: FIX without precise findings',
         'NEEDS-PM: FIX after one fix round',
         'NEEDS-PM: FIX after 2 fix rounds',
+        'NEEDS-PM: BLOCK after ',
+        'NEEDS-PM: fix rounds diverging',
         'NEEDS-PM: FIX findings did not decrease',
         'NEEDS-PM: no higher coder available for round 2',
         'NEEDS-PM: tester FAIL after ',

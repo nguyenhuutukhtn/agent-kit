@@ -16,11 +16,11 @@ export FAKE_REVIEW_VERDICT_2=FIX1
 "$SOURCE/bin/agent-chain" B1 --brief "$T/brief-s.md" --reviewer deepseek -- agent-codex B1 --model gpt-6.1-terra prompt >"$T/b1.out" 2>&1
 b1_rc=$?
 b1_state=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["state"], p["fix_rounds"])' "$AGENT_RUNS_DIR/chains/B1.pipeline.json")
-ok "default budget 1: second review FIX -> NEEDS-PM" "$([[ $b1_rc -eq 6 && "$b1_state" == "NEEDS-PM: FIX after one fix round 1" ]] && echo 1 || echo 0)"
+ok "default budget 1: second review FIX -> NEEDS-PM" "$([[ $b1_rc -eq 6 && "$b1_state" == "NEEDS-PM: BLOCK after 1 fix rounds 1" ]] && echo 1 || echo 0)"
 
 # 10b. max_fix_rounds = 2: 2 findings -> 1 finding -> escalates codex-terra -> codex-sol -> READY (2 fix rounds)
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 export FAKE_REVIEW_VERDICT=FIX2
 export FAKE_REVIEW_VERDICT_2=FIX1
@@ -41,14 +41,14 @@ ok "max_fix_rounds=2: fewer findings runs round 2 with escalated coder (codex-so
 
 # 10c. max_fix_rounds = 2: equal findings (2 -> 2) -> NEEDS-PM (no round 2)
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 export FAKE_REVIEW_VERDICT=FIX2
 export FAKE_REVIEW_VERDICT_2=FIX2
 "$SOURCE/bin/agent-chain" B2EQ --brief "$T/brief-s.md" --reviewer deepseek -- agent-codex B2EQ --model gpt-6.1-terra prompt >"$T/b2eq.out" 2>&1
 b2eq_rc=$?
 b2eq_state=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["state"], p["fix_rounds"])' "$AGENT_RUNS_DIR/chains/B2EQ.pipeline.json")
-ok "max_fix_rounds=2: equal findings (2 -> 2) -> NEEDS-PM without round 2" "$([[ $b2eq_rc -eq 6 && "$b2eq_state" == *"did not decrease"* && "$b2eq_state" == *" 1" ]] && echo 1 || echo 0)"
+ok "max_fix_rounds=2: equal findings (2 -> 2) -> NEEDS-PM without round 2" "$([[ $b2eq_rc -eq 6 && "$b2eq_state" == *"fix rounds diverging"* && "$b2eq_state" == *" 1" ]] && echo 1 || echo 0)"
 # --replace-reviewer from 'NEEDS-PM: FIX findings did not decrease (2 vs 2)'
 export FAKE_REVIEW_VERDICT_3=PASS
 "$SOURCE/bin/agent-chain" --replace-reviewer B2EQ --reviewer deepseek >"$T/b2eq-swap.out" 2>&1
@@ -58,7 +58,7 @@ ok "--replace-reviewer succeeds from 'NEEDS-PM: FIX findings did not decrease (N
 
 # 10d. max_fix_rounds = 2: already at highest coding_high model (codex-sol) -> NEEDS-PM
 reset_repo
-printf '[chain]\nmax_fix_rounds = 2\n' > .agent-kit.toml
+printf '[chain]\nmax_fix_rounds = 2\ndiverge_growth_pct = 1000\n' > .agent-kit.toml
 export FAKE_CODER_REPORT='- Add greeting output — app.txt:1\n- Pass verification check — true exit 0\n'
 export FAKE_REVIEW_VERDICT=FIX2
 export FAKE_REVIEW_VERDICT_2=FIX1
