@@ -1,0 +1,8 @@
+$ agent-notify --help
+exit 0
+
+$ agent-notify no arguments
+exit 0
+
+$ agent-notify unknown flag
+exit 0

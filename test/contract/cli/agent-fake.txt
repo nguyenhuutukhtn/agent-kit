@@ -1,0 +1,9 @@
+$ agent-fake --help
+exit 2
+agent-kit: not inside a git repository or workspace
+
+$ agent-fake no arguments
+SKIPPED
+$ agent-fake unknown flag
+exit 2
+agent-kit: not inside a git repository or workspace

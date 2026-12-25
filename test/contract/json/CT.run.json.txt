@@ -1,0 +1,12 @@
+{
+ "agent": "str",
+ "capMinutes": "int",
+ "cwd": "str",
+ "ended": "str",
+ "id": "str",
+ "log": "str",
+ "pid": "int",
+ "runner": "int",
+ "started": "str",
+ "status": "str"
+}
