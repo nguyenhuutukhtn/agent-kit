@@ -74,6 +74,20 @@ check "chain state is verify blocked" "$(grep -m1 '^State:' build/logs/task.chai
 check "chain did not run Verify" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" no
 wait
 
+# bounded CMD...: run in background, kill after 10 s (exit 124), else pass the exit code through
+bounded() { "$@" & local pid=$! n=0; while kill -0 "$pid" 2>/dev/null && [[ $n -lt 100 ]]; do sleep 0.1; n=$((n + 1)); done
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124; fi; wait "$pid"; }
+# re-entrant: nested run of the held name runs at once; exit code passes through; child env is scrubbed
+reset
+start=$SECONDS
+bounded python3 "$HL" run heavy -- python3 "$HL" run heavy -- true; code=$?
+check "nested same-name run: exit 0" "$code" 0
+check "nested same-name run: under 2 s" "$((SECONDS - start < 2))" 1
+bounded python3 "$HL" run heavy -- python3 "$HL" run heavy -- bash -c 'exit 7'; check "nested exit code passed through" "$?" 7
+check "child env drops STATUS and MAX_WAIT" "$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')" "u/u/heavy"
+check "nested same-name child env drops STATUS and MAX_WAIT" "$(AGENT_HOSTLOCK_STATUS="$T/st" AGENT_HOSTLOCK_MAX_WAIT=5 AGENT_HOSTLOCK_HELD=heavy python3 "$HL" run heavy -- bash -c 'echo "${AGENT_HOSTLOCK_STATUS-u}/${AGENT_HOSTLOCK_MAX_WAIT-u}/$AGENT_HOSTLOCK_HELD"')" "u/u/heavy"
+check "nested different name still locks" "$(python3 "$HL" run heavy -- python3 "$HL" run other -- bash -c 'echo $AGENT_HOSTLOCK_HELD')" "heavy:other"
+
 # Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
 reset; rm -f "$T/verify-ran"
