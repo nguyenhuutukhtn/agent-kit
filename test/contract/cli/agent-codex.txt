@@ -1,0 +1,11 @@
+$ agent-codex --help
+exit 2
+no prompt
+
+$ agent-codex no arguments
+exit 1
+bin/agent-codex: line N: 1: usage: agent-codex <ID> [--resume SESSION] [--model M] [--effort E] [--minutes N] [--sandbox S] [--provider NAME] [--gradle] [--go] [--pnpm] [--flutter] [--npm] "<prompt>"
+
+$ agent-codex unknown flag
+exit 2
+no prompt

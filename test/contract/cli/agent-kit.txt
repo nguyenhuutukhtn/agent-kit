@@ -1,0 +1,11 @@
+$ agent-kit --help
+exit 2
+usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]
+
+$ agent-kit no arguments
+exit 2
+usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]
+
+$ agent-kit unknown flag
+exit 2
+usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]

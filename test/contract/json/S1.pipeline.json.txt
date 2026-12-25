@@ -1,0 +1,44 @@
+{
+ "fix_rounds": "int",
+ "id": "str",
+ "stages": [
+  {
+   "account": "null",
+   "agent": "null",
+   "attempt": "int",
+   "edge": "str",
+   "ended": "null",
+   "model": "null",
+   "name": "str",
+   "question": "null",
+   "started": "null",
+   "status": "str"
+  },
+  {
+   "account": "null",
+   "agent": "null",
+   "attempt": "int",
+   "edge": "str",
+   "ended": "str",
+   "model": "null",
+   "name": "str",
+   "question": "null",
+   "started": "str",
+   "status": "str"
+  },
+  {
+   "account": "null",
+   "agent": "str",
+   "attempt": "int",
+   "edge": "str",
+   "ended": "str",
+   "model": "str",
+   "name": "str",
+   "question": "null",
+   "started": "str",
+   "status": "str"
+  }
+ ],
+ "state": "str",
+ "tree": "str"
+}

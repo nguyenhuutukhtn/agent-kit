@@ -1,0 +1,11 @@
+$ agent-deepseek --help
+exit 2
+no prompt
+
+$ agent-deepseek no arguments
+exit 1
+bin/agent-deepseek: line N: 1: usage: agent-deepseek <ID> [--resume SESSION] [--effort low|high|max] [--model M] [--minutes N] [--provider NAME] "<prompt>"
+
+$ agent-deepseek unknown flag
+exit 2
+no prompt

@@ -1,0 +1,11 @@
+$ agent-qwen --help
+exit 2
+no prompt
+
+$ agent-qwen no arguments
+exit 1
+bin/agent-qwen: line N: 1: usage: agent-qwen <ID> [--model M] [--minutes N] "<prompt>"
+
+$ agent-qwen unknown flag
+exit 2
+no prompt

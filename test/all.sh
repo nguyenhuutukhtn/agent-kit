@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.." || exit 1
 jobs=${AGENT_TEST_JOBS:-2}
 case $jobs in ''|*[!0-9]*|0) echo 'AGENT_TEST_JOBS must be a positive integer' >&2; exit 1;; esac
 rundir=$(mktemp -d "${TMPDIR:-/tmp}/agent-tests.XXXXXX") || exit 1
+timing=$(mktemp "${TMPDIR:-/tmp}/agent-test-timing.XXXXXX") || exit 1  # kept after the run: the timing file is the result
+: >"$timing"
 mkdir -p "$rundir/guard"
 export AGENT_NOTIFY=0
 export AGENT_TEST_NOTIFY_LOG="$rundir/notify-calls.log"
@@ -24,6 +26,8 @@ if [ "${AGENT_TEST_SUITES+x}" ]; then
     suites=$AGENT_TEST_SUITES
 else
     suites=$(cat <<'SUITES'
+unit	bash test/unit.sh
+contract	bash test/contract.sh
 pm-guard	bash test/pm-guard.sh
 wait	bash test/wait.sh
 status-archive	bash test/status-archive.sh
@@ -354,10 +358,12 @@ print(f"SELECT {len(chosen)}/{len(suites)} suites (base {sha7}): {names_str}")
 PYSELECT
         then
             if [ "${AGENT_TEST_DRY:-}" = 1 ]; then
+                printf 'TIMING %s\n' "$timing"
                 rm -rf "$rundir"
                 exit 0
             fi
             if [ ! -s "$rundir/suites.out" ]; then
+                printf 'TIMING %s\n' "$timing"
                 rm -rf "$rundir"
                 echo 'ALL PASS 0 suites (no affected suites)'
                 exit 0
@@ -366,11 +372,13 @@ PYSELECT
         else
             echo 'SELECT all (selector error)'
             if [ "${AGENT_TEST_DRY:-}" = 1 ]; then
+                printf 'TIMING %s\n' "$timing"
                 rm -rf "$rundir"
                 exit 0
             fi
         fi
     elif [ "${AGENT_TEST_DRY:-}" = 1 ]; then
+        printf 'TIMING %s\n' "$timing"
         rm -rf "$rundir"
         exit 0
     fi
@@ -387,15 +395,18 @@ run_suite() {
     printf '%s\n' "$?" >"$rundir/status-$idx"
 }
 collect() {
-    local i status
+    local i status dur
     for ((i=0; i<count; i++)); do
         if [ "${pids[$i]:-}" ] && [ -f "$rundir/status-$i" ]; then
             wait "${pids[$i]}" || :
             status=$(cat "$rundir/status-$i")
+            dur=$((SECONDS - starts[i]))
             if [ "$status" -eq 0 ]; then
-                printf 'PASS %s %ss\n' "${names[$i]}" "$((SECONDS - starts[i]))"
+                printf 'PASS %s %ss\n' "${names[$i]}" "$dur"
+                printf '%s\t%s\tpass\n' "${names[$i]}" "$dur" >>"$timing"
             else
                 printf 'FAIL %s exit %s (log: %s)\n' "${names[$i]}" "$status" "$rundir/${names[$i]}.log"
+                printf '%s\t%s\tfail\n' "${names[$i]}" "$dur" >>"$timing"
                 red="$red ${names[$i]}"
             fi
             pids[$i]=''
@@ -414,6 +425,11 @@ $suites
 EOF_SUITES
 if [ "$count" -eq 0 ]; then echo "FAIL suites exit 1 (log: empty suite list)"; red="$red suites"; fi
 while [ "$active" -gt 0 ]; do collect; [ "$active" -eq 0 ] || sleep 0.1; done
+printf 'TIMING %s\n' "$timing"
+echo 'SLOWEST:'
+sort -t "$(printf '\t')" -k2,2nr "$timing" | head -n 10 | while IFS="$(printf '\t')" read -r tname tsecs tres; do
+    printf '  %s %ss %s\n' "$tname" "$tsecs" "$tres"
+done
 if [ -s "$AGENT_TEST_NOTIFY_LOG" ]; then
     echo 'FAIL notify-guard'
     red="$red notify-guard"

@@ -10,27 +10,28 @@ if not record or not isinstance(record.get('owns'),list): sys.exit(2)
 repos=json.load(open(sys.argv[1])) or [{'worktree':sys.argv[2]}]
 owns=record['owns'] if len(repos)==1 else []
 def owned(path): return any(not o or path==o or path.startswith(o+'/') for o in owns)
-def generated(path):
- prefix='build/logs/'+ident
- if not path.startswith(prefix): return False
- rest=path[len(prefix):]
- return (
-  rest.startswith('-review.')
-  or rest.startswith('-test.')
-  or rest.startswith('.chain')
-  or rest.startswith('.inbox')
-  or rest.startswith('.route.')
-  or rest.endswith('.check.txt')
-  or rest.endswith('.prompt')
-  or rest in ('.pm', '.ask', '.answer', '.log', '.out', '.brief.md', '.detach.log', '.killed', '.verify.log', '.verify-fail.txt')
- )
-result={}; outside=[]
+def generated(path): return path=='build' or path.startswith('build/')
+result={}; outside=[]; outside_files={}
 for entry in repos:
  wt=entry['worktree']
  command=['git','ls-files','-z','--cached','--others','--exclude-standard']
  if owns and all(owns): command+=['--']+[':(literal)'+p for p in owns]
  paths=subprocess.check_output(command,cwd=wt).split(b'\0')
- for raw in set(paths):
+ wt_outside=[]
+ if owns:
+  status=subprocess.check_output(['git','status','--porcelain=v1','-z','--untracked-files=all'],cwd=wt).split(b'\0')
+  i=0
+  while i<len(status) and status[i]:
+   item=status[i]; i+=1; path=os.fsdecode(item[3:])
+   if not owned(path) and not generated(path): wt_outside.append(path)
+   if item[:2].find(b'R')>=0 or item[:2].find(b'C')>=0:
+    if i<len(status):
+     path=os.fsdecode(status[i]); i+=1
+     if not owned(path) and not generated(path): wt_outside.append(path)
+ outside+=wt_outside
+ outside_raw={os.fsencode(p) for p in wt_outside}
+ paths=set(paths)|outside_raw
+ for raw in paths:
   if not raw: continue
   path=os.fsdecode(raw); full=os.path.join(wt,path)
   if generated(path): continue
@@ -45,20 +46,12 @@ for entry in repos:
       if not block: break
       digest.update(block)
    else: continue
-  except FileNotFoundError: continue
+  except FileNotFoundError:
+   if raw not in outside_raw: continue
+   digest=hashlib.sha256(b'deleted')
   key=(entry.get('repo','')+'/' if len(repos)>1 else '')+path
-  result[key]=digest.hexdigest()
- if owns:
-  status=subprocess.check_output(['git','status','--porcelain=v1','-z','--untracked-files=all'],cwd=wt).split(b'\0')
-  i=0
-  while i<len(status) and status[i]:
-   item=status[i]; i+=1; path=os.fsdecode(item[3:])
-   if not owned(path) and not generated(path): outside.append(path)
-   if item[:2].find(b'R')>=0 or item[:2].find(b'C')>=0:
-    if i<len(status):
-     path=os.fsdecode(status[i]); i+=1
-     if not owned(path) and not generated(path): outside.append(path)
-snapshot={'files':result,'outside':sorted(set(outside))}
+  (outside_files if raw in outside_raw else result)[key]=digest.hexdigest()
+snapshot={'files':result,'outside':sorted(set(outside)),'outside_files':outside_files}
 with open(sys.argv[3],'w') as f: json.dump(snapshot,f,sort_keys=True)
 mode = sys.argv[7]
 if mode in ('initial', 'checkpoint', 'failed-checkpoint', 'coder-failed'):
@@ -112,7 +105,8 @@ import json,os,sys
 try:
  before=json.load(open(sys.argv[1])); after=json.load(open(sys.argv[2]))
  changed=sorted(k for k in before['files'].keys() | after['files'].keys() if before['files'].get(k)!=after['files'].get(k))
- outside=sorted(set(before['outside']) ^ set(after['outside']))
+ bo=before.get('outside_files',{}); ao=after.get('outside_files',{})
+ outside=sorted((set(before['outside']) ^ set(after['outside'])) | {k for k in bo.keys() | ao.keys() if bo.get(k)!=ao.get(k)})
 except (OSError,ValueError,KeyError,TypeError): sys.exit(2)
 if outside and not os.path.exists(sys.argv[3]):
  print('Tree outside Owns changed during review: '+', '.join(outside[:10]))

@@ -1,0 +1,11 @@
+$ agent-opencode --help
+exit 2
+agent-opencode: expected one prompt
+
+$ agent-opencode no arguments
+exit 2
+agent-opencode: invalid ID
+
+$ agent-opencode unknown flag
+exit 2
+agent-opencode: expected one prompt

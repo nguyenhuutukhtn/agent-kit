@@ -21,6 +21,15 @@ for f in "$HERE"/lib/*.py "$HERE"/lib/*.sh; do
         || { echo "install failed: $f -> $dest" >&2; exit 1; }
 done
 echo "copied agent-kit libraries into ~/.local/share/agent-kit/lib"
+# Python package (importable with PYTHONPATH=~/.local/share/agent-kit); tests stay in the checkout.
+# Stage the package, then swap it in: a worker importing agentkit never sees a missing or half-copied package.
+pkg="$HOME/.local/share/agent-kit/agentkit"
+stage="$pkg.new.$$"
+rm -rf "$stage"
+{ (cd "$HERE" && find agentkit -name '*.py' -not -path 'agentkit/tests/*' -print0 | xargs -0 -I{} sh -c 'mkdir -p "$1/$(dirname "$2")" && cp "$2" "$1/$2"' _ "$stage.d" {}) \
+    && mv "$stage.d/agentkit" "$stage" && rm -rf "$stage.d" && { [[ ! -d "$pkg" ]] || mv "$pkg" "$pkg.old.$$"; } && mv "$stage" "$pkg" && rm -rf "$pkg.old.$$"; } \
+    || { rm -rf "$stage" "$stage.d"; echo "install failed: agentkit" >&2; exit 1; }
+echo "copied agentkit package into ~/.local/share/agent-kit/agentkit"
 if [[ -d "$HERE/share" ]]; then
     mkdir -p "$HOME/.local/share/agent-kit/share"
     while IFS= read -r f; do

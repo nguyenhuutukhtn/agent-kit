@@ -1,0 +1,11 @@
+$ agent-claude --help
+exit 2
+agent-claude: expected one prompt
+
+$ agent-claude no arguments
+exit 1
+bin/agent-claude: line N: 1: usage: agent-claude <ID> [options] <prompt>
+
+$ agent-claude unknown flag
+exit 2
+agent-claude: expected one prompt

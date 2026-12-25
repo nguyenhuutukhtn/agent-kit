@@ -1,0 +1,11 @@
+$ agent-run --help
+exit 2
+agent-kit: not inside a git repository or workspace
+
+$ agent-run no arguments
+exit 2
+agent-kit: not inside a git repository or workspace
+
+$ agent-run unknown flag
+exit 2
+agent-kit: not inside a git repository or workspace

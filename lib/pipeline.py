@@ -390,7 +390,11 @@ def mark_dead(ident: str, state_message: str | None = None, directory: str | Non
 
 def tree_hash(snapshot: dict) -> str:
     files = snapshot.get("files", {}) if isinstance(snapshot, dict) else {}
-    encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    outside = snapshot.get("outside_files") if isinstance(snapshot, dict) else None
+    # Outside-Owns content counts toward the hash (check reuse, rerun Verify) but not toward check_tree's
+    # "Changed during review" gate; an empty map keeps the old hash for snapshots without outside edits.
+    payload = {"files": files, "outside_files": outside} if outside else files
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
