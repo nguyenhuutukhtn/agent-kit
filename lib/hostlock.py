@@ -60,7 +60,7 @@ def number(name, default):
 
 
 def child_env(held):
-    env = {k: v for k, v in os.environ.items() if k not in ('AGENT_HOSTLOCK_STATUS', 'AGENT_HOSTLOCK_MAX_WAIT')}
+    env = {k: v for k, v in os.environ.items() if k not in ('AGENT_HOSTLOCK_STATUS', 'AGENT_HOSTLOCK_MAX_WAIT', 'AGENT_HOSTLOCK_PARENT')}
     env['AGENT_HOSTLOCK_HELD'] = ':'.join(held)
     return env
 
@@ -74,6 +74,8 @@ def main(args):
     if len(args) < 4 or args[0] != 'run' or not re.fullmatch(r'[A-Za-z0-9._-]+', args[1]) or args[2] != '--':
         print('usage: hostlock.py run NAME -- COMMAND...', file=sys.stderr)
         return 2
+    # The expected parent is fixed by the launcher (AGENT_HOSTLOCK_PARENT) or, failing that, read first thing here.
+    parent = int(number('AGENT_HOSTLOCK_PARENT', os.getppid()))
     name = args[1]
     held = [h for h in os.environ.get('AGENT_HOSTLOCK_HELD', '').split(':') if h]
     configured = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'locks')
@@ -115,7 +117,18 @@ def main(args):
                 label, pid = (holder + ['?', '?'])[:2]
                 if max_wait and time.monotonic() - start > max_wait:
                     print(f'hostlock: wait cap exceeded for {name} (held by {label} pid {pid})', file=sys.stderr, flush=True)
+                    status = os.environ.get('AGENT_HOSTLOCK_STATUS')
+                    if status:
+                        try:
+                            with open(status + '.tmp', 'w') as out:
+                                out.write(f'{time.monotonic() - start:.3f} {label} cap\n')
+                            os.replace(status + '.tmp', status)
+                        except OSError:
+                            pass
                     return WAIT_CAP_EXIT
+                if os.getppid() != parent:
+                    print(f'hostlock: parent exited while waiting for {name}', file=sys.stderr, flush=True)
+                    return 143
                 fcntl.flock(gate, fcntl.LOCK_EX)
                 try:
                     if my_turn(queue, ticket, starve_ns):
@@ -130,6 +143,9 @@ def main(args):
                     print(f'hostlock: waiting for {name} (held by {label} pid {pid})', file=sys.stderr, flush=True)
                     announced = True
                 time.sleep(POLL)
+            if os.getppid() != parent:
+                print(f'hostlock: parent exited before {name} was acquired', file=sys.stderr, flush=True)
+                return 143
             lock.seek(0)
             previous = (lock.read().strip().split() + ['-'])[0]
             waited = time.monotonic() - start

@@ -85,19 +85,28 @@ with open(log, 'a', encoding='utf-8') as out:
    except OSError: pass
   with open(cfg, 'w', encoding='utf-8') as f:
    json.dump({'jobs': jobs, 'parallel': 1 if serial == 'yes' else int(parallel), 'retry_max': int(retry_min) * 60, 'duration': duration, 'log': vlog, 'out': res_file, 'tasks_max': 300}, f)
-  env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label, AGENT_HOSTLOCK_CLASS=lock_class, AGENT_HOSTLOCK_STATUS=status_file, AGENT_HOSTLOCK_MAX_WAIT=lock_cap or '7200')
+  env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label, AGENT_HOSTLOCK_CLASS=lock_class, AGENT_HOSTLOCK_STATUS=status_file, AGENT_HOSTLOCK_PARENT=str(os.getpid()), AGENT_HOSTLOCK_MAX_WAIT=lock_cap or '7200')
   try:
    p = subprocess.Popen([sys.executable, hostlock, 'run', 'heavy', '--', sys.executable, runner, cfg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=jobs[0]['cwd'], env=env)
-   data, _ = p.communicate(); code = p.returncode; data = data.decode('utf-8', 'replace')
+   def reap(*_):
+    # Killed while waiting for (or holding) the lock: take the wrapper and its children down, never leave them to acquire later.
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except OSError: pass
+    sys.exit(143)
+   signal.signal(signal.SIGTERM, reap); signal.signal(signal.SIGHUP, reap)
+   try: data, _ = p.communicate()
+   except BaseException:
+    reap()
+   code = p.returncode; data = data.decode('utf-8', 'replace')
   except OSError as e: code, data = 1, str(e) + '\n'
-  if os.path.exists(status_file):
-   parts = open(status_file).read().split()
+  parts = open(status_file).read().split() if os.path.exists(status_file) else []
+  if parts:
    if len(parts) > 1 and parts[1] != '-': out.write('Verify lock wait: %ds (was held by %s)\n' % (float(parts[0]), parts[1]))
   try: results = json.load(open(res_file, encoding='utf-8'))
   except (OSError, ValueError): results = {}
-  if code == 75 and not os.path.exists(status_file):
+  if code == 75 and (not parts or parts[-1] == 'cap'):
    holder = [l for l in data.splitlines() if 'wait cap exceeded' in l]
-   who = holder[-1].split('held by ', 1)[-1].rstrip(')').split(' pid')[0] if holder else '?'
+   who = parts[1] if len(parts) > 2 else holder[-1].split('held by ', 1)[-1].rstrip(')').split(' pid')[0] if holder else '?'
    out.write('Verify BLOCKED: %s\n%s' % (jobs[0]['line'], data))
    out.flush(); print('host lock held by ' + who); sys.exit(3)
   if not results and code != 0:
@@ -129,8 +138,10 @@ with open(log, 'a', encoding='utf-8') as out:
  out.flush()
  if first_bad:
   st, line, names = first_bad
-  logs = safefile.logs_fd(os.path.dirname(os.path.dirname(os.path.dirname(vlog))))
-  try: safefile.atomic_write(logs, os.path.basename(vlog)[:-len('.verify.log')] + '.verify-fail.txt', io.BytesIO(''.join(n + '\n' for k, n in all_names).encode()).read)
-  finally: os.close(logs)
+  try:
+   logs = safefile.logs_fd(os.path.dirname(os.path.dirname(os.path.dirname(vlog))))
+   try: safefile.atomic_write(logs, os.path.basename(vlog)[:-len('.verify.log')] + '.verify-fail.txt', io.BytesIO(''.join(n + '\n' for k, n in all_names).encode()).read)
+   finally: os.close(logs)
+  except (SystemExit, OSError) as e: out.write('Verify: cannot write verify-fail.txt (%s)\n' % (e,)); out.flush()  # best effort: keep the real failure status
   with open(detail, 'w', encoding='utf-8') as f: f.write(' | '.join(n for _, n in all_names[:20]) + (' ' if all_names else '') + '(log %s)' % vlog_rel)
   print(line); sys.exit({'timeout': 4, 'env': 5}.get(st, 1))
