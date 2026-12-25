@@ -35,6 +35,8 @@ DEFAULTS = {
     "repo.base_branch": "main",
     "repo.branch_prefix": "task/",
     "repo.check": "",
+    "repo.typecheck": "",
+    "repo.known_reds": "docs/known-reds.md",
     "repo.code_delta": "",
     "repo.regen_paths": [],
     "repo.check_ignore_paths": [],

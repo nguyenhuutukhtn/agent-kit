@@ -92,6 +92,17 @@ pr_task() {
     fi
     apply_repo_headers_text "$brief"
 
+    # A `Parent:` sub-task is checked scoped by the chain; its PR needs a passing full (origin/<base>) check on this tree.
+    local pr_parent_tmp pr_parent=
+    pr_parent_tmp=$(mktemp); printf '%s\n' "$brief" >"$pr_parent_tmp"
+    pr_parent=$(brief_value "$pr_parent_tmp" Parent 2>/dev/null) || pr_parent=
+    [[ ${pr_parent,,} != none ]] || pr_parent=
+    rm -f "$pr_parent_tmp"
+    if [[ -n $pr_parent && -n $pr_check_cmd ]]; then
+        (check_force=; check_scope_sha=; check_reuse_print "$root" "$base" "$pr_check_cmd" >/dev/null) \
+            || { echo "refusing: $id has Parent: $pr_parent and no passing full check for this tree; run: agent-task check $id --full" >&2; exit 1; }
+    fi
+
     load_forge || return $?
     pr_state=$(forge_pr_state "$branch" || true)
     [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
