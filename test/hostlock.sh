@@ -117,6 +117,14 @@ AGENT_HOSTLOCK_HELD=heavy AGENT_RUNS_DIR="$B" python3 "$HL" run heavy -- bash -c
 wait
 check "bare held entry does not count for another lock dir" "$(paste -sd, "$T/order")" "holderB,holderB-done,childB"
 
+# configured locks path that is a symlink is refused (even though it resolves to a real directory)
+reset
+mkdir -p "$T/runs" "$T/target"
+ln -s "$T/target" "$T/runs/locks"
+out=$(AGENT_RUNS_DIR="$T/runs" python3 "$HL" run heavy -- true 2>&1); code=$?
+check "symlinked locks directory refused: exit 2" "$code" 2
+check "symlinked locks directory refused: message" "$out" "hostlock: locks directory must not be a symlink"
+
 # Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
 reset; rm -f "$T/verify-ran"
