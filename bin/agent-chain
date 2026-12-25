@@ -730,9 +730,61 @@ PYUNANS
     exit 6
 }
 verify() {
-    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-}" <<'PY'
-import os, signal, subprocess, sys, time
-path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap = sys.argv[1:]
+    python3 - "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-}" "$PRIVATE/verify-pass.json" <<'PY'
+import hashlib, json, os, signal, subprocess, sys, time
+path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap, passfile = sys.argv[1:]
+def tree_files(cwd):
+ # HEAD plus content hashes of every modified/untracked file (build/logs churn ignored): the tree a Verify line passed on.
+ def git(*a, data=None):
+  return subprocess.run(['git', '-C', cwd, *a], capture_output=True, input=data).stdout
+ files = {'HEAD': git('rev-parse', 'HEAD').decode().strip()}
+ root = git('rev-parse', '--show-toplevel').decode().strip() or cwd
+ # porcelain lists staged (index) and unstaged changes plus untracked files; status code + content hash per path.
+ items = git('status', '--porcelain', '-z', '--untracked-files=all').decode('utf-8', 'replace').split('\0')
+ i = 0
+ while i < len(items):
+  entry = items[i]; i += 1
+  if len(entry) < 4: continue
+  code, name = entry[:2], entry[3:]
+  if code[0] in 'RC' or code[1] in 'RC':
+   if i < len(items) and items[i]: files[items[i]] = 'gone'
+   i += 1
+  if name.startswith('build/logs/'): continue
+  try:
+   with open(os.path.join(root, name), 'rb') as f: files[name] = code + hashlib.sha1(f.read()).hexdigest()
+  except OSError: files[name] = code + 'gone'
+ return files
+try: passed = json.load(open(passfile, encoding='utf-8'))
+except (OSError, ValueError): passed = {}
+def save_pass():
+ try:
+  with open(passfile + '.tmp', 'w', encoding='utf-8') as f: json.dump(passed, f)
+  os.replace(passfile + '.tmp', passfile)
+ except OSError: pass
+def covered(line, cwd, changed):
+ root = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() or cwd
+ # Does a rerun matter? Literal path in the command, or the line runs a suite that test/suite-map.txt maps the changed path to. Unknown coverage fails closed.
+ import fnmatch, re
+ paths = [k for k in changed if k != 'HEAD']
+ if any(k in line for k in paths): return True
+ scripts = set(re.findall(r'test/([\w.-]+)\.sh', line))
+ try: rules = [r.split() for r in open(os.path.join(root, 'test/suite-map.txt'), encoding='utf-8').read().splitlines() if r.strip() and not r.lstrip().startswith('#')]
+ except OSError: return True
+ if not scripts: return True
+ for k in paths:
+  targets = next((r[1:] for r in rules if len(r) > 1 and fnmatch.fnmatchcase(k, r[0])), None)
+  if targets is None: return True
+  for t in targets:
+   if t == 'all' or t in scripts or (t == '@self' and k[:5] == 'test/' and k[5:-3] in scripts and k.endswith('.sh')): return True
+ return False
+def reusable(line, cwd, now):
+ # After a fix round only failed lines and lines covering a changed path rerun; a pass on an unchanged tree is reused.
+ old = passed.get(cwd + '\0' + line)
+ if phase != 'verify-fix' or not old: return None
+ changed = sorted(k for k in set(old) | set(now) if old.get(k) != now.get(k))
+ if not changed: return 'tree unchanged'
+ if 'HEAD' in changed or covered(line, cwd, changed): return None
+ return 'no changed path covered: ' + ', '.join(changed[:5])
 status_file = log + '.lockwait'
 duration = float(override) if override else int(minutes)*60
 deadline = time.monotonic() + duration
@@ -740,6 +792,10 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
  for line, cwd in __import__('json').load(src):
   if not line.strip() or line.lstrip().startswith('#'): continue
   first = ''
+  now = tree_files(cwd)
+  why = reusable(line, cwd, now)
+  if why:
+   out.write('Verify PASS: %s\nVerify reused: %s\n' % (line, why)); continue
   for attempt in range(2):
    try: subprocess.run([sys.executable, registry, 'phase', label, phase, line], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
    except OSError: pass
@@ -773,6 +829,7 @@ with open(path, encoding='utf-8') as src, open(log, 'a', encoding='utf-8') as ou
      out.write('Verify FLAKY: %s\n%s' % (line, first or '(first failure produced no output)\n'))
      with open(flaky, 'a', encoding='utf-8') as f: f.write(line + '\n')
     else: out.write('Verify PASS: %s\n' % line)
+    passed[cwd + '\0' + line] = now; save_pass()
     break
    if code == 75 and not os.path.exists(status_file):
     holder = [l for l in data.splitlines() if 'wait cap exceeded' in l]
@@ -2659,11 +2716,13 @@ PYMISSING
             FIX_FINDINGS_FILE="$ROOT/build/logs/$ID.chain-findings.txt"
             FIX_INSTRUCTIONS="Review returned FIX for $ID. Fix every review finding listed in $FIX_FINDINGS_FILE: $(cat "$FINDINGS")"
         fi
-        python3 - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" <<'PYFIXCTX'
+        FIX_VERIFY_LINES=$(python3 -c 'import json,sys; print("\n".join(l for l,_ in json.load(open(sys.argv[1])) if l.strip() and not l.lstrip().startswith("#")))' "$VERIFY_PAIRS" 2>/dev/null) || FIX_VERIFY_LINES=
+        python3 - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" "$FIX_VERIFY_LINES" <<'PYFIXCTX'
 import json, sys
 ctx = {
     'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
     'findings_file': sys.argv[5], 'result_file': sys.argv[6], 'fix_instructions': sys.argv[7],
+    'verify_lines': sys.argv[9],
 }
 with open(sys.argv[8], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)

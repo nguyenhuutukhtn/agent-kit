@@ -237,6 +237,7 @@ setup_chain_repo() {
     mkdir -p "$REPO/test"
     printf 'echo v-file >> %s/%s.verify # covers file.txt\n' "$T" "$name" >"$REPO/test/v-file.sh"
     printf 'echo v-other >> %s/%s.verify # covers other.txt\n' "$T" "$name" >"$REPO/test/v-other.sh"
+    printf 'file.txt v-file\nother.txt v-other\ntest/*.sh @self\n' >"$REPO/test/suite-map.txt"
     cat >"$REPO/.agent-kit.toml" <<TOML
 [repo]
 forge = "github"
@@ -271,7 +272,7 @@ rm -f "$T/review.C1-review"
 export FAKE_REVIEW_VERDICTS='FIX PASS' FAKE_FIX_TOUCH="$REPO/file.txt"
 (cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain2.out" 2>&1); f1=$?
 fx="$(grep -c "^v-file$" "$T/chainfix.verify")|$(grep -c "^v-other$" "$T/chainfix.verify")"
-result "fix round runs the brief Verify lines only; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|2|1"
+result "fix round reruns the Verify line covering the changed file, reuses the other; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|1|1"
 unset FAKE_REVIEW_VERDICTS FAKE_FIX_TOUCH
 
 # 5. Workspace mode: pr skips check and allows dirty ignored tracked/untracked files without committing them.

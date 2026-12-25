@@ -58,6 +58,9 @@
   repository check: the sandbox cannot run it cleanly and the PM runs it once on the host (`agent-task check`).
   Before launch, grep the tests for any text the brief edits (prompts, footers, messages) and add each matching
   suite or case to Verify and Owns (AK-pm-read-guard: an exact-match footer test in `test/run.sh` went red).
+  Ladder: feature tests while working and in fix rounds, the full suite once at PR. `agent-brief lint` errors on a
+  whole-suite Verify (glob/loop over test files, `test/all.sh`, `repo.check`, more than `verify.max_suites`=4 files);
+  `Verify-full: yes — <reason>` is the rare exception.
 - For `agent-chain`, write Verify as a fenced `sh` block or command bullets (every bullet under Verify is a command); multi-repo briefs start each group with `Verify cwd: <Repo>[/<subdir>]`.
 - Test shape (AK-test-split-chain): new logic gets in-process unit tests (Python/node); shell end-to-end cases (`test/chain-*.sh`) only for
   main flows and process lifecycle. A new case must not use fixed sleeps or fixed-budget polls: wait on the condition with a generous upper bound.

@@ -31,6 +31,7 @@ case $1 in
     config)
         case ${2:-} in
             pm.briefs_dir) printf '%s\n' "$here/docs/tasks" ;;
+            repo.check) printf '%s\n' "${AGENT_KIT_FAKE_CHECK:-}" ;;
             repo.base_branch) printf '%s\n' "${AGENT_KIT_FAKE_BASE:-main}" ;;
             repo.branch_prefix) printf '%s\n' "${AGENT_KIT_FAKE_PREFIX:-task/}" ;;
             *) printf '\n' ;;
@@ -1347,6 +1348,9 @@ printf '# AREA4\nOwns: `Makefile`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/
 printf '# AREA5\nOwns: `src/v1.0/`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA5.md"
 out4=$(SHOW_OWNS_HINT=1 lint_repo AREA4); out5=$(SHOW_OWNS_HINT=1 lint_repo AREA5)
 ok "lint warns on an extensionless single file, not on a dotted directory" "$(has "$out4" 'only single files')|$(has "$out5" 'only single files')" "yes|no"
+
+# Whole-suite Verify rules (AK-test-fix-scope).
+. "$HERE/test/brief-lint-scope.sh"
 
 # Task-worktree path resolution cases live in test/brief-lint-paths.sh (sourced).
 . "$HERE/test/brief-lint-paths.sh"

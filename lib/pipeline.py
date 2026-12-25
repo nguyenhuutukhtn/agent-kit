@@ -52,6 +52,7 @@ KNOWN_PLACEHOLDERS = {
     "review_target",
     "decisions",
     "fix_instructions",
+    "verify_lines",
     "checklist",
 }
 _UNSET = object()

@@ -108,7 +108,7 @@ if case_wanted 'chain reviewer changed the tree needs pm'; then
 reset_case; CHANGE_TREE=1; export CHANGE_TREE; run_chain; name='chain reviewer changed the tree needs pm'; check test "$code" -eq 6; check count_is agent-route 0; check contains build/logs/task.chain.md 'reviewer changed the tree'
 fi
 if case_wanted 'chain red verify after fix needs pm'; then
-reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first; export REVIEW_VERDICT CHECK_FAIL; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
+reset_case; makebrief '"$T/check" tracked'; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 fi
 if case_wanted 'chain verify cap kills a hung line'; then
 reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 120; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'

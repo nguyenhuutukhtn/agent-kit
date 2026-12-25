@@ -42,7 +42,7 @@ check "starvation bound: old selftest not passed" "$(paste -sd, "$T/order")" "ho
 sed -n "/^verify() {/,/^}/p" "$SOURCE/bin/agent-chain" | sed -n "/<<'PY'/,/^PY\$/p" | sed '1d;$d' > "$T/verify.py"
 verify() { # $1 = command, $2 = override seconds, $3 = lock cap seconds
   printf '[[%s, "%s"]]' "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$T" > "$T/pairs.json"
-  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" > "$T/verify.out" 2>/dev/null
+  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" "$T/verify-pass.json" > "$T/verify.out" 2>/dev/null
   echo $?
 }
 reset; : > "$T/log"

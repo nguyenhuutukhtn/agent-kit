@@ -49,6 +49,7 @@ chain-peak	bash test/chain-peak.sh
 chain-ready	bash test/chain-ready.sh
 chain-owns-soft	bash test/chain-owns-soft.sh
 chain-rebase	bash test/chain-rebase.sh
+chain-fix-scope	bash test/chain-fix-scope.sh
 chain-reviewers	bash test/chain-reviewers.sh
 chain-opencode	bash test/chain-opencode.sh
 chain-workspace	bash test/chain-workspace.sh

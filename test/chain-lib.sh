@@ -100,7 +100,7 @@ case $name in
       exit 1
     fi
   fi
-  cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then echo fix >> "$FIX_PATH"; fi ;;
+  cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then echo fix >> "$FIX_PATH"; [[ -z ${FIX_STAGE:-} ]] || git add "$FIX_PATH"; fi ;;
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
@@ -119,7 +119,7 @@ reset_case() {
     rm -rf "$AGENT_RUNS_DIR/chains" "$T"/review-*.argv "$T/check-count" "$T/routed" "$T/review-count" "$T/review-started" "$T/route-attempts" "$T/review-release" build/logs/task-review.log build/logs/task-review.diff build/tasks/task.json extra-file outside-review outside-link "${AGENT_KIT_MODELS:-}" "${AGENT_KIT_CACHE:-/nonexistent}/provider-health.json"
     git checkout -- tracked
     export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_MODELS="$T/no-model-override.toml" AGENT_KIT_NOW=2026-11-26T11:00:00Z
-    unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL CODER_SLEEP CODER_GATE REVIEW_SLEEP REVIEW_GATE CAPTURE_PHASE REMOVE_CODER_DIR REMOVE_REVIEW_DIR REMOVE_CHAIN_RECORD CHANGE_PATH FIX_PATH OUTSIDE_CHANGE EMPTY_COMMIT REVIEWER MAX_WORKERS REVIEW_SHELL
+    unset DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL CODER_SLEEP CODER_GATE REVIEW_SLEEP REVIEW_GATE CAPTURE_PHASE REMOVE_CODER_DIR REMOVE_REVIEW_DIR REMOVE_CHAIN_RECORD CHANGE_PATH FIX_PATH FIX_STAGE OUTSIDE_CHANGE EMPTY_COMMIT REVIEWER MAX_WORKERS REVIEW_SHELL
     EXTRA=()
     makebrief '"$T/check"'
 }
@@ -231,7 +231,7 @@ assert entry['tree']['files'][path] == digest.hexdigest(), (entry['tree']['files
 PYENTRY
 }
 post_fix_chain() { # ends after the fix round with a changed tree and the pre-fix checkpoint saved
- reset_case; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH
+ reset_case; makebrief '"$T/check" tracked'; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH
  run_chain; unset REVIEW_VERDICT CHECK_FAIL FIX_PATH
  : > "$T/calls"; rm -f "$T/review-count" "$T/check-count" "$T/review-1.argv" "$T/review-2.argv"
 }
