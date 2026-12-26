@@ -46,8 +46,9 @@ share/           shipped data (models.toml defaults)
 skill/           agent skills (PM, orchestration)
 ```
 
-Now: `agentkit/tests/` (R0) and the worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`,
-`adapters/workers/`, `cli/worker.py`. Each slice creates its packages.
+Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/` and `agentkit/tests/` exist (R0, R3), plus the
+worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`, `adapters/workers/`, `cli/worker.py`.
+Each slice creates its packages.
 
 ## Worker core *(now for deepseek, glm, qwen; R1b claude, R1c opencode, R2 codex/agy)*
 
@@ -109,7 +110,13 @@ gets the allow gate for free from step 3. Unit tests: `agentkit/tests/test_worke
 | Change | Now | Target |
 |---|---|---|
 | New worker provider | now for deepseek-like workers: 1 adapter in `agentkit/adapters/workers/` + 1 registry row + wrapper ("Worker core"); others: `bin/agent-<name>` copy + chain case trees + models | 1 adapter + 1 registry row (R1/R2) |
-| New chain stage | `lib/pipeline.py` constants + `stage_plan` + `lib/brief_lint.py` + `p_stage` calls | 1 `Stage` class + 1 registration in `agentkit/chain/` (R5) |
+| New chain stage | `agentkit/chain/stage_plan.py` constants + `stage_plan` + `lib/brief_lint.py` + `p_stage` calls | 1 `Stage` class + 1 registration in `agentkit/chain/` (R5) |
+| Pipeline state (`pipeline.json`, check cache) | `agentkit/chain/state.py` | same module behind a `StateStore` adapter (R5) |
+| Stage plan / prompts | `agentkit/chain/stage_plan.py` | `Stage` classes + registration in `agentkit/chain/` (R5) |
+| Pipeline shell command parser | `agentkit/chain/command_parser.py` | same module |
+| Acceptance gate / report parser | `agentkit/chain/acceptance.py` | same module |
+| Resume command / verdict parsing | `agentkit/chain/resume.py` | same module |
+| Pipeline CLI parsing | `agentkit/cli/pipeline.py` | `agentkit/cli/<command>.py` wrappers |
 | New config key | `lib/config.py` sets + `docs/config.md` + bash readers | 1 declaration in `agentkit/shared/config` schema; docs table generated or tested against it (R4) |
 | New CLI flag | launcher arg loop | `agentkit/cli/<command>.py`; contract snapshot updated in the same PR |
 | Run / chain record field | `agentkit/shared/run_record.py` for the worker core; ad-hoc readers elsewhere | `RunRecord` / `ChainRecord` schema behind `StateStore` (R1/R5) |

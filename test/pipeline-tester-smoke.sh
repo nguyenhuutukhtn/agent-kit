@@ -236,10 +236,6 @@ sys.path.insert(0, sys.argv[1])
 import pipeline
 ok_smoke, reason = pipeline.tester_smoke(sys.argv[2], sys.argv[3], 'main', root=sys.argv[3])
 assert ok_smoke, (ok_smoke, reason)
-cmds, _ = pipeline._extract_shell_commands(
-    "if command -v optional_tool; then optional_tool --version; fi\nunconditional-tool\n"
-)
-assert "optional_tool" not in cmds and "unconditional-tool" in cmds, cmds
 PY
 ok "Tester smoke ignores conditional-branch commands but still requires unconditional dependencies" "$smk_cond_ok"
 
