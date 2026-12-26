@@ -38,6 +38,11 @@ never at a stale main checkout.
 
 - Watch every detached run by registry status, never by pid; a detached launch sends no exit notification. Pair it with
   `agent-status <ID> --wait` run in the background (host.md): it wakes the PM when the worker ends or asks.
+- Wall-time rules (AK-wait-all took 7h15m):
+  1. Every worker is watched: fix rounds run via `agent-chain --rerun --from code` or get a background completion wait; no unwatched side worker.
+  2. Main is frozen inside a wave: shared-rule changes (guards, baselines, fixtures) land at wave start; no task stacks on an unmerged branch; at wave start catch up every running branch once.
+  3. At most 2 test-heavy chains per host (plus docs/research tasks) until the queued test gate exists.
+  4. Wall-time cap per task: S ~1.5h, M ~3h, L ~5h. Past the cap stop fix rounds and decide: cut scope, ship with a deferred list, or escalate tier; one line in build/pm-user-questions.md.
 - After any PM inline edit, rerun the full Verify. Confirm the one or two load-bearing claims of a research or review
   finding in the code before it drives a decision.
 - A read-only reviewer cannot write files: ask for the review in its final message and save it under the reports dir.

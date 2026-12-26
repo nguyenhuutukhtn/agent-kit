@@ -509,6 +509,14 @@ set -e
 grep -qxF 'NO VERDICT: reviewer modified the worktree (build/extra/note.txt)' build/logs/SNAP3.out
 rm -rf build/extra
 printf 'ok review-shell-untracked-build\n'
+# review-shell-nested-build-repo: a nested repo directory and a symlink under build/scratch do not break the state snapshot.
+mkdir -p build/scratch/qc-smoke/work/repo; git -C build/scratch/qc-smoke/work/repo init -q
+ln -s /nonexistent build/scratch/qc-smoke/link
+agent-opencode NEST1 --role review hello >/dev/null 2>"$T/nest.err"
+! grep -q 'cannot record worktree state' "$T/nest.err"
+grep -qx 'VERDICT: FIX' build/logs/NEST1.out
+rm -rf build/scratch/qc-smoke
+printf 'ok review-shell-nested-build-repo\n'
 # review-shell-status75: a reviewer that modifies files and exits 75 still ends as NO VERDICT.
 set +e
 FAKE_CASE=write75 agent-opencode S75 --role review hello >/dev/null 2>&1; rc75=$?

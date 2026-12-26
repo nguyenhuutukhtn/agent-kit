@@ -40,21 +40,21 @@ unset AGENT_HOSTLOCK_STARVE_SECONDS
 check "starvation bound: old selftest not passed" "$(paste -sd, "$T/order")" "holder,self,late"
 
 # chain Verify: extract the embedded verify() program and run it against a stub holder
-cp "$SOURCE/lib/verify.py" "$SOURCE/lib/safefile.py" "$T/"
+mkdir -p "$T/lib"; cp "$SOURCE/lib/verify.py" "$SOURCE/lib/safefile.py" "$T/lib/"; cp -r "$SOURCE/agentkit" "$T/agentkit"
 verify() { # $1 = command, $2 = override seconds, $3 = lock cap seconds
   printf '[[%s, "%s"]]' "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$T" > "$T/pairs.json"
-  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" > "$T/verify.out" 2>/dev/null
+  python3 "$T/lib/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" > "$T/verify.out" 2>/dev/null
   echo $?
 }
 reset; : > "$T/log"
 lock x other holder 4 & waitfor "$T/order"
-check "wait excluded from verify deadline" "$(verify 'sleep 0.5' 2 30)" 0
+check "wait excluded from verify deadline" "$(verify ': make; sleep 0.5' 2 30)" 0
 wait
 check "log shows lock wait and holder" "$(grep -c 'Verify lock wait: .*held by holder' "$T/log")|$(grep -c 'Verify PASS' "$T/log")" "1|1"
 
 reset; : > "$T/log"
 lock x other holder 4 & waitfor "$T/order"
-check "lock-wait cap exit status" "$(verify 'true' 5 1)" 3
+check "lock-wait cap exit status" "$(verify ': make; true' 5 1)" 3
 check "lock-wait cap names holder" "$(cat "$T/verify.out")" "host lock held by holder"
 check "lock-wait cap is not a verify failure" "$(grep -c 'Verify FAIL' "$T/log")|$(grep -c 'Verify BLOCKED' "$T/log")" "0|1"
 wait
@@ -64,30 +64,30 @@ check "lockwait config: verify.lock_wait_minutes defaults to 60" "$(cd "$SOURCE"
 # lockwait (a): the holder outlasts the Verify cap; a 1 s line passes once the lock frees, wait logged with the holder
 reset; : > "$T/log"
 lock x other holder 4 & waitfor "$T/order"
-check "lockwait a: lock held past the Verify cap, 1 s line passes" "$(verify 'sleep 1' 2 60)|$(grep -c 'Verify lock wait: .*held by holder' "$T/log")|$(grep -c 'Verify PASS' "$T/log")|$(grep -c 'Verify TIMEOUT' "$T/log")" "0|1|1|0"
+check "lockwait a: lock held past the Verify cap, 1 s line passes" "$(verify ': make; sleep 1' 2 60)|$(grep -c 'Verify lock wait: .*held by holder' "$T/log")|$(grep -c 'Verify PASS' "$T/log")|$(grep -c 'Verify TIMEOUT' "$T/log")" "0|1|1|0"
 wait
 # lockwait (b): a wait over its own cap ends blocked, names the holder, and still logs the waited seconds and holder
 reset; : > "$T/log"
 lock x other holder 4 & waitfor "$T/order"
-check "lockwait b: cap ends blocked with holder" "$(verify "sleep 603.$$" 30 1)|$(cat "$T/verify.out")" "3|host lock held by holder"
+check "lockwait b: cap ends blocked with holder" "$(verify ": make; sleep 603.$$" 30 1)|$(cat "$T/verify.out")" "3|host lock held by holder"
 check "lockwait b: capped wait logs seconds and holder" "$(grep -c 'Verify lock wait: [0-9]*s (was held by holder)' "$T/log")" 1
 wait; sleep 0.5
 check "lockwait b: no wrapper or line left" "$(pgrep -f "603.$$" | wc -l)" 0
 # lockwait (c): no contention, the Verify cap still kills a long line (state timeout) and nothing is left
 reset; : > "$T/log"
-check "lockwait c: Verify cap kills a long line without contention" "$(verify "sleep 604.$$" 1 30)|$(grep -c 'Verify TIMEOUT' "$T/log")|$(grep -c 'Verify lock wait' "$T/log")" "4|1|0"
+check "lockwait c: Verify cap kills a long line without contention" "$(verify ": make; sleep 604.$$" 1 30)|$(grep -c 'Verify TIMEOUT' "$T/log")|$(grep -c 'Verify lock wait' "$T/log")" "4|1|0"
 sleep 0.5
 check "lockwait c: no line left after the cap" "$(pgrep -f "604.$$" | wc -l)" 0
 # verify-fail.txt refused (symlink): a real Verify failure keeps its failure status, not 'verify blocked'
 reset; : > "$T/log"; mkdir -p "$T/build/logs"; ln -sf "$T/elsewhere" "$T/build/logs/x.verify-fail.txt"
-check "verify-fail.txt symlink: failure status kept" "$(verify 'false' 20 30)" 1
+check "verify-fail.txt symlink: failure status kept" "$(verify ': make; false' 20 30)" 1
 rm -f "$T/build/logs/x.verify-fail.txt"
 
 # lockwait (d): a Verify killed while waiting leaves no wrapper and never takes the lock afterwards
 reset; : > "$T/log"
 lock x other holder 4 & waitfor "$T/order"
-printf '[["sleep 601.%s", "%s"]]' "$$" "$T" > "$T/pairs.json"
-python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" 60 "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other 600 "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" >/dev/null 2>&1 &
+printf '[[": make; sleep 601.%s", "%s"]]' "$$" "$T" > "$T/pairs.json"
+python3 "$T/lib/verify.py" "$T/pairs.json" 1 "$T/log" 60 "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other 600 "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" >/dev/null 2>&1 &
 vpid=$!; sleep 1; kill -TERM "$vpid"; wait "$vpid" 2>/dev/null
 sleep 0.5
 wait
@@ -113,7 +113,7 @@ sed -n '/^cd "\$T\/repo"/,/^export PATH=/p' "$SOURCE/test/chain-lib.sh" >> "$T/f
 mkdir -p "$T/bin" "$T/repo"; export T SOURCE
 source "$T/fixture.sh"
 cd "$T/repo" || exit 1
-printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\ntouch "$T/verify-ran"\n```\n' > brief.md
+printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n: make; touch "$T/verify-ran"\n```\n' > brief.md
 reset; rm -f "$T/verify-ran"
 lock x other holder 6 & waitfor "$T/order"
 AGENT_CHAIN_LOCK_WAIT_SECONDS=1 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1; code=$?
@@ -174,7 +174,7 @@ check "symlinked locks directory refused: exit 2" "$code" 2
 check "symlinked locks directory refused: message" "$out" "hostlock: locks directory must not be a symlink"
 
 # Full chain: the holder keeps the lock longer than the Verify deadline; a 1 s Verify passes after release
-printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\nsleep 1; touch "$T/verify-ran"\n```\n' > brief.md
+printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n: npm; sleep 1; touch "$T/verify-ran"\n```\n' > brief.md
 reset; rm -f "$T/verify-ran"
 # holder releases only once a waiter's ticket is queued behind it (bounded 60 s), then outlasts the 2 s deadline
 Q="$AGENT_RUNS_DIR/locks/heavy.queue"
@@ -184,5 +184,17 @@ AGENT_CHAIN_VERIFY_SECONDS=2 agent-chain task --brief brief.md --reviewer deepse
 check "full chain: Verify ran after a wait longer than its deadline" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" ran
 check "full chain: no verify failure" "$(grep -c 'verify failed\|Verify FAIL' build/logs/task.chain.md)" 0
 check "full chain: log shows wait" "$(grep -c 'Verify lock wait: .*held by holder' build/logs/task.chain.md)" 1
+wait
+
+# Docs-only Verify runs without the heavy lock even while another holder keeps it
+printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\ntest -s brief.md\n```\n' > brief.md
+reset
+AGENT_HOSTLOCK_CLASS=x AGENT_HOSTLOCK_LABEL=holder python3 "$HL" run heavy -- bash -c "echo holder >> '$T/order'; sleep 6" 2>/dev/null &
+waitfor "$T/order"
+start=$SECONDS
+AGENT_CHAIN_VERIFY_SECONDS=2 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1
+check "docs-only Verify: passes while the heavy lock is held" "$(grep -c 'Verify PASS: test -s brief.md' build/logs/task.chain.md)" 1
+check "docs-only Verify: no lock wait" "$(grep -c 'Verify lock wait\|BLOCKED' build/logs/task.chain.md)" 0
+check "docs-only Verify: finished before the holder released" "$((SECONDS - start < 6 ? 1 : 0))" 1
 wait
 exit $((fails > 0))

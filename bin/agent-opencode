@@ -314,8 +314,9 @@ def fh(path):
     full = os.path.join(d, path)
     try:
         if os.path.islink(full): return h(os.readlink(full).encode())
+        if os.path.isdir(full): return "directory"  # nested repo or directory entry from ls-files
         with open(full, "rb") as f: return h(f.read())
-    except FileNotFoundError: return "missing"
+    except (FileNotFoundError, NotADirectoryError): return "missing"
 for line in git("status", "--porcelain", "--untracked-files=no").decode().splitlines(): print("S\t" + line)
 print("C\t" + subprocess.run(["git", "-C", d, "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip())
 print("H\t" + h(git("diff", "--no-ext-diff", "--no-textconv") + b"\0" + git("diff", "--cached", "--no-ext-diff", "--no-textconv")))
