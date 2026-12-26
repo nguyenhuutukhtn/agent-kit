@@ -26,7 +26,7 @@
   "bin/agent-claude": 3,
   "bin/agent-codex": 4,
   "bin/agent-deepseek": 3,
-  "bin/agent-kit": 5,
+  "bin/agent-kit": 4,
   "bin/agent-notify": 2,
   "bin/agent-opencode": 5,
   "bin/agent-route": 1,

@@ -20,6 +20,7 @@ test/contract/*                     contract
 test/contract.py                    contract
 test/contract-case.sh                contract
 test/unit.sh                        unit
+agentkit/drift.py                 unit orient
 agentkit/*                          unit contract
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint

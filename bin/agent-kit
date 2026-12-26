@@ -132,6 +132,7 @@ if [[ "${1:-}" == "orient" ]]; then
     if [[ -n $pm_dir && -f $pm_dir/STATUS.md && -r $pm_dir/STATUS.md ]]; then
         now=$(awk '/^## Now[[:space:]]*$/ {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' "$pm_dir/STATUS.md" 2>/dev/null) && printf '%s\n' "$now" || echo 'unavailable: Now section'
     else echo 'unavailable: STATUS.md'; fi
+    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -m agentkit.drift orient 2>/dev/null || true
     printf '== git ==\n'
     if [[ $(python3 "$LIB/config.py" --root --mode 2>/dev/null) == workspace ]]; then
         if ws_root=$(python3 "$LIB/config.py" --root 2>/dev/null) && ws_repos=$(python3 "$LIB/config.py" --workspace-repos 2>/dev/null); then
@@ -359,38 +360,8 @@ if [[ "${1:-}" == "doctor" ]]; then
         check ok mode repo
     fi
     case ":$PATH:" in *":$HOME/.local/bin:"*) check ok '~/.local/bin on PATH' present;; *) check MISSING '~/.local/bin on PATH' 'add it to PATH';; esac
-    src=${AGENT_KIT_SOURCE:-$(cat "$SHARE/source" 2>/dev/null || echo "$HERE")}; bins_ok=1; for f in "$src"/bin/agent-*; do b=$(basename "$f"); [[ -f "$HOME/.local/bin/$b" ]] && cmp -s "$f" "$HOME/.local/bin/$b" || bins_ok=0; done
-    ((bins_ok)) && check ok 'installed bin copies' match || check WARN 'installed bin copies' 're-run install.sh'
-    if [[ -d "$src/share" ]]; then
-        share_issues=$(python3 - "$src/share" "$HOME/.local/share/agent-kit/share" <<'PYSHARE'
-import os, sys
-source, installed = sys.argv[1], sys.argv[2]
-for root, dirs, files in os.walk(source):
-    dirs.sort()
-    for name in sorted(files):
-        path = os.path.join(root, name)
-        rel = os.path.relpath(path, source)
-        target = os.path.join(installed, rel)
-        label = 'share/' + rel
-        if not os.path.isfile(target):
-            print(label + ' missing')
-        else:
-            try:
-                with open(path, 'rb') as a, open(target, 'rb') as b:
-                    if a.read() != b.read():
-                        print(label + ' differs')
-            except OSError:
-                print(label + ' unreadable')
-PYSHARE
-        ) || share_issues=''
-        if [[ -z $share_issues ]]; then
-            check ok 'installed share copies' match
-        else
-            while IFS= read -r issue; do
-                [[ -n $issue ]] && check WARN 'installed share copy' "$issue — re-run install.sh"
-            done <<< "$share_issues"
-        fi
-    fi
+    src=${AGENT_KIT_SOURCE:-$(cat "$SHARE/source" 2>/dev/null || echo "$HERE")}
+    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -m agentkit.drift doctor --source "$src" 2>/dev/null || true
     if [[ ! -d $src ]]; then
         check info 'agent-kit source' "$src (source missing; re-run install.sh)"
     elif ! git -C "$src" rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then
