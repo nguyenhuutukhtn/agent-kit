@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] [--detach [--pr]] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 # --help is never a task ID: print usage on stdout and succeed.
 for arg in "$@"; do
     [[ $arg == --help || $arg == -h ]] || continue
@@ -12,10 +12,11 @@ done
 [[ $# -ge 2 ]] || usage
 action=$1 id=$2
 shift 2
+orig_args=("$action" "$id" "$@")
 verbose=no
 comments_action=list comments_run= ci_route=no
 worktree_flag=no no_worktree=no dry_run=no bug_url=
-check_force= check_full= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
+detach=no detach_pr=no check_force= check_full= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --fix|--done) [[ $comments_action == list ]] || usage; comments_action=${1#--}; shift ;;
@@ -47,6 +48,8 @@ while [[ $# -gt 0 ]]; do
             close_pm_since=$2; shift 2 ;;
         --force) close_force=yes; shift ;;
         --full) check_full=yes; shift ;;
+        --detach) detach=yes; shift ;;
+        --pr) detach_pr=yes; shift ;;
         --verbose) verbose=yes; shift ;;
         *) usage ;;
     esac
@@ -62,8 +65,10 @@ done
 [[ $dry_run == no || $action == start ]] || { echo "agent-task: --dry-run is only valid with start" >&2; exit 2; }
 [[ -z $bug_url || $action == start ]] || { echo "agent-task: --bug is only valid with start" >&2; exit 2; }
 [[ -z $bug_url || $worktree_flag == no ]] || { echo "agent-task: --bug cannot be used with --worktree" >&2; exit 2; }
-[[ -z $base_override || $action != start && $action != check && $action != ci ]] || { echo "agent-task: start/check does not take --base" >&2; exit 2; }
+[[ -z $base_override || $action != start && $action != ci ]] || { echo "agent-task: start/ci does not take --base" >&2; exit 2; }
 [[ -z $check_full || $action == check ]] || { echo "agent-task: --full is only valid with check" >&2; exit 2; }
+[[ $detach == no || $action == check ]] || { echo "agent-task: --detach is only valid with check" >&2; exit 2; }
+[[ $detach_pr == no || $detach == yes ]] || { echo "agent-task: --pr is only valid with check --detach" >&2; exit 2; }
 if [[ $action == check ]]; then check_force=$close_force; close_force=; fi
 [[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != comments ]] || { echo "agent-task: comments does not take --base" >&2; exit 2; }
@@ -116,6 +121,22 @@ branch="$prefix$id"
 briefs=$(config pm.briefs_dir)
 brief_path="$briefs/$id.md"
 attribution=$(config pm.attribution)
+
+# check/pr from another checkout (e.g. main) run in the task's worktree; no worktree for the branch keeps the refusal.
+if [[ $mode != workspace && ( $action == check || $action == pr ) && -z ${AGENT_TASK_REDIRECTED:-} && $(git branch --show-current) != "$branch" ]]; then
+    task_wt=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $1=="branch" && $2==b{print w; exit}')
+    if [[ -n $task_wt && -d $task_wt ]]; then cd "$task_wt" && AGENT_TASK_REDIRECTED=1 exec "$src" "${orig_args[@]}"; fi
+fi
+
+if [[ $detach == yes ]]; then
+    [[ $mode == workspace || $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
+    base_args=(); [[ -z $base_override ]] || base_args=(--base "$base_override")
+    json() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"; }
+    check_json=$(json "$src" check "$id" ${base_args[@]+"${base_args[@]}"} ${check_full:+--full} ${check_force:+--force} $([[ $verbose == no ]] || echo --verbose))
+    detach_args=(start "$id" "$root/build/logs/$id.detach.txt" "$check_json")
+    [[ $detach_pr == no ]] || detach_args+=(--pr-cmd "$(json "$src" pr "$id" ${base_args[@]+"${base_args[@]}"})")
+    PYTHONPATH="$(dirname "$lib")${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.cli.check_detach "${detach_args[@]}"
+fi
 
 if [[ -n $bug_url ]]; then
     bug_args=(--id "$id" --url "$bug_url" --root "$root" --brief "$brief_path")
