@@ -1,0 +1,231 @@
+"""OpenCode review worktree guard: a fingerprint of status, file contents and Git metadata before/after a run."""
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Callable, Sequence
+from typing import Any, cast
+
+from agentkit.ports.worker import DEVNULL, INHERIT, ProcessResult
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+DENIED_RE = re.compile(r"permission requested:\s*([^\s(]+)\s*\((.+?)\);\s*auto-rejecting")
+VERDICTS = frozenset(("VERDICT: PASS", "VERDICT: FIX"))
+
+
+class StateError(Exception):
+    pass
+
+
+SHARED_GIT = frozenset(
+    (
+        "objects",
+        "refs",
+        "logs",
+        "worktrees",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "packed-refs",
+        "gc.log",
+        "gc.pid",
+        "modules",
+        "lfs",
+        "rr-cache",
+        "branches",
+    )
+)
+COMMON_GIT_KEEP = frozenset(("config", "hooks", "info"))
+GitState = Callable[[list[str], str], ProcessResult]
+
+
+def _obj(value: object) -> dict[str, Any]:
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def _event(line: str) -> dict[str, Any] | None:
+    try:
+        raw: Any = json.loads(line)
+    except ValueError:
+        return None
+    return cast("dict[str, Any]", raw) if isinstance(raw, dict) else None
+
+
+def last_session(log_text: str) -> str:
+    """Last string `sessionID` seen in the JSONL events, or ''."""
+    session: object = ""
+    for line in log_text.split("\n"):
+        event = _event(line)
+        if event is not None:
+            session = event.get("sessionID", session)
+    return session if isinstance(session, str) else ""
+
+
+def report_text(log_text: str) -> str:
+    """Concatenated `type: text` event parts, one per line."""
+    texts: list[str] = []
+    for line in log_text.split("\n"):
+        event = _event(line)
+        if event is None or event.get("type") != "text":
+            continue
+        text = _obj(event.get("part")).get("text")
+        if isinstance(text, str):
+            texts.append(text + "\n")
+    return "".join(texts)
+
+
+def filter_verdicts(text: str) -> str:
+    kept = [line + "\n" for line in text.splitlines() if line not in VERDICTS]
+    return "".join(kept)
+
+
+def denied_reason(log_text: str) -> str:
+    reason = "session ended without a verdict"
+    for raw in log_text.split("\n"):
+        match = DENIED_RE.search(ANSI_RE.sub("", raw))
+        if match:
+            reason = f"session stopped after denied {match.group(1)} ({match.group(2)})"
+    return reason
+
+
+def parse_repos(raw: object) -> list[tuple[str, str]]:
+    if not isinstance(raw, dict):
+        raise ValueError("not a JSON object")
+    value = cast("dict[str, Any]", raw)
+    if "repos" in value:
+        repos_value: object = value["repos"]
+    else:
+        repos_value = [{"repo": value.get("repo"), "worktree": value.get("worktree")}]
+    if not isinstance(repos_value, list) or not repos_value:
+        raise ValueError("no repos")
+    parsed: list[tuple[str, str]] = []
+    for item in cast("list[object]", repos_value):
+        if not isinstance(item, dict):
+            raise ValueError("bad repo entry")
+        entry = cast("dict[str, Any]", item)
+        repo, worktree = entry.get("repo"), entry.get("worktree")
+        if not isinstance(repo, str) or not repo or "\t" in repo or "\n" in repo:
+            raise ValueError("bad repo")
+        if not isinstance(worktree, str) or "\n" in worktree or not os.path.isdir(worktree):
+            raise ValueError("bad worktree")
+        parsed.append((repo, worktree))
+    return parsed
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_hash(path: str) -> str:
+    try:
+        if os.path.islink(path):
+            return _hash(os.fsencode(os.readlink(path)))
+        if os.path.isdir(path):
+            return "directory"
+        with open(path, "rb") as handle:
+            return _hash(handle.read())
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+
+
+def _emit_git(lines: list[str], root: str, keep: Callable[[str], bool]) -> None:
+    def fail(error: BaseException) -> None:
+        raise error
+
+    for current, dirs, files in os.walk(root, followlinks=False, onerror=fail):
+        if current == root:
+            dirs[:] = [name for name in dirs if keep(name)]
+            files = [name for name in files if keep(name)]
+        for name in sorted(dirs + files):
+            full = os.path.join(current, name)
+            metadata = os.lstat(full)
+            if os.path.islink(full):
+                value = _hash(os.fsencode(os.readlink(full)))
+            elif os.path.isfile(full):
+                with open(full, "rb") as handle:
+                    value = _hash(handle.read())
+            elif os.path.isdir(full):
+                value = "directory"
+            else:
+                raise RuntimeError("unsupported Git metadata: " + full)
+            lines.append(f"G\t{full}\t{metadata.st_mode}\t{value}")
+
+
+def capture_state(git: GitState, dirs: Sequence[str], run_id: str) -> list[str] | None:
+    """Worktree fingerprint lines (status, diff/file hashes and git metadata); None when unreadable."""
+    lines: list[str] = []
+    own = ("build/logs/" + run_id + ".", "build/scratch/" + run_id + "/")
+    try:
+        for directory in dirs:
+            lines.append(f"== {directory}")
+
+            def checked(*args: str, directory: str = directory) -> bytes:
+                result = git(["-C", directory, "-c", "core.quotepath=off", *args], INHERIT)
+                if result.code != 0:
+                    raise StateError()
+                return result.stdout
+
+            status = checked("status", "--porcelain", "--untracked-files=no").decode("utf-8", "surrogateescape")
+            for line in status.splitlines():
+                lines.append("S\t" + line)
+            head = git(["-C", directory, "-c", "core.quotepath=off", "rev-parse", "-q", "--verify", "HEAD"], DEVNULL)
+            lines.append("C\t" + head.stdout.decode("utf-8", "surrogateescape").strip())
+            changed = (
+                checked("diff", "--no-ext-diff", "--no-textconv")
+                + b"\0"
+                + checked("diff", "--cached", "--no-ext-diff", "--no-textconv")
+            )
+            lines.append("H\t" + _hash(changed))
+            tracked = set(checked("diff", "--name-only", "-z").decode("utf-8", "surrogateescape").split("\0"))
+            tracked |= set(
+                checked("diff", "--cached", "--name-only", "-z").decode("utf-8", "surrogateescape").split("\0")
+            )
+            for path in sorted(tracked - {""}):
+                lines.append(f"T\t{path}\t{_file_hash(os.path.join(directory, path))}")
+            untracked = (
+                checked("ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude)build")
+                .decode("utf-8", "surrogateescape")
+                .split("\0")
+            )
+            untracked += (
+                checked("ls-files", "--others", "-z", "--", "build").decode("utf-8", "surrogateescape").split("\0")
+            )
+            for path in sorted(set(untracked)):
+                if path and not path.startswith(own):
+                    lines.append(f"U\t{path}\t{_file_hash(os.path.join(directory, path))}")
+            gitdir = os.path.realpath(
+                os.path.join(
+                    directory, checked("rev-parse", "--absolute-git-dir").decode("utf-8", "surrogateescape").strip()
+                )
+            )
+            common = os.path.realpath(
+                os.path.join(
+                    directory, checked("rev-parse", "--git-common-dir").decode("utf-8", "surrogateescape").strip()
+                )
+            )
+            if gitdir == common:
+                _emit_git(lines, gitdir, lambda name: name not in SHARED_GIT)
+            else:
+                _emit_git(lines, gitdir, lambda name: True)
+                _emit_git(lines, common, lambda name: name in COMMON_GIT_KEEP)
+    except (StateError, OSError, RuntimeError):
+        return None
+    return lines
+
+
+def changed_paths(before: Sequence[str], after: Sequence[str]) -> str:
+    """Comma-joined paths changed between two worktree states ('' when equal)."""
+    if list(before) == list(after):
+        return ""
+    paths: set[str] = set()
+    for item in set(before) ^ set(after):
+        fields = item.split("\t")
+        if fields[0] == "S" and len(fields) > 1:
+            paths.add(fields[1][3:])
+        elif fields[0] in ("T", "U") and len(fields) > 1:
+            paths.add(fields[1])
+        elif fields[0] == "C":
+            paths.add("HEAD")
+        elif fields[0] == "G" and len(fields) > 1:
+            paths.add("Git metadata: " + fields[1])
+    return ", ".join(sorted(paths, key=lambda path: (path != "HEAD", path))) or "tracked diff changed"

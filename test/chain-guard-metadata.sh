@@ -12,7 +12,8 @@ mkdir -p "$HOME" "$T/bin" "$AGENT_KIT_PROVIDERS"; chmod 700 "$AGENT_KIT_PROVIDER
 printf '{"base_url":"https://api.deploy.com/api/v1","api_key":"K","model":"fake-model"}' > "$AGENT_KIT_PROVIDERS/deploycom.json"; chmod 600 "$AGENT_KIT_PROVIDERS/deploycom.json"
 G="git -c user.name=t -c user.email=t@e.com"
 git init -q -b main "$T/repo"; git -C "$T/repo" config user.name t; git -C "$T/repo" config user.email t@e.com
-printf 'a\n' > "$T/repo/f.txt"; git -C "$T/repo" add f.txt; git -C "$T/repo" commit -qm base
+printf '[agents]\nallowed = ["opencode"]\n' > "$T/repo/.agent-kit.toml"
+printf 'a\n' > "$T/repo/f.txt"; git -C "$T/repo" add .agent-kit.toml f.txt; git -C "$T/repo" commit -qm base
 git -C "$T/repo" worktree add -q -b other "$T/other"
 git -C "$T/repo" worktree add -q -b wt "$T/wt"
 cat > "$T/bin/agent-run" <<SH

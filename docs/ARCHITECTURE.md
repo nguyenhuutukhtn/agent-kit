@@ -55,17 +55,19 @@ Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/`
 worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`, `adapters/workers/`, `cli/worker.py`.
 Each slice creates its packages.
 
-## Worker core *(now for deepseek, glm, qwen, claude; R1c opencode, R2 codex/agy)*
+## Worker core *(now for deepseek, glm, qwen, claude, opencode; R2 codex/agy)*
 
 ```
-bin/agent-<name>   usage check (`: "${1:?usage}"`, keeps bash's contract message) then
-                   exec python3 -I <pkg>/agentkit/cli/worker.py <name> <wrapper-path> "$@"
+bin/agent-<name>   usage check (`: "${1:?usage}"`, keeps bash's contract message; opencode keeps its invalid-ID
+                   message) then exec python3 -I <pkg>/agentkit/cli/worker.py <name> <wrapper-path> "$@"
                    (<pkg> = the checkout, else the install dir next to ~/.local/share/agent-kit/lib)
 agentkit/cli/worker.py                composition root: real ports -> registry.create(name).main(args)
 agentkit/adapters/workers/registry.py one Row per launcher: adapter class, agent name, env, preset args
 agentkit/adapters/workers/base.py     WorkerProvider: the shared flow (template method) + Options/Context/Row
 agentkit/adapters/workers/<name>.py   adapter: only what differs (argv, env, session id, markers, providers)
 agentkit/adapters/workers/claude.py   claude parser/discovery/jail probe/settings/resume carry/stream-json finish
+agentkit/adapters/workers/opencode.py opencode parser/profiles/scratch config+auth/base diffs/guard/report finish
+agentkit/adapters/workers/opencode_state.py worktree fingerprint + JSONL log/text parsers
 agentkit/adapters/local.py            real ports: SubprocessRunner, SystemClock, SafeFileLogs (lib/safefile.py),
                                       FileRunStore (run.json)
 agentkit/ports/worker.py              ProcessRunner, Clock, StateStore, LogFiles protocols
@@ -77,35 +79,48 @@ shadows the package next to the wrapper.
 
 Flow (`WorkerProvider.main`), steps in order; a hook in *italics* is the adapter's:
 1. registry env; if `Row.gate_first` (glm) root + gate before parsing.
-2. `parse_args` (strict: every flag needs a value; exit 2) — qwen and claude override it (claude: review|coding
-   only, default model sonnet, role review, 20 minutes; free effort).
+2. `parse_args` (strict: every flag needs a value; exit 2) — qwen, claude and opencode override it (claude:
+   review|coding only, default model sonnet, role review, 20 minutes; free effort; opencode: research|review|
+   coding|qc, default 75 minutes, opencode/<id> or opencode-go/<id> model gate, `--base`).
 3. root (`agent-kit root`, status passed through); *before_gate*; allow gate (`agents.allowed`, exit 3).
-4. *prepare* (deepseek: cd root, `--providers` checks, failover loop) — may return the exit code.
+4. *prepare* (deepseek: cd root, `--providers` checks, failover loop; opencode: binary check, cd root,
+   `review.shell` config, `--base` merge-base diff file for a repo or workspace task state) — may return the exit
+   code.
 5. resume (`supports_resume`): deepseek reads `--resume last` from `<ID>.log` and carries model/effort/cap/provider
    from the RunRecord; claude instead reads the record's `session_id` (silently skipping another checkout) and
-   carries model/effort/cap/role.
+   carries model/effort/cap/role; opencode reads the last JSONL `sessionID`, carries role/cap and picks carried
+   model (opencode/ prefix) or provider, silently skipping another checkout.
 6. *configure* (deepseek: provider profile env, model choice; claude: binary discovery + claude addendum + system
-   rules, always including the addendum on resume); usage snapshot before a resume (`usage_kind`).
-7. *worker_env* (claude: coding root/runs realpath checks, jail probe, Claude sandbox settings and grants);
+   rules, always including the addendum on resume; opencode: provider profile/model choice via `lib/provider.py` or
+   built-in opencode model, per-run scratch dirs, opencode-go credential copy and `opencode.json` permissions);
+   usage snapshot before a resume (`usage_kind`).
+7. *worker_env* (claude: coding root/runs realpath checks, jail probe, Claude sandbox settings and grants;
+   opencode: review shell requires the jail and a workspace task state, records the worktree fingerprint before
+   and after the run);
    prompt = prompt + registry addendum (`addendum_tool`, fresh runs only; claude includes its addendum in the
-   system rules on every run, including resumed runs, see step 6) + footer;
+   system rules on every run, including resumed runs, see step 6; opencode appends addendum + footer only to
+   coding/qc prompts and the diff note for `--base`);
    argv = `agent-run <ID> [--role] --minutes N` + *run_flags* + `--jail --` + *worker_argv* (claude builds its
-   own agent-run argv; the jail probe marks coding runs `AGENT_KIT_JAIL=require` and cleans `claude.json`).
-8. `post_run = False` (qwen): exec agent-run, done. Else run it: 75 -> exit 75 with nothing written.
+   own agent-run argv; the jail probe marks coding runs `AGENT_KIT_JAIL=require` and cleans `claude.json`;
+   opencode passes `--append`/`--jail` and runs `env HOME=... XDG_...=... opencode run --format json`).
+8. `post_run = False` (qwen): exec agent-run, done. Else run it: 75 -> exit 75 with nothing written (opencode
+   still publishes when the review shell modified the worktree).
 9. *detect_session*; `session:` line to `<ID>.log`; publish `<ID>.out` (failover attempts append); *after_publish*
    (deepseek: strikes, KILLED/FAILED markers); usage line + ledger (`usage_kind`); token cap + notify (`tokencap`).
    claude overrides `finish`: parses the stream-json log itself, writes the report text/carry to `<ID>.out`,
    merges usage + `session_id` into run.json, updates the claude rate-limit cache via `lib/quota.py`, prints the
    usage line and appends the ledger entry.
+   opencode overrides `finish`: JSONL text events to `<ID>.out`, `NO VERDICT` on a denied/no-verdict or modified
+   worktree review, `KILLED` and the log-based `usage.py opencode` line + ledger; `finished` removes its scratch
+   auth file.
 10. exit with the worker's status.
 
 Adding a provider: one `adapters/workers/<name>.py` (subclass `WorkerProvider`, set the class flags, override the
-hooks that differ) + one `Row` in `registry.py` + the 6-line `bin/agent-<name>` wrapper (+ its suite-map row and
-contract snapshot). A variant of an existing worker (glm) is a registry row only.
-
-R1c (opencode) plugs in the same way: its adapter declares argv/session/usage differences and gets the allow gate
-for free from step 3. Unit tests: `agentkit/tests/test_worker_*.py` with the fakes in
-`agentkit/tests/worker_fakes.py` (FakeRunner answers by command key, FakeLogs/FakeStore/FakeClock in memory).
+hooks that differ; add a small helper module for provider-only state) + one `Row` in `registry.py` + the 6-line
+`bin/agent-<name>` wrapper (+ its suite-map row and contract snapshot). A variant of an existing worker (glm) is a
+registry row only. R2 (codex/agy) uses the same pattern and gets the allow gate for free from step 3. Unit tests:
+`agentkit/tests/test_worker_*.py` with the fakes in `agentkit/tests/worker_fakes.py` (FakeRunner answers by
+command key, FakeLogs/FakeStore/FakeClock in memory).
 
 ## Dependency rules *(checked once the packages exist)*
 
