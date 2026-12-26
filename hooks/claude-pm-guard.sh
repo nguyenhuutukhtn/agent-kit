@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Warnings and launch denials only; all failures are silent.
-{ python3 -c '
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+LIB="$SCRIPT_DIR/../lib"
+[[ -f "$LIB/chain_registry.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+{ AGENT_KIT_LIB_DIR="$LIB" python3 -c '
 import json, os, re, select, shlex, sys, tempfile, time
 
 WORKERS = ("agent-opencode", "agent-agy", "agent-codex", "agent-deepseek", "agent-glm", "agent-qwen", "agent-claude")
@@ -220,6 +223,14 @@ try:
                     warnings.append("launched %s: register a background wait now (agent-chain --wait --all --new with run_in_background)" % ident)
         if not pre:
             wait = chain_wait
+            now = time.time()
+            if now - state.get("wait_reminded", 0) >= 600:
+                try:
+                    sys.path[:0] = [os.environ["AGENT_KIT_LIB_DIR"], os.path.dirname(os.environ["AGENT_KIT_LIB_DIR"].rstrip("/"))]
+                    from agentkit.shared.unwatched import unwatched_message
+                    msg = unwatched_message(cwd)
+                    if msg: warnings.append(msg); state["wait_reminded"] = now
+                except Exception: pass
             poll = any(name is not None and is_poll_command(name, args) for name, args, assign, detached, background in parsed)
             if wait and inp.get("run_in_background") is not True:
                 warnings.append("agent-kit polling guard: run agent-chain --wait --all --new with run_in_background; it wakes you on NEEDS-PM, a worker question or READY.")

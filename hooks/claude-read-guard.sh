@@ -1,21 +1,12 @@
 #!/usr/bin/env bash
 # Fail open if the payload or filesystem cannot be inspected.
-{ python3 -c '
-import hashlib, json, os, select, shutil, stat, subprocess, sys, time
-
-def read_stdin():
-    chunks = []
-    hard_deadline = time.monotonic() + 10
-    idle_deadline = time.monotonic() + 2
-    while True:
-        remaining = min(hard_deadline, idle_deadline) - time.monotonic()
-        if remaining <= 0: raise TimeoutError("stdin read timed out")
-        ready, _, _ = select.select([sys.stdin], [], [], remaining)
-        if not ready: raise TimeoutError("stdin read timed out")
-        chunk = os.read(sys.stdin.fileno(), 65536)
-        if not chunk: return b"".join(chunks).decode("utf-8")
-        chunks.append(chunk)
-        idle_deadline = time.monotonic() + 2
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+LIB="$SCRIPT_DIR/../lib"
+[[ -f "$LIB/chain_registry.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+{ AGENT_KIT_LIB_DIR="$LIB" python3 -c '
+import hashlib, json, os, shutil, stat, subprocess, sys
+sys.path[:0] = [os.path.dirname(os.environ["AGENT_KIT_LIB_DIR"].rstrip("/"))]
+from agentkit.shared.hook_stdin import read_stdin
 
 try:
     p = json.loads(read_stdin())

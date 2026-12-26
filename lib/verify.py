@@ -3,6 +3,8 @@
 import hashlib, io, json, os, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import safefile
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentkit.shared.verify_heavy import any_heavy
 path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap, passfile, vlog, vlog_rel, parallel, retry_min, serial, runner, detail = sys.argv[1:]
 def tree_files(cwd):
  # HEAD plus content hashes of every modified/untracked file (build/logs churn ignored): the tree a Verify line passed on.
@@ -87,7 +89,9 @@ with open(log, 'a', encoding='utf-8') as out:
    json.dump({'jobs': jobs, 'parallel': 1 if serial == 'yes' else int(parallel), 'retry_max': int(retry_min) * 60, 'duration': duration, 'log': vlog, 'out': res_file, 'tasks_max': 300}, f)
   env = dict(os.environ, AGENT_HOSTLOCK_LABEL=label, AGENT_HOSTLOCK_CLASS=lock_class, AGENT_HOSTLOCK_STATUS=status_file, AGENT_HOSTLOCK_PARENT=str(os.getpid()), AGENT_HOSTLOCK_MAX_WAIT=lock_cap or '7200')
   try:
-   p = subprocess.Popen([sys.executable, hostlock, 'run', 'heavy', '--', sys.executable, runner, cfg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=jobs[0]['cwd'], env=env)
+   # Docs-only Verify (no test/build command) skips the heavy host lock.
+   wrap = [sys.executable, hostlock, 'run', 'heavy', '--'] if any_heavy(j['line'] for j in jobs) else []
+   p = subprocess.Popen(wrap + [sys.executable, runner, cfg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=jobs[0]['cwd'], env=env)
    def reap(*_):
     # Killed while waiting for (or holding) the lock: take the wrapper and its children down, never leave them to acquire later.
     try: os.killpg(p.pid, signal.SIGKILL)

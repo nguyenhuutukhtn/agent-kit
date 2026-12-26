@@ -400,3 +400,24 @@ test('Stop wait hook names an unwatched NEEDS-PM chain and is silent when a wait
     assert.strictEqual(second.status, 0); assert.strictEqual(second.stdout, '');
   } finally { waiter.kill(); }
 });
+
+test('PostToolUse guard hands the unwatched-chain reminder to the model, rate-limited, silent with a waiter or no open chains', async () => {
+  const dir = tmp(); const repo = fs.realpathSync(tmp()); const chains = path.join(dir, 'chains'); fs.mkdirSync(chains);
+  fs.writeFileSync(path.join(repo, '.agent-kit.toml'), '');
+  const hook = path.join(__dirname, '..', 'hooks', 'claude-pm-guard.sh');
+  const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ls' }, session_id: 'abcdef123456', cwd: repo });
+  assert.strictEqual((await guardedSpawn(hook, dir, input)).stdout, ''); // no open chains
+  fs.writeFileSync(path.join(chains, 'LOST.json'), JSON.stringify({ id: 'LOST', state: 'NEEDS-PM: verify failed', root: repo }));
+  const first = await guardedSpawn(hook, dir, input);
+  assert.strictEqual(first.status, 0); assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /no agent-chain --wait is alive.*LOST/);
+  assert.strictEqual((await guardedSpawn(hook, dir, input)).stdout, ''); // rate-limited
+  const stop = await guardedSpawn(path.join(__dirname, '..', 'hooks', 'claude-pm-wait.sh'), dir, JSON.stringify({ hook_event_name: 'Stop', session_id: 'abcdef123456', cwd: repo }));
+  assert.ok(JSON.parse(stop.stdout).systemMessage); assert.ok(!('decision' in JSON.parse(stop.stdout)));
+  const dir2 = tmp(); fs.mkdirSync(path.join(dir2, 'chains')); fs.writeFileSync(path.join(dir2, 'chains', 'LOST.json'), JSON.stringify({ id: 'LOST', state: 'NEEDS-PM: x', root: repo }));
+  const fake = path.join(repo, 'agent-chain'); fs.writeFileSync(fake, '#!/bin/bash\nsleep 30\n'); fs.chmodSync(fake, 0o755);
+  const waiter = spawn(fake, ['--wait', '--all', '--new'], { cwd: repo, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 100; i++) { if (spawnSync('pgrep', ['-f', fake]).status === 0) break; await new Promise((r) => setTimeout(r, 50)); }
+    assert.strictEqual((await guardedSpawn(hook, dir2, input)).stdout, '');
+  } finally { waiter.kill(); }
+});
