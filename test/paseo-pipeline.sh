@@ -4,16 +4,18 @@ export AGENT_KIT_JAIL=off
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-if [ ! -d "$ROOT/paseo-plugin/node_modules" ]; then echo "skip: no node_modules"; exit 0; fi
+if [ ! -d "$ROOT/paseo-plugin/node_modules" ]; then
+    echo "skip: no node_modules"; exit 0
+fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/paseo-pipeline.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-printf '{"extends":"%s/paseo-plugin/tsconfig.server.json","include":["%s/paseo-plugin/client/pipeline.ts"],"compilerOptions":{"rootDir":"%s/paseo-plugin","typeRoots":["%s/paseo-plugin/node_modules/@types"]}}\n' "$ROOT" "$ROOT" "$ROOT" "$ROOT" > "$TMP/config.json"
+printf '{"extends":"%s/paseo-plugin/tsconfig.server.json","include":["%s/paseo-plugin/client/pipeline.ts"],"compilerOptions":{"rootDir":"%s/paseo-plugin","typeRoots":["%s/paseo-plugin/node_modules/@types"]}}\n' "$ROOT" "$ROOT" "$ROOT" "$ROOT" >"$TMP/config.json"
 "$ROOT/paseo-plugin/node_modules/.bin/tsc" -p "$TMP/config.json" --outDir "$TMP/dist" --noEmit false
-printf '{"type":"module"}\n' > "$TMP/dist/package.json"
+printf '{"type":"module"}\n' >"$TMP/dist/package.json"
 sed -i 's#"./status"#"./status.js"#' "$TMP/dist/client/pipeline.js"
 
-cat > "$TMP/test.mjs" <<'MJS'
+cat >"$TMP/test.mjs" <<'MJS'
 import assert from "node:assert";
 const v = await import("./dist/client/pipeline.js");
 const st = (name, status, o = {}) => ({ name, status, agent: null, model: null, account: null, started: null, ended: null, attempt: 1, edge: null, question: null, reason: null, url: null, ...o });
