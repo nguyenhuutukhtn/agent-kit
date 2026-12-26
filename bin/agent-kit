@@ -191,6 +191,10 @@ if [[ "${1:-}" == "models" ]]; then
     exec python3 "$LIB/models.py" "$@"
 fi
 
+if [[ "${1:-}" == "static" ]]; then
+    shift
+    exec python3 "$LIB/static_check.py" "$@"
+fi
 if [[ "${1:-}" == "config" ]]; then
     shift
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
@@ -501,7 +505,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | static [--base REF] [--files P...] [--full] [--json] | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi

@@ -43,6 +43,7 @@ prcomments	bash test/prcomments.sh
 ci	bash test/ci.sh
 forge	bash test/forge.sh
 hostlock	bash test/hostlock.sh
+static	bash test/static.sh
 cache	bash test/cache.sh
 task-ws	bash test/task-ws.sh
 gitlab	bash test/gitlab.sh
