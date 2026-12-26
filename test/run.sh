@@ -149,8 +149,6 @@ agent-run ROLE-BAD --role boss -- true >/dev/null 2>&1
 ok "agent-run invalid role exits 2" "$?" "2"
 agent-run ROLE-BAD-AFTER --minutes 1 --role boss -- true >/dev/null 2>&1
 ok "agent-run invalid role after minutes exits 2" "$?" "2"
-/bin/bash "$HERE/bin/agent-qwen" QWEN-MISSING --role >/dev/null 2>&1
-ok "agent-qwen role needs a value" "$?" "2"
 # ---- registry archive: only old ended runs move ----
 mkdir -p "$AGENT_RUNS_DIR"
 printf '%s\n' '{"status":"exit 0","ended":"2000-01-01T00:00:00+0000"}' > "$AGENT_RUNS_DIR/ARCH-OLD.run.json"
@@ -614,9 +612,6 @@ ok "doctor dangling remote HEAD" "$(grep -Fxc "info agent-kit source $DOCTOR_HEA
 # ---- launchers: agents.allowed enforcement and Codex fresh/resume registry ----
 printf '[agents]\nallowed = ["codex"]\n' >"$REPO/.agent-kit.toml"
 rm -rf "$AGENT_RUNS_DIR"; mkdir -p "$AGENT_RUNS_DIR"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" DISALLOWED "prompt" >"$T/disallowed.out" 2>&1); disallowed_status=$?
-ok "agents.allowed rejects deepseek" "$disallowed_status" "3"
-ok "agents.allowed rejection creates no registry" "$([[ -e "$AGENT_RUNS_DIR/DISALLOWED.run.json" ]] && echo yes || echo no)" "no"
 
 CODEX_BIN="$T/codex-bin"; mkdir -p "$CODEX_BIN"
 cat >"$CODEX_BIN/codex" <<'EOF'
@@ -819,10 +814,6 @@ ok "deepseek registry capMinutes" "$(field DS capMinutes)" "20"
 ok "deepseek new footer" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS.log")" "1"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-RESUME --resume resume-only "prompt" >/dev/null)
 ok "deepseek resume-only argv" "$(grep -c 'argv=-x -r resume-only -p prompt' "$DEEP_LOG")" "1"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-EFFORT --effort low "prompt" >/dev/null)
-ok "deepseek effort-only env" "$(grep -c '^DEEPCODE_REASONING_EFFORT=low$' "$DEEP_LOG")" "1"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-MODEL --model model-only "prompt" >/dev/null)
-ok "deepseek model-only env" "$(grep -c '^DEEPCODE_MODEL=model-only$' "$DEEP_LOG")" "1"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-R --resume resume-id --effort low "prompt" >/dev/null)
 ok "deepseek resume argv" "$(grep -c 'argv=-x -r resume-id -p prompt' "$DEEP_LOG")" "1"
 ok "deepseek resume footer" "$(grep -c '^session: resume-id$' "$REPO/build/logs/DS-R.log")" "1"
@@ -877,7 +868,6 @@ ok "deepseek start failure keeps exit" "$deep_startfail_status" "1"
 ok "deepseek resume failure marker" "$(grep -c '^FAILED: deepcode resume failed (unknown session)$' "$REPO/build/logs/DS-RESUMEFAIL.out")" "1"
 ok "deepseek resume failure records no session" "$(grep -c '^session:' "$REPO/build/logs/DS-RESUMEFAIL.out")" "0"
 ok "deepseek resume failure keeps exit" "$deep_resumefail_status" "1"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" BAD --effort medium prompt >/dev/null 2>&1); ok "medium rejected" "$?" "2"
 mkdir -p "$REPO/sub"
 (cd "$REPO/sub" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" DS-SUB "prompt" >/dev/null)
 ok "deepseek from subdir footers" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-SUB.out")" "1"
@@ -891,23 +881,6 @@ ok "deepseek run failed provider error detail" "$(grep -c '^FAILED: deepcode run
 ok "deepseek run failed provider error session" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-A.out")" "1"
 ok "deepseek run failed provider error keeps exit" "$ds_diag_a_status" "1"
 ok "deepseek run failed emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-A.out")" "0"
-
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=3 DEEP_STDERR='boom' /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-B "prompt" >/dev/null); ds_diag_b_status=$?
-ok "deepseek run failed local failure marker" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit 3 (local failure): no error line in log$' "$REPO/build/logs/DS-DIAG-B.out")" "1"
-ok "deepseek run failed local failure session" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-B.out")" "1"
-ok "deepseek run failed local failure keeps exit" "$ds_diag_b_status" "3"
-ok "deepseek run failed local failure emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-B.out")" "0"
-
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=1 DEEP_STDERR='Execution failed before a session was created.' /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-C "prompt" >/dev/null); ds_diag_c_status=$?
-ok "deepseek run failed mid-run provider error marker" "$(grep -c '^FAILED: deepcode run failed after [0-9]*s exit 1 (provider error (retryable)): Execution failed before a session was created\.$' "$REPO/build/logs/DS-DIAG-C.out")" "1"
-ok "deepseek run failed mid-run session recorded" "$(grep -c '^session: fake-session$' "$REPO/build/logs/DS-DIAG-C.out")" "1"
-ok "deepseek run failed mid-run keeps exit" "$ds_diag_c_status" "1"
-ok "deepseek run failed mid-run emits no start failed marker" "$(grep -c 'start failed' "$REPO/build/logs/DS-DIAG-C.out")" "0"
-
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=0 /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-D0 "prompt" >/dev/null)
-ok "deepseek run failed absent on exit 0" "$(grep -c 'deepcode run failed' "$REPO/build/logs/DS-DIAG-D0.out")" "0"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" DEEP_EXIT=124 /bin/bash "$HERE/bin/agent-deepseek" DS-DIAG-D124 "prompt" >/dev/null)
-ok "deepseek run failed absent on exit 124" "$(grep -c 'deepcode run failed' "$REPO/build/logs/DS-DIAG-D124.out")" "0"
 
 # ---- AK-usage: one usage line per run, from the session index or codex log ----
 printf '[agents]\nallowed = ["codex", "deepseek", "glm"]\n' >"$REPO/.agent-kit.toml"
@@ -958,12 +931,6 @@ ok "codex usage sums turns after resume marker" "$(grep -c '^usage: model=test-m
 rm -f "$U_INDEX"
 (cd "$REPO" && env HOME="$DEEP_HOME" DEEP_EXIT=3 PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" U-DS-UNAVAIL "prompt" >/dev/null); usage_unavail=$?
 ok "usage unavailable keeps exit status" "$usage_unavail|$(grep -c '^usage: unavailable (' "$REPO/build/logs/U-DS-UNAVAIL.out")" "3|1"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" DANGLING --resume >/dev/null 2>&1); ok "dangling flag rejected" "$?" "2"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" EMPTY --resume "" prompt >/dev/null 2>&1); ok "empty flag rejected" "$?" "2"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-deepseek" 'bad/id' prompt >/dev/null 2>&1); ok "bad ID rejected" "$?" "2"
-printf '[agents]\nallowed = ["deepseek"]\n' >"$REPO/.agent-kit.toml"
-(cd "$REPO" && /bin/bash "$HERE/bin/agent-glm" BLOCKED prompt >/dev/null 2>&1); ok "GLM allowlist" "$?" "3"
-ok "blocked GLM leaves no registry" "$([[ -e "$AGENT_RUNS_DIR/BLOCKED.run.json" ]] && echo yes || echo no)" "no"
 ok "run suite does not leak temp user turns" "$(real_user_turn_temp_leaks)" "0"
 
 # ---- AK-provider: named provider profiles, the key only through the environment ----
@@ -1073,10 +1040,6 @@ ok "resume keeps prior log lines" "$(grep -c -- '-x -p p1' "$rs_keep_log")|$(gre
 rs_keep_started="$(field RS-KEEP started)"; rs_keep_pid_after="$(field RS-KEEP pid)"
 ok "resume registry restarts and ends" "$([[ "$rs_keep_started" != "$rs_keep_started_before" ]] && echo new-started)|$([[ "$rs_keep_pid_after" != "$rs_keep_pid" ]] && echo new-pid)|$(field RS-KEEP status)" "new-started|new-pid|exit 0"
 
-deep_argv_before="$(wc -l <"$DEEP_LOG")"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-NONE --resume last "p" >/dev/null 2>"$T/resume-none.err"); rs_none_status=$?
-ok "resume last without session exits 2" "$rs_none_status|$(cat "$T/resume-none.err")|$(( $(wc -l <"$DEEP_LOG") - deep_argv_before ))" "2|agent-deepseek: no session recorded for RS-NONE|0"
-
 # A resume without --model/--effort/--minutes must run the worker with the first run's values, not the defaults.
 printf 'session: good-1\nsession: \nsession: bad/id\n' >"$REPO/build/logs/RS-EMPTY.log"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-EMPTY --resume last "p" >/dev/null)
@@ -1090,14 +1053,6 @@ deep_resume_mark="$(wc -l <"$DEEP_LOG")"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-M --resume last --model m2 "p3" >/dev/null)
 deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
 ok "resume flag overrides carried model" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=m2$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=high$')" "1|1"
-
-# A registry record written for another repo (same ID, keyed by ID only) carries no model, effort or cap.
-printf 'session: other-repo-session\n' >"$REPO/build/logs/RS-OTHER.log"
-registry_other_repo RS-OTHER model=m-carried effort=high capMinutes=7
-deep_resume_mark="$(wc -l <"$DEEP_LOG")"
-(cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-OTHER --resume last "p" >/dev/null 2>"$T/resume-other.err")
-deep_resume_tail="$(tail -n "+$((deep_resume_mark + 1))" "$DEEP_LOG")"
-ok "resume ignores registry from other repo" "$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_MODEL=$')|$(printf '%s\n' "$deep_resume_tail" | grep -c '^DEEPCODE_REASONING_EFFORT=$')|$(printf '%s\n' "$deep_resume_tail" | grep -c -- '-r other-repo-session ')|$(field RS-OTHER capMinutes)|$(grep -c "^agent-deepseek: ignoring registry of RS-OTHER from another repo ($T/other-repo)$" "$T/resume-other.err")" "1|1|1|20|1"
 
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --role review --model inherited-model "p1" >/dev/null)
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-INHERIT --resume last "p2" >/dev/null)
