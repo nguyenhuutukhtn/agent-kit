@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from typing import Any
 
 from agentkit.chain import state
 from agentkit.cli import pipeline as cli
@@ -202,6 +203,35 @@ class CliTest(unittest.TestCase):
         deps.configure(brief=BRIEF, config=cfg, models=self.models, safefile=FakeSafefile())
         self.assertEqual(run_cli(["verify-record", self.root, "other-cmd"])[0], 1)
         self.assertEqual(run_cli(["verify-reused", self.root, "other-cmd"])[0], 1)
+
+    def _mass_gate(self, n: int, header: str = "", report_extra: str = "") -> Any:
+        import subprocess
+        repo = os.path.join(self.root, "repo")
+        os.makedirs(os.path.join(repo, "docs", "reports"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        for i in range(n):
+            with open(os.path.join(repo, f"legacy{i}.py"), "w", encoding="utf-8") as handle:
+                handle.write("x = 1\n")
+        brief = os.path.join(repo, "docs", "tasks.md")
+        with open(brief, "w", encoding="utf-8") as handle:
+            handle.write(f"# T\nOwns: `src/`{header}\n\n## Output\n\n1. One\n")
+        with open(os.path.join(repo, "docs", "reports", "ID.md"), "w", encoding="utf-8") as handle:
+            handle.write("| Output | Evidence |\n|---|---|\n| One | src/a.py |\n" + report_extra)
+        return run_cli(["acceptance-gate", brief, repo, "ID", repo])
+
+    def test_mass_edit_stops_over_limit(self):
+        code, out, _err = self._mass_gate(6, report_extra="\nOutside Owns: legacy0.py\n")
+        self.assertEqual(code, 1)
+        self.assertIn("6 files outside Owns (limit 5)", out)
+        self.assertIn("legacy0.py", out)
+
+    def test_mass_edit_allowed_header_passes(self):
+        code, out, _err = self._mass_gate(6, header=" · Mass-edit: allowed — one-off rename", report_extra="\nOutside Owns: legacy*.py\n")
+        self.assertEqual((code, out), (0, ""))
+
+    def test_few_outside_with_line_passes(self):
+        code, out, _err = self._mass_gate(3, report_extra="\nOutside Owns: legacy0.py legacy1.py legacy2.py\n")
+        self.assertEqual((code, out), (0, ""))
 
 
 if __name__ == "__main__":

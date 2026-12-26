@@ -14,6 +14,8 @@ from agentkit.chain.acceptance import (
     extract_acceptance,
     extract_output_bullets,
     format_acceptance_refusal,
+    mass_edit_limit,
+    mass_edit_refusal,
     outside_owns_files,
     outside_owns_report_line,
 )
@@ -264,6 +266,10 @@ def _cmd_acceptance_gate(argv: list[str]) -> int:
     with open(brief_path, encoding="utf-8") as handle:
         brief_text = handle.read()
     outside = outside_owns_files(brief_text, argv[4], ident, brief_path, root) if len(argv) > 4 and argv[4] else []
+    mass = mass_edit_refusal(brief_text, outside, mass_edit_limit(root)) if outside else None
+    if mass:
+        print("acceptance gate: " + mass)
+        return 1
     files = acceptance_report_files(brief_text, root, ident)
     read_names: list[str] = []
     best_missing: list[str] | None = None

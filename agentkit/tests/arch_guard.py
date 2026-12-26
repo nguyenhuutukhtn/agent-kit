@@ -8,7 +8,10 @@ import ast
 import json
 import os
 import re
+import subprocess
 import sys
+import tomllib
+from typing import Any
 
 MAX_FILE = 800
 MAX_FUNC = 120
@@ -251,6 +254,74 @@ def compare(cur, base, root=ROOT):
     if hints:
         hints.append("hint: python3 -m agentkit.tests.arch_guard --rewrite-baseline")
     return fails, hints
+
+
+# -- lower-only ratchet on legacy-debt config, compared with the base branch --------------------------
+def ratchet_measure(pyproject_text: str | None, baseline_text: str | None) -> dict[str, Any]:
+    """Legacy debt recorded in tool config: ruff per-file-ignores, ruff format exclude, pyright baseline."""
+    ruff: dict[str, Any] = tomllib.loads(pyproject_text or "").get("tool", {}).get("ruff", {})
+    ignores: set[str] = {
+        f"{path}:{code}" for path, codes in ruff.get("lint", {}).get("per-file-ignores", {}).items() for code in codes
+    }
+    exclude: set[str] = set(ruff.get("format", {}).get("exclude", []))
+    files: dict[str, list[Any]] = json.loads(baseline_text or "{}").get("files", {})
+    return {"per-file-ignores": ignores, "format-exclude": exclude, "baseline": {f: len(d) for f, d in files.items()}}
+
+
+def ratchet_allowed(brief_text: str | None) -> bool:
+    """True when the brief header carries `Ratchet: raise allowed — <reason>`."""
+    header = (brief_text or "").split("\n## ", 1)[0]
+    return bool(re.search(r"^.*\bRatchet:\s*raise allowed\s+(?:—|-)\s+\S", header, re.M))
+
+
+def ratchet_failures(cur: dict[str, Any], base: dict[str, Any], allowed: bool = False) -> list[str]:
+    if allowed:
+        return []
+    fails: list[str] = []
+    for sec in ("per-file-ignores", "format-exclude"):
+        fails += [
+            f"ratchet {sec}: new entry {e} (add `Ratchet: raise allowed — <reason>` to the brief header)"
+            for e in sorted(cur[sec] - base[sec])
+        ]
+    for f, n in sorted(cur["baseline"].items()):
+        if n > base["baseline"].get(f, 0):
+            fails.append(
+                f"ratchet basedpyright-baseline.json: {f} has {n} diagnostics, base {base['baseline'].get(f, 0)} (grew)"
+            )
+    return fails
+
+
+def _git_show(root: str, ref: str, path: str) -> str | None:
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def ratchet_vs_base(root: str = ROOT, base_branch: str = "main") -> list[str]:
+    """Failures versus the merge-base with the base branch; [] when there is no git base to compare."""
+
+    def git(*a: str) -> str:
+        r = subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    ref = git("merge-base", "HEAD", base_branch)
+    old_py = _git_show(root, ref, "pyproject.toml") if ref else None
+    if old_py is None:
+        return []
+    old_bl = _git_show(root, ref, "basedpyright-baseline.json")
+
+    def read(rel: str) -> str:
+        path = os.path.join(root, rel)
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    cur = ratchet_measure(read("pyproject.toml"), read("basedpyright-baseline.json"))
+    brief = ""
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if branch.startswith("task/"):
+        brief = read(f"docs/tasks/{branch[5:]}.md")
+    return ratchet_failures(cur, ratchet_measure(old_py, old_bl), ratchet_allowed(brief))
 
 
 def rewrite(root=ROOT, path=BASELINE, init=False):

@@ -31,6 +31,40 @@ class TestCurrentTree(unittest.TestCase):
         self.assertEqual(fails, [], "\n" + "\n".join(fails))
 
 
+class TestRatchet(unittest.TestCase):
+    PY = '[tool.ruff.lint.per-file-ignores]\n"a.py" = ["E501"]\n[tool.ruff.format]\nexclude = ["a.py"]\n'
+    BL = '{"files": {"./a.py": [{"code": "x"}, {"code": "y"}]}}'
+
+    def _fails(self, py: str, bl: str, allowed: bool = False) -> list[str]:
+        return ag.ratchet_failures(ag.ratchet_measure(py, bl), ag.ratchet_measure(self.PY, self.BL), allowed)
+
+    def test_grow_fails(self):
+        grown_py = self.PY.replace('["E501"]', '["E501", "C901"]').replace(
+            'exclude = ["a.py"]', 'exclude = ["a.py", "b.py"]'
+        )
+        grown_bl = '{"files": {"./a.py": [{"code": "x"}, {"code": "y"}, {"code": "z"}]}}'
+        fails = self._fails(grown_py, grown_bl)
+        self.assertEqual(len(fails), 3, fails)
+
+    def test_grow_with_header_passes(self):
+        header = "# T\nOwns: `a`\nRatchet: raise allowed — migrating b\n"
+        self.assertTrue(ag.ratchet_allowed(header))
+        self.assertFalse(ag.ratchet_allowed("# T\nRatchet: raise allowed\n"))
+        self.assertEqual(
+            self._fails(self.PY.replace('["E501"]', '["E501", "C901"]'), self.BL, ag.ratchet_allowed(header)), []
+        )
+
+    def test_body_mention_does_not_lift_ratchet(self):
+        body = "# T\nOwns: `a`\n\n## Output\n\n3. Ratchet: raise allowed — in the body only\n"
+        self.assertFalse(ag.ratchet_allowed(body))
+
+    def test_shrink_passes(self):
+        self.assertEqual(self._fails('[tool.ruff.lint.per-file-ignores]\n"a.py" = []\n', '{"files": {}}'), [])
+
+    def test_current_tree_not_above_base_branch(self):
+        self.assertEqual(ag.ratchet_vs_base(), [])
+
+
 class TestFixtures(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()

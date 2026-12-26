@@ -1417,4 +1417,27 @@ ok "owns overlap: lib/a*.py vs lib/*b.py (glob-vs-glob, neither matches the othe
 ok "owns no overlap: lib/*.py vs docs/*.md" "$(ovl 'lib/*.py' 'docs/*.md')" no
 ok "owns no overlap: lib/*.py vs lib/*.sh" "$(ovl 'lib/*.py' 'lib/*.sh')" no
 
+# legacy-file tooling edits: warn, and name the config/baseline pattern; silent when the brief uses it
+HDR='Suggested agent: agent-codex (flash, default effort) · Owns: `src/app.ts`(+test)'
+VERIFY_BODY='## Verify
+
+```sh
+bash test/ok.sh
+```
+'
+base_brief LEGACY_NOQA "$HDR" "## Output
+
+1. Add \`# noqa\` to the legacy files so ruff passes.
+
+$VERIFY_BODY"
+out=$(lint_repo LEGACY_NOQA)
+ok "lint warns on noqa in legacy files and names per-file-ignores" "$(has "$out" 'Output: mentions `noqa`')|$(has "$out" 'per-file-ignores')|$(status_of "$out")" "yes|yes|0"
+base_brief LEGACY_CFG "$HDR" "## Output
+
+1. Record the ruff findings in per-file-ignores; no noqa lines in legacy files.
+
+$VERIFY_BODY"
+out=$(lint_repo LEGACY_CFG)
+ok "lint stays silent when the brief uses per-file-ignores" "$(has "$out" 'legacy files')|$(has "$out" 'mentions')|$(status_of "$out")" "no|no|0"
+
 exit "$FAIL"
