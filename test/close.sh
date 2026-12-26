@@ -661,4 +661,88 @@ result "codex run without a completed turn reports usage unavailable" \
     test "$(python3 "$HERE/lib/usage.py" codex --log "$T/codex-failed.log" --model m --registry "$T/failed.json")|$([[ -e "$T/failed.json" ]] && echo reg || echo noreg)" \
     = "usage: unavailable (no completed turn)|noreg"
 
+
+# ---- QC regression: consumers read run.json/usage produced by the refactored worker core ----
+QC_REPO="$T/qc-worker-repo"; QC_RUNS="$T/qc-worker-runs"; QC_HOME="$T/qc-worker-home"; QC_BIN="$T/qc-worker-bin"
+mkdir -p "$QC_REPO/build/logs" "$QC_REPO/docs/tasks" "$QC_RUNS" "$QC_HOME/.deepcode" "$QC_BIN"
+git init -q -b main "$QC_REPO"
+git -C "$QC_REPO" config user.email test@example.com
+git -C "$QC_REPO" config user.name Test
+printf 'build/\n' >"$QC_REPO/.gitignore"
+printf 'x\n' >"$QC_REPO/file.txt"
+git -C "$QC_REPO" add .gitignore file.txt
+git -C "$QC_REPO" commit -qm initial
+cat >"$QC_REPO/.agent-kit.toml" <<'TOML'
+[repo]
+base_branch = "main"
+forge = "github"
+[pm]
+pm_dir = "docs"
+briefs_dir = "docs/tasks"
+attribution = "none"
+[agents]
+allowed = ["deepseek", "glm", "qwen"]
+TOML
+printf '# Token log\n\n| Date | Task | Agent/model (effort) | Quota delta | Notes |\n| --- | --- | --- | --- | --- |\n' >"$QC_REPO/docs/token_log.md"
+printf '{"env":{"BASE_URL":"https://api.example.test/v1","API_KEY":"sk-secret"}}' >"$QC_HOME/.deepcode/settings.json"
+cat >"$QC_BIN/deepcode" <<'EOF'
+#!/usr/bin/env bash
+dir="$HOME/.deepcode/projects/$(basename "$PWD")-$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$PWD")"
+mkdir -p "$dir"
+printf '%s\n' "$*" > "$dir/fake-session.jsonl"
+python3 - "$dir/sessions-index.json" <<'PYQC'
+import json, sys
+usage = {"prompt_tokens": 1000, "completion_tokens": 50,
+         "prompt_tokens_details": {"cached_tokens": 900},
+         "completion_tokens_details": {"reasoning_tokens": 20}}
+entry = {"id": "fake-session", "usage": usage, "usagePerModel": {"m-qc": {"total_reqs": 3}}}
+json.dump({"version": 1, "entries": [entry]}, open(sys.argv[1], "w"))
+PYQC
+printf 'fake deepcode answer\n'
+EOF
+printf '#!/usr/bin/env bash\nprintf "fake qwen answer\\n"\n' >"$QC_BIN/qwen"
+chmod +x "$QC_BIN/deepcode" "$QC_BIN/qwen"
+(cd "$QC_REPO" && env HOME="$QC_HOME" AGENT_RUNS_DIR="$QC_RUNS" AGENT_NOTIFY=0 AGENT_KIT_NO_ADDENDUM=1 AGENT_KIT_JAIL=off PATH="$QC_BIN:$HERE/bin:/usr/bin:/bin" /bin/bash "$HERE/bin/agent-deepseek" QC-T1 "qc regression prompt" >/dev/null 2>&1)
+qc_ds_status=$?
+result "qc consumer: refactored deepseek creates run.json and ledger usage" python3 - "$QC_RUNS/QC-T1.run.json" "$QC_REPO/build/logs/QC-T1.usage.jsonl" "$QC_REPO/build/logs/QC-T1.out" "$qc_ds_status" <<'PYQC'
+import json, sys
+record_path, ledger_path, out_path, status = sys.argv[1:]
+assert status == "0", status
+record = json.load(open(record_path))
+assert record["status"] == "exit 0" and record["launcher"] == "agent-deepseek", record
+assert record["usage"]["prompt"] == 1000 and record["usage"]["cached"] == 900, record["usage"]
+lines = [json.loads(line) for line in open(ledger_path) if line.strip()]
+assert len(lines) == 1 and lines[0]["usage"]["prompt"] == 1000, lines
+assert any(line.startswith("usage: model=m-qc provider=api.example.test requests=3 prompt=1000 cached=900 hit=90.0% miss=100 output=50 reasoning=20") for line in open(out_path)), open(out_path).read()
+PYQC
+result "qc consumer: agent-status reads worker run.json" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-T1 2>&1)" = "QC-T1 exit 0"' sh "$QC_RUNS" "$HERE"
+qc_close_out=$(cd "$QC_REPO" && env HOME="$QC_HOME" AGENT_RUNS_DIR="$QC_RUNS" PATH="$HERE/bin:/usr/bin:/bin" agent-task close QC-T1 --size S --result pass --note "qc regression" 2>&1); qc_close_status=$?
+result "qc consumer: agent-task close sums worker-core ledger and closes record" python3 - "$QC_REPO/docs/scorecard.jsonl" "$QC_RUNS/QC-T1.run.json" "$qc_close_status" "$qc_close_out" <<'PYQC'
+import json, sys
+score_path, record_path, status, out = sys.argv[1:]
+assert status == "0", (status, out)
+entry = json.loads(open(score_path).readline())
+assert entry["task"] == "QC-T1" and entry["totals"]["requests"] == 3, entry
+assert entry["totals"]["prompt"] == 1000 and entry["totals"]["cached"] == 900 and entry["totals"]["output"] == 50, entry
+assert entry["runs"][0]["model"] == "m-qc" and entry["runs"][0]["provider"] == "api.example.test", entry["runs"]
+record = json.load(open(record_path))
+assert record.get("closed"), record
+assert "1 runs, 3 req, 1000 prompt / 50 out." in out, out
+PYQC
+(cd "$QC_REPO" && env HOME="$QC_HOME" AGENT_RUNS_DIR="$QC_RUNS" AGENT_NOTIFY=0 AGENT_KIT_NO_ADDENDUM=1 AGENT_KIT_JAIL=off PATH="$QC_BIN:$HERE/bin:/usr/bin:/bin" /bin/bash "$HERE/bin/agent-qwen" QC-Q1 --model qm "qc qwen prompt" >/dev/null 2>&1)
+result "qc consumer: agent-status reads qwen adapter run.json" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-Q1 2>&1)" = "QC-Q1 exit 0"' sh "$QC_RUNS" "$HERE"
+printf 'bug.py:3 — fix the reported bug\n' > "$T/qc-findings.md"
+(cd "$QC_REPO" && env HOME="$QC_HOME" AGENT_RUNS_DIR="$QC_RUNS" AGENT_NOTIFY=0 AGENT_KIT_NO_ADDENDUM=1 AGENT_KIT_JAIL=off PATH="$QC_BIN:$HERE/bin:/usr/bin:/bin" /bin/bash "$HERE/bin/agent-route" QC-T1 "$T/qc-findings.md" --minutes 5 >"$T/qc-route.out" 2>"$T/qc-route.err"); qc_route_status=$?
+result "qc consumer: agent-route reads worker run.json and resumes deepseek" python3 - "$QC_RUNS/QC-T1.run.json" "$QC_REPO/build/logs/QC-T1.out" "$QC_HOME" "$QC_REPO" "$T/qc-route.out" "$T/qc-route.err" "$qc_route_status" <<'PYROUTE'
+import glob, json, os, sys
+record_path, out_path, home, repo, route_out, route_err, status = sys.argv[1:]
+assert status == "0", (status, open(route_err).read())
+record = json.load(open(record_path))
+assert record.get("capMinutes") == 5 and record["status"] == "exit 0", record
+assert "--- agent-run resume " in open(out_path).read()
+sessions = glob.glob(os.path.join(home, ".deepcode", "projects", "*", "fake-session.jsonl"))
+assert any("-r fake-session" in open(path).read() and "Review findings for QC-T1" in open(path).read() for path in sessions), sessions
+assert glob.glob(os.path.join(repo, "build", "logs", "QC-T1.route.*.md")), "findings route copy"
+PYROUTE
+
 exit "$FAIL"

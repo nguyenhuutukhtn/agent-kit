@@ -88,6 +88,7 @@ brief-lint	bash test/brief-lint.sh
 bugbrief	bash test/bugbrief.sh
 tracker	bash test/tracker.sh
 close	bash test/close.sh
+worker-consumers	bash test/worker-consumers.sh
 agy-accounts	bash test/agy-accounts.sh
 agy-edit-only	bash test/agy-edit-only.sh
 agy-status	bash test/agy-status.sh
