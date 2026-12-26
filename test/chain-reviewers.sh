@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain cases on effort, reviewers, opencode (see test/chain-lib.sh for the shared fixture)
 . "$(dirname "$0")/chain-lib.sh"
@@ -63,5 +64,14 @@ reset_case; oc_models; REVIEWER=opencode; run_chain; name='chain opencode pass';
 fi
 if case_wanted 'chain opencode explicit review minutes'; then
 reset_case; oc_models; REVIEWER=opencode; EXTRA=(--review-minutes 15); run_chain; name='chain opencode explicit review minutes'; check argv_ok 1 agent-opencode task-review --role review --minutes 15; EXTRA=()
+fi
+if case_wanted 'chain tester files reach reviewer without tree-changed'; then
+reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md; TEST_WRITE=tester-test.txt; export TEST_WRITE; REVIEWER=agy:gemini-4-argon-medium; EXTRA=(--tester codex:gpt-6-luna); run_chain; name='chain tester files reach reviewer without tree-changed'; check test "$code" -eq 0; check count_is agent-codex 1; check contains build/logs/task-review.diff 'tester-test.txt'; check not_contains build/logs/task.chain.md 'reviewer changed the tree'; rm -f tester-test.txt; unset TEST_WRITE
+fi
+if case_wanted 'chain reviewer edit after tester still caught'; then
+reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md; TEST_WRITE=tester-test.txt; export TEST_WRITE; CHANGE_TREE=1; export CHANGE_TREE; REVIEWER=agy:gemini-4-argon-medium; EXTRA=(--tester codex:gpt-6-luna); run_chain; name='chain reviewer edit after tester still caught'; check test "$code" -ne 0; check contains build/logs/task.chain.md 'reviewer changed the tree'; rm -f tester-test.txt; unset TEST_WRITE CHANGE_TREE; git checkout -- tracked
+fi
+if case_wanted 'chain agy tester refused'; then
+reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md; REVIEWER=agy:gemini-4-argon-medium; EXTRA=(--tester agy:agy-sonnet-55); run_chain; name='chain agy tester refused'; check test "$code" -ne 0; check contains build/logs/task.chain.md 'agy cannot run shell commands headless'; check not_contains "$T/calls" 'task-test'
 fi
 suite_done

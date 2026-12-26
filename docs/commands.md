@@ -72,7 +72,7 @@ is the remote machine. Configure `notify.os` / `notify.sound`, or set
 
 ## Network checks
 
-Worker sessions never receive network access. A repository may declare fixed checks in
+Codex worker sessions get no network access by default; jailed workers (agy, opencode and others) share the host network (Codex modes listed in `sandbox.loopback_modes`, default none, are an opt-in: they run with `network_access` on, which is full network including outbound, not loopback-only). A repository may declare fixed checks in
 `[sandbox].net_checks`; the PM reviews one, runs `agent-kit approve-check <name>` outside the
 sandbox, and then launches the worker. At least one pin is required. Approval copies every pinned
 file or directory, refuses symlinks, special files, and hardlinked files, preserves modes, and binds

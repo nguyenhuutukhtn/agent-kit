@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 unset AGENT_RUN_TOKEN
 # Shell tests for agent-run and agent-kit init (no paid agents). Usage: bash test/run.sh
@@ -116,6 +117,8 @@ INSTALLED_BIN="$T/installed-bin"; INSTALLED_LIB="$T/installed-lib"; INSTALLED_RU
 mkdir -p "$INSTALLED_BIN" "$INSTALLED_LIB" "$INSTALLED_RUNS"
 cp "$HERE/bin/agent-status" "$HERE/bin/agent-stop" "$INSTALLED_BIN/"
 cp "$HERE"/lib/* "$INSTALLED_LIB/"
+# install.sh lays agentkit/ beside lib/ (share dir); installed libs here all sit directly under $T.
+mkdir -p "$T/agentkit" && (cd "$HERE" && find agentkit -name '*.py' -not -path 'agentkit/tests/*' -exec cp --parents {} "$T/" \;)
 python3 - "$INSTALLED_RUNS" <<'PY'
 import json, os, sys
 for run_id in ('INSTALLED-STATUS', 'INSTALLED-STOP'):
@@ -129,11 +132,11 @@ cp "$HERE/bin/agent-run" "$INSTALLED_BIN/agent-run"
 EXIT_NOTIFY_BIN="$T/exit-notify-bin"; EXIT_NOTIFY_LOG="$T/exit-notify.log"; mkdir -p "$EXIT_NOTIFY_BIN"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >>"$EXIT_NOTIFY_LOG"\n' >"$EXIT_NOTIFY_BIN/agent-notify"
 chmod +x "$EXIT_NOTIFY_BIN/agent-notify"
-(cd "$REPO" && AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" EXIT-NOTIFY --launcher agent-codex --model test-model -- true >/dev/null); exit_notify_status=$?
+(cd "$REPO" && AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" EXIT-NOTIFY --launcher agent-codex --model test-model -- true >/dev/null); exit_notify_status=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "installed worker exit notification" "$exit_notify_status|$(cat "$EXIT_NOTIFY_LOG")|$(grep -c ' worker exit 0$' "$REPO/build/logs/EXIT-NOTIFY.pm")" "0|EXIT-NOTIFY exit 0|agent-codex/test-model|--level|ok|1"
 rm -f "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && AGENT_RUN_WRAPPER_VERDICT=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" WRAPPER-VERDICT -- true >/dev/null)
+(cd "$REPO" && AGENT_RUN_WRAPPER_VERDICT=1 AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" WRAPPER-VERDICT -- true >/dev/null)
 wrapper_notes=0
 [[ -f "$REPO/build/logs/WRAPPER-VERDICT.pm" ]] && wrapper_notes=$(grep -c 'worker exit' "$REPO/build/logs/WRAPPER-VERDICT.pm" || true)
 ok "agent-run wrapper verdict skips exit note" "$(field WRAPPER-VERDICT status)|$wrapper_notes|$([[ -e "$EXIT_NOTIFY_LOG" ]] && echo push || echo no-push)" "exit 0|0|no-push"
@@ -203,6 +206,7 @@ NOTIFY_BIN="$T/notify-bin"; NOTIFY_LOG="$T/notify.log"; mkdir -p "$NOTIFY_BIN" "
 export XDG_CONFIG_HOME="$T/xdg"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NOTIFY_LOG"\n' >"$NOTIFY_BIN/notify-send"
 chmod +x "$NOTIFY_BIN/notify-send"
+for c in paplay pw-play canberra-gtk-play osascript; do printf '#!/bin/sh\nexit 0\n' >"$NOTIFY_BIN/$c"; chmod +x "$NOTIFY_BIN/$c"; done # fakes shadow real players
 (cd "$REPO" && AGENT_NOTIFY=1 NOTIFY_LOG="$NOTIFY_LOG" DISPLAY=:1 PATH="$NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" agent-notify "PR ready" "body" --url https://example.test >/dev/null)
 wait_for_file "$NOTIFY_LOG"
 ok "notify-send argv" "$(cat "$NOTIFY_LOG")" "-a agent-kit PR ready body https://example.test"
@@ -1138,7 +1142,7 @@ printf 'live out sentinel\n' >"$REPO/build/logs/RS-LIVE.out"
 rs_live_registry_before="$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")"
 (cd "$REPO" && env HOME="$DEEP_HOME" PATH="$DEEP_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-deepseek" RS-LIVE --resume some-id "p" >/dev/null 2>"$T/resume-live.err"); rs_live_status=$?
 exit_notify_before="$(wc -l <"$EXIT_NOTIFY_LOG" | tr -d ' ')"
-(cd "$REPO" && AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" RS-LIVE --append -- true >/dev/null 2>&1); exit_resume_status=$?
+(cd "$REPO" && AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" RS-LIVE --append -- true >/dev/null 2>&1); exit_resume_status=$?
 ok "refused resume has no worker exit inbox or notification" "$exit_resume_status|$([[ -e "$REPO/build/logs/RS-LIVE.pm" ]] && echo present || echo absent)|$(( $(wc -l <"$EXIT_NOTIFY_LOG" | tr -d ' ') - exit_notify_before ))" "75|absent|0"
 ok "resume refuses running run" "$rs_live_status|$(grep -c 'still running' "$T/resume-live.err")|$(cat "$REPO/build/logs/RS-LIVE.log")|$(field RS-LIVE pid)" "75|1|live log sentinel|$rs_live_pid"
 ok "deepseek resume refused leaves outputs" "$(cat "$REPO/build/logs/RS-LIVE.out")|$(digest "$AGENT_RUNS_DIR/RS-LIVE.run.json")" "live out sentinel|$rs_live_registry_before"
@@ -1547,12 +1551,12 @@ agy_calls() { python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[
 AGY_TEST_BIN="$T/agy-test-bin"; mkdir -p "$AGY_TEST_BIN"
 cp "$HERE/bin/agent-agy" "$HERE/bin/agent-run" "$AGY_TEST_BIN/"
 rm -f "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED --auto-resume 0 "prompt" >/dev/null); agy_verdict_blocked=$?
+(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-BLOCKED --auto-resume 0 "prompt" >/dev/null); agy_verdict_blocked=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy blocked pm line and push" "$agy_verdict_blocked|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-BLOCKED.pm" || true)|$(cat "$EXIT_NOTIFY_LOG")" "5|1|0|AGY-VERDICT-BLOCKED worker blocked: sed -n 1p README.md|agent-agy/gemini-4-hydrogen-high|--level|warn"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
 secret_cmd="curl -s -X POST https://uat.example/login -H 'Authorization: Bearer tok-SEKRET-1' -d '{\"email\":\"a@b.c\" \"password\":\"PW-SEKRET-2\"}'"
-(cd "$REPO" && env AGY_DENY_SEQ="$secret_cmd" AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-SECRET --auto-resume 0 prompt >/dev/null); ar=$?
+(cd "$REPO" && env AGY_DENY_SEQ="$secret_cmd" AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-SECRET --auto-resume 0 prompt >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy redacts denied summaries" "$ar|$(grep -l SEKRET "$REPO/build/logs/AGY-SECRET.pm" "$AGENT_RUNS_DIR/AGY-SECRET.run.json" "$REPO/build/logs/AGY-SECRET.out" "$EXIT_NOTIFY_LOG" | wc -l | tr -d ' ')|$(grep -c 'worker blocked: curl' "$REPO/build/logs/AGY-SECRET.pm")" "5|0|1"
 MISSING_LIB="$T/missing-redact-lib"; mkdir -p "$MISSING_LIB"; cp "$INSTALLED_LIB"/*.py "$MISSING_LIB/"; rm -f "$MISSING_LIB/redact.py"
@@ -1580,7 +1584,7 @@ ok "agy ignores symlink question" "$ar|$(field AGY-LINK-ASK status)" "0|exit 0"
 (cd "$REPO" && PATH="$AGY_BIN:$HERE/bin:$PATH" "$HERE/bin/agent-agy" AGY-ALLOW-OK --allow 'git diff' prompt >/dev/null 2>"$T/allow-ok")
 ok "agy warns on combined allow commands" "$(grep -c 'one prefix rule' "$T/allow-warn")|$(grep -c 'one prefix rule' "$T/allow-ok" || true)" "1|0"
 rm -f "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-CLEAN "prompt" >/dev/null); agy_verdict_clean=$?
+(cd "$REPO" && env AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-CLEAN "prompt" >/dev/null); agy_verdict_clean=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy clean run pm line and push" "$agy_verdict_clean|$(grep -c ' worker exit 0$' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(grep -c ' worker exit' "$REPO/build/logs/AGY-VERDICT-CLEAN.pm")|$(cat "$EXIT_NOTIFY_LOG")" "0|1|1|AGY-VERDICT-CLEAN exit 0|agent-agy/gemini-4-hydrogen-high|--level|ok"
 (cd "$REPO" && env AGY_NO_RESULT=1 AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-VERDICT-NORESULT "prompt" >/dev/null); agy_verdict_noresult=$?
@@ -1650,7 +1654,7 @@ ok "agy clean resume ignores earlier denial" "$agy_denied_resume|$(field AGY-DEN
 
 # Auto-resume scenarios each start with an empty call log.
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-FIRST "prompt" >/dev/null); ar=$?
+(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-FIRST "prompt" >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ar_args="$(python3 - "$AGY_STATE" <<'PY'
 import json,sys
@@ -1674,7 +1678,7 @@ exec "$AGY_REAL_RUN" "$@"
 EOF
 chmod +x "$AGY_REFUSE_BIN/agent-run"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGY_REAL_RUN="$HERE/bin/agent-run" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_REFUSE_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" AGENT_KIT_LIB="$INSTALLED_LIB" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REFUSE "prompt" >/dev/null); ar=$?
+(cd "$REPO" && env AGY_DENY_FIRST=1 AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGY_REAL_RUN="$HERE/bin/agent-run" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_REFUSE_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" AGENT_KIT_LIB="$INSTALLED_LIB" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REFUSE "prompt" >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy auto-resume refused resume keeps verdict" "$ar|$(field AGY-AUTO-REFUSE status)|$(grep -c ' worker blocked: sed -n 1p README.md$' "$REPO/build/logs/AGY-AUTO-REFUSE.pm")|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')" "5|blocked: sed -n 1p README.md|1|1"
 rm -f "$AGY_STATE"
@@ -1694,7 +1698,7 @@ rm -f "$AGY_STATE"
 (cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=noask PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-READFILE --auto-resume 0 "prompt" >/dev/null); ar=$?
 ok "agy read_file denial names path" "$ar|$(field AGY-READFILE status)|$(grep -c 'blocked: denied read_file: ~/.config/mise/config.toml' "$REPO/build/logs/AGY-READFILE.out")|$(tail -1 "$REPO/build/logs/AGY-READFILE.pm" | sed 's/^.* worker/worker/')" "5|blocked: denied read_file: ~/.config/mise/config.toml|1|worker blocked: denied read_file: ~/.config/mise/config.toml"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" OTP-0-fix3 "prompt" >/dev/null); ar=$?
+(cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" OTP-0-fix3 "prompt" >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 agy_ask_q='Should verify commands be prefixed with cd wt/web-app@task-OTP-0/web-app && or run directly?'
 ok "agy unanswered ask status" "$ar|$(agy_calls)|$(field OTP-0-fix3 status)|$(grep -cF "asked, no answer: $agy_ask_q" "$REPO/build/logs/OTP-0-fix3.out")|$(tail -1 "$REPO/build/logs/OTP-0-fix3.pm" | sed 's/^[^ ]* //' | cut -c1-31)|$(cut -d'|' -f1 "$EXIT_NOTIFY_LOG")" "5|1|asked, no answer: $agy_ask_q|1|worker asked, no answer: Should|OTP-0-fix3 worker asked, no answer: $agy_ask_q"
@@ -1715,7 +1719,7 @@ rm -f "$AGY_STATE"
 (cd "$REPO" && env AGY_FIXTURE_REPLAY="$AGY_ASK_FIXTURE" AGY_FIXTURE_MODE=answered PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" OTP-0-fix3 --auto-resume 0 "prompt" >/dev/null); ar=$?
 ok "agy ask answered not flagged" "$ar|$(field OTP-0-fix3 status)" "5|blocked: denied read_file: ~/.config/mise/config.toml"
 rm -f "$AGY_STATE" "$EXIT_NOTIFY_LOG"
-(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REPEAT "prompt" >/dev/null); ar=$?
+(cd "$REPO" && env AGY_DENIED=1 AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-AUTO-REPEAT "prompt" >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy auto-resume stops on repeat denial" "$ar|$(agy_calls)|$(field AGY-AUTO-REPEAT status)|$(wc -l < "$EXIT_NOTIFY_LOG" | tr -d ' ')" "5|2|blocked: sed -n 1p README.md|1"
 rm -f "$AGY_STATE"

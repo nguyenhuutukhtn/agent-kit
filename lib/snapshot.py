@@ -115,7 +115,7 @@ def repo_name(path):
 
 PHASES = {'coding': 'Code', 'verify': 'Verify', 'verify-fix': 'Verify', 'review': 'Review', 'fix': 'Fix'}
 STEPS = {'coding': 1, 'verify': 2, 'review': 3, 'fix': 4, 'verify-fix': 4, 'done': 4}
-PM_DETAIL = (('design finding', 'design'), ('verify failed', 'verify failed'), ('FIX without precise findings', 'unclear findings'))
+PM_DETAIL = (('design finding', 'design'), ('verify failed', 'verify failed'), ('verify timeout', 'verify timeout'), ('verify env', 'verify env'), ('FIX without precise findings', 'unclear findings'))
 
 
 def classify(text, phase=None, is_waiting=False):
@@ -678,7 +678,7 @@ def state_step(state):
     reason = text[len('NEEDS-PM:'):].strip() if text.startswith('NEEDS-PM:') else ''
     if reason.startswith(('design finding', 'no reviewer verdict', 'FIX without precise findings', 'review input missing')):
         return 3
-    if reason.startswith('verify failed'):
+    if reason.startswith(('verify failed', 'verify timeout', 'verify env')):
         return 2
     return 1
 

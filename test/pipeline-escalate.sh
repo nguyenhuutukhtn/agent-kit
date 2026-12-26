@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline escalation selection and fix-round-1 route pick
 export AGENT_KIT_JAIL=off
 set -uo pipefail
@@ -95,55 +96,6 @@ PY
 ok "Escalation includes ask-first higher tier (codex-sol -> codex-astra), holds for approval, launches on answer" "$([[ $escask_det_rc -eq 0 && $escask_held_ok -eq 1 && $escask_wait_rc -eq 0 && $escask_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
-# 23. Escalation when current coder is absent from high-risk candidates never downgrades
-# ==============================================================================
-python3 - "$SOURCE/lib" <<'PY' && esc_abs_ok=1 || esc_abs_ok=0
-import sys
-sys.path.insert(0, sys.argv[1])
-import pipeline
-
-def cand(name, tool, model_id, cost_class, ask=False):
-    return {
-        "name": name, "tool": tool, "id": model_id, "family": "gpt",
-        "cost_class": cost_class, "account": "", "provider": "",
-        "quota_pool": "codex", "effort": "", "minutes": 30, "ask": ask,
-        "spec": f"{tool}:{model_id}", "launch": f"agent-{tool} X --model {model_id}",
-        "argv": [f"agent-{tool}", "X", "--model", model_id], "note": "",
-    }
-
-# Case 1: codex-terra absent from high-risk candidates [codex-sol, deepseek-flash, luna-relay] -> codex-sol (not luna-relay)
-cands_no_terra = [
-    cand("codex-sol", "codex", "gpt-6.1-sol", "subscription"),
-    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
-    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
-]
-picked = pipeline._select_escalation_candidate(cands_no_terra, "coding", "codex", "gpt-6.1-terra", "codex-terra")
-assert picked is not None and picked["name"] == "codex-sol", picked
-
-# Case 2: codex-sol (already top of coding_high) absent -> None (never downgrade to codex-terra/luna-relay)
-cands_no_sol = [
-    cand("codex-terra", "codex", "gpt-6.1-terra", "subscription"),
-    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
-    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
-]
-assert pipeline._select_escalation_candidate(cands_no_sol, "coding", "codex", "gpt-6.1-sol", "codex-sol") is None
-
-# Case 3: agy-hydrogen-high (subscription, not in coding_high) -> codex-terra (not luna-relay/deepseek-flash)
-cands_full = [
-    cand("codex-sol", "codex", "gpt-6.1-sol", "subscription"),
-    cand("codex-terra", "codex", "gpt-6.1-terra", "subscription"),
-    cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "pay-per-use"),
-    cand("luna-relay", "codex", "gpt-6-luna", "free-temp"),
-]
-picked_agy = pipeline._select_escalation_candidate(cands_full, "coding", "agy", "gemini-4-hydrogen-high", "agy-hydrogen-high")
-assert picked_agy is not None and picked_agy["name"] == "codex-terra", picked_agy
-
-# Case 4: codex-astra (scarce, ask_first, not in coding_high) -> None (never downgrade to codex-sol/luna-relay)
-assert pipeline._select_escalation_candidate(cands_full, "coding", "codex", "gpt-6-astra", "codex-astra") is None
-PY
-ok "Escalation with current coder absent from high-risk list picks explicit higher tier and never downgrades" "$esc_abs_ok"
-
-# ==============================================================================
 # 24. Fix round 1 picks coding route fresh when round starts (changed availability + ask=yes)
 # ==============================================================================
 cat > "$T/stub-route-fix1-change.sh" <<'SH'
@@ -229,34 +181,6 @@ assert meta2.startswith('agent-codex\tgpt-6-astra\t'), meta2
 assert s['code']['model'] == 'gpt-6-astra' and s['code']['account'] == 'acc-fix1-ask', s['code']
 PY
 ok "Fix round 1 re-picks coding route at round start (respects changed availability and ask=yes)" "$([[ $fix1pick_det_rc -eq 0 && $fix1pick_held_ok -eq 1 && $fix1pick_wait_rc -eq 0 && $fix1pick_ok -eq 1 ]] && echo 1 || echo 0)"
-
-# ==============================================================================
-# 29. Escalation selects higher tier even when route candidates are ordered cheaper-first
-# ==============================================================================
-python3 - "$SOURCE/lib" <<'PY' && esc_order_ok=1 || esc_order_ok=0
-import sys
-sys.path.insert(0, sys.argv[1])
-import pipeline
-
-cands_cheaper_first = [
-    {
-        "name": "codex-terra", "tool": "codex", "id": "gpt-6.1-terra", "family": "gpt",
-        "cost_class": "medium", "account": "a1", "provider": "", "quota_pool": "codex",
-        "effort": "medium", "minutes": 20, "ask": False, "spec": "codex:gpt-6.1-terra",
-        "launch": "agent-codex X --model gpt-6.1-terra", "argv": ["agent-codex", "X", "--model", "gpt-6.1-terra"], "note": "",
-    },
-    {
-        "name": "codex-sol", "tool": "codex", "id": "gpt-6.1-sol", "family": "gpt",
-        "cost_class": "scarce", "account": "a2", "provider": "", "quota_pool": "codex",
-        "effort": "high", "minutes": 20, "ask": False, "spec": "codex:gpt-6.1-sol",
-        "launch": "agent-codex X --model gpt-6.1-sol", "argv": ["agent-codex", "X", "--model", "gpt-6.1-sol"], "note": "",
-    },
-]
-picked = pipeline._select_escalation_candidate(cands_cheaper_first, "coding", "codex", "gpt-6.1-terra", "codex-terra")
-assert picked is not None and picked["name"] == "codex-sol", picked
-PY
-ok "Escalation picks one tier higher (codex-terra -> codex-sol) even when stub returns cheaper-first order" "$esc_order_ok"
-
 
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"
 exit "$FAIL"

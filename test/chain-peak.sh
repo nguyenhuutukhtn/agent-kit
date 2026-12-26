@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain cases on providers, peak, ready (see test/chain-lib.sh for the shared fixture)
 . "$(dirname "$0")/chain-lib.sh"

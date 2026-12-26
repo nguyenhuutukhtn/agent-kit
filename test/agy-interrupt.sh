@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Shell tests for agy stream interruption auto-resume and exit mapping.
 # Usage: bash test/agy-interrupt.sh

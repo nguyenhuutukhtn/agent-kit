@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Offline acceptance tests for brief headers and workspace task worktrees.
 export AGENT_NOTIFY=0

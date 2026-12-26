@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Owns is a planning hint: outside edits need no question, the report lists them, the gate and reviewer prompt check them.
 set -u

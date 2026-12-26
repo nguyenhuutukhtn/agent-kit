@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline core: passing chain, acceptance gate, check reuse, --rerun
 export AGENT_KIT_JAIL=off
 set -uo pipefail

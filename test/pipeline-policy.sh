@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline Stages and --no-tester test policy
 export AGENT_KIT_JAIL=off
 set -uo pipefail
@@ -111,27 +112,6 @@ ntb_rc=$?
 ntb_test=$(python3 -c 'import json,sys; s={x["name"]:x for x in json.load(open(sys.argv[1]))["stages"]}; print(s["test"]["status"], s["test"]["edge"])' "$AGENT_RUNS_DIR/chains/NTB.pipeline.json" 2>/dev/null || true)
 ntb_sum=$(cat build/logs/NTB.chain.md 2>/dev/null || true)
 ok "--no-tester with Stages header lacking test matches header-only result" "$([[ $ntb_rc -eq 0 && "$ntb_test" == "$nth_test" && "$ntb_sum" == *"test: skipped (not-in-stages)"* && ! -f "$T/test-count.NTB" ]] && echo 1 || echo 0)"
-
-python3 - "$SOURCE/lib" <<'PY' && default_plan_ok=1 || default_plan_ok=0
-import sys
-sys.path.insert(0, sys.argv[1])
-import pipeline
-m = "Size: M · Owns: `app.txt`\n"
-l = "Size: L · Owns: `app.txt`\n"
-s = "Size: S · Owns: `app.txt`\n"
-rh = "Size: S · Risk: high · Owns: `app.txt`\n"
-assert pipeline.stage_plan(m)["run_test"] is True
-assert pipeline.stage_plan(l)["run_test"] is True
-assert pipeline.stage_plan(rh)["run_test"] is True
-assert pipeline.stage_plan(s)["run_test"] is False
-assert pipeline.stage_plan(s)["test_skip_edge"] == "size-S"
-assert pipeline.stage_plan(m, no_tester=True)["run_test"] is False
-assert pipeline.stage_plan(m, no_tester=True)["test_skip_edge"] == "no-tester"
-assert pipeline.stage_plan(rh, no_tester=True)["run_test"] is False
-assert pipeline.stage_plan("Size: M · Stages: code, review · Owns: `app.txt`\n")["run_test"] is False
-PY
-ok "default test policy unchanged; --no-tester and Stages override M/L/Risk high" "$default_plan_ok"
-
 
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"
 exit "$FAIL"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline quality gate growth, errors and strict verdicts
 export AGENT_KIT_JAIL=off
 set -uo pipefail

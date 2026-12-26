@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Lifecycle tests: the status waiter's question channel, the watchdog soft cap note, and the
 # stale-question cleanup at run start. No paid agents; every wait carries a --minutes bound.
@@ -202,6 +203,21 @@ printf 'failed and pending\n' > build/logs/STALE-ASK.ask
 out="$(agent-status STALE-ASK --wait --minutes 0.5 2>&1)"; code=$?
 ok "wait end state keeps exit code" "$code|$out" "1|STALE-ASK exit 7 asking
 question: failed and pending"
+status_write WAIT-EXIT-1 'exit 1'
+out="$(agent-status WAIT-EXIT-1 --wait --minutes 0.5 2>&1)"; code=$?
+ok "wait reports exit 1 status as exit 1" "$code|$out" "1|WAIT-EXIT-1 exit 1"
+status_write WAIT-CAP 'exit 124'
+out="$(agent-status WAIT-CAP --wait --minutes 0.5 2>&1)"; code=$?
+ok "wait reports capped run as exit 1 with its exit 124 status" "$code|$out" "1|WAIT-CAP exit 124"
+status_write WAIT-CAP-ASK 'exit 124'
+printf 'cap question\n' > build/logs/WAIT-CAP-ASK.ask
+out="$(agent-status WAIT-CAP-ASK --wait --minutes 0.5 2>&1)"; code=$?
+ok "wait reports capped run with a question as exit 1" "$code|$out" "1|WAIT-CAP-ASK exit 124 asking
+question: cap question"
+status_write WAIT-CAP-IGNORE 'exit 124'
+printf 'ignored cap question\n' > build/logs/WAIT-CAP-IGNORE.ask
+out="$(agent-status WAIT-CAP-IGNORE --wait --ignore-ask --minutes 0.5 2>&1)"; code=$?
+ok "wait --ignore-ask still reports capped run as exit 1" "$code|$out" "1|WAIT-CAP-IGNORE exit 124 asking"
 # An unsafe .ask keeps counting as asking, but the waiter must never read through the symlink.
 printf 'TOP_SECRET\n' > "$T/target"
 ln -s "$T/target" build/logs/SYM.ask
