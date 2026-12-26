@@ -134,6 +134,26 @@ branch_hint() {
     fi
 }
 
+sync_worktree_venv() {
+    local worktree=$1 uv_bin status=0
+    [[ -f $worktree/pyproject.toml && -f $worktree/uv.lock ]] || return 0
+    uv_bin=$(command -v uv 2>/dev/null || true)
+    if [[ -z $uv_bin && -n ${HOME:-} && -x $HOME/.local/bin/uv ]]; then
+        uv_bin="$HOME/.local/bin/uv"
+    fi
+    if [[ -z $uv_bin ]]; then
+        echo "venv: skipped (uv not found)" >&2
+        return 0
+    fi
+    (cd "$worktree" && "$uv_bin" sync --frozen) >/dev/null 2>&1 || status=$?
+    if ((status == 0)); then
+        echo "venv: synced" >&2
+    else
+        echo "venv: skipped (uv sync failed: exit $status)" >&2
+    fi
+    return 0
+}
+
 start_task() {
     local rel current
     if [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
@@ -188,6 +208,7 @@ start_task() {
             fi
         fi
         printf 'worktree: %s\n' "$worktree_path"
+        sync_worktree_venv "$worktree_path"
         return
     fi
     current=$(git branch --show-current)
