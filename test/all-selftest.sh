@@ -310,18 +310,19 @@ sel_suites="alpha${tab}bash test/alpha.sh
 beta${tab}bash test/beta.sh
 gamma${tab}bash test/gamma.sh
 delta${tab}bash test/delta.sh
-node${tab}echo node-ran test/*.test.js"
+node${tab}echo node-ran test/*.test.js
+static-full${tab}echo static-full-ran"
 
 # 1. Only ignored path changed -> 0 suites.
 printf 'updated\n' >>"$repo/docs/STATUS.md"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-ignored" || fail 'ignored path run'
-grep -q '^SELECT 0/5 suites ' "$t/sel-ignored" && grep -q '^ALL PASS 0 suites (no affected suites)$' "$t/sel-ignored" || fail 'ignored path output'
+grep -q '^SELECT 0/6 suites ' "$t/sel-ignored" && grep -q '^ALL PASS 0 suites (no affected suites)$' "$t/sel-ignored" || fail 'ignored path output'
 git -C "$repo" checkout -q -- docs/STATUS.md
 
-# 2. Only one suite file changed -> exactly that suite.
+# 2. A .sh change selects its suite plus static-full.
 printf '# tweak\n' >>"$repo/test/alpha.sh"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-one" || fail 'single suite run'
-grep -q '^SELECT 1/5 suites .*: alpha$' "$t/sel-one" && grep -q '^PASS alpha ' "$t/sel-one" && ! grep -q '^PASS beta ' "$t/sel-one" && grep -q '^ALL PASS 1 suites ' "$t/sel-one" || fail 'single suite output'
+grep -q '^SELECT 2/6 suites .*: alpha static-full$' "$t/sel-one" && grep -q '^PASS alpha ' "$t/sel-one" && grep -q '^PASS static-full ' "$t/sel-one" && ! grep -q '^PASS beta ' "$t/sel-one" && grep -q '^ALL PASS 2 suites ' "$t/sel-one" || fail 'single suite output'
 
 # 2b. Dry run prints SELECT and exits 0 without executing suites.
 AGENT_TEST_SUITES="alpha${tab}touch '$t/dry-ran'; bash test/alpha.sh
@@ -330,43 +331,43 @@ grep -q '^SELECT 1/2 suites .*: alpha$' "$t/sel-dry" && ! grep -q '^PASS ' "$t/s
 
 # 2c. AGENT_TEST_ALL=1 forces full list even when only one suite changed.
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" AGENT_TEST_ALL=1 bash "$repo/test/all.sh" >"$t/sel-force-all" || fail 'AGENT_TEST_ALL run'
-grep -q '^SELECT all (AGENT_TEST_ALL=1)$' "$t/sel-force-all" && grep -q '^ALL PASS 5 suites ' "$t/sel-force-all" || fail 'AGENT_TEST_ALL output'
+grep -q '^SELECT all (AGENT_TEST_ALL=1)$' "$t/sel-force-all" && grep -q '^ALL PASS 6 suites ' "$t/sel-force-all" || fail 'AGENT_TEST_ALL output'
 git -C "$repo" checkout -q -- test/alpha.sh
 
-# 3. Explicit source mapping selects only mapped suites without transitive fan-out.
+# 3. A .py change selects its mapped suite plus static-full, without transitive fan-out.
 printf '# change\n' >>"$repo/lib/helperlib.py"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-mapped" || fail 'mapped source run'
-grep -q '^SELECT 1/5 suites .*: beta$' "$t/sel-mapped" && grep -q '^PASS beta ' "$t/sel-mapped" && ! grep -q '^PASS gamma ' "$t/sel-mapped" && ! grep -q '^PASS alpha ' "$t/sel-mapped" || fail 'mapped source output'
+grep -q '^SELECT 2/6 suites .*: beta static-full$' "$t/sel-mapped" && grep -q '^PASS beta ' "$t/sel-mapped" && grep -q '^PASS static-full ' "$t/sel-mapped" && ! grep -q '^PASS gamma ' "$t/sel-mapped" && ! grep -q '^PASS alpha ' "$t/sel-mapped" || fail 'mapped source output'
 git -C "$repo" checkout -q -- lib/helperlib.py
 
-# 3b. Hub mapping (bin/agent-task) selects all listed suites.
+# 3b. Hub mapping (bin/agent-task) selects all listed suites plus static-full.
 printf '# hub change\n' >>"$repo/bin/agent-task"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-hub" || fail 'hub run'
-grep -q '^SELECT 3/5 suites .*: beta gamma delta$' "$t/sel-hub" && grep -q '^ALL PASS 3 suites ' "$t/sel-hub" || fail 'hub output'
+grep -q '^SELECT 4/6 suites .*: beta gamma delta static-full$' "$t/sel-hub" && grep -q '^ALL PASS 4 suites ' "$t/sel-hub" || fail 'hub output'
 git -C "$repo" checkout -q -- bin/agent-task
 
 # 4. Changed test/*.test.js selects node suite.
 printf '// change\n' >>"$repo/test/sample.test.js"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-js" || fail 'js run'
-grep -q '^SELECT 1/5 suites .*: node$' "$t/sel-js" && grep -q '^PASS node ' "$t/sel-js" || fail 'js output'
+grep -q '^SELECT 1/6 suites .*: node$' "$t/sel-js" && grep -q '^PASS node ' "$t/sel-js" || fail 'js output'
 git -C "$repo" checkout -q -- test/sample.test.js
 
-# 5. Changed Markdown under docs/ selects no suite unless named in the map.
+# 5. Changed Markdown under docs/ selects no suite (and no static-full) unless named in the map.
 printf 'more docs\n' >>"$repo/docs/README.md"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-md" || fail 'md run'
-grep -q '^SELECT 0/5 suites ' "$t/sel-md" && grep -q '^ALL PASS 0 suites (no affected suites)$' "$t/sel-md" || fail 'md output'
+grep -q '^SELECT 0/6 suites ' "$t/sel-md" && grep -q '^ALL PASS 0 suites (no affected suites)$' "$t/sel-md" && ! grep -q 'static-full' "$t/sel-md" || fail 'md output'
 git -C "$repo" checkout -q -- docs/README.md
 
-# 5b. Named doc in map selects its suite.
+# 5b. Named doc in map selects its suite without adding static-full.
 printf 'more tested doc\n' >>"$repo/docs/tested.md"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-doc-mapped" || fail 'mapped doc run'
-grep -q '^SELECT 1/5 suites .*: gamma$' "$t/sel-doc-mapped" && grep -q '^PASS gamma ' "$t/sel-doc-mapped" || fail 'mapped doc output'
+grep -q '^SELECT 1/6 suites .*: gamma$' "$t/sel-doc-mapped" && grep -q '^PASS gamma ' "$t/sel-doc-mapped" && ! grep -q 'static-full' "$t/sel-doc-mapped" || fail 'mapped doc output'
 git -C "$repo" checkout -q -- docs/tested.md
 
 # 6. Unmapped path triggers SELECT all (unmapped: <path>).
 printf 'target:\n' >>"$repo/Makefile"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-unmapped" || fail 'unmapped run'
-grep -q '^SELECT all (unmapped: Makefile)$' "$t/sel-unmapped" && grep -q '^ALL PASS 5 suites ' "$t/sel-unmapped" || fail 'unmapped output'
+grep -q '^SELECT all (unmapped: Makefile)$' "$t/sel-unmapped" && grep -q '^ALL PASS 6 suites ' "$t/sel-unmapped" || fail 'unmapped output'
 git -C "$repo" checkout -q -- Makefile
 
 # 6b. Non-suite script under test/ does not match @self and triggers unmapped.
@@ -378,7 +379,7 @@ rm -f "$repo/test/helper.sh"
 # 7. test/all.sh changed -> SELECT all.
 printf '# comment\n' >>"$repo/test/all.sh"
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="$base_sha" bash "$repo/test/all.sh" >"$t/sel-allsh" || fail 'all.sh changed run'
-grep -q '^SELECT all (test/all.sh changed)$' "$t/sel-allsh" && grep -q '^ALL PASS 5 suites ' "$t/sel-allsh" || fail 'all.sh changed output'
+grep -q '^SELECT all (test/all.sh changed)$' "$t/sel-allsh" && grep -q '^ALL PASS 6 suites ' "$t/sel-allsh" || fail 'all.sh changed output'
 git -C "$repo" checkout -q -- test/all.sh
 
 # 8. test/fake_agent.sh and test/fixtures/ changed -> SELECT all.
@@ -394,7 +395,7 @@ git -C "$repo" checkout -q -- test/fixtures/sample.txt
 
 # 9. Invalid AGENT_TASK_BASE -> SELECT all.
 AGENT_TEST_SUITES="$sel_suites" AGENT_TASK_BASE="not-a-valid-commit" bash "$repo/test/all.sh" >"$t/sel-badbase" || fail 'invalid base run'
-grep -q '^SELECT all (invalid AGENT_TASK_BASE)$' "$t/sel-badbase" && grep -q '^ALL PASS 5 suites ' "$t/sel-badbase" || fail 'invalid base output'
+grep -q '^SELECT all (invalid AGENT_TASK_BASE)$' "$t/sel-badbase" && grep -q '^ALL PASS 6 suites ' "$t/sel-badbase" || fail 'invalid base output'
 
 # 10. Empty AGENT_TEST_SUITES still fails even with AGENT_TASK_BASE set.
 status=0
