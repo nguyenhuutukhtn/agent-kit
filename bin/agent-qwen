@@ -1,30 +1,6 @@
 #!/usr/bin/env bash
-# agent-qwen <ID> [--model M] [--minutes N] "<prompt>"   (Qwen Code CLI; models from the Qwen Cloud plan, e.g. qwen3.8-max, deepseek-v4-pro-0813)
-set -uo pipefail
-ID="${1:?usage: agent-qwen <ID> [--model M] [--minutes N] \"<prompt>\"}"; shift
-MIN=20; MODEL=(); ROLE=""; MODEL_NAME=""
-while [[ "${1:-}" == --* ]]; do
-    case "$1" in
-        --role) [[ $# -ge 2 ]] || { echo "usage: agent-qwen <ID> [--role coding|review|qc|research] [--model M] [--minutes N] \"<prompt>\"" >&2; exit 2; }; ROLE="$2"; [[ "$ROLE" == coding || "$ROLE" == review || "$ROLE" == qc || "$ROLE" == research ]] || { echo "invalid role" >&2; exit 2; }; shift 2 ;;
-        --minutes) MIN="$2"; shift 2 ;;
-        --model) MODEL_NAME="$2"; MODEL=(-m "$2"); shift 2 ;;
-        *) echo "unknown option $1"; exit 2 ;;
-    esac
-done
-[[ $# -gt 0 ]] || { echo "no prompt"; exit 2; }
-ROOT="$(agent-kit root)" || exit $?
-if ! agent-kit config agents.allowed | grep -qx qwen; then echo "agent-qwen: not in agents.allowed for $ROOT" >&2; exit 3; fi
-
-footer() { # ID -> callback-channel text appended to every worker prompt
-    printf "\n\nCheck the PM inbox only by prefixing a command you already run: agent-ask %s --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
-    printf "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what you need; never read it raw."
-    printf "\nDo not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
-    printf "\nReading code: locate with grep -n (or rg -n) first, then read at most about 150 lines per sed -n range; never cat a file over 16 KB."
-    printf "\nBefore writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests."
-}
-# Headless Qwen hides shell/write tools unless yolo (`auto` still hides them: AM-T6). The macOS seatbelt sandbox keeps
-# writes inside the project + tmp, like codex workspace-write.
-RUN_ARGS=("$ID"); [[ -n "$ROLE" ]] && RUN_ARGS+=(--role "$ROLE"); RUN_ARGS+=(--minutes "$MIN")
-[[ -n "$MODEL_NAME" ]] && RUN_ARGS+=(--model "$MODEL_NAME")
-RUN_ARGS+=(--launcher agent-qwen --jail -- qwen)
-exec agent-run "${RUN_ARGS[@]}" "$1$(footer "$ID")" ${MODEL[@]+"${MODEL[@]}"} --yolo --sandbox sandbox-exec -o stream-json
+# agent-qwen <ID> [--model M] [--minutes N] "<prompt>"   (logic: agentkit/adapters/workers, docs/ARCHITECTURE.md "Worker core")
+: "${1:?usage: agent-qwen <ID> [--model M] [--minutes N] \"<prompt>\"}"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+K="$HERE/.."; [[ -f "$K/agentkit/cli/worker.py" ]] || K="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
+exec python3 -I "$K/agentkit/cli/worker.py" qwen "$HERE/$(basename "${BASH_SOURCE[0]}")" "$@"

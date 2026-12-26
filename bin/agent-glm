@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# agent-glm <ID> [agent-deepseek flags] "<prompt>"
-set -uo pipefail
-ID="${1:?usage: agent-glm <ID> [flags] \"<prompt>\"}"; shift
-ROOT="$(agent-kit root)" || exit $?
-if ! agent-kit config agents.allowed | grep -qx glm; then echo "agent-glm: not in agents.allowed for $ROOT" >&2; exit 3; fi
-export AGENT_DEEPSEEK_AGENT=glm
-export AGENT_RUN_AGENT=glm
-exec agent-deepseek "$ID" --model zai-org/glm-5.3-flash "$@"
+# agent-glm <ID> [flags] "<prompt>"   (logic: agentkit/adapters/workers, docs/ARCHITECTURE.md "Worker core")
+: "${1:?usage: agent-glm <ID> [flags] \"<prompt>\"}"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+K="$HERE/.."; [[ -f "$K/agentkit/cli/worker.py" ]] || K="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
+exec python3 -I "$K/agentkit/cli/worker.py" glm "$HERE/$(basename "${BASH_SOURCE[0]}")" "$@"

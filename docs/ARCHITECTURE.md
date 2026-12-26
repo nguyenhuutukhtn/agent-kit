@@ -46,7 +46,51 @@ share/           shipped data (models.toml defaults)
 skill/           agent skills (PM, orchestration)
 ```
 
-Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/` and `agentkit/tests/` exist (R0, R3). Each slice creates its packages.
+Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/` and `agentkit/tests/` exist (R0, R3), plus the
+worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`, `adapters/workers/`, `cli/worker.py`.
+Each slice creates its packages.
+
+## Worker core *(now for deepseek, glm, qwen; R1b claude, R1c opencode, R2 codex/agy)*
+
+```
+bin/agent-<name>   usage check (`: "${1:?usage}"`, keeps bash's contract message) then
+                   exec python3 -I <pkg>/agentkit/cli/worker.py <name> <wrapper-path> "$@"
+                   (<pkg> = the checkout, else the install dir next to ~/.local/share/agent-kit/lib)
+agentkit/cli/worker.py                composition root: real ports -> registry.create(name).main(args)
+agentkit/adapters/workers/registry.py one Row per launcher: adapter class, agent name, env, preset args
+agentkit/adapters/workers/base.py     WorkerProvider: the shared flow (template method) + Options/Context/Row
+agentkit/adapters/workers/<name>.py   adapter: only what differs (argv, env, session id, markers, providers)
+agentkit/adapters/local.py            real ports: SubprocessRunner, SystemClock, SafeFileLogs (lib/safefile.py),
+                                      FileRunStore (run.json)
+agentkit/ports/worker.py              ProcessRunner, Clock, StateStore, LogFiles protocols
+agentkit/shared/run_record.py         RunRecord: the run.json schema (fields, carry-over, same-checkout check)
+```
+
+`python3 -I` on the file (not `-m`): no PYTHONPATH reaches the worker and a checkout's own `agentkit/` in the cwd never
+shadows the package next to the wrapper.
+
+Flow (`WorkerProvider.main`), steps in order; a hook in *italics* is the adapter's:
+1. registry env; if `Row.gate_first` (glm) root + gate before parsing.
+2. `parse_args` (strict: every flag needs a value; exit 2) — qwen overrides it.
+3. root (`agent-kit root`, status passed through); *before_gate*; allow gate (`agents.allowed`, exit 3).
+4. *prepare* (deepseek: cd root, `--providers` checks, failover loop) — may return the exit code.
+5. resume (`supports_resume`): `--resume last` from `<ID>.log`, carry model/effort/cap/provider from the RunRecord
+   unless given again or the record names another checkout.
+6. *configure* (deepseek: provider profile env, model choice); usage snapshot before a resume (`usage_kind`).
+7. *worker_env*; prompt = prompt + registry addendum (`addendum_tool`, fresh runs only) + footer;
+   argv = `agent-run <ID> [--role] --minutes N` + *run_flags* + `--jail --` + *worker_argv*.
+8. `post_run = False` (qwen): exec agent-run, done. Else run it: 75 -> exit 75 with nothing written.
+9. *detect_session*; `session:` line to `<ID>.log`; publish `<ID>.out` (failover attempts append); *after_publish*
+   (deepseek: strikes, KILLED/FAILED markers); usage line + ledger (`usage_kind`); token cap + notify (`tokencap`).
+10. exit with the worker's status.
+
+Adding a provider: one `adapters/workers/<name>.py` (subclass `WorkerProvider`, set the class flags, override the
+hooks that differ) + one `Row` in `registry.py` + the 6-line `bin/agent-<name>` wrapper (+ its suite-map row and
+contract snapshot). A variant of an existing worker (glm) is a registry row only.
+
+R1b (claude) and R1c (opencode) plug in the same way: their adapter declares argv/session/usage differences; opencode
+gets the allow gate for free from step 3. Unit tests: `agentkit/tests/test_worker_*.py` with the fakes in
+`agentkit/tests/worker_fakes.py` (FakeRunner answers by command key, FakeLogs/FakeStore/FakeClock in memory).
 
 ## Dependency rules *(checked once the packages exist)*
 
@@ -65,7 +109,7 @@ Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/`
 
 | Change | Now | Target |
 |---|---|---|
-| New worker provider | `bin/agent-<name>` copy of another launcher + `lib/provider.py` + chain case trees + models | 1 adapter in `agentkit/adapters/workers/` + 1 registry row (R1/R2) |
+| New worker provider | now for deepseek-like workers: 1 adapter in `agentkit/adapters/workers/` + 1 registry row + wrapper ("Worker core"); others: `bin/agent-<name>` copy + chain case trees + models | 1 adapter + 1 registry row (R1/R2) |
 | New chain stage | `agentkit/chain/stage_plan.py` constants + `stage_plan` + `lib/brief_lint.py` + `p_stage` calls | 1 `Stage` class + 1 registration in `agentkit/chain/` (R5) |
 | Pipeline state (`pipeline.json`, check cache) | `agentkit/chain/state.py` | same module behind a `StateStore` adapter (R5) |
 | Stage plan / prompts | `agentkit/chain/stage_plan.py` | `Stage` classes + registration in `agentkit/chain/` (R5) |
@@ -75,7 +119,7 @@ Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/`
 | Pipeline CLI parsing | `agentkit/cli/pipeline.py` | `agentkit/cli/<command>.py` wrappers |
 | New config key | `lib/config.py` sets + `docs/config.md` + bash readers | 1 declaration in `agentkit/shared/config` schema; docs table generated or tested against it (R4) |
 | New CLI flag | launcher arg loop | `agentkit/cli/<command>.py`; contract snapshot updated in the same PR |
-| Run / chain record field | ad-hoc readers of `run.json` | `RunRecord` / `ChainRecord` schema behind `StateStore` (R1/R5) |
+| Run / chain record field | `agentkit/shared/run_record.py` for the worker core; ad-hoc readers elsewhere | `RunRecord` / `ChainRecord` schema behind `StateStore` (R1/R5) |
 | External call (process, network, clock) | direct `subprocess` / `time` | through a port; unit tests use the fake |
 
 When "Now" and "Target" differ and the slice has not run yet, follow "Now" but keep the new logic in Python and add a
