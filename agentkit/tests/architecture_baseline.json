@@ -2,7 +2,7 @@
  "file_lines": {
   "bin/agent-agy": 1484,
   "bin/agent-run": 1068,
-  "lib/brief_lint.py": 1513,
+  "lib/brief_lint.py": 1505,
   "lib/config.py": 907,
   "lib/models.py": 923,
   "lib/snapshot.py": 896
@@ -11,7 +11,7 @@
   "lib/bugbrief.py::build_stub": 156,
   "lib/chain-flow.sh::chain_flow_start": 462,
   "lib/chain-loop.sh::chain_flow_loop": 321,
-  "lib/chain_registry.py::wait": 134,
+  "lib/chain_registry.py::wait": 133,
   "lib/ci.py::main": 194,
   "lib/close.py::pm_usage": 137,
   "lib/config.py::load_full": 136,

@@ -20,6 +20,7 @@ In each repo: `agent-kit init` (callback-channel block in AGENTS.md, `build/logs
 
 ## Commands
 - `agent-kit orient [--size S|M|L]`: STATUS Now, git state, briefs, quota and route picks in one call. In workspace mode `== git ==` has one line per workspace repo (branch, dirty count, ahead/behind upstream or `no upstream`, last fetch age; no network fetch). Quota is read once and shared by both route picks, which run concurrently.
+- `agent-kit static [--base <ref>] [--files <path>...] [--full] [--json]`: run shellcheck, ruff, pyright (and tsc, eslint in TS repos) on the files changed since the merge-base with the base branch plus uncommitted and untracked files; `--full` runs on the whole repo. Tools come from `repo.static`; missing tools are skipped unless `static.require = true` (exit 3). Exit 0 pass/skipped, 1 any FAIL, 2 usage. Findings are capped on screen and saved under `build/logs/`. Changed-file only during work; full runs belong to the idle gate (see `reports/AK-test-gate-design.md`).
 - `agent-kit config <section.key>` / `agent-kit config --dump`: inspect effective [repository configuration](config.md).
 - Workspace mode supports a root containing many repositories and worktrees: create it explicitly with `agent-kit init --workspace`, then use `agent-kit root` and `agent-kit workspace repos` from any listed nested checkout.
 - `agent-kit install-user [--claude-md P]`: include cross-repository user preferences in Claude instructions.

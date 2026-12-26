@@ -100,6 +100,10 @@ if case_wanted 'catch-up merge conflict unresolved needs pm'; then
 reset_case; setup_branch conflict; push_task; before=$(git rev-parse HEAD); export CATCH_UP=merge; makebrief 'true'; run_chain; name='catch-up merge conflict unresolved: NEEDS-PM, branch restored, no merge left open'
 check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check test "$(git rev-parse HEAD)" = "$before"; check test ! -e .git/MERGE_HEAD; check not_contains a.txt '<<<<<<<'; unset CATCH_UP
 fi
+if case_wanted 'rebase conflict with conflictMarkerSize 10 unresolved'; then
+reset_case; setup_branch conflict; git config merge.conflictMarkerSize 10; before=$(git rev-parse HEAD); makebrief 'true'; run_chain; name='rebase conflict with merge.conflictMarkerSize=10 left unresolved: NEEDS-PM, branch unchanged'
+check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check test "$(git rev-parse HEAD)" = "$before"; check test "$(cat a.txt)" = $'task\ntwo'; git config --unset merge.conflictMarkerSize
+fi
 if case_wanted 'config rejects unknown catch_up value'; then
 reset_case; mkdir -p "$T/cfg"; printf '[chain]\ncatch_up = "sideways"\n' > "$T/cfg/.agent-kit.toml"; out=$(cd "$T/cfg" && git init -q . && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1); name='config: unknown chain.catch_up is an error naming key and values'
 check test -n "$(printf '%s' "$out" | grep 'chain.catch_up: expected one of auto, merge, off, rebase')"

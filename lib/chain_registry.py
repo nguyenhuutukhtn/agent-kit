@@ -23,6 +23,9 @@ import pipeline
 import runstatus
 import safefile
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentkit import chain_watch  # noqa: E402
+
 DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
 
 
@@ -419,18 +422,21 @@ def phase(args):
 
 def wait(args):
     def usage():
-        print('usage: agent-chain --wait ID [ID...] [--minutes N] [--new]', file=sys.stderr)
+        print('usage: agent-chain --wait ID [ID...] | --all [--minutes N] [--new]', file=sys.stderr)
         return 2
     new = '--new' in args
-    args = [x for x in args if x != '--new']
+    every = '--all' in args
+    args = [x for x in args if x not in ('--new', '--all')]
     minutes = 240
     if '--minutes' in args:
         i = args.index('--minutes')
         if i != len(args)-2 or not args[-1].isdigit() or int(args[-1]) < 1:
             return usage()
         minutes = int(args[-1]); args = args[:i]
-    if not args or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
+    if every != (not args) or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
         return usage()
+    watched = []
+    new = new and not every  # --all never watches old terminal records, so --new is moot
     began = now()
     # `--new` after a relaunch: a terminal record that started well before this wait belongs to the
     # previous run. Treat it as not registered until a newer record replaces it.
@@ -449,13 +455,10 @@ def wait(args):
             return False
         started = record.get('started')
         if ident not in first_terminal:
-            try:
-                moment = datetime.datetime.fromisoformat(started)
-            except (ValueError, TypeError):
+            moment = chain_watch.parse_time(started)
+            if moment is None:
                 first_terminal[ident] = None
                 return True
-            if moment.tzinfo is None:
-                moment = moment.replace(tzinfo=datetime.timezone.utc)
             if moment >= fresh_cutoff:
                 exempt.add(ident)
                 return False
@@ -467,22 +470,21 @@ def wait(args):
         exempt.add(ident)
         return False
     deadline = time.monotonic() + minutes * 60
-    try:
-        register_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS', '60'))
-        if not math.isfinite(register_seconds):
-            register_seconds = 60
-    except ValueError:
-        register_seconds = 60
-    try:
-        poll_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS', '2'))
-        if not math.isfinite(poll_seconds) or poll_seconds <= 0:
-            poll_seconds = 2
-    except ValueError:
-        poll_seconds = 2
+    register_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS'), 60)
+    poll_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS'), 2, positive=True)
     register_deadline = time.monotonic() + max(0, register_seconds)
-    initial = [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
+    initial = repo_chains() if every else [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
     seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
+        if every:
+            watched += [r['id'] for r in repo_chains(persist_dead=True) if r['id'] not in watched and chain_watch.should_watch(r, fresh_cutoff)]
+            args = list(watched)
+            if not args:
+                if time.monotonic() >= register_deadline:
+                    print('no chains to watch', file=sys.stderr)
+                    return 2
+                time.sleep(poll_seconds)
+                continue
         records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
         missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
         if missing:
@@ -521,13 +523,13 @@ def wait(args):
                 continue
             if live_replacement(record['id']):
                 states[index] = 'running'
-        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
+        done = any(s.startswith('READY') for s in states) if every else all(s.startswith('READY') for s in states)
+        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if done else 3 if time.monotonic() >= deadline else None
         if code is not None:
-            if code != 5:
-                for r in records:
-                    print(r['id'], r['state'])
-                    if r['state'] != 'running':
-                        print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
+            for r in records:
+                print(r['id'], r['state'])
+                if r['state'] != 'running':
+                    print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
                 if asking[0] in held_questions:
                     question = held_questions[asking[0]]
@@ -551,6 +553,23 @@ def wait(args):
                 print('review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: agent-chain --replace-reviewer %s --reviewer %s' % (r['id'], reviewer, elapsed(started) // 60, cap, activity(r), r['id'], reviewer))
             return code
         time.sleep(poll_seconds)
+
+
+def repo_chains(persist_dead=False):
+    """Chain records whose root belongs to the current repo/workspace."""
+    def git(*cmd):
+        try:
+            return os.path.realpath(subprocess.check_output(['git', *cmd], stderr=subprocess.DEVNULL, text=True).strip())
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    here = git('rev-parse', '--show-toplevel') or os.path.realpath(os.getcwd())
+    common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
+    try:
+        names = sorted(os.listdir(DIRECTORY))
+    except FileNotFoundError:
+        return []
+    recs = [read(os.path.join(DIRECTORY, n), persist_dead=persist_dead) for n in names if is_chain_record_file(n)]
+    return [r for r in recs if chain_watch.in_repo(r, here, common)]
 
 
 def live_records():
