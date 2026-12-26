@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline fix budget and round-2 escalation validation
 export AGENT_KIT_JAIL=off
 set -uo pipefail

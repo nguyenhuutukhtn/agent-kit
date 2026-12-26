@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain rebase stage: a branch behind the base catches up before Verify; a coder run resolves conflicts.
 . "$(dirname "$0")/chain-lib.sh"

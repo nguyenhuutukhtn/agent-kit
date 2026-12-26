@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Shell tests for log rotation in agent-run. Usage: bash test/log-rotate.sh
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds

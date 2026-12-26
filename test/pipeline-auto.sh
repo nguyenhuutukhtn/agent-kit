@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline prompt templates, auto-route and fix prompts
 export AGENT_KIT_JAIL=off
 set -uo pipefail

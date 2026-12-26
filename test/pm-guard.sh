@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 set -eu
 export AGENT_KIT_JAIL=off
 root=$(cd "$(dirname "$0")/.." && pwd)

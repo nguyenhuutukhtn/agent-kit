@@ -573,9 +573,11 @@ def _default_should_run_test(brief_text: str) -> bool:
     return False
 
 
-def should_run_test(brief_text: str, no_review: bool = False, no_tester: bool = False) -> bool:
+def should_run_test(brief_text: str, no_review: bool = False, no_tester: bool = False, force_test: bool = False) -> bool:
     if no_review or no_tester:
         return False
+    if force_test:
+        return True
     stages = brief_stages(brief_text)
     if stages is not None:
         return "test" in stages
@@ -587,6 +589,7 @@ def stage_plan(
     brief_path: str = "<brief>",
     no_review: bool = False,
     no_tester: bool = False,
+    force_test: bool = False,
 ) -> dict:
     stages = brief_stages(brief_text, brief_path=brief_path)
     size = brief_size(brief_text)
@@ -597,7 +600,7 @@ def stage_plan(
         run_review = False
         review_skip_edge = "no-review"
     elif stages is not None:
-        if "test" not in stages:
+        if "test" not in stages and not (force_test and not no_tester):
             run_test = False
             test_skip_edge = "not-in-stages"
         elif no_tester:
@@ -613,7 +616,7 @@ def stage_plan(
             run_test = False
             test_skip_edge = "no-tester"
         else:
-            run_test = _default_should_run_test(brief_text)
+            run_test = force_test or _default_should_run_test(brief_text)
             test_skip_edge = "size-S"
         run_review = True
         review_skip_edge = "not-in-stages"
@@ -2828,7 +2831,8 @@ def main(argv: list[str]) -> int:
         with open(brief_path, encoding="utf-8") as handle:
             text = handle.read()
         try:
-            plan = stage_plan(text, brief_path=brief_path, no_review=no_review, no_tester=no_tester)
+            plan = stage_plan(text, brief_path=brief_path, no_review=no_review, no_tester=no_tester,
+                              force_test="--force-test" in rest)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2

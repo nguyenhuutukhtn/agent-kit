@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline quality levels, opt-in, second repo and tester prompt
 export AGENT_KIT_JAIL=off
 set -uo pipefail

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Offline tests for `agent-task start <ID> --bug <meegle-url>` and `lib/bugbrief.py`.
 set -uo pipefail

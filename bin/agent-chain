@@ -319,7 +319,7 @@ elif [[ $NO_TESTER == 0 && $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_P
 fi
 PLAN_BRIEF=$BRIEF
 if [[ ! -f $BRIEF ]]; then PLAN_BRIEF=$(mktemp) || exit 2; fi
-STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" --sh) || exit 2
+STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" $([[ $TESTER_GIVEN == 1 ]] && echo --force-test) --sh) || exit 2
 [[ $PLAN_BRIEF == "$BRIEF" ]] || rm -f "$PLAN_BRIEF"
 eval "$STAGE_PLAN_SH"
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.

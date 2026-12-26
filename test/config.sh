@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Offline acceptance tests for .agent-kit.toml config validation, pm.max_workers, and workspace root error reporting.
 export AGENT_KIT_JAIL=off
 set -uo pipefail
