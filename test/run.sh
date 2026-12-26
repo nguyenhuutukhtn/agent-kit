@@ -537,7 +537,7 @@ cp "$HERE"/share/prompts/* "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prom
 rm -f "$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts/test"
 printf 'different\n' >>"$DOCTOR_SHARE_HOME/.local/share/agent-kit/share/prompts/fix"
 (cd "$REPO" && env AGENT_KIT_SOURCE="$HERE" AGENT_KIT_DOCTOR_FETCH=0 CLAUDE_BIN= HOME="$DOCTOR_SHARE_HOME" PATH="$DOCTOR_SHARE_HOME/.local/bin:$DOCTOR_BIN:/usr/bin:/bin" "$HERE/bin/agent-kit" doctor >"$T/doctor-share.out" 2>&1)
-ok "doctor reports missing and different share files" "$(grep -Ec '^WARN installed share copy share/prompts/test missing' "$T/doctor-share.out")|$(grep -Ec '^WARN installed share copy share/prompts/fix differs' "$T/doctor-share.out")" "1|1"
+ok "doctor reports one WARN line for the drifted share area" "$(grep -Ec '^WARN installed share copies \([0-9]+ files\) differ — re-run install.sh$' "$T/doctor-share.out")|$(grep -c 'share/prompts/' "$T/doctor-share.out")" "1|0"
 
 DOCTOR_PATH_HOME="$T/doctor-path-home"; DOCTOR_PATH_BIN="$T/doctor-path-bin"
 mkdir -p "$DOCTOR_PATH_HOME/.local/bin" "$DOCTOR_PATH_BIN"

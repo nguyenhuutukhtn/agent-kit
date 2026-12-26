@@ -26,6 +26,7 @@ agentkit/adapters/*                 unit contract addendum jail-wrappers provide
 agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
+agentkit/drift.py                 unit orient
 agentkit/*                          unit contract
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint
