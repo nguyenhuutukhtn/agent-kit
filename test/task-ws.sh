@@ -646,6 +646,86 @@ fi
 result "repo-mode --base overrides the brief base for pr and done" repo_override_ok
 git -C "$R" switch -q dev
 
+# Single-repo worktrees sync .venv with uv when pyproject.toml and uv.lock are present.
+new_venv_repo() {
+    local name=$1 task_id=$2 dir="$T/$1" bare="$T/$1.git"
+    git init -q --bare "$bare"
+    git init -q -b main "$dir"
+    git -C "$dir" config user.email test@example.com
+    git -C "$dir" config user.name Test
+    printf 'initial\n' >"$dir/file.txt"
+    printf '[project]\nname = "fixture"\n' >"$dir/pyproject.toml"
+    printf 'version = 1\n' >"$dir/uv.lock"
+    mkdir -p "$dir/docs/tasks"
+    printf '# %s — Venv\n\n## Goal\nG\n' "$task_id" >"$dir/docs/tasks/$task_id.md"
+    git -C "$dir" add .
+    git -C "$dir" commit -qm initial
+    git -C "$dir" remote add origin "$bare"
+    git -C "$dir" push -q origin main
+    git -C "$dir" fetch -q origin main
+}
+UVBIN="$T/uvbin"; mkdir -p "$UVBIN"
+export UV_LOG="$T/uv.log"
+cat >"$UVBIN/uv" <<'UV'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$*" "$PWD" >>"$UV_LOG"
+[[ -n ${UV_FAIL:-} ]] && exit "$UV_FAIL"
+mkdir -p .venv; printf 'ok\n' >.venv/marker
+UV
+chmod +x "$UVBIN/uv"
+
+new_venv_repo venv-synced V1
+: >"$UV_LOG"
+(cd "$T/venv-synced" && PATH="$UVBIN:$PATH" agent-task start V1 --worktree >"$T/venv-synced.out" 2>"$T/venv-synced.err"); vs_status=$?
+vs_wt="$T/venv-synced-V1"
+venv_synced_ok() {
+    [[ $vs_status == 0 && -d $vs_wt && -f $vs_wt/.venv/marker ]] &&
+    grep -Fq 'venv: synced' "$T/venv-synced.err" &&
+    test "$(wc -l <"$UV_LOG")" -eq 1 &&
+    grep -Fxq "sync --frozen|$vs_wt" "$UV_LOG"
+}
+result "worktree start syncs venv with uv" venv_synced_ok
+
+new_venv_repo venv-missing V2
+nouv_path=""
+OLDIFS=$IFS; IFS=:
+for d in $PATH; do
+    [[ -x $d/uv ]] && continue
+    nouv_path="${nouv_path:+$nouv_path:}$d"
+done
+IFS=$OLDIFS
+mkdir -p "$T/home-nouv"
+(cd "$T/venv-missing" && HOME="$T/home-nouv" PATH="$nouv_path" agent-task start V2 --worktree >"$T/venv-missing.out" 2>"$T/venv-missing.err"); vm_status=$?
+vm_wt="$T/venv-missing-V2"
+venv_missing_ok() {
+    [[ $vm_status == 0 && -d $vm_wt && ! -e $vm_wt/.venv ]] &&
+    grep -Fq 'venv: skipped (uv not found)' "$T/venv-missing.err"
+}
+result "worktree start skips venv when uv is missing" venv_missing_ok
+
+new_venv_repo venv-nopy V3
+git -C "$T/venv-nopy" rm -q pyproject.toml uv.lock
+git -C "$T/venv-nopy" commit -qm 'drop uv files'
+git -C "$T/venv-nopy" push -q origin main
+: >"$UV_LOG"
+(cd "$T/venv-nopy" && PATH="$UVBIN:$PATH" agent-task start V3 --worktree >"$T/venv-nopy.out" 2>"$T/venv-nopy.err"); vn_status=$?
+vn_wt="$T/venv-nopy-V3"
+venv_nopy_ok() {
+    [[ $vn_status == 0 && -d $vn_wt && ! -e $vn_wt/.venv ]] &&
+    test ! -s "$UV_LOG" && ! grep -Fq 'venv:' "$T/venv-nopy.err"
+}
+result "worktree start without pyproject/uv.lock is unchanged" venv_nopy_ok
+
+new_venv_repo venv-fail V4
+: >"$UV_LOG"
+(cd "$T/venv-fail" && PATH="$UVBIN:$PATH" UV_FAIL=7 agent-task start V4 --worktree >"$T/venv-fail.out" 2>"$T/venv-fail.err"); vf_status=$?
+vf_wt="$T/venv-fail-V4"
+venv_fail_ok() {
+    [[ $vf_status == 0 && -d $vf_wt ]] &&
+    grep -Fq 'venv: skipped (uv sync failed: exit 7)' "$T/venv-fail.err"
+}
+result "failed uv sync does not fail worktree start" venv_fail_ok
+
 # Workspace short body (default pr.body=short) keeps Version, Hotfix, Linked MRs, and omits Check/Acceptance.
 printf '%s\n' \
     '[workspace]' \
