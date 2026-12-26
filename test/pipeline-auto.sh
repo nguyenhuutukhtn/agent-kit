@@ -66,11 +66,11 @@ if role == "coding":
         }]
 elif role == "qc":
     cands = [{
-        "rank": 1, "name": "agy-hydrogen-high", "tool": "agy", "id": "gemini-4-hydrogen-high",
-        "family": "gemini", "cost_class": "subscription", "quota_pool": "agy-gemini",
-        "quota": "95%", "effort": "", "minutes": 20, "ask": "no",
+        "rank": 1, "name": "codex-qc", "tool": "codex", "id": "gpt-6.1-terra",
+        "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+        "quota": "95%", "effort": "medium", "minutes": 20, "ask": "no",
         "account": "acc-qc",
-        "launch": f"agent-agy {ident} --model gemini-4-hydrogen-high --account acc-qc --minutes 20",
+        "launch": f"agent-codex {ident} --model gpt-6.1-terra --account acc-qc --minutes 20",
         "note": "",
     }]
 elif role == "review":
@@ -113,7 +113,7 @@ s = {x['name']: x for x in p['stages']}
 for name in ('code', 'verify', 'test', 'review', 'join', 'check'):
     assert s[name]['status'] == 'pass', (name, s[name])
 assert s['code']['agent'] == 'codex' and s['code']['model'] == 'gpt-6.1-terra' and s['code']['account'] == 'acc-terra', s['code']
-assert s['test']['agent'] == 'agy' and s['test']['model'] == 'gemini-4-hydrogen-high' and s['test']['account'] == 'acc-qc', s['test']
+assert s['test']['agent'] == 'codex' and s['test']['model'] == 'gpt-6.1-terra' and s['test']['account'] == 'acc-qc', s['test']
 assert s['review']['agent'] == 'codex' and s['review']['model'] == 'gpt-6-luna' and s['review']['account'] == 'acc-rev', s['review']
 for stage in ('code', 'test', 'review'):
     path = os.path.join(logs, f'AUTO1.{stage}.prompt')
