@@ -74,11 +74,10 @@ ok 'qwen footer 2' "$(has 'Reading code: locate with grep -n (or rg -n) first, t
 ok 'qwen footer 3' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
 # Installed launcher layout can contain an unrelated sibling lib directory; registry lookup must
 # still use the configured agent-kit library so the default agy addendum is included.
-mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"
-cp "$HERE/bin/agent-agy" "$T/inst/bin/agent-agy"
-cp "$HERE"/lib/*.py "$T/inst-lib/"
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$T/inst-home"
 rm -f "$ARGV_FILE"
-run_case env AGENT_KIT_LIB="$T/inst-lib" AGENT_KIT_SHARE="$HERE" AGENT_KIT_MODELS="$HERE/share/models.toml" "$T/inst/bin/agent-agy" agy --auto-resume 0 'PROMPT'
+run_case env AGENT_KIT_LIB="$INST_LIB" AGENT_KIT_SHARE="$HERE" AGENT_KIT_MODELS="$HERE/share/models.toml" "$INST_BIN/agent-agy" agy --auto-resume 0 'PROMPT'
 ok 'agy installed layout addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1
 run_case agent-agy agy --resume 12345678-1234-1234-1234-123456789abc --auto-resume 0 'PROMPT'
 ok 'agy continued conversation no addendum' "$(grep -Fq -- '--conversation' "$ARGV_FILE" 2>/dev/null && grep -Fq '12345678-1234-1234-1234-123456789abc' "$ARGV_FILE" && ! has 'Stay focused:' && echo yes || echo no)" yes

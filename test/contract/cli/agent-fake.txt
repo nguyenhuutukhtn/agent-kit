@@ -1,6 +1,6 @@
 $ agent-fake --help
-exit 2
-agent-kit: not inside a git repository or workspace
+exit 0
+usage: agent-fake <ID>
 
 $ agent-fake no arguments
 SKIPPED

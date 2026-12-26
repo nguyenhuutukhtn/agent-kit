@@ -114,9 +114,58 @@ rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch
 
 rebase_in_progress() { [[ -d $(git -C "$1" rev-parse --git-path rebase-merge) || -d $(git -C "$1" rev-parse --git-path rebase-apply) ]]; }
 
+merge_in_progress() { # $1 = worktree; a merge, rebase, cherry-pick or revert is unfinished
+    local g
+    g=$(git -C "$1" rev-parse --git-path MERGE_HEAD 2>/dev/null) && [[ -e $g ]] && return 0
+    g=$(git -C "$1" rev-parse --git-path CHERRY_PICK_HEAD 2>/dev/null) && [[ -e $g ]] && return 0
+    rebase_in_progress "$1"
+}
+
+# Before the coder: the brief marks a catch-up (line "Catch-up: merge") or chain.catch_up = merge, and the branch is
+# behind its base: merge here, outside the jail (a jailed coder cannot write the worktree gitdir). A clean merge is
+# committed; on conflicts the merge stays open, the conflict list goes into the coder prompt (CATCHUP_NOTE) and the
+# merge is committed after Verify passes (commit_catchup_merge).
+CATCHUP_PENDING=0 CATCHUP_NOTE= CATCHUP_PATHS=()
+precode_catch_up() {
+    local wd=${WORKTREE:-$ROOT} ref base f
+    local -a unmerged=()
+    if merge_in_progress "$wd"; then STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
+    [[ $CATCH_UP == merge ]] || { [[ $CATCH_UP == auto ]] && grep -qiE '^Catch-up:[[:space:]]*merge' "$BRIEF" 2>/dev/null; } || return 0
+    rebase_probe; [[ $? -eq 0 ]] || return 0
+    ref=$REBASE_REF; [[ $REBASE_BEHIND -gt 0 ]] || return 0
+    base=$(resolve_base_branch)
+    echo "Catch-up: merging $REBASE_BEHIND commit(s) of $ref before the coder" >> "$LOG"
+    if git -C "$wd" merge -q --no-edit -m "Merge origin/$base into $(git -C "$wd" branch --show-current)" "$ref" >>"$LOG" 2>&1; then
+        REBASE_NOTE="merged: clean"; return 0
+    fi
+    git -C "$wd" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || { STATE='NEEDS-PM: catch-up merge failed (see chain log)'; finish; }
+    while IFS= read -r -d '' f; do unmerged+=("$f"); done < <(git -C "$wd" diff --name-only --diff-filter=U -z)
+    CATCHUP_PENDING=1 CATCHUP_PATHS=("${unmerged[@]}")
+    echo "Catch-up conflicts: ${unmerged[*]}" >> "$LOG"
+    CATCHUP_NOTE=$'\nCatch-up merge of '"$ref"$' is in progress in the worktree with conflicts in: '"${unmerged[*]}"$'\nResolve every conflict marker keeping both sides'"'"' intent, then do the task; run no git merge/commit/add yourself, the chain commits the merge after Verify passes.\n'
+    REBASE_NOTE="merged: resolved ${unmerged[*]}"
+    if [[ $AUTO_CODER != 1 ]]; then # explicit coder command: the prompt is its last argument
+        python3 -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { STATE='NEEDS-PM: cannot add the catch-up note to the coder prompt'; finish; }
+    fi
+}
+
+commit_catchup_merge() { # after Verify passed
+    [[ $CATCHUP_PENDING == 1 ]] || return 0
+    local wd=${WORKTREE:-$ROOT} f left=
+    while IFS= read -r -d '' f; do # files the merge left unmerged must be free of conflict markers
+        if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then left+="${left:+,}$f"; fi
+    done < <(printf '%s\0' "${CATCHUP_PATHS[@]}")
+    if [[ -n $left ]]; then p_stage code fail --ended now --edge rebase-conflict; STATE="NEEDS-PM: rebase conflict: $left (catch-up merge left in progress in $wd; resolve and commit it)"; finish; fi
+    git -C "$wd" add -- "${CATCHUP_PATHS[@]}" >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify --no-edit >>"$LOG" 2>&1 \
+        || { STATE='NEEDS-PM: cannot commit the catch-up merge'; finish; }
+    CATCHUP_PENDING=0
+}
+
 run_rebase_stage() {
     local wd=${WORKTREE:-$ROOT} ref behind rounds=0 f
     local -a unmerged=()
+    [[ $CATCHUP_PENDING == 1 ]] && return 0
+    if merge_in_progress "$wd"; then STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
     if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; return 0; fi
     rebase_probe; rc=$?
     [[ $rc -ne 2 ]] || return 0

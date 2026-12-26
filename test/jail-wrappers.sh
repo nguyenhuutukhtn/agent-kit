@@ -152,11 +152,11 @@ for option in review edit; do
     agy_check no || fail "agy jail $option args"
     echo "ok agy jail $option"
 done
-# Every test/*.sh must source quiet.sh within its first two lines (fake_agent.sh is a worker, not a test).
+# Every test/*.sh must source quiet.sh within its first two lines (fake_agent.sh is a worker and installed-layout.sh a sourced fixture, not tests).
 quiet_missing() {
     local file
     for file in "$1"/*.sh; do
-        case "${file##*/}" in quiet.sh|fake_agent.sh) continue ;; esac
+        case "${file##*/}" in quiet.sh|fake_agent.sh|installed-layout.sh) continue ;; esac
         head -n 2 "$file" | grep -q 'quiet\.sh' || echo "${file##*/}"
     done
 }
