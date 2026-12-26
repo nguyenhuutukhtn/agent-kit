@@ -92,4 +92,32 @@ ok "append run: C5.log contains initial text" "$(grep -c 'c5-initial' "$REPO/bui
 ok "append run: C5.log contains resume marker" "$(grep -c -- '--- agent-run resume ' "$REPO/build/logs/C5.log")" "1"
 ok "append run: C5.log contains appended text" "$(grep -c 'c5-appended' "$REPO/build/logs/C5.log")" "1"
 
+# Case 8: fresh run rotates <ID>.out to <ID>.out.1; --append keeps it and appends
+printf 'keep-out\n' > "$REPO/build/logs/O1.out"
+agent-run O1 -- sh -c 'printf "new-out\n" > build/logs/O1.out' >/dev/null
+ok "fresh run rotates previous .out to .out.1" "$(<"$REPO/build/logs/O1.out.1")" "keep-out"
+ok "fresh run writes the new .out" "$(<"$REPO/build/logs/O1.out")" "new-out"
+printf 'append-more\n' >> "$REPO/build/logs/O1.out"
+agent-run O1 --append -- sh -c 'printf "appended-out\n" >> build/logs/O1.out' >/dev/null
+ok "append run keeps .out without rotation" "$(grep -c 'append-more' "$REPO/build/logs/O1.out")|$(grep -c 'appended-out' "$REPO/build/logs/O1.out")|$([[ -e "$REPO/build/logs/O1.out.1" && ! -e "$REPO/build/logs/O1.out.2" ]] && echo kept || echo rotated)" "1|1|kept"
+ok "append run leaves .out.1 unchanged" "$(<"$REPO/build/logs/O1.out.1")" "keep-out"
+
+# Case 9: .out rotation is newest first and keeps at most 3 previous outputs
+printf 'old0\n' > "$REPO/build/logs/O2.out"
+for i in 1 2 3 4; do
+    agent-run O2 -- sh -c "printf 'run$i\n' > build/logs/O2.out" >/dev/null
+done
+ok "out rotation newest first .1" "$(<"$REPO/build/logs/O2.out.1")" "run3"
+ok "out rotation newest first .2" "$(<"$REPO/build/logs/O2.out.2")" "run2"
+ok "out rotation newest first .3" "$(<"$REPO/build/logs/O2.out.3")" "run1"
+ok "out rotation drops the oldest and keeps at most 3" "$([[ -e "$REPO/build/logs/O2.out.4" ]] && echo yes || echo no)|$(grep -l 'old0' "$REPO/build/logs/O2.out".* 2>/dev/null | wc -l | tr -d ' ')" "no|0"
+
+# Case 10: previous <ID>.out symlink: target unchanged, no rotation, fresh regular .out
+printf 'outside-out-data\n' > "$T/outside-out-target.txt"
+ln -s "$T/outside-out-target.txt" "$REPO/build/logs/O3.out"
+agent-run O3 -- sh -c 'printf "fresh-out\n" > build/logs/O3.out' >/dev/null
+ok "out symlink target is unchanged" "$(<"$T/outside-out-target.txt")" "outside-out-data"
+ok "out symlink: O3.out has fresh text" "$(<"$REPO/build/logs/O3.out")" "fresh-out"
+ok "out symlink: no O3.out.1 created" "$([[ -e "$REPO/build/logs/O3.out.1" ]] && echo yes || echo no)" "no"
+
 [[ "$FAIL" -eq 0 ]] || exit 1

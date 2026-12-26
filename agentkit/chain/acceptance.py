@@ -78,6 +78,16 @@ def extract_acceptance(brief_text: str) -> str:
     return "\n\n".join(parts)
 
 
+def latest_run_text(text: str) -> str:
+    """Only the latest run's section of <ID>.out: text after the last run/turn separator."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    start = 0
+    for index, line in enumerate(lines):
+        if line.startswith("--- agent-run resume ") or line.strip() == "--- resumed turn ---":
+            start = index + 1
+    return "".join(lines[start:])
+
+
 def extract_output_bullets(brief_text: str) -> list[str]:
     body = deps.brief.section_text(brief_text, "Output")
     if not body:
@@ -625,6 +635,7 @@ __all__ = [
     '_PATH_REF_RE',
     'extract_acceptance',
     'extract_output_bullets',
+    'latest_run_text',
     '_significant_tokens',
     '_meaningful_evidence',
     '_has_concrete_ref',

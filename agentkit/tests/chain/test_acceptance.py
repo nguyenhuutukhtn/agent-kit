@@ -145,6 +145,14 @@ class AcceptanceTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertTrue(any("count mismatch" in m for m in missing))
 
+    def test_latest_run_text(self):
+        self.assertEqual(acc.latest_run_text("old\n--- resumed turn ---\nnew\n"), "new\n")
+        self.assertEqual(
+            acc.latest_run_text("a\n--- agent-run resume 1 ---\nb\n--- agent-run resume 2 ---\nc\n"), "c\n"
+        )
+        self.assertEqual(acc.latest_run_text("plain\r\ntext\r\n"), "plain\ntext\n")
+        self.assertEqual(acc.latest_run_text("--- resumed turn ---\nlatest"), "latest")
+
     def test_report_paths_and_outside_line(self):
         brief = "# T\n## Output\n- Deliverable one\n\nReport: `docs/custom/REP.md`\n"
         self.assertEqual(acc._named_report_paths(brief, "REP", "docs"), ["docs/custom/REP.md"])

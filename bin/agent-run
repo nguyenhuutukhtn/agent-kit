@@ -667,37 +667,36 @@ if append:
     marker = "--- agent-run resume %s ---\n" % time.strftime("%Y-%m-%dT%H:%M:%S%z")
     os.write(descriptor, marker.encode("utf-8", "replace"))
 else:
-    should_rotate = False
-    try:
-        prev_stat = os.stat(name, dir_fd=9, follow_symlinks=False)
-        if stat.S_ISREG(prev_stat.st_mode) and prev_stat.st_nlink == 1 and prev_stat.st_size > 0:
-            should_rotate = True
-    except OSError:
-        pass
-    if should_rotate:
-        stem = name[:-4] if name.endswith(".log") else name
-        n = 1
+    def regular(entry):
+        try: st = os.stat(entry, dir_fd=9, follow_symlinks=False)
+        except OSError: return False
+        return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0
+    def drop(entry):
+        try: os.unlink(entry, dir_fd=9)
+        except OSError: pass
+    if regular(name):
+        stem, n = (name[:-4] if name.endswith(".log") else name), 1
         try:
             while True:
-                dest = f"{stem}.{n}.log"
                 try:
-                    os.link(name, dest, src_dir_fd=9, dst_dir_fd=9, follow_symlinks=False)
-                except FileExistsError:
-                    n += 1
-                    continue
-                os.unlink(name, dir_fd=9)
-                break
+                    os.link(name, f"{stem}.{n}.log", src_dir_fd=9, dst_dir_fd=9, follow_symlinks=False)
+                    os.unlink(name, dir_fd=9); break
+                except FileExistsError: n += 1
         except (OSError, NotImplementedError) as exc:
-            print(f"agent-run: could not keep previous log build/logs/{name}: {exc}", file=sys.stderr)
-            try:
-                os.unlink(name, dir_fd=9)
-            except FileNotFoundError:
-                pass
-    else:
+            print(f"agent-run: could not keep previous log build/logs/{name}: {exc}", file=sys.stderr); drop(name)
+    else: drop(name)
+    out = (name[:-4] if name.endswith(".log") else name) + ".out"
+    if regular(out):
+        base = out
         try:
-            os.unlink(name, dir_fd=9)
-        except FileNotFoundError:
-            pass
+            drop(base + ".3")
+            for n in (2, 1):
+                try: os.replace(f"{base}.{n}", f"{base}.{n+1}", src_dir_fd=9, dst_dir_fd=9)
+                except FileNotFoundError: pass
+            os.replace(out, base + ".1", src_dir_fd=9, dst_dir_fd=9)
+        except (OSError, NotImplementedError) as exc:
+            print(f"agent-run: could not keep previous output build/logs/{out}: {exc}", file=sys.stderr); drop(out)
+    else: drop(out)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(name, flags, 0o600, dir_fd=9)
     metadata = os.fstat(descriptor)

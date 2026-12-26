@@ -177,5 +177,41 @@ printf '# Task\n\n## Acceptance\n- works\n' > "$T/brief-noout.md"
 python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-noout.md" "$PWD" CLOB4 >"$T/clob4.out" 2>&1; clob4_rc=$?
 ok "acceptance gate passes a brief without Output with no report file" "$([[ $clob4_rc -eq 0 ]] && echo 1 || echo 0)"
 
+# Fresh coding runs start a fresh .out; the gate reads the latest run section, while a resume still appends.
+reset_repo
+mkdir -p build/logs docs/reports
+cat > "$T/brief-fresh.md" <<'MD'
+# FRESH — output freshness
+Size: S · Owns: `app.txt`
+
+## Output
+- One
+- Two
+- Three
+- Four
+- Five
+
+## Verify
+```sh
+true
+```
+MD
+printf '%s\n' '- Incomplete report — app.txt:1' > docs/reports/FRESH.md
+old3='1. One — app.txt:1\n2. Two — app.txt:2\n3. Three — app.txt:3\n'
+new5='1. One — app.txt:1\n2. Two — app.txt:2\n3. Three — app.txt:3\n4. Four — app.txt:4\n5. Five — app.txt:5\n'
+"$SOURCE/bin/agent-run" FRESH --role coding -- sh -c "printf '%b' '$old3' > build/logs/FRESH.out" >/dev/null
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-fresh.md" "$PWD" FRESH >"$T/fresh1.out" 2>&1; fresh1_rc=$?
+ok "first coding run with a 3-item mapping fails a 5-item brief" "$([[ $fresh1_rc -ne 0 ]] && grep -q 'FRESH.out' "$T/fresh1.out" && echo 1 || echo 0)"
+"$SOURCE/bin/agent-run" FRESH --role coding -- sh -c "printf '%b' '$new5' > build/logs/FRESH.out" >/dev/null
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-fresh.md" "$PWD" FRESH >"$T/fresh2.out" 2>&1; fresh2_rc=$?
+ok "second coding run rotates the 3-item .out and gates as 5 items" "$([[ $fresh2_rc -eq 0 && $(cat build/logs/FRESH.out.1) == $'1. One — app.txt:1\n2. Two — app.txt:2\n3. Three — app.txt:3' ]] && echo 1 || echo 0)"
+"$SOURCE/bin/agent-run" FRESH --append --role coding -- sh -c "printf '\n--- resumed turn ---\n- resumed note\n' >> build/logs/FRESH.out" >/dev/null
+ok "resumed coding run still appends to .out and keeps .out.1" "$([[ $(grep -c -- '--- resumed turn ---' build/logs/FRESH.out) == 1 && $(grep -c '5. Five' build/logs/FRESH.out) == 1 && $(grep -c '3. Three' build/logs/FRESH.out.1) == 1 && ! -e build/logs/FRESH.out.2 ]] && echo 1 || echo 0)"
+# Gate sees only the latest section of an accumulated .out (marker from either writer).
+printf '%s\n' '- Incomplete report — app.txt:1' > docs/reports/ACCUM.md
+printf '%b\n--- resumed turn ---\n%b' "$old3" "$new5" > build/logs/ACCUM.out
+python3 "$SOURCE/lib/pipeline.py" acceptance-gate "$T/brief-fresh.md" "$PWD" ACCUM >"$T/accum.out" 2>&1; accum_rc=$?
+ok "gate reads only the latest section of an accumulated .out" "$([[ $accum_rc -eq 0 ]] && echo 1 || echo 0)"
+
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"
 exit "$FAIL"
