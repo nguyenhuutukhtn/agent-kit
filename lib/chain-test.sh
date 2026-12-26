@@ -86,7 +86,7 @@ PYTCMDSTR
     fi
     t_verdict=none
     if [[ -f $TEST_OUT ]]; then
-        t_verdict=$(sed -nE 's/^VERDICT: (PASS|FAIL)$/\1/p' "$TEST_OUT" | tail -1)
+        t_verdict=$(python3 "$LIB/quality.py" verdict PASS,FAIL "$TEST_OUT")
         t_verdict=${t_verdict:-none}
     fi
     if [[ $t_verdict == PASS ]]; then

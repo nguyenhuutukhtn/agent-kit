@@ -38,10 +38,11 @@ def split_findings(text: str) -> tuple[list[str], list[str], bool]:
         norm = quality.normalize_line(raw)
         match = quality.FINDING_RE.match(norm)
         if match:
-            if match.group(3) == "BLOCK":
-                block.append(f"{match.group(1)}:{match.group(2)} — {match.group(4)}")
+            path, line_no, level, message = match.groups()
+            if level == "BLOCK":
+                block.append(f"{path}:{line_no} — {message}")
             else:
-                other.append(norm)
+                other.append(f"{path}:{line_no} — {level}: {message}")
             continue
         if OLD_RE.match(norm):
             block.append(norm)
