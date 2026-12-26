@@ -4,6 +4,7 @@ set -eu
 export AGENT_KIT_JAIL=off
 unset AGENT_TASK_BASE AGENT_TEST_ALL AGENT_TEST_DRY AGENT_TEST_JOBS AGENT_TEST_CHECK_MAP
 cd "$(dirname "$0")/.."
+[ -x .venv/bin/pytest ] && PATH="$PWD/.venv/bin:$PATH" && export PATH
 t=$(mktemp -d "${TMPDIR:-/tmp}/all-selftest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
 export TMPDIR="$t"
@@ -27,22 +28,32 @@ player${tab}paplay x" bash test/all.sh >"$t/notify" || status=$?
 [ "$status" = 1 ] && grep -q '^RED:.* notify-guard$' "$t/notify" && grep -q '\[notifier\] notify-send <hello>' "$t/notify" && grep -q '\[player\] paplay <x>' "$t/notify" || fail 'notification guard'
 # Remove the retained guard run after checking its output.
 find "$t" -type d -name 'agent-tests.*' -prune -exec rm -rf {} \;
-suites="one${tab}sleep 1
-two${tab}sleep 1
-three${tab}sleep 1"
-python3 - "$t" "$suites" <<'PY'
-import os, subprocess, sys, time
-root, suites = sys.argv[1:]
-for jobs, low, high in [(2, 0, 2.8), (1, 3, 10)]:
-    env = dict(os.environ, AGENT_TEST_SUITES=suites, AGENT_TEST_JOBS=str(jobs), TMPDIR=root)
-    start = time.monotonic()
-    subprocess.check_call(['bash', 'test/all.sh'], env=env, stdout=subprocess.DEVNULL)
-    elapsed = time.monotonic() - start
-    if not low <= elapsed < high:
-        raise SystemExit('FAIL all-selftest: jobs=%s took %.2fs' % (jobs, elapsed))
+# AGENT_TEST_JOBS bounds concurrent suites (and xdist -n is capped at 4).
+python3 - "$t" <<'PY'
+import os, subprocess, sys
+root = sys.argv[1]
+for jobs in (2, 1):
+    work = os.path.join(root, "conc-%d" % jobs)
+    os.makedirs(os.path.join(work, "active"))
+    os.makedirs(os.path.join(work, "obs"))
+    lines = []
+    for idx in (1, 2):
+        script = os.path.join(work, "case%d.sh" % idx)
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\n")
+            fh.write("touch '%s/active/%d'\n" % (work, idx))
+            fh.write("sleep 1\n")
+            fh.write("ls '%s/active' | wc -l > '%s/obs/%d'\n" % (work, work, idx))
+            fh.write("rm -f '%s/active/%d'\n" % (work, idx))
+        lines.append("c%d\tbash '%s'" % (idx, script))
+    env = dict(os.environ, AGENT_TEST_SUITES="\n".join(lines), AGENT_TEST_JOBS=str(jobs), TMPDIR=root)
+    subprocess.check_call(["bash", "test/all.sh"], env=env, stdout=subprocess.DEVNULL)
+    vals = [int(open(os.path.join(work, "obs", str(i))).read().strip()) for i in (1, 2)]
+    if max(vals) != jobs:
+        raise SystemExit("FAIL all-selftest: jobs=%s expected concurrency %s, got %s" % (jobs, jobs, vals))
 PY
 
-# Default AGENT_TEST_JOBS must be 2.
+# Default AGENT_TEST_JOBS must be 4.
 mkdir -p "$t/active" "$t/obs"
 def_suites="j1${tab}touch '$t/active/1'; sleep 0.3; printf '%s\n' \"\$(ls '$t/active' | wc -l)\" >'$t/obs/1'; sleep 0.3; rm -f '$t/active/1'
 j2${tab}touch '$t/active/2'; sleep 0.3; printf '%s\n' \"\$(ls '$t/active' | wc -l)\" >'$t/obs/2'; sleep 0.3; rm -f '$t/active/2'
@@ -50,8 +61,62 @@ j3${tab}touch '$t/active/3'; sleep 0.3; printf '%s\n' \"\$(ls '$t/active' | wc -
 j4${tab}touch '$t/active/4'; sleep 0.3; printf '%s\n' \"\$(ls '$t/active' | wc -l)\" >'$t/obs/4'; sleep 0.3; rm -f '$t/active/4'"
 AGENT_TEST_SUITES="$def_suites" bash test/all.sh >"$t/defjobs" || fail 'default jobs run'
 max_active=$(python3 -c 'import glob, sys; vals = [int(open(p).read().strip()) for p in glob.glob(sys.argv[1] + "/*")]; print(max(vals) if vals else 0)' "$t/obs")
-[ "$max_active" = 2 ] || fail "default jobs expected max concurrency 2, got $max_active"
+[ "$max_active" = 4 ] || fail "default jobs expected max concurrency 4, got $max_active"
 ! grep -q '^SELECT ' "$t/defjobs" || fail 'unexpected SELECT without AGENT_TASK_BASE'
+
+# Positional suite names select only those suites (and unknown names fail).
+AGENT_TEST_SUITES="one${tab}true
+two${tab}true" bash test/all.sh one >"$t/named" || fail 'named suite run'
+grep -q '^PASS one ' "$t/named" && ! grep -q ' two ' "$t/named" && grep -q '^ALL PASS 1 suites ' "$t/named" || fail 'named suite selection'
+status=0
+AGENT_TEST_SUITES="one${tab}true" bash test/all.sh missing >"$t/named-bad" 2>&1 || status=$?
+[ "$status" = 1 ] && grep -q 'missing' "$t/named-bad" || fail 'named unknown suite'
+
+# Named suites report progress as they finish, like the old bash runner.
+python3 - "$t" <<'PY' || fail 'live suite progress'
+import os, subprocess, sys, time
+root = sys.argv[1]
+env = dict(os.environ, AGENT_TEST_SUITES="quick\ttrue\nslow\tsleep 3")
+p = subprocess.Popen(["bash", "test/all.sh", "quick", "slow"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+try:
+    deadline = time.monotonic() + 2.5
+    seen = []
+    while time.monotonic() < deadline:
+        line = p.stdout.readline()
+        if not line:
+            break
+        seen.append(line)
+        if line.startswith("PASS quick "):
+            break
+    else:
+        raise SystemExit("no early PASS quick line")
+    if not any(line.startswith("PASS quick ") for line in seen):
+        raise SystemExit("quick suite did not report before slow finished")
+finally:
+    p.wait(timeout=20)
+PY
+
+# Suites get the old runner environment, not pytest/xdist variables; caller COLUMNS/LINES are preserved.
+python3 - "$t" <<'PY' || fail 'suite environment'
+import os, subprocess, sys
+root = sys.argv[1]
+script = os.path.join(root, "env-check.sh")
+with open(script, "w", encoding="utf-8") as fh:
+    fh.write("#!/usr/bin/env bash\n")
+    fh.write("if env | grep -qE '^(PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_(ENV_FILE|SUITE_FILE|RUNDIR|RESULTS_DIR|GUARD_DIR)=)'; then env | grep -E '^(PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_)' >&2; exit 9; fi\n")
+    fh.write("printf '%s:%s' \"${COLUMNS-unset}\" \"${LINES-unset}\" > \"$OUT\"\n")
+base = dict(os.environ)
+for key in list(base):
+    if key.startswith(("PYTEST_", "AGENT_TEST_")) or key in ("COLUMNS", "LINES", "PYTHONDONTWRITEBYTECODE"):
+        base.pop(key, None)
+for label, extra, expected in [("clean", {}, "unset:unset"), ("sized", {"COLUMNS": "123", "LINES": "45"}, "123:45")]:
+    out = os.path.join(root, "env-" + label)
+    env = dict(base, AGENT_TEST_SUITES="envcheck\tOUT='%s' bash '%s'" % (out, script), TMPDIR=root, **extra)
+    subprocess.check_call(["bash", "test/all.sh", "envcheck"], env=env, stdout=subprocess.DEVNULL)
+    got = open(out, encoding="utf-8").read()
+    if got != expected:
+        raise SystemExit("FAIL suite environment: %s expected %s got %s" % (label, expected, got))
+PY
 
 # Timing: TIMING line on every run, SLOWEST sorted descending, capped at 10, seconds equal the PASS lines.
 grep -q '^TIMING ' "$t/pass" && grep -q '^TIMING ' "$t/fail" || fail 'TIMING line missing'
@@ -77,6 +142,73 @@ assert all(passed[m.group(1)] == int(m.group(2)) for m in rows)
 PY
 dry=$(AGENT_TEST_DRY=1 AGENT_TASK_BASE=HEAD bash test/all.sh) || fail 'dry run'
 printf '%s\n' "$dry" | grep -q '^TIMING ' || fail 'TIMING line missing on dry run'
+# A suite that outlives its per-suite pytest-timeout is killed with its descendants and reported as exit 124.
+cat >"$t/hang-tree.sh" <<'SH'
+#!/usr/bin/env bash
+( while :; do printf x >> "$TICK"; sleep 0.05; done ) &
+printf '%s\n' "$!" >"$CHILD_PID"
+sleep 30
+SH
+tick="$t/hang-tick"; child_pid="$t/hang-child"
+status=0
+AGENT_TEST_SUITES="hang${tab}TICK='$tick' CHILD_PID='$child_pid' bash '$t/hang-tree.sh'" AGENT_TEST_SUITE_TIMEOUT=1 bash test/all.sh >"$t/timeout" || status=$?
+[ "$status" = 1 ] && grep -q '^FAIL hang exit 124 ' "$t/timeout" && grep -q '^RED: hang$' "$t/timeout" || fail 'suite timeout report'
+timeout_log=$(sed -n 's/^FAIL hang exit 124 (log: \(.*\))$/\1/p' "$t/timeout")
+[ -n "$timeout_log" ] && grep -q TIMEOUT "$timeout_log" || fail 'suite timeout log'
+[ -s "$tick" ] || fail 'suite timeout descendant did not start'
+python3 - "$tick" <<'PY' || fail 'timeout kills suite descendants'
+import os, sys, time
+p = sys.argv[1]
+time.sleep(0.4)
+a = os.path.getsize(p) if os.path.exists(p) else 0
+time.sleep(0.4)
+b = os.path.getsize(p) if os.path.exists(p) else 0
+if a != b:
+    raise SystemExit(1)
+PY
+child=$(cat "$child_pid" 2>/dev/null || true)
+[ -n "$child" ] && kill -9 "$child" 2>/dev/null || true
+rm -rf "$(dirname "$timeout_log")"
+# Suites stay in the caller's process group, so an outer killpg (e.g. Verify timeout) reaps them.
+python3 - "$t" <<'PY' || fail 'process-group kill reaches suite descendants'
+import os, signal, subprocess, sys, time
+root = sys.argv[1]
+tick = os.path.join(root, "pg-tick")
+child = os.path.join(root, "pg-child")
+script = os.path.join(root, "hang-tree.sh")
+env = dict(os.environ, TMPDIR=root, AGENT_TEST_JOBS="1",
+           AGENT_TEST_SUITES="g\tTICK='%s' CHILD_PID='%s' bash '%s'" % (tick, child, script))
+p = subprocess.Popen(["bash", "test/all.sh"], env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+try:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if os.path.exists(tick) and os.path.getsize(tick) > 0:
+            break
+        if p.poll() is not None:
+            raise SystemExit("test/all.sh exited before suite started")
+        time.sleep(0.05)
+    else:
+        raise SystemExit("suite descendant never started")
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(timeout=5)
+    time.sleep(0.3)
+    a = os.path.getsize(tick)
+    time.sleep(0.4)
+    b = os.path.getsize(tick)
+    if a != b:
+        raise SystemExit("suite descendant survived process-group kill")
+finally:
+    if p.poll() is None:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+    try:
+        with open(child, encoding="utf-8") as fh:
+            os.kill(int(fh.read().strip()), signal.SIGKILL)
+    except (OSError, ValueError):
+        pass
+PY
 # Unit runner: a deliberately failing unit test makes all.sh red; a passing tree is green.
 ur="$t/unitrepo"
 mkdir -p "$ur/test" "$ur/agentkit/tests"
@@ -89,18 +221,21 @@ status=0
 AGENT_TEST_SUITES="unit${tab}bash '$ur/test/unit.sh'" bash test/all.sh >"$t/unit-bad" || status=$?
 [ "$status" = 1 ] && grep -q '^FAIL unit exit ' "$t/unit-bad" && grep -q '^RED: unit$' "$t/unit-bad" && grep -q deliberate-unit-failure "$t/unit-bad" || fail 'failing unit test must turn all.sh red'
 find "$t" -type d -name 'agent-tests.*' -prune -exec rm -rf {} \;
-grep -q '^unit	bash test/unit.sh$' test/all.sh && grep -q '^contract	bash test/contract.sh$' test/all.sh || fail 'unit/contract suites registered in all.sh'
+python3 agentkit/tests/test_suites.py list | grep -q '^unit	bash test/unit.sh$' \
+    && python3 agentkit/tests/test_suites.py list | grep -q '^contract	bash test/contract.sh$' \
+    || fail 'unit/contract suites registered in test_suites.py'
 
 # Real-repo guard: every tracked file under bin/, lib/, share/, test/ is mapped and every map suite exists.
 AGENT_TEST_CHECK_MAP=1 bash test/all.sh || fail 'repo suite-map guard'
 
 # Real map: changing test/suite-map.txt selects the built-in all-selftest suite (not SELECT all).
 realmap="$t/realmap"
-mkdir -p "$realmap/test" "$realmap/lib"
+mkdir -p "$realmap/test" "$realmap/lib" "$realmap/agentkit/tests"
 cp test/all.sh "$realmap/test/all.sh"
 cp test/quiet.sh "$realmap/test/quiet.sh"
 cp test/suite-map.txt "$realmap/test/suite-map.txt"
 cp lib/config.py "$realmap/lib/config.py"
+cp agentkit/tests/test_suites.py "$realmap/agentkit/tests/test_suites.py"
 cp .agent-kit.toml "$realmap/.agent-kit.toml"
 git -C "$realmap" init -q -b main
 git -C "$realmap" config user.email test@example.com
@@ -114,10 +249,11 @@ grep -q '^SELECT 1/[0-9][0-9]* suites .*: all-selftest$' "$t/sel-realmap" || fai
 
 # Changed-path selection in an isolated git repository.
 repo="$t/selrepo"
-mkdir -p "$repo/test/fixtures" "$repo/lib" "$repo/bin" "$repo/share" "$repo/docs"
+mkdir -p "$repo/test/fixtures" "$repo/lib" "$repo/bin" "$repo/share" "$repo/docs" "$repo/agentkit/tests"
 cp test/all.sh "$repo/test/all.sh"
 cp test/quiet.sh "$repo/test/quiet.sh"
 cp lib/config.py "$repo/lib/config.py"
+cp agentkit/tests/test_suites.py "$repo/agentkit/tests/test_suites.py"
 cat >"$repo/.agent-kit.toml" <<'TOML'
 [repo]
 check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*"]

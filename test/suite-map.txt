@@ -20,7 +20,7 @@ test/hostlock.sh                    hostlock
 agentkit/cli/static_check.py               static static-full
 agentkit/cli/pm_usage.py              close
 share/static/*                      static static-full
-pyproject.toml                       static-full
+pyproject.toml                       static-full unit all-selftest
 .shellcheckrc                       static-full
 .editorconfig                       static-full
 pyrightconfig.lib.json              static-full
@@ -30,6 +30,8 @@ test/contract/*                     contract
 test/contract.py                    contract
 test/contract-case.sh                contract
 test/unit.sh                        unit
+agentkit/tests/conftest.py          all
+agentkit/tests/test_suites.py       all
 agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke

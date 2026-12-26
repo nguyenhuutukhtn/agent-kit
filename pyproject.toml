@@ -377,6 +377,12 @@ baselineFile = "basedpyright-baseline.json"
 root_packages = ["agentkit"]
 include_external_packages = false
 
+[tool.pytest.ini_options]
+testpaths = ["agentkit/tests"]
+addopts = "-p no:cacheprovider"
+timeout = 300
+timeout_method = "signal"
+
 [[tool.importlinter.contracts]]
 name = "cli-features-shared layers"
 type = "layers"
