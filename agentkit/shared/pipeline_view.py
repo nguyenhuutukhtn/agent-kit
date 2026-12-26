@@ -1,14 +1,16 @@
 """pipeline.json pass-through for the phone stepper (read-only)."""
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'lib'))
-from redact import redact  # noqa: E402
+redact = importlib.import_module('redact').redact
 
-KEYS = ('name', 'status', 'agent', 'model', 'account', 'started', 'ended', 'attempt', 'edge', 'question', 'reason', 'url')
+KEYS = ('name', 'status', 'agent', 'model', 'account', 'started', 'ended', 'attempt', 'edge', 'question', 'reason',
+        'url')
 
 TEXT_KEYS = ('question', 'reason')
 LIMIT = 2000
@@ -29,5 +31,6 @@ def chain_pipeline(runs, ident):
     if not isinstance(stages, list):
         return None
     rounds = data.get('fix_rounds')
+    kept = [s for s in stages if isinstance(s, dict) and isinstance(s.get('name'), str)]
     return dict(fix_rounds=rounds if isinstance(rounds, int) else 0, reason=_clean('reason', data.get('reason')),
-                stages=[{k: _clean(k, s.get(k)) for k in KEYS} for s in stages if isinstance(s, dict) and isinstance(s.get('name'), str)])
+                stages=[{k: _clean(k, s.get(k)) for k in KEYS} for s in kept])
