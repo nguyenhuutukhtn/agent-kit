@@ -1,3 +1,4 @@
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Sourced by test/brief-lint.sh (shares its fixtures and helpers); not run on its own.
 export AGENT_KIT_JAIL=off
 # ---- brief paths resolve against the started task's worktree ----

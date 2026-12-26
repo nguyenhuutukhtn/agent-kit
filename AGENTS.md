@@ -9,6 +9,7 @@ A PM session (pm-core loaded) follows pm-core; of these notes only the test, bas
 - Chain tests are split by topic into `test/chain-*.sh` (shared fixture `test/chain-lib.sh`), each with its own state, so one can run alone and `test/all.sh` runs them in parallel (`AGENT_TEST_JOBS=4`). Run one case or a name pattern with `CHAIN_CASE='<glob>' bash test/chain-<topic>.sh` (matches the case names, parameterized ones expanded, e.g. `CHAIN_CASE='stop chain'`; a pattern matching no case in that suite exits 3). A new chain case must wait on its condition, not on a fixed sleep or fixed-budget poll, and must not rely on an earlier case's state (`reset_case` starts clean).
 - `bin/agent-chain` is split into sourced stage modules `lib/chain-<stage>.sh` (common, verify, tree, fix, rebase, test, review, quality, flow, loop); each file stays at most 800 lines. Layout: `docs/chain.md` "Code layout".
 - Shell scripts must run on bash 3.2 (macOS): no associative arrays, `mapfile`, `${x,,}`, or `|&`.
+- Target structure, layer rules and the refactor state live in `docs/ARCHITECTURE.md`; architecture ratchet tests (`test/unit.sh`) fail when a file or function grows past its recorded baseline.
   Under `set -u`, expand a possibly empty array as `${a[@]+"${a[@]}"}`.
 - A new `test/*.sh` suite needs a line exactly `export AGENT_KIT_JAIL=off` (enforced by `test/jail-wrappers.sh`).
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Pipeline fix rounds for tester FAIL and replace-reviewer
 export AGENT_KIT_JAIL=off
 set -uo pipefail

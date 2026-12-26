@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Offline acceptance tests for the AK-pipeline-core state machine, HELD, acceptance gate,
 # check reuse, --rerun, fork/join (test || review), fix budget, and round-2 escalation.
 export AGENT_KIT_JAIL=off

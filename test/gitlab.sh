@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Offline GitLab adapter and workspace lifecycle acceptance tests.
 export AGENT_NOTIFY=0

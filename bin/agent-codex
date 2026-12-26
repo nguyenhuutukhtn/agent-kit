@@ -269,10 +269,14 @@ elif ((!MODEL_SET)) && [[ -n "${provider_model:-}" ]]; then
     MODEL="$provider_model"; MODEL_SET=1
 fi
 
+opted_in() { grep -qx "$1" <<<"${LOOPBACK_MODES:-}"; } # mode listed in sandbox.loopback_modes
 footer() { # ID -> callback-channel text appended to every worker prompt
     printf "\n\nCheck the PM inbox only by prefixing a command you already run: agent-ask %s --inbox; <command> — at the start, before Verify, and before the report; never as a call on its own (new notes = instructions).\nMissing information? Run: agent-ask %s \"<question>\" and use its answer instead of guessing." "$1" "$1"
-    ((GRADLE)) && printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
-    ((GO)) && printf "\nFor Go, work offline: build as-is. If a dependency is missing from the cache, run agent-ask %s \"warm go <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
+    if ((GRADLE)); then
+        if opted_in gradle; then printf "\nThis Gradle session has full network access (opt-in); still run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."
+        else printf "\nThis is a no-network Gradle session: run Gradle with --offline and use agent-netcheck for any PM-approved cache-warming check."; fi
+    fi
+    ((GO)) && printf "\nFor Go, work offline: build as-is; tests may open local sockets (127.0.0.1) when the sandbox allows it$(opted_in go && printf " (this mode has full network access, still do not use it for dependencies)"). If a dependency is missing from the cache, run agent-ask %s \"warm go <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
     ((PNPM)) && printf "\nFor pnpm, work offline: run pnpm install --offline. If a dependency is missing from the cache, run agent-ask %s \"warm pnpm <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
     ((FLUTTER)) && printf "\nFor Flutter, work offline: run flutter pub get --offline. If a package is missing, run agent-ask %s \"warm flutter <dir relative to ROOT>\" and wait — never try the network." "$1"
     ((NPM)) && printf "\nFor npm, work offline: run npm ci --offline. If a dependency is missing from the cache, run agent-ask %s \"warm npm <dir relative to ROOT>\" and wait for the answer — never try the network." "$1"
@@ -342,6 +346,16 @@ if [[ -n "$PROVIDER" ]]; then
     )
 fi
 unset provider_base provider_model
+# Modes named in sandbox.loopback_modes get network_access in the native workspace-write sandbox. Codex has no
+# loopback-only switch (see docs/config.md): opt-in (default none) means full network incl. outbound.
+if [[ "$SANDBOX" == workspace-write ]]; then
+    LOOPBACK_MODES=$(agent-kit config sandbox.loopback_modes) || exit $?
+    for loopback_mode in go:$GO pnpm:$PNPM npm:$NPM flutter:$FLUTTER gradle:$GRADLE; do
+        if [[ "${loopback_mode#*:}" == 1 ]] && grep -qx "${loopback_mode%%:*}" <<<"$LOOPBACK_MODES"; then
+            CODEX_ARGS+=(-c sandbox_workspace_write.network_access=true); break
+        fi
+    done
+fi
 if [[ $MODE == workspace ]]; then
     CODEX_ARGS+=(--skip-git-repo-check)
 fi

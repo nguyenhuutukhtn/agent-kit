@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # CLI contract snapshots (help text, exit codes, run.json / pipeline.json field names and types).
 # Check: bash test/contract.sh   Regenerate: AGENT_CONTRACT_UPDATE=1 bash test/contract.sh

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Produces one fake-worker chain run and prints the runs dir listing; sourced fixture is test/pipeline-lib.sh.
 # Usage: bash test/contract-case.sh <out-dir>   (copies the run.json / pipeline.json files to <out-dir>)
 export AGENT_KIT_JAIL=off

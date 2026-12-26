@@ -29,8 +29,12 @@
   then UI task) and draft each part; do not draft an oversized brief and split after lint warns.
 - `agent-brief lint` also warns when `Size: S` owns more than 4 files or `Size: M` more than 10 (same
   exclusions: `docs/`, tests, locale); it prints one count line per brief, merged with the split warning: raise the size to M or split.
+- Haiku brief review: before launching an M/L or high-risk brief, run a Haiku subagent (no approval needed) with the brief
+  plus the files it names; it returns at most 10 lines of gaps (ambiguous Output, missing Verify for consumers, design
+  left open that a worker must not choose). Record `brief-review: N findings, M used` per task in the close note for one
+  wave, then decide keep or drop.
 - Simple S rule: a `Size: S`, `Risk: low` brief runs coder, automatic gate and the Verify for the touched files only; no
-  separate tester (`--no-tester`, or a `Stages:` header without `test`). Security, money, state or contract changes still
+  separate tester; `agent-chain` skips it from the brief header (`Size: S`, `Risk: low`, or `Stages:` without `test`), no flag; `--tester <route>` forces it. Security, money, state or contract changes still
   need a different-family or fresh independent review.
 
 # Bug briefs
@@ -168,7 +172,7 @@
   (BF-05 run 1: 8/11 hide tests only called `formatQty`). Hide/mask tests also assert the unhidden render shows the digits.
 - UI briefs carry a `Reuse` header line naming the shared components the worker must use, so the worker builds states
   and navigation from existing pieces instead of hand-rolling them.
-- Workers have no network: when a task adds a dependency, the PM installs it (exact version) before launch and the
+- Do not rely on worker network (Codex has none by default; jailed workers share the host network): when a task adds a dependency, the PM installs it (exact version) before launch and the
   brief says never to run `pnpm install`/`add` (a forced install wipes shared node_modules).
 - Deleting CSS rules as "unused": Verify must run a whole-word class grep over all source files (`grep -rnw '<class>'
   <src> --include='*.tsx' --include='*.ts'`) for every deleted selector and fail on any hit; a PM survey grep is not
