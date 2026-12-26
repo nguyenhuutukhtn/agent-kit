@@ -256,9 +256,9 @@ result "close scorecard refuses symlink" sh -c 'test "$1" = 1 && test "$2" = "ca
 
 # -- installed layout -------------------------------------------------------
 INST="$T/installed"
-mkdir -p "$INST"
-cp -R "$HERE/bin" "$HERE/lib" "$INST/"
-installed_status=$(status_of bash -c 'cd "$1" && AGENT_KIT_LIB= PATH="$2/bin:$PATH" agent-task close T2 --size S --result fix' sh "$REPO" "$INST")
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$INST"
+installed_status=$(status_of bash -c 'cd "$1" && HOME="$2" AGENT_KIT_LIB= PATH="$2/.local/bin:$PATH" agent-task close T2 --size S --result fix' sh "$REPO" "$INST")
 result "installed layout finds close and ledger" bash -c 'test "$1" = 0 && python3 - "$2" <<"PY"
 import json, sys
 entry = [json.loads(line) for line in open(sys.argv[1])][-1]

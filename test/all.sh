@@ -29,6 +29,7 @@ else
     suites=$(cat <<'SUITES'
 unit	bash test/unit.sh
 qc-refactor-r3-consumer	bash test/qc-refactor-r3-consumer.sh
+installed-smoke	bash test/installed-smoke.sh
 contract	bash test/contract.sh
 pm-guard	bash test/pm-guard.sh
 wait	bash test/wait.sh

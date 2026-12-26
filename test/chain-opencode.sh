@@ -76,7 +76,7 @@ rm -f "$AGENT_RUNS_DIR/task.run.json"
 fi
 if case_wanted 'chain opencode missing row refused'; then
 # Installed layout with a registry predating the opencode row.
-reset_case; AGENT_KIT_LIB="$T/old-install/lib" "$T/old-install/bin/agent-chain" task --brief brief.md --reviewer opencode -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode missing row refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is missing'; check test ! -s "$T/calls"
+reset_case; AGENT_KIT_LIB="$OLD_KIT/lib" "$OLD_BIN/agent-chain" task --brief brief.md --reviewer opencode -- agent-agy task prompt >"$T/stdout" 2>"$T/stderr"; code=$?; name='chain opencode missing row refused'; check test "$code" -eq 2; check contains "$T/stderr" 'opencode-deploy is missing'; check test ! -s "$T/calls"
 fi
 if case_wanted 'chain bullet verify'; then
 # Workspace task state points at a separate repository and a base unlike config's main.

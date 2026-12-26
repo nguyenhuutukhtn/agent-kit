@@ -37,6 +37,7 @@ from agentkit.chain.state import (
     reset_from,
     set_pool_wait,
     tree_hash,
+    read_pipeline,
     update_stage,
     update_top,
     validate_rerun,
@@ -399,11 +400,27 @@ def _cmd_check_key(argv: list[str]) -> int:
     return 0
 
 
+def _has_pm_commits(ident: str, worktree: str) -> bool:
+    """True when HEAD moved forward from the HEAD recorded when the chain last finished."""
+    recorded = (read_pipeline(ident) or {}).get("head")
+    if not recorded:
+        return False
+    git = lambda *a: subprocess.run(["git", "-C", worktree, *a], capture_output=True, text=True)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    return bool(head) and head != recorded and git("merge-base", "--is-ancestor", recorded, head).returncode == 0
+
+
 def _cmd_validate_rerun(argv: list[str]) -> int:
     ident, from_stage, cur_hash, entry_path = argv[1], argv[2], argv[3], argv[4]
     with open(entry_path, encoding="utf-8") as handle:
         entry = json.load(handle)
+    if len(argv) > 5:
+        entry["pm_commits"] = _has_pm_commits(ident, argv[5])
+    record = read_pipeline(ident)
+    code = next((st for st in (record or {}).get("stages", []) if st.get("name") == "code"), None)
     ok, also_reset, err = validate_rerun(ident, from_stage, cur_hash, entry)
+    if ok and entry.get("pm_commits") and code and code.get("status") == "fail" and code.get("edge") != "acceptance-gate":
+        update_stage(ident, "code", status="pm-fixed", edge="pm-commits")
     if not ok:
         print("agent-chain: " + err, file=sys.stderr)
         return 2
