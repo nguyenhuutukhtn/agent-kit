@@ -682,6 +682,7 @@ mkdir -p "$T/inst-bin" "$T/inst-lib"
 cp "$HERE/bin/agent-task" "$HERE/bin/agent-kit" "$T/inst-bin/"
 cp "$HERE"/lib/task-*.sh "$T/inst-lib/"
 cp "$HERE"/lib/*.py "$HERE"/lib/forge-*.sh "$T/inst-lib/"
+mkdir -p "$T/agentkit" && cp "$HERE"/agentkit/*.py "$T/agentkit/"
 RINST=$(new_repo inst)
 cat >"$RINST/.agent-kit.toml" <<'TOML'
 [repo]

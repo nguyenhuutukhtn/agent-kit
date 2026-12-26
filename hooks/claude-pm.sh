@@ -3,28 +3,18 @@
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$RUNS" 2>/dev/null
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-CLAUDE_PROCS="$SCRIPT_DIR/../lib/claude_procs.py"
-[[ -f "$CLAUDE_PROCS" ]] || CLAUDE_PROCS="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/claude_procs.py"
-{ AGENT_KIT_CLAUDE_PROCS="$CLAUDE_PROCS" python3 -c '
+LIB="$SCRIPT_DIR/../lib"
+[[ -f "$LIB/claude_procs.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+CLAUDE_PROCS="$LIB/claude_procs.py"
+{ AGENT_KIT_LIB_DIR="$LIB" AGENT_KIT_CLAUDE_PROCS="$CLAUDE_PROCS" python3 -c '
 import fcntl, json, os, re, select, subprocess, sys, time, tempfile
+sys.path[:0] = [os.environ["AGENT_KIT_LIB_DIR"], os.path.dirname(os.environ["AGENT_KIT_LIB_DIR"].rstrip("/"))]
+from agentkit.shared.hook_stdin import read_stdin
 directory = sys.argv[1]
 def write(path, value):
     fd, tmp = tempfile.mkstemp(prefix=".pm-state.", dir=directory)
     with os.fdopen(fd, "w") as f: json.dump(value, f); f.write("\n")
     os.replace(tmp, path)
-def read_stdin():
-    chunks = []
-    hard_deadline = time.monotonic() + 10
-    idle_deadline = time.monotonic() + 2
-    while True:
-        remaining = min(hard_deadline, idle_deadline) - time.monotonic()
-        if remaining <= 0: raise TimeoutError("stdin read timed out")
-        ready, _, _ = select.select([sys.stdin], [], [], remaining)
-        if not ready: raise TimeoutError("stdin read timed out")
-        chunk = os.read(sys.stdin.fileno(), 65536)
-        if not chunk: return b"".join(chunks).decode("utf-8")
-        chunks.append(chunk)
-        idle_deadline = time.monotonic() + 2
 try:
     p = json.loads(read_stdin())
     event = p.get("hook_event_name")

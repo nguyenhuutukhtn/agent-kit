@@ -309,6 +309,7 @@ mkdir -p "$T/inst-bin" "$T/inst-lib"
 cp "$HERE/bin/agent-task" "$HERE/bin/agent-kit" "$T/inst-bin/"
 cp "$HERE"/lib/task-*.sh "$T/inst-lib/"
 cp "$HERE"/lib/*.py "$T/inst-lib/"
+mkdir -p "$T/agentkit" && cp "$HERE"/agentkit/*.py "$T/agentkit/"
 st=0
 (cd "$R" && AGENT_KIT_LIB="$T/inst-lib" PATH="$T/meegle-bin:$T/inst-bin:$BASE_PATH" "$T/inst-bin/agent-task" start BUG-INST --dry-run --bug "$URL" >"$T/inst.out" 2>"$T/inst.err") || st=$?
 ok "installed layout runs --bug via AGENT_KIT_LIB" "$st|$(has "$(cat "$T/inst.out")" "# BUG-INST — ")" "0|yes"

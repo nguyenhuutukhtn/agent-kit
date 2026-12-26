@@ -76,7 +76,7 @@ assert 'launched T3: register a background wait now' in ctx, ctx
 assert run(pre('true & agent-opencode W4 "work"')) is None
 assert run(pre('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"')) is None
 ctx = run(post('agent-chain T1 --detach --brief docs/tasks/T1.md --reviewer deepseek -- agent-codex T1 "work"', launched('T1')))['hookSpecificOutput']['additionalContext']
-assert 'launched T1: register a background wait now (agent-wait T1 with run_in_background)' in ctx and ctx.count('launched T1') == 1, ctx
+assert 'launched T1: register a background wait now (agent-chain --wait --all --new with run_in_background)' in ctx and ctx.count('launched T1') == 1, ctx
 assert run(bash('agent-chain T2 --detach --dry-run --brief docs/tasks/T2.md --reviewer deepseek -- agent-codex T2 "work"')) is None
 # A refused or failed launch prints no launched warning.
 def refused_launch_is_quiet():
@@ -89,9 +89,9 @@ def detached_subcommands_are_guarded():
     assert run(pre('agent-chain --rerun T4 --detach --from code')) is None
     assert run(pre('agent-chain --replace-reviewer T5 --detach --reviewer deepseek')) is None
     ctx = run(post('agent-chain --rerun T4 --detach --from code', launched('T4')))['hookSpecificOutput']['additionalContext']
-    assert 'launched T4: register a background wait now (agent-wait T4 with run_in_background)' in ctx, ctx
+    assert 'launched T4: register a background wait now (agent-chain --wait --all --new with run_in_background)' in ctx, ctx
     ctx = run(post('agent-chain --replace-reviewer T5 --detach --reviewer deepseek', launched('T5')))['hookSpecificOutput']['additionalContext']
-    assert 'launched T5: register a background wait now (agent-wait T5 with run_in_background)' in ctx, ctx
+    assert 'launched T5: register a background wait now (agent-chain --wait --all --new with run_in_background)' in ctx, ctx
     assert run(post('agent-chain --rerun T6 --detach --from code', {'stdout': '', 'stderr': 'agent-chain: unknown ID T6\n'})) is None
 named('pm guard covers detach on rerun and replace-reviewer', detached_subcommands_are_guarded)
 reason = deny_reason(run(pre('agent-codex W9 "use agent-wait" &')))
