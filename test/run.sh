@@ -117,6 +117,8 @@ INSTALLED_BIN="$T/installed-bin"; INSTALLED_LIB="$T/installed-lib"; INSTALLED_RU
 mkdir -p "$INSTALLED_BIN" "$INSTALLED_LIB" "$INSTALLED_RUNS"
 cp "$HERE/bin/agent-status" "$HERE/bin/agent-stop" "$INSTALLED_BIN/"
 cp "$HERE"/lib/* "$INSTALLED_LIB/"
+# install.sh lays agentkit/ beside lib/ (share dir); installed libs here all sit directly under $T.
+mkdir -p "$T/agentkit" && (cd "$HERE" && find agentkit -name '*.py' -not -path 'agentkit/tests/*' -exec cp --parents {} "$T/" \;)
 python3 - "$INSTALLED_RUNS" <<'PY'
 import json, os, sys
 for run_id in ('INSTALLED-STATUS', 'INSTALLED-STOP'):
