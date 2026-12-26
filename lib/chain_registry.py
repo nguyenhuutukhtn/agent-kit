@@ -20,6 +20,7 @@ import time
 from brief_lint import header_segment, owns_overlap, owns_paths
 import models
 import pipeline
+import quality
 import runstatus
 import safefile
 
@@ -389,8 +390,7 @@ def archive(args):
             except FileNotFoundError:
                 data = b''
             if suffix == 'out':
-                verdicts = re.findall(r'^VERDICT: (PASS|FIX)$', data.decode('utf-8', 'replace'), re.M)
-                archived_verdict = verdicts[-1] if verdicts else None
+                archived_verdict = quality.extract_verdict(data.decode('utf-8', 'replace'), ('PASS', 'FIX'))
             if suffix == 'log':
                 data = b''.join(data.splitlines(keepends=True)[-200:])
             safefile.atomic_write(directory, '%s-review.attempt-%d.%s' % (ident, n, suffix), io.BytesIO(data).read)

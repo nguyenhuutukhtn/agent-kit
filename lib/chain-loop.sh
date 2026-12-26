@@ -41,7 +41,7 @@ else
                 SKIP_REVIEW_RERUN=0
                 if [[ $PLAN_RUN_REVIEW == 1 ]]; then
                     VERDICT=none
-                    [[ -f $OUT ]] && VERDICT=$(sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1)
+                    [[ -f $OUT ]] && VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FIX "$OUT")
                     VERDICT=${VERDICT:-none}
                 else
                     VERDICT=skipped
@@ -135,14 +135,14 @@ else
             if [[ $RUN_JOIN_STAGE == 1 ]]; then
                 if [[ $PLAN_RUN_REVIEW == 1 ]]; then
                     VERDICT=none
-                    [[ -f $OUT ]] && VERDICT=$(sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1)
+                    [[ -f $OUT ]] && VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FIX "$OUT")
                     VERDICT=${VERDICT:-none}
                 else
                     VERDICT=skipped
                 fi
                 if [[ $SHOULD_TEST == 1 ]]; then
                     TEST_VERDICT=none
-                    [[ -f $TEST_OUT ]] && TEST_VERDICT=$(sed -nE 's/^VERDICT: (PASS|FAIL)$/\1/p' "$TEST_OUT" | tail -1)
+                    [[ -f $TEST_OUT ]] && TEST_VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FAIL "$TEST_OUT")
                     TEST_VERDICT=${TEST_VERDICT:-none}
                 else
                     TEST_VERDICT=skipped

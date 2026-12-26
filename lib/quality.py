@@ -14,7 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as kit_config
 
 LEVELS = ("BLOCK", "SHOULD", "NOTE")
-FINDING_RE = re.compile(r"^(.*?):([0-9]+) — (BLOCK|SHOULD|NOTE): (.*)$")
+FINDING_RE = re.compile(
+    r"^(.*?):([0-9]+) — (?:\*\*|`)?(?:LEVEL:\s*)?(?:\*\*|`)?"
+    r"(BLOCK|SHOULD|NOTE)(?::(?:\*\*|`)?|(?:\*\*|`)?:)\s*(.*)$"
+)
+VERDICT_RE = re.compile(r"^(?:\*\*|`)?VERDICT:\s*(?:\*\*|`)?(PASS|FAIL|FIX)(?:\*\*|`)?$")
 PY_DEF_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(")
 JS_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\("
@@ -416,28 +420,42 @@ def normalize_line(raw: str) -> str:
 
 
 def finding_lines(text: str, level: str | None = None) -> list[str]:
-    """Normalized `path:N — LEVEL: msg` lines (bullets and backticked paths stripped); the one finding-line parser."""
+    """Normalized `path:N — LEVEL: msg` lines (bullets, backticks and `LEVEL:` prefixes stripped); the one finding-line parser."""
     out: list[str] = []
     for raw in text.splitlines():
-        norm = normalize_line(raw)
-        match = FINDING_RE.match(norm)
+        match = FINDING_RE.match(normalize_line(raw))
         if match and (level is None or match.group(3) == level):
-            out.append(norm)
+            out.append(f"{match.group(1)}:{match.group(2)} — {match.group(3)}: {match.group(4)}")
     return out
+
+
+def extract_verdict(text: str, allowed: tuple[str, ...] = ("PASS", "FIX", "FAIL"), require_last: bool = False) -> str | None:
+    """Last `VERDICT: X` line (plain, bold or backticked), skipping blank and trailing `usage: model=` lines.
+
+    With require_last, only the last non-blank, non-usage line counts, so trailing prose yields None.
+    """
+    for raw in reversed(text.splitlines()):
+        line = raw.strip()
+        if not line or line.startswith("usage: model="):
+            continue
+        match = VERDICT_RE.fullmatch(line)
+        if match and match.group(1) in allowed:
+            return match.group(1)
+        if require_last:
+            return None
+    return None
 
 
 def parse_quality_output(text: str) -> dict:
     level_findings = {level: finding_lines(text, level) for level in LEVELS}
     impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:.*|##\s+Impact\b.*)$", text, re.M))
-    last = next((ln.rstrip("\r") for ln in reversed(text.splitlines())
-                 if ln.strip() and not ln.strip().startswith("usage: model=")), "")
-    final = re.fullmatch(r"VERDICT: (PASS|FIX)", last)
+    final = extract_verdict(text, ("PASS", "FIX"), require_last=True)
     if not final or not impact:
         verdict = "MISSING"
     elif level_findings["BLOCK"]:
         verdict = "FIX"
     else:
-        verdict = final.group(1)
+        verdict = final
     return {"verdict": verdict, "impact": impact, **level_findings}
 
 
@@ -473,6 +491,20 @@ def main(argv: list[str]) -> int:
         if cmd == "parse":
             with open(argv[1], encoding="utf-8", errors="replace") as handle:
                 print(json.dumps(parse_quality_output(handle.read())))
+            return 0
+        if cmd == "verdict":  # verdict ALLOWED [TEXTFILE] -> last verdict line or empty
+            if len(argv) < 2:
+                return 2
+            allowed = tuple(part.strip().upper() for part in argv[1].split(",") if part.strip())
+            try:
+                if len(argv) > 2:
+                    with open(argv[2], encoding="utf-8", errors="replace") as handle:
+                        text = handle.read()
+                else:
+                    text = sys.stdin.read()
+            except OSError:
+                text = ""
+            print(extract_verdict(text, allowed) or "")
             return 0
     except (OSError, ValueError, kit_config.ConfigError) as exc:
         print(f"agent-chain quality: {exc}", file=sys.stderr)

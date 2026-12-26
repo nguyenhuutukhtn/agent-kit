@@ -264,6 +264,10 @@ usage = "usage: model=deepseek provider=deepseek requests=1 prompt=10 cached=0 h
 assert quality.parse_quality_output("Impact: none\nVERDICT: PASS\n" + usage)['verdict'] == 'PASS'
 assert quality.parse_quality_output("Impact: none\nVERDICT: FIX\n\n" + usage + "\n")['verdict'] == 'FIX'
 assert quality.parse_quality_output("Impact: none\nVERDICT: PASS\n" + usage + "prose after verdict\n")['verdict'] == 'MISSING'
+assert quality.parse_quality_output("Impact: none\n**VERDICT: PASS**\n")['verdict'] == 'PASS'
+assert quality.parse_quality_output("Impact: none\n`VERDICT: FIX`\n")['verdict'] == 'FIX'
+parsed = quality.parse_quality_output("Impact: none\na.py:1 — LEVEL: SHOULD: tidy\nVERDICT: PASS\n")
+assert parsed['SHOULD'] == ['a.py:1 — SHOULD: tidy'] and not parsed['BLOCK'], parsed
 PYQ18
 ok "quality review: verdict before trailing usage line; PASS needs VERDICT and Impact, otherwise MISSING" "$q18_ok"
 

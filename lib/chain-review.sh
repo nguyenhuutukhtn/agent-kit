@@ -197,7 +197,7 @@ if [[ -n ${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-} ]]; then
     python3 -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { REVIEW_ERROR='NEEDS-PM: invalid review target timer'; p_stage review fail --ended now --edge review-error; return 1; }
 fi
 python3 "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
-verdict() { [[ -f $OUT ]] && sed -nE 's/^VERDICT: (PASS|FIX)$/\1/p' "$OUT" | tail -1; }
+verdict() { [[ -f $OUT ]] && python3 "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
 close_review_if_verdict() {
     VERDICT=$(verdict); VERDICT=${VERDICT:-none}
     if [[ $VERDICT != none && ${REVIEW_ACTIVE:-0} == 1 ]]; then
