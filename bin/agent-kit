@@ -196,6 +196,11 @@ if [[ "${1:-}" == "static" ]]; then
     shift
     PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" exec python3 -m agentkit.cli.static_check "$@"
 fi
+if [[ "${1:-}" == "pm-usage" ]]; then
+    shift
+    pm_dir=$(python3 "$LIB/config.py" pm.pm_dir 2>/dev/null) || { echo "agent-kit pm-usage: pm.pm_dir not configured" >&2; exit 2; }
+    PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.cli.pm_usage --scorecard "$pm_dir/scorecard.jsonl" "$@"
+fi
 if [[ "${1:-}" == "config" ]]; then
     shift
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }

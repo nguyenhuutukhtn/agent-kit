@@ -18,6 +18,7 @@ test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers
 test/hostlock.sh                    hostlock
 agentkit/cli/static_check.py               static
+agentkit/cli/pm_usage.py              close
 share/static/*                      static
 test/contract/*                     contract
 test/contract.py                    contract
