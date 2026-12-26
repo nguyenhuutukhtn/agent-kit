@@ -587,18 +587,18 @@ git -C "$W/a" checkout -q f.txt
 printf 'ok workspace-single-repo\n'
 cd "$T/repo-base"
 
-mkdir -p "$T/spy/bin" "$T/spy/lib" "$T/empty-providers"
-cp "$HERE/bin/agent-opencode" "$T/spy/bin/agent-opencode"
-chmod +x "$T/spy/bin/agent-opencode"
-cp "$HERE/lib/"*.py "$T/spy/lib/"
-cat > "$T/spy/lib/provider.py" <<'PY'
+mkdir -p "$T/empty-providers"
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$HOME"
+T_SPY_BIN=$INST_BIN T_SPY_LIB=$INST_LIB
+cat > "$INST_LIB/provider.py" <<'PY'
 import os, sys
 open(os.path.join(os.environ['FAKE_ROOT'], 'provider-called'), 'w').write(' '.join(sys.argv[1:]))
 sys.exit(99)
 PY
 rm -f "$T/provider-called"
 EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
-    "$T/spy/bin/agent-opencode" FREE1 --role coding --model opencode/deepseek-v4.1-flash-free --minutes 45 "free coding prompt" >/dev/null
+    "$INST_BIN/agent-opencode" FREE1 --role coding --model opencode/deepseek-v4.1-flash-free --minutes 45 "free coding prompt" >/dev/null
 [[ ! -e "$T/provider-called" ]]
 python3 - "$T/opencode.json" "$T/argv" "$T/agent-run.argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
 import json, sys
@@ -624,7 +624,7 @@ assert run['capMinutes'] == 45, run
 PY
 # Resume / fix-round carries model, provider, role, and cap without calling provider.py.
 EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
-    "$T/spy/bin/agent-opencode" FREE1 --resume last "resume free coding" >/dev/null
+    "$INST_BIN/agent-opencode" FREE1 --resume last "resume free coding" >/dev/null
 [[ ! -e "$T/provider-called" ]]
 python3 - "$T/opencode.json" "$T/argv" "$T/agent-run.argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
 import json, sys
@@ -645,7 +645,7 @@ assert run['role'] == 'coding', run
 assert run['capMinutes'] == 45, run
 PY
 EXPECT_BUILTIN=1 EXPECT_CODING=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
-    "$T/spy/bin/agent-opencode" FREE1 --resume last --minutes 60 "fix round prompt" >/dev/null
+    "$INST_BIN/agent-opencode" FREE1 --resume last --minutes 60 "fix round prompt" >/dev/null
 [[ ! -e "$T/provider-called" ]]
 python3 - "$T/argv" "$AGENT_RUNS_DIR/FREE1.run.json" <<'PY'
 import json, sys
@@ -658,7 +658,7 @@ assert run['provider'] == 'opencode', run
 assert run['capMinutes'] == 60, run
 PY
 EXPECT_BUILTIN=1 FAKE_CASE=empty AGENT_KIT_PROVIDERS="$T/empty-providers" \
-    "$T/spy/bin/agent-opencode" FREERES --role research --model opencode/deepseek-v4.1-flash-free "free research" >/dev/null
+    "$INST_BIN/agent-opencode" FREERES --role research --model opencode/deepseek-v4.1-flash-free "free research" >/dev/null
 [[ ! -e "$T/provider-called" ]]
 python3 - "$T/opencode.json" "$T/agent-run.argv" <<'PY'
 import json, sys

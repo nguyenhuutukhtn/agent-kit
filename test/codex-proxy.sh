@@ -107,12 +107,10 @@ grep -Fxq 'model_context_window=1000' "$ARGV_FILE"
 grep -Eq 'model_providers\.p\.base_url="http://127\.0\.0\.1:[0-9]+"' "$ARGV_FILE"
 grep -Fxq resume "$ARGV_FILE"
 # Installed layout resolves the proxy from AGENT_KIT_LIB; a failing helper must never run codex.
-mkdir -p "$T/installed/bin" "$T/badlib"
-cp "$HERE/bin/agent-codex" "$T/installed/bin/agent-codex"
-cp "$HERE"/lib/*.py "$T/badlib/"
-printf '%s\n' 'raise SystemExit(1)' >"$T/badlib/codex_proxy.py"
+. "$HERE/test/installed-layout.sh"; fake_installed_layout "$T/installed-home"
+printf '%s\n' 'raise SystemExit(1)' >"$INST_LIB/codex_proxy.py"
 rm -f "$ARGV_FILE" "$ENV_FILE"
-AGENT_KIT_LIB="$T/badlib" "$T/installed/bin/agent-codex" failed --provider p prompt >"$T/out" 2>"$T/err" && exit 1 || result=$?
+AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-codex" failed --provider p prompt >"$T/out" 2>"$T/err" && exit 1 || result=$?
 [[ "$result" == 2 ]]
 grep -Fxq 'agent-codex: provider p: proxy failed to start' "$T/err"
 [[ ! -e "$ARGV_FILE" && ! -e "$ENV_FILE" ]]

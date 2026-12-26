@@ -9,7 +9,7 @@ RERUN_GATE_FIRST=0
 if [[ $RERUN == 1 ]]; then
     tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
     CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/current.json") || exit 2
-    RERUN_ALSO_RESET=$(python3 "$LIB/pipeline.py" validate-rerun "$ID" "$FROM_STAGE" "$CURRENT_TREE_HASH" "$PRIVATE/entry.json") || exit 2
+    RERUN_ALSO_RESET=$(python3 "$LIB/pipeline.py" validate-rerun "$ID" "$FROM_STAGE" "$CURRENT_TREE_HASH" "$PRIVATE/entry.json" "${WORKTREE:-$ROOT}") || exit 2
     case ",$RERUN_ALSO_RESET," in *,verify,*) RERUN_VERIFY_FIRST=1 ;; esac
     if [[ $FROM_STAGE == gate ]]; then RERUN_GATE_FIRST=1; fi
     case ",$RERUN_ALSO_RESET," in *,gate,*) RERUN_GATE_FIRST=1 ;; esac
@@ -301,7 +301,7 @@ if [[ $RUN_CODE_STAGE == 1 ]]; then
         CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json" 2>/dev/null || true)
     else
         CODE_EDGE=__NULL__
-        [[ $RERUN == 1 ]] && CODE_EDGE=rerun
+        [[ $RERUN == 1 ]] && CODE_EDGE=rerun; precode_catch_up
         if [[ $AUTO_CODER == 1 ]]; then
             PICK_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || PICK_JSON=""
             if [[ -z $PICK_JSON ]]; then
@@ -338,7 +338,7 @@ ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree':
 with open(sys.argv[5], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)
 PYCODECTX
-            if ! render_and_save_prompt code "$PRIVATE/code.prompt" "$PRIVATE/code.ctx.json"; then
+            if ! render_and_save_prompt code "$PRIVATE/code.prompt" "$PRIVATE/code.ctx.json" || ! printf '%s' "$CATCHUP_NOTE" >> "$PRIVATE/code.prompt"; then
                 p_stage code fail --ended now --edge template-error
                 STATE="NEEDS-PM: $TPL_ERR"
                 finish
@@ -399,7 +399,7 @@ if [[ $RUN_VERIFY_STAGE == 1 ]]; then
         run_verify_stage verify "$PRIVATE/verified.json" checkpoint
     fi
 fi
-REBASE_UNDO=
+commit_catchup_merge; REBASE_UNDO=
 
 if [[ $REPLACE == 1 ]]; then
     CODER_EXIT=$RESTORED_EXIT

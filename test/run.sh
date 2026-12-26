@@ -114,11 +114,8 @@ agent-run STATUS-RESUME-STALE --append -- true >/dev/null
 ok "resume allowed on stale run" "$(field STATUS-RESUME-STALE status)" "exit 0"
 # Installed launchers have bin/ and lib/ in separate prefixes; verify the local-lib fallback.
 INSTALLED_BIN="$T/installed-bin"; INSTALLED_LIB="$T/installed-lib"; INSTALLED_RUNS="$T/installed-runs"
-mkdir -p "$INSTALLED_BIN" "$INSTALLED_LIB" "$INSTALLED_RUNS"
-cp "$HERE/bin/agent-status" "$HERE/bin/agent-stop" "$INSTALLED_BIN/"
-cp "$HERE"/lib/* "$INSTALLED_LIB/"
-# install.sh lays agentkit/ beside lib/ (share dir); installed libs here all sit directly under $T.
-mkdir -p "$T/agentkit" && (cd "$HERE" && find agentkit -name '*.py' -not -path 'agentkit/tests/*' -exec cp --parents {} "$T/" \;)
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$T/installed-home"; INSTALLED_BIN=$INST_BIN INSTALLED_LIB=$INST_LIB; mkdir -p "$INSTALLED_RUNS"
 python3 - "$INSTALLED_RUNS" <<'PY'
 import json, os, sys
 for run_id in ('INSTALLED-STATUS', 'INSTALLED-STOP'):
@@ -132,6 +129,7 @@ cp "$HERE/bin/agent-run" "$INSTALLED_BIN/agent-run"
 EXIT_NOTIFY_BIN="$T/exit-notify-bin"; EXIT_NOTIFY_LOG="$T/exit-notify.log"; mkdir -p "$EXIT_NOTIFY_BIN"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >>"$EXIT_NOTIFY_LOG"\n' >"$EXIT_NOTIFY_BIN/agent-notify"
 chmod +x "$EXIT_NOTIFY_BIN/agent-notify"
+cp "$EXIT_NOTIFY_BIN/agent-notify" "$INSTALLED_BIN/agent-notify"  # agent-run prefers the notifier beside it
 (cd "$REPO" && AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$EXIT_NOTIFY_BIN:$HERE/bin:/usr/bin:/bin" "$INSTALLED_BIN/agent-run" EXIT-NOTIFY --launcher agent-codex --model test-model -- true >/dev/null); exit_notify_status=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "installed worker exit notification" "$exit_notify_status|$(cat "$EXIT_NOTIFY_LOG")|$(grep -c ' worker exit 0$' "$REPO/build/logs/EXIT-NOTIFY.pm")" "0|EXIT-NOTIFY exit 0|agent-codex/test-model|--level|ok|1"
@@ -637,8 +635,7 @@ ok "fresh Codex registry written" "$([[ -f "$AGENT_RUNS_DIR/FRESH.run.json" ]] &
 ok "codex registry model and effort" "$(field FRESH model)|$(field FRESH effort)" "test-model|medium"
 ok "codex registry launcher" "$(field FRESH launcher)" "agent-codex"
 ok "codex registry capMinutes from --minutes default" "$(field FRESH capMinutes)" "20"
-INSTALLED_LABEL_BIN="$T/installed-label-bin"; INSTALLED_LABEL_LIB="$T/installed-label-lib"; mkdir -p "$INSTALLED_LABEL_BIN" "$INSTALLED_LABEL_LIB"
-cp "$HERE/bin/agent-codex" "$HERE/bin/agent-run" "$HERE/bin/agent-kit" "$INSTALLED_LABEL_BIN/"; cp "$HERE"/lib/* "$INSTALLED_LABEL_LIB/"
+fake_installed_layout "$T/installed-label-home"; INSTALLED_LABEL_BIN=$INST_BIN INSTALLED_LABEL_LIB=$INST_LIB
 (cd "$REPO" && AGENT_KIT_LIB="$INSTALLED_LABEL_LIB" PATH="$CODEX_BIN:$INSTALLED_LABEL_BIN:$HERE/bin:$PATH" "$INSTALLED_LABEL_BIN/agent-codex" CX-INSTALLED-LABEL --model test-model "installed label prompt" >/dev/null)
 ok "codex launcher installed copy" "$(field CX-INSTALLED-LABEL launcher)|$([[ ! -e "$T/lib" ]] && echo nolib)" "agent-codex|nolib"
 (cd "$REPO" && PATH="$CODEX_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-codex" AK-remote-fix --resume session-123 --model test-model --effort high --sandbox read-only "resume prompt" >/dev/null)
@@ -1329,8 +1326,7 @@ route_record ROUTE-QUOTED codex 'exit 1'
 (cd "$ROUTE_ROOT" && PATH="$ROUTE_TOOLS:$HERE/bin:$PATH" agent-route ROUTE-QUOTED "$T/route-quoted.md" >/dev/null)
 ok "route findings stay one argument" "$([[ ! -e "$T/route-pwned" ]] && grep -c '$(touch' "$ROUTE_LOG")" "1"
 ok "route saves findings copy" "$(find "$ROUTE_ROOT/build/logs" -name 'ROUTE-CODEX.route.*.md' | wc -l | tr -d ' ')" "1"
-INSTALLED_ROUTE_BIN="$T/installed-route-bin"; INSTALLED_ROUTE_LIB="$T/installed-route-lib"; mkdir -p "$INSTALLED_ROUTE_BIN" "$INSTALLED_ROUTE_LIB"
-cp "$HERE/bin/agent-route" "$HERE/bin/agent-review" "$INSTALLED_ROUTE_BIN/"; cp "$HERE"/lib/* "$INSTALLED_ROUTE_LIB/"
+fake_installed_layout "$T/installed-route-home"; INSTALLED_ROUTE_BIN=$INST_BIN INSTALLED_ROUTE_LIB=$INST_LIB
 route_record ROUTE-INSTALLED codex 'exit 1'
 (cd "$ROUTE_ROOT" && AGENT_KIT_LIB="$INSTALLED_ROUTE_LIB" PATH="$ROUTE_TOOLS:$INSTALLED_ROUTE_BIN:$PATH" agent-review --route ROUTE-INSTALLED "$T/route-findings.md" >/dev/null)
 ok "route installed copy finds lib" "$(grep -c '^codex$' "$ROUTE_LOG")" "4"
@@ -1514,7 +1510,7 @@ secret_cmd="curl -s -X POST https://uat.example/login -H 'Authorization: Bearer 
 (cd "$REPO" && env AGY_DENY_SEQ="$secret_cmd" AGENT_NOTIFY=1 AGENT_NOTIFY_PLATFORM=none EXIT_NOTIFY_LOG="$EXIT_NOTIFY_LOG" AGENT_KIT_LIB="$INSTALLED_LIB" PATH="$AGY_BIN:$EXIT_NOTIFY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-SECRET --auto-resume 0 prompt >/dev/null); ar=$?
 wait_for_file "$EXIT_NOTIFY_LOG" || true
 ok "agy redacts denied summaries" "$ar|$(grep -l SEKRET "$REPO/build/logs/AGY-SECRET.pm" "$AGENT_RUNS_DIR/AGY-SECRET.run.json" "$REPO/build/logs/AGY-SECRET.out" "$EXIT_NOTIFY_LOG" | wc -l | tr -d ' ')|$(grep -c 'worker blocked: curl' "$REPO/build/logs/AGY-SECRET.pm")" "5|0|1"
-MISSING_LIB="$T/missing-redact-lib"; mkdir -p "$MISSING_LIB"; cp "$INSTALLED_LIB"/*.py "$MISSING_LIB/"; rm -f "$MISSING_LIB/redact.py"
+MISSING_LIB="$(dirname "$INSTALLED_LIB")/missing-redact-lib"; mkdir -p "$MISSING_LIB"; cp "$INSTALLED_LIB"/*.py "$MISSING_LIB/"; rm -f "$MISSING_LIB/redact.py"
 rm -f "$AGY_STATE"
 (cd "$REPO" && env AGY_DENY_SEQ="$secret_cmd" AGENT_KIT_LIB="$MISSING_LIB" PATH="$AGY_BIN:$AGY_TEST_BIN:$HERE/bin:$PATH" "$AGY_TEST_BIN/agent-agy" AGY-NO-REDACT --auto-resume 0 prompt >/dev/null); ar=$?
 ok "agy missing redactor fails closed" "$ar|$(field AGY-NO-REDACT status)" "5|blocked: denied command (redaction unavailable)"
@@ -1882,12 +1878,8 @@ PY
 )"
 ok "agy allow-claude gemini skips quota" "$agy_gem_flag_status|$agy_gem_usage_calls" "0|0"
 
-INSTALLED_AGY_BIN="$T/installed-agy-bin"; INSTALLED_AGY_LIB="$T/installed-agy-lib"
-mkdir -p "$INSTALLED_AGY_BIN" "$INSTALLED_AGY_LIB"
-cp "$HERE/bin/agent-agy" "$INSTALLED_AGY_BIN/agent-agy"
-chmod +x "$INSTALLED_AGY_BIN/agent-agy"
 rm -rf "$HERE/lib/__pycache__"
-cp "$HERE"/lib/* "$INSTALLED_AGY_LIB/"
+fake_installed_layout "$T/installed-agy-home"; INSTALLED_AGY_BIN=$INST_BIN INSTALLED_AGY_LIB=$INST_LIB
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" AGY-INSTALLED --model gpt-oss-120b-medium "installed prompt" >/dev/null); agy_inst_status=$?
 (cd "$REPO" && env AGENT_KIT_LIB="$INSTALLED_AGY_LIB" PATH="$AGY_BIN:$INSTALLED_AGY_BIN:$HERE/bin:$PATH" "$INSTALLED_AGY_BIN/agent-agy" --quota >"$T/installed-quota.out"); agy_inst_quota_status=$?
 if (( agy_inst_quota_status != 0 )) || ! cmp -s "$T/installed-quota.out" "$AGY_FIXTURE"; then agy_inst_status=1; fi

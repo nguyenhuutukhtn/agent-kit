@@ -387,17 +387,16 @@ ok "accounts env for extra account" \
 # The installed sibling lib directory exists but has no agent-kit files, so it must use the
 # explicit override or the real user's installed share path.
 case_reset
-mkdir -p "$T/inst/bin" "$T/inst/lib" "$T/inst-lib"
-cp "$HERE/bin/agent-agy" "$T/inst/bin/agent-agy"
-cp "$HERE"/lib/*.py "$T/inst-lib/"
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$T/inst-home"
 mkdir -p "$ACC/solo"
 ready_accounts solo
 write_usage "$ACC/solo/usage.txt" 95 2026-11-13T00:00:00Z 95 2026-11-11T12:00:00Z - - - -
-(cd "$REPO" && env AGENT_KIT_LIB="$T/inst-lib" AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$T/inst/bin/agent-agy" AGY-INST-OVERRIDE --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-override.out" 2>"$T/inst-override.err"); inst_override=$?
+(cd "$REPO" && env AGENT_KIT_LIB="$INST_LIB" AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$INST_BIN/agent-agy" AGY-INST-OVERRIDE --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-override.out" 2>"$T/inst-override.err"); inst_override=$?
 inst_override_check="$(call_field -1 kind)|$(call_field -1 kitlib)"
 rm -f "$AGY_STATE"
-(cd "$REPO" && env -u AGENT_KIT_LIB AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$T/inst/bin/agent-agy" AGY-INST-DEFAULT --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-default.out" 2>"$T/inst-default.err"); inst_default=$?
-ok "agy installed layout kitlib" "$inst_override_check|$(call_field -1 kind)|$(call_field -1 kitlib)" "run|$T/inst-lib|run|$HOME/.local/share/agent-kit/lib"
+(cd "$REPO" && env -u AGENT_KIT_LIB AGENT_AGY_ACCOUNTS_DIR="$ACC" PATH="$AGY_BIN:$PATH" /bin/bash "$INST_BIN/agent-agy" AGY-INST-DEFAULT --account solo --model gemini-3-pro --auto-resume 0 "p" >"$T/inst-default.out" 2>"$T/inst-default.err"); inst_default=$?
+ok "agy installed layout kitlib" "$inst_override_check|$(call_field -1 kind)|$(call_field -1 kitlib)" "run|$INST_LIB|run|$HOME/.local/share/agent-kit/lib"
 
 # ---- accounts quota cache reused ----
 # The account a run just used has spent quota, so its cache entry is dropped; every other account

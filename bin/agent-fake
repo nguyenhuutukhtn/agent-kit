@@ -2,6 +2,7 @@
 set -uo pipefail
 ROOT="$(agent-kit root 2>/dev/null || pwd -P)"
 # agent-fake <ID>: fake worker run (~15 s, no quota) to check the monitor panel
+case ${1:-} in -h|--help) echo "usage: agent-fake <ID>"; exit 0 ;; esac
 ID="${1:?usage: agent-fake <ID>}"
 # Resolve this script through any symlink chain (relative targets against the link's
 # directory), so a copied, absolute-symlink or relative-symlink install finds lib.

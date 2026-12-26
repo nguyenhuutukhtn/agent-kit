@@ -12,6 +12,7 @@
 # --- Test harness, fixtures, and test files ---
 test/all.sh                         all
 test/fake_agent.sh                  all
+test/installed-layout.sh            all
 test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers
@@ -22,12 +23,12 @@ test/contract/*                     contract
 test/contract.py                    contract
 test/contract-case.sh                contract
 test/unit.sh                        unit
-agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
-agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
-agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
-agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers
-agentkit/drift.py                 unit orient
-agentkit/*                          unit contract
+agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
+agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
+agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
+agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
+agentkit/drift.py                 unit orient installed-smoke
+agentkit/*                          unit contract installed-smoke
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint
 test/brief-lint-paths.sh           brief-lint
@@ -39,81 +40,81 @@ test/qc-refactor-r3-consumer.sh     qc-refactor-r3-consumer
 test/*.sh                           @self
 
 # --- Binaries (bin/) ---
-bin/agent-agy                       addendum agy-accounts agy-edit-only agy-interrupt agy-status close jail-wrappers run contract
-bin/agent-answer                    lifecycle run snapshot contract
-bin/agent-ask                       lifecycle run contract
-bin/agent-asking                    lifecycle run contract
-bin/agent-brief                     brief-lint bugbrief contract
-bin/agent-chain                     chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity contract
-lib/chain-*.sh                      chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock contract
-bin/agent-claude claude run contract
-bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run contract codex-loopback
-bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap worker-consumers contract
-bin/agent-fake                      forge contract
-bin/agent-glm                       run worker-consumers contract
-bin/agent-kit                       cache check-reuse ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker static contract
-bin/agent-netcheck                  run contract
-bin/agent-notify                    run contract
-bin/agent-opencode opencode chain-guard-metadata contract
-bin/agent-port-stop                 run contract
-bin/agent-quota quota contract
-bin/agent-qwen                      addendum jail-wrappers run worker-consumers contract
-bin/agent-review                    forge gitlab run contract
-bin/agent-route                     claude models run contract
-bin/agent-run                       agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract
-bin/agent-status                    agy-status lifecycle run contract
-bin/agent-stop                      chain-admission-2 chain-replace-pm run contract
-bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope contract
-bin/agent-tell                      run contract
-bin/agent-watch                     run contract
-bin/agent-wait wait contract
+bin/agent-agy                       addendum agy-accounts agy-edit-only agy-interrupt agy-status close jail-wrappers run contract installed-smoke
+bin/agent-answer                    lifecycle run snapshot contract installed-smoke
+bin/agent-ask                       lifecycle run contract installed-smoke
+bin/agent-asking                    lifecycle run contract installed-smoke
+bin/agent-brief                     brief-lint bugbrief contract installed-smoke
+bin/agent-chain                     chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity contract installed-smoke
+lib/chain-*.sh                      chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock contract installed-smoke
+bin/agent-claude claude run contract installed-smoke
+bin/agent-codex                     addendum cache codex-proxy jail-wrappers provider-failover run contract codex-loopback installed-smoke
+bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap worker-consumers contract installed-smoke
+bin/agent-fake                      forge contract installed-smoke
+bin/agent-glm                       run worker-consumers contract installed-smoke
+bin/agent-kit                       cache check-reuse ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker static contract installed-smoke
+bin/agent-netcheck                  run contract installed-smoke
+bin/agent-notify                    run contract installed-smoke
+bin/agent-opencode opencode chain-guard-metadata contract installed-smoke
+bin/agent-port-stop                 run contract installed-smoke
+bin/agent-quota quota contract installed-smoke
+bin/agent-qwen                      addendum jail-wrappers run worker-consumers contract installed-smoke
+bin/agent-review                    forge gitlab run contract installed-smoke
+bin/agent-route                     claude models run contract installed-smoke
+bin/agent-run                       agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
+bin/agent-status                    agy-status lifecycle run contract installed-smoke
+bin/agent-stop                      chain-admission-2 chain-replace-pm run contract installed-smoke
+bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope contract installed-smoke
+bin/agent-tell                      run contract installed-smoke
+bin/agent-watch                     run contract installed-smoke
+bin/agent-wait wait contract installed-smoke
 
 # --- Libraries (lib/) ---
-lib/agy_ask_mcp.py                  agy-edit-only contract
-lib/brief.py                        brief-lint task-ws chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract
-lib/brief_lint.py                   brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract
-lib/bugbrief.py                     bugbrief tracker contract
-lib/pipeline.py                     pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-scope contract
-lib/review_levels.py                chain-severity pipeline contract
-lib/quality.py                      pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 chain-severity contract
+lib/agy_ask_mcp.py                  agy-edit-only contract installed-smoke
+lib/brief.py                        brief-lint task-ws chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
+lib/brief_lint.py                   brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
+lib/bugbrief.py                     bugbrief tracker contract installed-smoke
+lib/pipeline.py                     pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-scope contract installed-smoke
+lib/review_levels.py                chain-severity pipeline contract installed-smoke
+lib/quality.py                      pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 chain-severity contract installed-smoke
 share/prompts/*                     chain-fix-scope pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke
-lib/chain_registry.py               chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 snapshot parallel-acceptance wait chain-severity contract
-lib/ci.py ci contract
-lib/claude_procs.py                 agy-status node run contract
-lib/close.py close agy-status snapshot contract
-lib/codex_proxy.py                  codex-proxy contract
-lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback static
-lib/flutter-sdk.sh                  cache contract
-lib/forge-github.sh forge prcomments ci check-reuse contract
-lib/forge-gitlab.sh gitlab contract
-lib/verify.py                       chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock
-lib/verify_run.py                   chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock
-lib/hostlock.py                     chain-verify-output agy-interrupt chain-admission chain-admission-2 chain-cli chain-flow chain-fix-scope chain-opencode chain-peak chain-ready chain-replace-pm chain-replace-verify chain-replace-verify-2 chain-reviewers chain-workspace forge hostlock parallel-acceptance pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke wait contract
-lib/jail.py                         jail-wrappers run contract
-lib/ledger.py                       close run contract
-lib/models.py                       addendum chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 models opencode provider-failover quota contract
-lib/prcomments.py prcomments contract
-lib/provider.py                     chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close opencode provider-failover run contract
-lib/quota.py                        agy-accounts models paseo-quota quota statusline contract
-lib/redact.py redact bugbrief run snapshot contract
-lib/review.py                       forge gitlab run contract
-lib/run-root.sh                     lifecycle run snapshot contract
-lib/runstatus.py                    agy-status chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close lifecycle node run snapshot wait contract
-lib/safefile.py                     chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse node run contract
-lib/snapshot.py snapshot agy-status run contract
-lib/status_archive.py               status-archive contract
-lib/task-check.sh                   check-reuse forge task-ws check-scope contract
-lib/task-ci.sh ci tracker contract
-lib/task-close.sh close contract
-lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope chain-severity contract
-lib/task-done.sh                    status-archive forge gitlab task-ws tracker contract
-lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse chain-rebase check-scope chain-severity contract
-lib/task-start.sh                   run ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse contract
-lib/task-ws.sh task-ws forge gitlab check-reuse run chain-severity contract
-lib/tokencap.py tokencap contract
-lib/toolpick.sh                     cache contract
-lib/tracker.py tracker contract
-lib/usage.py                        close agy-accounts agy-interrupt run opencode claude contract
+lib/chain_registry.py               chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 snapshot parallel-acceptance wait chain-severity contract installed-smoke
+lib/ci.py ci contract installed-smoke
+lib/claude_procs.py                 agy-status node run contract installed-smoke
+lib/close.py close agy-status snapshot contract installed-smoke
+lib/codex_proxy.py                  codex-proxy contract installed-smoke
+lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback installed-smoke static
+lib/flutter-sdk.sh                  cache contract installed-smoke
+lib/forge-github.sh forge prcomments ci check-reuse contract installed-smoke
+lib/forge-gitlab.sh gitlab contract installed-smoke
+lib/verify.py                       chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock installed-smoke
+lib/verify_run.py                   chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock installed-smoke
+lib/hostlock.py                     chain-verify-output agy-interrupt chain-admission chain-admission-2 chain-cli chain-flow chain-fix-scope chain-opencode chain-peak chain-ready chain-replace-pm chain-replace-verify chain-replace-verify-2 chain-reviewers chain-workspace forge hostlock parallel-acceptance pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke wait contract installed-smoke
+lib/jail.py                         jail-wrappers run contract installed-smoke
+lib/ledger.py                       close run contract installed-smoke
+lib/models.py                       addendum chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 models opencode provider-failover quota contract installed-smoke
+lib/prcomments.py prcomments contract installed-smoke
+lib/provider.py                     chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close opencode provider-failover run contract installed-smoke
+lib/quota.py                        agy-accounts models paseo-quota quota statusline contract installed-smoke
+lib/redact.py redact bugbrief run snapshot contract installed-smoke
+lib/review.py                       forge gitlab run contract installed-smoke
+lib/run-root.sh                     lifecycle run snapshot contract installed-smoke
+lib/runstatus.py                    agy-status chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close lifecycle node run snapshot wait contract installed-smoke
+lib/safefile.py                     chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse node run contract installed-smoke
+lib/snapshot.py snapshot agy-status run contract installed-smoke
+lib/status_archive.py               status-archive contract installed-smoke
+lib/task-check.sh                   check-reuse forge task-ws check-scope contract installed-smoke
+lib/task-ci.sh ci tracker contract installed-smoke
+lib/task-close.sh close contract installed-smoke
+lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-scope chain-severity contract installed-smoke
+lib/task-done.sh                    status-archive forge gitlab task-ws tracker contract installed-smoke
+lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse chain-rebase check-scope chain-severity contract installed-smoke
+lib/task-start.sh                   run ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse contract installed-smoke
+lib/task-ws.sh task-ws forge gitlab check-reuse run chain-severity contract installed-smoke
+lib/tokencap.py tokencap contract installed-smoke
+lib/toolpick.sh                     cache contract installed-smoke
+lib/tracker.py tracker contract installed-smoke
+lib/usage.py                        close agy-accounts agy-interrupt run opencode claude contract installed-smoke
 
 # --- Shared data (share/) ---
 share/models.toml                   addendum chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 models opencode provider-failover chain-severity
@@ -142,7 +143,7 @@ paseo-agy-accounts/*                paseo-agy-accounts
 paseo-claude-accounts/*.md          none
 
 # --- Installer, config, templates, and docs ---
-install.sh                          run
+install.sh                          run installed-smoke
 USER.md                             run
 .agent-kit.toml                     all-selftest check-reuse models
 .gitignore                          none
