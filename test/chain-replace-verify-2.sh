@@ -3,6 +3,8 @@
 export AGENT_KIT_JAIL=off
 # agent-chain cases on replace-verify (see test/chain-lib.sh for the shared fixture)
 . "$(dirname "$0")/chain-lib.sh"
+# The capped coder's own edits are already in the recorded entry: the entry carries coder_changed_tree and the tree has not moved since.
+flag_coder_changed() { python3 -c 'import json,sys; p=sys.argv[1]; e=json.load(open(p)); e["coder_changed_tree"]=True; json.dump(e,open(p,"w"))' "$AGENT_RUNS_DIR/chains/task.entry"; }
 if case_wanted 'replacement after verify failed and hand fix reruns verify'; then
 failed_verify_chain; touch "$T/verify-green"; printf changed >> tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
@@ -87,5 +89,66 @@ reset_case; REVIEW_VERDICT=FIX FIX_PATH=tracked; export REVIEW_VERDICT FIX_PATH;
 name='fix round refreshes the checkpoint'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'READY (1 fix round)'; check entry_tree "$AGENT_RUNS_DIR/chains/task.entry" tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer no-such-chain --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 name='replacement refuses unknown ID'; check test "$swap_code" -eq 2; check contains "$T/swap" 'unknown ID'
+fi
+if case_wanted 'rerun re-reads edited verify'; then
+reset_case; makebrief 'echo old-verify'; run_chain
+makebrief 'echo new-verify'
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='rerun --from verify runs the edited Verify command'; check test "$rr_code" -eq 0; check contains build/logs/task.chain.md 'Verify PASS: echo new-verify'
+reset_case; makebrief 'echo old-verify'; run_chain; rm -f brief.md
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='rerun --from verify with unreadable brief keeps stored pairs, one warning'; check test "$rr_code" -eq 0; check contains build/logs/task.chain.md 'Verify PASS: echo old-verify'; check test "$(grep -c 'warning: cannot re-read brief' "$T/rr")" -eq 1
+fi
+if case_wanted 'rerun unreadable brief no-review'; then
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task prompt >/dev/null 2>&1; rm -f brief.md
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='no-review rerun --from verify with unreadable brief keeps stored pairs, one warning'; check test "$rr_code" -eq 0; check not_contains "$T/rr" Traceback; check test "$(grep -c 'warning: cannot re-read brief' "$T/rr")" -eq 1
+fi
+if case_wanted 'rerun switch reviewer drops effort'; then
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-x --review-effort high -- agent-agy task prompt >/dev/null 2>&1
+AGENT_KIT_MODELS="$T/opencode-go.toml" "$SOURCE/bin/agent-chain" --rerun task --from gate --reviewer opencode:opencode-go >"$T/rr" 2>&1; rr_code=$?
+name='rerun switching codex+effort to opencode succeeds'; check test "$rr_code" -eq 0; check not_contains "$T/rr" 'applies only to'
+fi
+if case_wanted 'rerun keeps reviewer and effort'; then
+reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer codex:gpt-x --review-effort high -- agent-agy task prompt >/dev/null 2>&1
+"$SOURCE/bin/agent-chain" --rerun task --from gate >"$T/rr" 2>&1; rr_code=$?
+name='rerun without flags keeps reviewer and effort'; check test "$rr_code" -eq 0; python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); assert e["reviewer"]=="codex:gpt-x" and e["effort"]=="high" and e["effort_given"] is True' "$AGENT_RUNS_DIR/chains/task.entry"; check test $? -eq 0
+fi
+if case_wanted 'cap-continue on retry and async paths'; then
+for path in retry async; do
+reset_case; export VERIFY_RETRY_MIN=0 REVIEW_VERDICT=FIX FIX_PATH=tracked
+if [[ $path == retry ]]; then export ROUTE_EXIT=124 ROUTE_FAIL=deepcode; else export STATUS_EXIT=1 STATUS_LINE='task exit 124'; fi
+makebrief 'cat tracked >/dev/null'; run_chain; unset REVIEW_VERDICT FIX_PATH ROUTE_EXIT STATUS_EXIT STATUS_LINE ROUTE_FAIL
+name="fix cap on $path path goes to Verify"; check not_contains build/logs/task.chain.md 'State: NEEDS-PM: fix failed'; check not_contains build/logs/task.chain.md 'route failed'; check test "$(grep -c '^Verify PASS' build/logs/task.chain.md)" -ge 2
+done
+fi
+if case_wanted 'async fix worker plain failure'; then
+reset_case; export VERIFY_RETRY_MIN=0 REVIEW_VERDICT=FIX FIX_PATH=tracked STATUS_EXIT=1 STATUS_LINE='task exit 1'
+makebrief 'cat tracked >/dev/null'; run_chain; unset REVIEW_VERDICT FIX_PATH STATUS_EXIT STATUS_LINE
+name='async fix worker exit 1 with a changed tree is fix failed'; check contains build/logs/task.chain.md 'State: NEEDS-PM: fix failed'; check test "$(grep -c '^Verify PASS' build/logs/task.chain.md)" -eq 1
+fi
+if case_wanted 'rerun after capped coder'; then
+coder_failed_chain 124
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='rerun --from verify with unchanged tree after cap still refuses'; check test "$rr_code" -ne 0
+coder_failed_chain 124; printf changed >> tracked
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='rerun --from verify after capped coder with changed tree proceeds'; check test "$rr_code" -eq 0; check not_contains "$T/rr" 'has not passed'
+coder_failed_chain 124; flag_coder_changed
+"$SOURCE/bin/agent-chain" --rerun task --from verify >"$T/rr" 2>&1; rr_code=$?
+name='rerun --from verify after cap where the coder itself edited proceeds'; check test "$rr_code" -eq 0; check not_contains "$T/rr" 'has not passed'; check contains build/logs/task.chain.md 'Verify PASS'
+fi
+if case_wanted 'replace after capped coder'; then
+coder_failed_chain 124
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replace after cap with unchanged tree refuses'; check test "$swap_code" -eq 2; check count_is agent-deepseek 0
+printf changed >> tracked
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replace after cap with changed tree proceeds to Verify'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+git checkout -- tracked
+coder_failed_chain 124; flag_coder_changed
+"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
+name='replace after cap where the coder itself edited proceeds to Verify'; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check not_contains "$T/swap" 'left the tree unchanged'
 fi
 suite_done

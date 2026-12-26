@@ -69,9 +69,8 @@ s = {x['name']: x for x in p['stages']}
 for name in ('code', 'verify', 'test', 'review', 'join', 'check'):
     assert s[name]['status'] == 'pass', (name, s[name])
 ts = lambda v: datetime.datetime.fromisoformat(v)
-# test and review overlap in time: both started before either ended!
-assert ts(s['test']['started']) < ts(s['review']['ended']), (s['test'], s['review'])
-assert ts(s['review']['started']) < ts(s['test']['ended']), (s['test'], s['review'])
+# the tester may write tests: it finishes before review starts (no overlap)
+assert ts(s['test']['ended']) <= ts(s['review']['started']), (s['test'], s['review'])
 assert ts(s['join']['started']) >= ts(s['test']['ended']), (s['join'], s['test'])
 assert ts(s['join']['started']) >= ts(s['review']['ended']), (s['join'], s['review'])
 # Tester got Acceptance, never diff, and used --tester codex:terra
@@ -80,7 +79,7 @@ assert 'review.diff' not in tprompt and 'git diff' not in tprompt.lower().replac
 assert trunner == 'agent-codex\tgpt-6.1-terra', trunner
 assert reader['reads'] >= 20 and not reader['errors'], reader
 PY
-ok "M-size chain: test||review overlap, Acceptance-only tester, join->check->READY, concurrent reader valid JSON" "$([[ $m1_rc -eq 0 && $m1_ok -eq 1 ]] && echo 1 || echo 0)"
+ok "M-size chain: test then review (no overlap), Acceptance-only tester, join->check->READY, concurrent reader valid JSON" "$([[ $m1_rc -eq 0 && $m1_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # Risk: high on S-size brief also runs test
 reset_repo

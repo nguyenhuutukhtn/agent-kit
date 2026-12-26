@@ -86,7 +86,8 @@ if mode in ('initial', 'checkpoint', 'failed-checkpoint', 'coder-failed'):
             repos=saved_repos, fix_ran=(int(sys.argv[25]) > 0),
             verify_passed=(mode == 'checkpoint'),
             has_verify_checkpoint=(mode in ('checkpoint', 'failed-checkpoint')),
-            coder_failed=(mode == 'coder-failed'))
+            coder_failed=(mode == 'coder-failed'),
+            coder_changed_tree=(mode == 'coder-failed' and th != prev.get('tree_hash')))
  os.makedirs(directory,exist_ok=True)
  fd,path=tempfile.mkstemp(dir=directory,prefix='.entry-')
  try:

@@ -28,7 +28,7 @@ git update-ref refs/remotes/origin/main HEAD
 cat > "$T/bin/agent-kit" <<'SH'
 #!/usr/bin/env bash
 if [[ ${AGENT_TEST_REAL_CONFIG:-} == 1 && $1 == config && ( $2 == review.* || $2 == --review-settings || $2 == chain.* ) ]]; then exec python3 "$SOURCE/lib/config.py" "$2"; fi
-case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == chain.max_fix_rounds ]]; then echo "${MAX_FIX_ROUNDS:-1}"; elif [[ $2 == chain.diverge_growth_pct ]]; then echo "${DIVERGE_PCT:-30}"; elif [[ $2 == review.shell ]]; then echo "${REVIEW_SHELL:-false}"; elif [[ $2 == repo.check ]]; then echo ""; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
+case $1 in root) pwd; [[ ${2:-} != --both ]] || echo repo;; config) if [[ $2 == pm.max_workers ]]; then echo "${MAX_WORKERS:-0}"; elif [[ $2 == chain.max_fix_rounds ]]; then echo "${MAX_FIX_ROUNDS:-1}"; elif [[ $2 == chain.catch_up ]]; then echo "${CATCH_UP:-auto}"; elif [[ $2 == chain.diverge_growth_pct ]]; then echo "${DIVERGE_PCT:-30}"; elif [[ $2 == review.shell ]]; then echo "${REVIEW_SHELL:-false}"; elif [[ $2 == verify.parallel ]]; then echo "${VERIFY_PARALLEL:-3}"; elif [[ $2 == verify.retry_max_minutes ]]; then echo "${VERIFY_RETRY_MIN:-3}"; elif [[ $2 == repo.check ]]; then echo ""; elif [[ $2 == agents.allowed ]]; then printf "codex\nclaude\n"; else echo main; fi;; esac
 SH
 cat > "$T/bin/fake" <<'SH'
 #!/usr/bin/env bash
@@ -53,6 +53,8 @@ case $name in
   fi
   if [[ -n ${REMOVE_REVIEW_DIR:-} ]]; then mv "$REMOVE_REVIEW_DIR" "$REMOVE_REVIEW_DIR.gone"; fi
   if [[ ${REMOVE_CHAIN_RECORD:-0} == 1 ]]; then rm -f "$AGENT_RUNS_DIR/chains/task.json"; fi
+  if [[ -n ${TEST_WRITE:-} && $1 == *-test ]]; then echo tester-test > "$TEST_WRITE"; fi
+  if [[ -n ${REVIEW_GIT_NOISE:-} && $1 == *-review ]]; then bash "$REVIEW_GIT_NOISE"; fi
   if [[ ${CHANGE_TREE:-0} == 1 ]]; then echo changed >> "${CHANGE_PATH:-tracked}"; fi
   if [[ ${OUTSIDE_CHANGE:-0} == 1 ]]; then echo outside > outside-review; fi
   if [[ ${EMPTY_COMMIT:-0} == 1 ]]; then git commit --allow-empty -qm outside; fi
@@ -103,7 +105,9 @@ case $name in
       exit 1
     fi
   fi
-  cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then for ((i = 0; i < ${FIX_LINES:-1}; i++)); do echo fix >> "$FIX_PATH"; done; [[ -z ${FIX_STAGE:-} ]] || git add "$FIX_PATH"; fi ;;
+  cp "$2" "$T/routed"; if [[ -n ${FIX_PATH:-} ]]; then for ((i = 0; i < ${FIX_LINES:-1}; i++)); do echo fix >> "$FIX_PATH"; done; [[ -z ${FIX_STAGE:-} ]] || git add "$FIX_PATH"; fi; exit "${ROUTE_EXIT:-0}" ;;
+ agent-status)
+  [[ -z ${STATUS_LINE:-} ]] || echo "$STATUS_LINE"; exit "${STATUS_EXIT:-0}" ;;
 esac
 SH
 chmod +x "$T/bin/agent-kit" "$T/bin/fake"
@@ -122,7 +126,7 @@ reset_case() {
     rm -rf "$AGENT_RUNS_DIR/chains" "$T"/review-*.argv "$T/check-count" "$T/routed" "$T/review-count" "$T/review-started" "$T/route-attempts" "$T/review-release" build/logs/task-review.log build/logs/task-review.diff build/tasks/task.json extra-file outside-review outside-link "${AGENT_KIT_MODELS:-}" "${AGENT_KIT_CACHE:-/nonexistent}/provider-health.json"
     git checkout -- tracked
     export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_MODELS="$T/no-model-override.toml" AGENT_KIT_NOW=2026-11-26T11:00:00Z
-    unset REVIEW_SEQ CODER_HOOK FIX_LINES DIVERGE_PCT DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL CODER_SLEEP CODER_GATE REVIEW_SLEEP REVIEW_GATE CAPTURE_PHASE REMOVE_CODER_DIR REMOVE_REVIEW_DIR REMOVE_CHAIN_RECORD CHANGE_PATH FIX_PATH OUTSIDE_CHANGE EMPTY_COMMIT REVIEWER MAX_WORKERS REVIEW_SHELL FIX_STAGE
+    unset TEST_WRITE REVIEW_GIT_NOISE REVIEW_SEQ CODER_HOOK FIX_LINES DIVERGE_PCT CATCH_UP DOWN_ON_RESUME FRESH_RETRY_VERDICT CODER_FAIL CHECK_FAIL CHANGE_TREE REVIEW_VERDICT REVIEW_VERDICT_AFTER_FIX RESUME_VERDICT AGENT_CHAIN_VERIFY_SECONDS REVIEW_START_FAIL REVIEW_NO_SESSION ROUTE_FAIL REVIEW_OUT_EXTRA MAX_FIX_ROUNDS TASK_CHECK_FAIL CODER_SLEEP CODER_GATE REVIEW_SLEEP REVIEW_GATE CAPTURE_PHASE REMOVE_CODER_DIR REMOVE_REVIEW_DIR REMOVE_CHAIN_RECORD CHANGE_PATH FIX_PATH OUTSIDE_CHANGE EMPTY_COMMIT REVIEWER MAX_WORKERS REVIEW_SHELL FIX_STAGE VERIFY_PARALLEL VERIFY_RETRY_MIN CODER_EXIT_CODE ROUTE_EXIT STATUS_EXIT STATUS_LINE
     EXTRA=()
     makebrief '"$T/check"'
 }

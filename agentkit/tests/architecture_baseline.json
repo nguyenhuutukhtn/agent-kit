@@ -3,14 +3,14 @@
   "bin/agent-agy": 1484,
   "bin/agent-run": 1068,
   "lib/brief_lint.py": 1513,
-  "lib/config.py": 902,
+  "lib/config.py": 907,
   "lib/models.py": 923,
-  "lib/pipeline.py": 3096,
+  "lib/pipeline.py": 3105,
   "lib/snapshot.py": 896
  },
  "func_lines": {
   "lib/bugbrief.py::build_stub": 156,
-  "lib/chain-flow.sh::chain_flow_start": 459,
+  "lib/chain-flow.sh::chain_flow_start": 462,
   "lib/chain-loop.sh::chain_flow_loop": 321,
   "lib/chain_registry.py::wait": 134,
   "lib/ci.py::main": 194,
@@ -39,7 +39,7 @@
   "bin/agent-stop": 1,
   "bin/agent-wait": 1,
   "lib/chain-common.sh": 2,
-  "lib/chain-fix.sh": 7,
+  "lib/chain-fix.sh": 8,
   "lib/chain-flow.sh": 12,
   "lib/chain-loop.sh": 8,
   "lib/chain-quality.sh": 4,
@@ -108,6 +108,8 @@
   "lib/tokencap.py",
   "lib/toolpick.sh",
   "lib/tracker.py",
-  "lib/usage.py"
+  "lib/usage.py",
+  "lib/verify.py",
+  "lib/verify_run.py"
  ]
 }

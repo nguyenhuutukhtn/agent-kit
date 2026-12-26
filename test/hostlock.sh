@@ -40,11 +40,10 @@ unset AGENT_HOSTLOCK_STARVE_SECONDS
 check "starvation bound: old selftest not passed" "$(paste -sd, "$T/order")" "holder,self,late"
 
 # chain Verify: extract the embedded verify() program and run it against a stub holder
-sed -n "/^verify() {/,/^}/p" "$SOURCE/lib/chain-verify.sh" | sed -n "/<<'PY'/,/^PY\$/p" | sed '1d;$d' > "$T/verify.py"
-[[ -s $T/verify.py ]] || { echo "FAIL: verify() program not found in lib/chain-verify.sh" >&2; exit 1; }
+cp "$SOURCE/lib/verify.py" "$SOURCE/lib/safefile.py" "$T/"
 verify() { # $1 = command, $2 = override seconds, $3 = lock cap seconds
   printf '[[%s, "%s"]]' "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$T" > "$T/pairs.json"
-  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" "$T/verify-pass.json" > "$T/verify.out" 2>/dev/null
+  python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" "$2" "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other "$3" "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" > "$T/verify.out" 2>/dev/null
   echo $?
 }
 reset; : > "$T/log"
@@ -59,6 +58,54 @@ check "lock-wait cap exit status" "$(verify 'true' 5 1)" 3
 check "lock-wait cap names holder" "$(cat "$T/verify.out")" "host lock held by holder"
 check "lock-wait cap is not a verify failure" "$(grep -c 'Verify FAIL' "$T/log")|$(grep -c 'Verify BLOCKED' "$T/log")" "0|1"
 wait
+
+# lockwait config: the lock-wait cap is a config key defaulting to 60 minutes
+check "lockwait config: verify.lock_wait_minutes defaults to 60" "$(cd "$SOURCE" && python3 lib/config.py verify.lock_wait_minutes 2>&1)" 60
+# lockwait (a): the holder outlasts the Verify cap; a 1 s line passes once the lock frees, wait logged with the holder
+reset; : > "$T/log"
+lock x other holder 4 & waitfor "$T/order"
+check "lockwait a: lock held past the Verify cap, 1 s line passes" "$(verify 'sleep 1' 2 60)|$(grep -c 'Verify lock wait: .*held by holder' "$T/log")|$(grep -c 'Verify PASS' "$T/log")|$(grep -c 'Verify TIMEOUT' "$T/log")" "0|1|1|0"
+wait
+# lockwait (b): a wait over its own cap ends blocked, names the holder, and still logs the waited seconds and holder
+reset; : > "$T/log"
+lock x other holder 4 & waitfor "$T/order"
+check "lockwait b: cap ends blocked with holder" "$(verify "sleep 603.$$" 30 1)|$(cat "$T/verify.out")" "3|host lock held by holder"
+check "lockwait b: capped wait logs seconds and holder" "$(grep -c 'Verify lock wait: [0-9]*s (was held by holder)' "$T/log")" 1
+wait; sleep 0.5
+check "lockwait b: no wrapper or line left" "$(pgrep -f "603.$$" | wc -l)" 0
+# lockwait (c): no contention, the Verify cap still kills a long line (state timeout) and nothing is left
+reset; : > "$T/log"
+check "lockwait c: Verify cap kills a long line without contention" "$(verify "sleep 604.$$" 1 30)|$(grep -c 'Verify TIMEOUT' "$T/log")|$(grep -c 'Verify lock wait' "$T/log")" "4|1|0"
+sleep 0.5
+check "lockwait c: no line left after the cap" "$(pgrep -f "604.$$" | wc -l)" 0
+# verify-fail.txt refused (symlink): a real Verify failure keeps its failure status, not 'verify blocked'
+reset; : > "$T/log"; mkdir -p "$T/build/logs"; ln -sf "$T/elsewhere" "$T/build/logs/x.verify-fail.txt"
+check "verify-fail.txt symlink: failure status kept" "$(verify 'false' 20 30)" 1
+rm -f "$T/build/logs/x.verify-fail.txt"
+
+# lockwait (d): a Verify killed while waiting leaves no wrapper and never takes the lock afterwards
+reset; : > "$T/log"
+lock x other holder 4 & waitfor "$T/order"
+printf '[["sleep 601.%s", "%s"]]' "$$" "$T" > "$T/pairs.json"
+python3 "$T/verify.py" "$T/pairs.json" 1 "$T/log" 60 "$HL" chain-x "$T/flaky" verify "$SOURCE/lib/chain_registry.py" other 600 "$T/verify-pass.json" "$T/build/logs/x.verify.log" build/logs/x.verify.log 3 3 no "$SOURCE/lib/verify_run.py" "$T/verify-detail" >/dev/null 2>&1 &
+vpid=$!; sleep 1; kill -TERM "$vpid"; wait "$vpid" 2>/dev/null
+sleep 0.5
+wait
+sleep 1
+check "lockwait d: no wrapper left after the kill, lock never acquired afterwards" "$(pgrep -f "hostlock.py run heavy -- .*verify_run.py .*$T/" | wc -l)|$(pgrep -f "sleep 601.$$" | wc -l)" "0|0"
+# lockwait (d2): a wrapper whose parent vanished while waiting leaves the queue
+reset
+lock x other holder 4 & waitfor "$T/order"
+# exec: the sleeper IS $orph, so the KILL leaves no stray process; pids are scoped by the test's own $$ in the sleep argument
+bash -c "python3 '$HL' run heavy -- sleep 602.$$ >/dev/null 2>&1 & exec sleep 600.$$" >/dev/null 2>&1 & orph=$!
+sleep 1; kill -KILL "$orph"; wait "$orph" 2>/dev/null; sleep 1
+check "lockwait d2: orphaned waiter exits" "$(pgrep -f "sleep 602.$$" | wc -l)|$(pgrep -f "hostlock.py run heavy -- sleep 602.$$" | wc -l)" "0|0"
+check "lockwait d2: no sleep 600 left by the test" "$(pgrep -f "sleep 600.$$" | wc -l)" 0
+wait
+# lockwait (d3): the expected parent died before the wrapper started (lock free): the command never runs
+reset; rm -f "$T/d3-ran"
+AGENT_HOSTLOCK_PARENT=999999 python3 "$HL" run heavy -- touch "$T/d3-ran" >/dev/null 2>&1; code=$?
+check "lockwait d3: dead parent, lock free: command not run" "$code|$([[ -e $T/d3-ran ]] && echo ran || echo no)" "143|no"
 
 # Full chain: reuse test/chain-lib.sh's fixture (repo, fake agents) and run agent-chain with --verify-minutes
 sed -n '/^export AGENT_AGY_ACCOUNTS_DIR/,/^export AGENT_KIT_NOW/p' "$SOURCE/test/chain-lib.sh" > "$T/fixture.sh"

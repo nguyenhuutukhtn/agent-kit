@@ -455,11 +455,11 @@ if role == "coding":
         }]
 elif role == "qc":
     cands = [{
-        "rank": 1, "name": "agy-hydrogen-high", "tool": "agy", "id": "gemini-4-hydrogen-high",
-        "family": "gemini", "cost_class": "subscription", "quota_pool": "agy-gemini",
-        "quota": "95%", "effort": "", "minutes": 20, "ask": "no",
+        "rank": 1, "name": "codex-qc", "tool": "codex", "id": "gpt-6.1-terra",
+        "family": "gpt", "cost_class": "subscription", "quota_pool": "codex",
+        "quota": "95%", "effort": "medium", "minutes": 20, "ask": "no",
         "account": "acc-qc",
-        "launch": f"agent-agy {ident} --model gemini-4-hydrogen-high --account acc-qc --minutes 20",
+        "launch": f"agent-codex {ident} --model gpt-6.1-terra --account acc-qc --minutes 20",
         "note": "",
     }]
 elif role == "review":

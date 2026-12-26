@@ -50,6 +50,7 @@ gitlab	bash test/gitlab.sh
 claude	bash test/claude.sh
 chain-cli	bash test/chain-cli.sh
 chain-flow	bash test/chain-flow.sh
+chain-verify-output	bash test/chain-verify-output.sh
 chain-peak	bash test/chain-peak.sh
 chain-ready	bash test/chain-ready.sh
 chain-owns-soft	bash test/chain-owns-soft.sh
@@ -57,6 +58,7 @@ chain-rebase	bash test/chain-rebase.sh
 chain-fix-scope	bash test/chain-fix-scope.sh
 chain-severity	bash test/chain-severity.sh
 chain-reviewers	bash test/chain-reviewers.sh
+chain-guard-metadata	bash test/chain-guard-metadata.sh
 chain-opencode	bash test/chain-opencode.sh
 chain-workspace	bash test/chain-workspace.sh
 chain-admission	bash test/chain-admission.sh
