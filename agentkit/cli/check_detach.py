@@ -8,17 +8,24 @@ Wait exit codes: 0 pass, 8 check failed, 9 check died, 3 timeout; chain exit cod
 from __future__ import annotations
 
 import datetime
+import importlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Protocol, cast
 
 Record = dict[str, Any]
 
 CHECK_EXIT = {"pass": 0, "fail": 8, "died": 9}
+
+
+class _SafeFile(Protocol):
+    def logs_fd(self, root: str) -> int: ...
+    def open_file(self, directory: int, name: str, flags: int, mode: int = 0o600) -> int: ...
 
 
 def directory() -> str:
@@ -71,10 +78,13 @@ def read(ident: str) -> Record | None:
     """Record with a running state whose pid is gone reported (and stored) as died."""
     try:
         with open(_path(ident)) as f:
-            rec: Any = json.load(f)
+            data: Any = json.load(f)
     except (OSError, ValueError):
         return None
-    if not isinstance(rec, dict) or rec.get("id") != ident:
+    if not isinstance(data, dict):
+        return None
+    rec = cast(Record, data)
+    if rec.get("id") != ident:
         return None
     if rec.get("state") == "running" and not _alive(rec.get("pid")):
         rec.update(state="died", finished=_now())
@@ -127,7 +137,8 @@ def run(ident: str, log: str, repo: str, check_cmd: list[str], pr_cmd: list[str]
     rc = 1
     lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
     sys.path.insert(0, os.environ.get("AGENT_KIT_LIB") or lib)
-    import safefile  # build/logs writes go through safefile (no symlink/hardlink following)
+    # build/logs writes go through safefile (no symlink/hardlink following)
+    safefile = cast(_SafeFile, importlib.import_module("safefile"))
 
     logs = safefile.logs_fd(os.path.dirname(os.path.dirname(os.path.dirname(log))))
     try:
@@ -173,11 +184,131 @@ def _when(text: Any) -> datetime.datetime | None:
         return None
 
 
-def wait(args: list[str]) -> int:
-    """`agent-chain --wait` args: wake on the chain wait (a child, exit codes and output unchanged) or on a detached check.
+def _fresh(rec: Record, recent: datetime.datetime) -> bool:
+    return rec["state"] == "running" or (_when(rec.get("finished")) or _iso(0)) >= recent
 
-    `--wait ID` reports a check of that ID in any terminal state; `--all` watches running checks, checks finished in the last 30 s and checks
-    started after the wait began. An ID whose chain record is not running goes to the check when it is running or fresh.
+
+def _chain_path(ident: str) -> str:
+    return os.path.join(os.path.dirname(directory()), "chains", ident + ".json")
+
+
+def _chain_state(ident: str) -> str | None:
+    try:
+        with open(_chain_path(ident)) as f:
+            data: Any = json.load(f)
+    except (OSError, ValueError):
+        return None
+    state: Any = cast(dict[str, Any], data).get("state")
+    return state if isinstance(state, str) else None
+
+
+def _to_chain(ident: str, known: dict[str, Record], recent: datetime.datetime) -> bool:
+    # a chain record keeps its ID unless it is not running while the ID's check is running or fresh
+    return ident not in known or (
+        os.path.exists(_chain_path(ident)) and (_chain_state(ident) == "running" or not _fresh(known[ident], recent))
+    )
+
+
+def _wait_minutes(args: list[str]) -> str:
+    if "--minutes" in args:
+        index = args.index("--minutes")
+        if index + 1 < len(args):
+            return args[index + 1]
+    return "240"
+
+
+def _watched(every: bool, ids: list[str], known: dict[str, Record], recent: datetime.datetime) -> set[str]:
+    if every:
+        return {i for i, r in known.items() if _fresh(r, recent)}
+    # a running chain and a live check of one ID are both watched
+    return {i for i in ids if i in known and (not _to_chain(i, known, recent) or _fresh(known[i], recent))}
+
+
+def _chain_args(
+    args: list[str], ids: list[str], minutes: str, known: dict[str, Record], recent: datetime.datetime
+) -> list[str] | None:
+    every = "--all" in args
+    if not every and not any(_to_chain(i, known, recent) for i in ids):
+        return None
+    return [a for a in args if a == minutes or a.startswith("--") or every or _to_chain(a, known, recent)]
+
+
+def _add_new_checks(watched: set[str], began: float) -> None:
+    for r in repo_checks():
+        if r["id"] not in watched and (r["state"] == "running" or (_when(r.get("started")) or _iso(0)) >= _iso(began)):
+            watched.add(r["id"])
+
+
+def _terminal_check(watched: set[str]) -> Record | None:
+    for i in sorted(watched):
+        r = read(i)
+        if r and r["state"] in CHECK_EXIT:
+            return r
+    return None
+
+
+@dataclass
+class _WaitState:
+    chain: subprocess.Popen[str] | None
+    tmp: Any
+    errf: Any
+    every: bool
+    watched: set[str]
+    began: float
+    deadline: float
+    poll: float
+
+
+def _report_chain(state: _WaitState) -> int | None:
+    chain = state.chain
+    assert chain is not None
+    state.tmp.seek(0)
+    state.errf.seek(0)
+    out, err = state.tmp.read(), state.errf.read()
+    if state.every and chain.returncode == 2 and "no chains to watch" in err and state.watched:
+        state.chain = None
+        return None
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    if chain.returncode == 3:
+        for i in sorted(state.watched):
+            print(f"{i} check running")
+    return chain.returncode
+
+
+def _wait_loop(state: _WaitState) -> int:
+    while True:
+        chain = state.chain
+        if state.every:
+            _add_new_checks(state.watched, state.began)
+        rec = _terminal_check(state.watched)
+        if rec:
+            if chain and chain.poll() is None:
+                chain.terminate()
+                chain.wait()
+            print(describe(rec))
+            return CHECK_EXIT[rec["state"]]
+        if chain and chain.poll() is not None:
+            code = _report_chain(state)
+            if code is not None:
+                return code
+            chain = state.chain
+        if not chain and time.time() >= state.deadline:  # a chain child times out by itself and prints its own lines
+            for i in sorted(state.watched):
+                print(f"{i} check running")
+            return 3
+        if not chain and not state.watched:
+            print("no chains to watch", file=sys.stderr)
+            return 2
+        time.sleep(state.poll)
+
+
+def wait(args: list[str]) -> int:
+    """`agent-chain --wait` args: wake on the chain wait (child unchanged) or on a detached check.
+
+    `--wait ID` reports a check of that ID in any terminal state; `--all` watches running checks,
+    checks finished in the last 30 s and checks started after the wait began.
+    An ID whose chain record is not running goes to the check when it is running or fresh.
     """
     chain_py = os.path.join(
         os.environ.get("AGENT_KIT_LIB")
@@ -185,89 +316,29 @@ def wait(args: list[str]) -> int:
         "chain_registry.py",
     )
     every = "--all" in args
-    minutes = (
-        args[args.index("--minutes") + 1] if "--minutes" in args and args.index("--minutes") + 1 < len(args) else "240"
-    )
+    minutes = _wait_minutes(args)
     ids = [a for a in args if not a.startswith("--") and a != minutes]
     if not minutes.isdigit() or int(minutes) < 1 or (not every and not ids):
         return subprocess.call([sys.executable, chain_py, "wait", *args])  # chain wait owns usage and its exit code
     began = time.time()
     poll = float(os.environ.get("AGENT_CHAIN_WAIT_POLL_SECONDS") or 2)
-    known = {r["id"]: r for r in repo_checks()}
+    known: dict[str, Record] = {r["id"]: r for r in repo_checks()}
     recent = _iso(began - 30)
-    fresh = lambda r: r["state"] == "running" or (_when(r.get("finished")) or _iso(0)) >= recent
-    chain_path = lambda i: os.path.join(os.path.dirname(directory()), "chains", i + ".json")
-
-    def chain_state(i):
-        try:
-            with open(chain_path(i)) as f:
-                return json.load(f).get("state")
-        except (OSError, ValueError):
-            return None
-
-    # a chain record keeps its ID unless it is not running while the ID's check is running or fresh
-    to_chain = lambda i: (
-        i not in known or (os.path.exists(chain_path(i)) and (chain_state(i) == "running" or not fresh(known[i])))
-    )
-    if every:
-        watched = {i for i, r in known.items() if fresh(r)}
-    else:
-        watched = {
-            i for i in ids if i in known and (not to_chain(i) or fresh(known[i]))
-        }  # a running chain and a live check of one ID are both watched
-    chain_args = (
-        None
-        if not every and not any(to_chain(i) for i in ids)
-        else [a for a in args if a == minutes or a.startswith("--") or every or to_chain(a)]
-    )
+    watched = _watched(every, ids, known, recent)
+    chain_args = _chain_args(args, ids, minutes, known, recent)
     deadline = began + float(minutes) * 60
-    tmp = tempfile.TemporaryFile("w+")
-    errf = tempfile.TemporaryFile("w+")
-    chain = (
-        subprocess.Popen([sys.executable, chain_py, "wait", *chain_args], stdout=tmp, stderr=errf, text=True)
-        if chain_args is not None
-        else None
-    )
-    try:
-        while True:
-            if every:
-                for r in repo_checks():
-                    if r["id"] not in watched and (
-                        r["state"] == "running" or (_when(r.get("started")) or _iso(0)) >= _iso(began)
-                    ):
-                        watched.add(r["id"])
-            for i in sorted(watched):
-                r = read(i)
-                if r and r["state"] in CHECK_EXIT:
-                    if chain and chain.poll() is None:
-                        chain.terminate()
-                        chain.wait()
-                    print(describe(r))
-                    return CHECK_EXIT[r["state"]]
-            if chain and chain.poll() is not None:
-                tmp.seek(0)
-                errf.seek(0)
-                out, err = tmp.read(), errf.read()
-                if every and chain.returncode == 2 and "no chains to watch" in err and watched:
-                    chain = None
-                else:
-                    sys.stdout.write(out)
-                    sys.stderr.write(err)
-                    if chain.returncode == 3:
-                        for i in sorted(watched):
-                            print(f"{i} check running")
-                    return chain.returncode
-            if not chain and time.time() >= deadline:  # a chain child times out by itself and prints its own lines
-                for i in sorted(watched):
-                    print(f"{i} check running")
-                return 3
-            if not chain and not watched:
-                print("no chains to watch", file=sys.stderr)
-                return 2
-            time.sleep(poll)
-    finally:
-        if chain and chain.poll() is None:
-            chain.kill()
+    with tempfile.TemporaryFile("w+") as tmp, tempfile.TemporaryFile("w+") as errf:
+        chain = (
+            subprocess.Popen([sys.executable, chain_py, "wait", *chain_args], stdout=tmp, stderr=errf, text=True)
+            if chain_args is not None
+            else None
+        )
+        state = _WaitState(chain, tmp, errf, every, watched, began, deadline, poll)
+        try:
+            return _wait_loop(state)
+        finally:
+            if state.chain and state.chain.poll() is None:
+                state.chain.kill()
 
 
 def main(argv: list[str]) -> int:

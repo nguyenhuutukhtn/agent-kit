@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import signal
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from typing import Any
 
 from agentkit.cli import check_detach as cd
 
@@ -28,28 +30,29 @@ class DetachTest(unittest.TestCase):
         self.log = os.path.join(self.dir, "build", "logs", "T.detach.txt")
         self.marker = os.path.join(self.dir, "pr-ran")
 
-    def start(self, check, pr=True):
+    def start(self, check: list[str], pr: bool = True) -> dict[str, Any]:
         args = ["start", "T", self.log, json.dumps(check)]
         if pr:
-            args += ["--pr-cmd", json.dumps(["sh", "-c", "touch '%s'; echo https://example.test/pr/1" % self.marker])]
+            args += ["--pr-cmd", json.dumps(["sh", "-c", f"touch '{self.marker}'; echo https://example.test/pr/1"])]
         cmd = [sys.executable, "-m", "agentkit.cli.check_detach", *args]
         subprocess.run(cmd, cwd=self.dir, env=self.env, check=True, capture_output=True)
         return self.record()
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         with open(os.path.join(self.dir, "runs", "checks", "T.json")) as f:
-            return json.load(f)
+            data: Any = json.load(f)
+        return data
 
-    def until(self, state, seconds=10):
+    def until(self, state: str, seconds: float = 10) -> dict[str, Any]:
         end = time.time() + seconds
         while time.time() < end:
             rec = self.record()
             if rec["state"] == state:
                 return rec
             time.sleep(0.1)
-        self.fail("state %s not reached: %s" % (state, self.record()))
+        self.fail(f"state {state} not reached: {self.record()}")
 
-    def read(self):
+    def read(self) -> dict[str, Any] | None:
         old = os.environ.get("AGENT_RUNS_DIR")
         os.environ["AGENT_RUNS_DIR"] = self.env["AGENT_RUNS_DIR"]
         try:
@@ -67,7 +70,8 @@ class DetachTest(unittest.TestCase):
         done = self.until("pass")
         self.assertEqual(done["pr_url"], "https://example.test/pr/1")
         self.assertTrue(os.path.exists(self.marker))
-        self.assertIn("checked", open(self.log).read())
+        with open(self.log) as f:
+            self.assertIn("checked", f.read())
 
     def test_fail_skips_pr(self):
         self.start(["sh", "-c", "exit 3"])
@@ -78,7 +82,10 @@ class DetachTest(unittest.TestCase):
         rec = self.start(["sh", "-c", "sleep 30"])
         os.killpg(rec["pid"], signal.SIGKILL)
         time.sleep(0.3)
-        self.assertEqual(self.read()["state"], "died")
+        rec = self.read()
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec["state"], "died")
 
     def test_waiter_wakes_on_finished_check(self):
         self.start(["sh", "-c", "sleep 1"])
@@ -107,7 +114,7 @@ class DetachTest(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 8, p.stderr)
 
-    def wait(self, *args, timeout=30):
+    def wait(self, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-m", "agentkit.cli.check_detach", "wait", *args],
             cwd=self.dir,
@@ -146,7 +153,13 @@ class DetachTest(unittest.TestCase):
         os.makedirs(chains)
         with open(os.path.join(chains, "C.json"), "w") as f:
             json.dump(
-                {"id": "C", "state": "RUNNING", "pid": chain.pid, "repo": cd.repo_key(self.dir), "started": cd._now()},
+                {
+                    "id": "C",
+                    "state": "RUNNING",
+                    "pid": chain.pid,
+                    "repo": cd.repo_key(self.dir),
+                    "started": datetime.datetime.now(datetime.UTC).isoformat(),
+                },
                 f,
             )
         self.env["AGENT_CHAIN_WAIT_POLL_SECONDS"] = "3"
@@ -164,7 +177,7 @@ class DetachTest(unittest.TestCase):
         out, err = waiter.communicate(timeout=30)
         self.assertIn("T check pass", out, err)
 
-    def _chain(self, state):
+    def _chain(self, state: str) -> None:
         chains = os.path.join(self.dir, "runs", "chains")
         os.makedirs(chains, exist_ok=True)
         with open(os.path.join(chains, "T.json"), "w") as f:
