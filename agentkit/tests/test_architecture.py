@@ -1,4 +1,5 @@
 """Architecture rules (docs/ARCHITECTURE.md) as a ratchet, plus fixture-tree proofs of each check."""
+
 import copy
 import os
 import tempfile
@@ -15,7 +16,7 @@ def _write(root, rel, text):
 
 
 def _base():
-    return {"file_lines": {}, "func_lines": {}, "heredocs": {}, "lib_files": []}
+    return {"file_lines": {}, "func_lines": {}, "heredocs": {}, "noqa": {}, "lib_files": []}
 
 
 def _run(root, base):
@@ -97,37 +98,14 @@ class TestFixtures(unittest.TestCase):
         fails, _ = _run(self.root, _base())
         self.assertTrue(any("import cycle" in f for f in fails), fails)
 
-    def test_layer_rule_fails(self):
-        for p in ("agentkit/__init__.py", "agentkit/chain/__init__.py", "agentkit/adapters/__init__.py"):
-            _write(self.root, p, "")
-        _write(self.root, "agentkit/chain/x.py", "from agentkit.adapters import y\n")
-        _write(self.root, "agentkit/adapters/y.py", "")
-        fails, _ = _run(self.root, _base())
-        self.assertTrue(any("layer rule" in f and "chain" in f for f in fails), fails)
-
-    def test_feature_cannot_import_another_feature(self):
-        for p in ("agentkit/__init__.py", "agentkit/chain/__init__.py", "agentkit/task/__init__.py"):
-            _write(self.root, p, "")
-        _write(self.root, "agentkit/chain/x.py", "from agentkit.task import y\n")
-        _write(self.root, "agentkit/task/y.py", "")
-        fails, _ = _run(self.root, _base())
-        self.assertTrue(
-            any("agentkit.chain.x (chain) must not import agentkit.task" in f for f in fails), fails
-        )
-
-    def test_production_importing_tests_fails_before_allowed_lookup(self):
-        _write(self.root, "agentkit/__init__.py", "")
-        _write(self.root, "agentkit/foo.py", "import agentkit.tests.x\n")
-        _write(self.root, "agentkit/tests/__init__.py", "")
-        _write(self.root, "agentkit/tests/x.py", "")
-        fails, _ = _run(self.root, _base())
-        self.assertTrue(
-            any("agentkit.foo must not import tests (agentkit.tests.x)" in f for f in fails), fails
-        )
-
     def test_missing_packages_pass(self):
         _write(self.root, "agentkit/__init__.py", "")
         self.assertEqual(_run(self.root, _base())[0], [])
+
+    def test_new_noqa_fails_and_shrink_lowers(self):
+        _write(self.root, "agentkit/m.py", "x = 1  # noqa: E501\n")
+        fails, _ = _run(self.root, _base())
+        self.assertTrue(any("noqa: agentkit/m.py = 1" in f for f in fails), fails)
 
     def test_shrink_passes_with_hint_and_rewrite_lowers(self):
         _write(self.root, "agentkit/big.py", "x = 1\n" * 810)

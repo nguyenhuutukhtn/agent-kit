@@ -22,8 +22,13 @@ Enforced by `agentkit/tests/test_architecture.py` (AK-arch-guard): a rule marked
    from the declaration. *(target)*
 6. **Unit tests first, e2e as smoke.** Every decision function has a stdlib `unittest` test with fake ports (no sleeps,
    no real processes). Bash e2e suites stay as ~30-40 smoke cases. *(target; runner now: `bash test/unit.sh`)*
-7. **Stdlib only.** No new runtime or test dependency. Python >= 3.10. Bash entry points stay bash 3.2-safe (macOS).
-   *(now)*
+7. **Coding standards are tool-enforced.** Python >= 3.11 (`pyproject.toml`); runtime deps psutil, pathspec,
+   filelock, pydantic and tomlkit (pinned by `uv.lock`); ruff, basedpyright, import-linter, shellcheck and shfmt
+   are configured in `pyproject.toml`, `.shellcheckrc` and `.editorconfig` (see `docs/install.md` "Coding
+   standards"); the release venv that uses them is V1b. Legacy findings are ratcheted without editing legacy
+   files: ruff per-file-ignores plus a `ruff format` exclude, a basedpyright baseline, and legacy-shell exclusions in `pyproject.toml`. The custom
+   arch guard keeps only file/function size, heredoc, `lib/` freeze and noqa ratchet checks. Bash entry points
+   stay bash 3.2-safe (macOS). *(now)*
 
 ## Layout
 

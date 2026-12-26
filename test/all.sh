@@ -29,6 +29,7 @@ else
     suites=$(cat <<'SUITES'
 unit	bash test/unit.sh
 qc-refactor-r3-consumer	bash test/qc-refactor-r3-consumer.sh
+qc-pkg-uv-consumer	bash test/qc-pkg-uv-consumer.sh
 installed-smoke	bash test/installed-smoke.sh
 contract	bash test/contract.sh
 pm-guard	bash test/pm-guard.sh
@@ -47,6 +48,7 @@ ci	bash test/ci.sh
 forge	bash test/forge.sh
 hostlock	bash test/hostlock.sh
 static	bash test/static.sh
+static-full	bin/agent-kit static --full --require
 cache	bash test/cache.sh
 task-ws	bash test/task-ws.sh
 gitlab	bash test/gitlab.sh
