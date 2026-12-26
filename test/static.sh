@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Offline tests for `agent-kit static` using fake tool binaries on PATH.
 export AGENT_KIT_JAIL=off
 set -uo pipefail
