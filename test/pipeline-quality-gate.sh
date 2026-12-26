@@ -260,8 +260,12 @@ for bad in ("Impact: none\n", "VERDICT: PASS\n", "Impact: none\nVERDICT: PASS\nt
     assert quality.parse_quality_output(bad)['verdict'] == 'MISSING', bad
 assert quality.parse_quality_output("a.py:1 — BLOCK: bad\n")['verdict'] == 'MISSING'
 assert quality.parse_quality_output("a.py:1 — BLOCK: bad\nImpact: none\nVERDICT: FIX\n")['verdict'] == 'FIX'
+usage = "usage: model=deepseek provider=deepseek requests=1 prompt=10 cached=0 hit=0.0% miss=10 output=5 reasoning=0\n"
+assert quality.parse_quality_output("Impact: none\nVERDICT: PASS\n" + usage)['verdict'] == 'PASS'
+assert quality.parse_quality_output("Impact: none\nVERDICT: FIX\n\n" + usage + "\n")['verdict'] == 'FIX'
+assert quality.parse_quality_output("Impact: none\nVERDICT: PASS\n" + usage + "prose after verdict\n")['verdict'] == 'MISSING'
 PYQ18
-ok "quality review: PASS needs last-line VERDICT and Impact section; otherwise MISSING" "$q18_ok"
+ok "quality review: verdict before trailing usage line; PASS needs VERDICT and Impact, otherwise MISSING" "$q18_ok"
 
 qg_repo
 printf 'pre = 0\nl1 = 1\nl2 = 2\nl3 = 3\nl4 = 4\n' > "$T/qg/copy.py"
