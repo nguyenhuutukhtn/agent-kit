@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # QC regression: consumers outside the refactor's Owns (lib/chain_registry.py, installed copy) keep working.
 export AGENT_KIT_JAIL=off
 set -uo pipefail
