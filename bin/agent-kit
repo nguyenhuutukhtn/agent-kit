@@ -193,7 +193,7 @@ fi
 
 if [[ "${1:-}" == "static" ]]; then
     shift
-    exec python3 "$LIB/static_check.py" "$@"
+    PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" exec python3 -m agentkit.cli.static_check "$@"
 fi
 if [[ "${1:-}" == "config" ]]; then
     shift

@@ -41,7 +41,7 @@ git -C "$R" rm -q gone.sh; rm -f "$R/gone.sh"
 
 run() { # run <path-prefix> args... ; sets OUT and RC
     local pp=$1; shift
-    OUT=$(cd "$R" && PATH="$pp" AGENT_KIT_MODELS="$T/none" python3 "$HERE/lib/static_check.py" "$@" 2>&1); RC=$?
+    OUT=$(cd "$R" && PATH="$pp" AGENT_KIT_MODELS="$T/none" PYTHONPATH="$HERE" python3 -m agentkit.cli.static_check "$@" 2>&1); RC=$?
 }
 FP="$T/fake:$PATH"
 
@@ -148,7 +148,7 @@ ok bad-base-full-rc "$RC" 0
 
 # workspace mode is not supported
 W=$T/ws; mkdir -p "$W"; printf '[workspace]\nrepos = []\n' > "$W/.agent-kit.toml"
-OUT=$(cd "$W" && PATH="$FP" AGENT_KIT_MODELS="$T/none" python3 "$HERE/lib/static_check.py" 2>&1); RC=$?
+OUT=$(cd "$W" && PATH="$FP" AGENT_KIT_MODELS="$T/none" PYTHONPATH="$HERE" python3 -m agentkit.cli.static_check 2>&1); RC=$?
 ok workspace-rc "$RC" 2
 has workspace-msg "$OUT" "static: run inside a repository (workspace mode not supported yet)"
 

@@ -10,7 +10,12 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# config.py is a legacy lib/ module; lib/ sits beside agentkit/ in the repo and in the installed layout.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+for _dir in (os.environ.get("AGENT_KIT_LIB", ""), os.path.join(_ROOT, "lib")):
+    if _dir and os.path.isfile(os.path.join(_dir, "config.py")):
+        sys.path.insert(0, _dir)
+        break
 import config as cfg  # noqa: E402
 
 USAGE = "usage: agent-kit static [--base <ref>] [--files <path>...] [--full] [--json]"
