@@ -13,7 +13,7 @@
   "lib/chain-loop.sh::chain_flow_loop": 321,
   "lib/chain_registry.py::wait": 133,
   "lib/ci.py::main": 194,
-  "lib/close.py::pm_usage": 137,
+  "lib/close.py::pm_usage": 125,
   "lib/config.py::load_full": 136,
   "lib/config.py::snapshot_manifest": 122,
   "lib/prcomments.py::main": 132,

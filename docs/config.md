@@ -366,7 +366,8 @@ The scorecard record is `{"date", "task", "size", "result", "note", "runs": [<le
 {"requests", "prompt", "cached", "output", "by_provider": {"<provider>": {"prompt", "cached"}}},
 "pm": <PM usage or null>, "closed_at": <ISO time>}`; `prompt` is normalized input tokens and provider entries
 retain first-seen order. `size` is `-` when `--size` was not given. PM usage includes the transcript source,
-window, request and token counts, and request, input and output totals by model.
+window, request and token counts, and request, input and output totals by model and by Claude account
+(`~/.claude`, `~/.claude-*`, `CLAUDE_CONFIG_DIR`). `agent-kit pm-usage [--weeks N]` summarizes it per ISO week.
 
 ## Brief lint and Verify runner
 

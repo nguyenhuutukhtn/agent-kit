@@ -291,8 +291,55 @@ def parse_iso(value):
     return parsed
 
 
+def claude_roots():
+    """(account, projects dir) for every Claude config dir; AGENT_CLAUDE_PROJECTS overrides."""
+    override = os.environ.get("AGENT_CLAUDE_PROJECTS")
+    if override:
+        return [("override", override)]
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(home, ".claude")]
+    try:
+        dirs += sorted(os.path.join(home, n) for n in os.listdir(home) if n.startswith(".claude-"))
+    except OSError:
+        pass
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        dirs.append(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]))
+    roots, seen = [], set()
+    for d in dirs:
+        real = os.path.realpath(d)
+        projects = os.path.join(real, "projects")
+        if real in seen or not os.path.isdir(projects):
+            continue
+        seen.add(real)
+        roots.append((os.path.basename(real), projects))
+    return roots
+
+
+def walk_accounts(roots):
+    for account, root in roots:
+        for directory, _, files in os.walk(root):
+            yield account, directory, files
+
+
+def add_usage(result, account, model, incoming, output, read, write):
+    """Add one request to the totals, the model bucket and (Claude only) the account bucket."""
+    buckets = [result, result["by_model"].setdefault(model, {"requests": 0, "input": 0, "output": 0})]
+    if account is not None:
+        acct = result["by_account"].setdefault(
+            account, {"requests": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+        acct["cache_read"] += read
+        acct["cache_write"] += write
+        buckets.append(acct)
+    for values in buckets:
+        values["requests"] += 1
+        values["input"] += incoming
+        values["output"] += output
+    result["cache_read"] += read
+    result["cache_write"] += write
+
+
 def pm_usage(scorecard_path, records, cwd, since_override, until):
-    root = os.environ.get("AGENT_CLAUDE_PROJECTS", os.path.expanduser("~/.claude/projects"))
+    roots = claude_roots()
     codex_root = os.environ.get("AGENT_CODEX_SESSIONS", os.path.expanduser("~/.codex/sessions"))
     try:
         if since_override:
@@ -322,9 +369,9 @@ def pm_usage(scorecard_path, records, cwd, since_override, until):
         target = os.path.realpath(cwd)
         result = {"source": "claude-transcript", "since": since.isoformat(), "until": until,
                   "requests": 0, "input": 0, "cache_read": 0, "cache_write": 0,
-                  "output": 0, "by_model": {}}
+                  "output": 0, "by_model": {}, "by_account": {}}
         seen = set()
-        for directory, _, files in os.walk(root):
+        for account, directory, files in walk_accounts(roots):
             for name in files:
                 if not name.endswith(".jsonl"):
                     continue
@@ -361,13 +408,7 @@ def pm_usage(scorecard_path, records, cwd, since_override, until):
                             incoming = ledger_number(usage, "input_tokens") + read + write
                             output = ledger_number(usage, "output_tokens")
                             model = str(message.get("model") or "-")
-                            model_totals = result["by_model"].setdefault(model, {"requests": 0, "input": 0, "output": 0})
-                            for values in (result, model_totals):
-                                values["requests"] += 1
-                                values["input"] += incoming
-                                values["output"] += output
-                            result["cache_read"] += read
-                            result["cache_write"] += write
+                            add_usage(result, account, model, incoming, output, read, write)
                 except OSError:
                     continue
         claude_requests = result["requests"]
@@ -413,13 +454,7 @@ def pm_usage(scorecard_path, records, cwd, since_override, until):
                             write = ledger_number(usage, "cache_write_input_tokens")
                             incoming = ledger_number(usage, "input_tokens")
                             output = ledger_number(usage, "output_tokens")
-                            model_totals = result["by_model"].setdefault(model, {"requests": 0, "input": 0, "output": 0})
-                            for values in (result, model_totals):
-                                values["requests"] += 1
-                                values["input"] += incoming
-                                values["output"] += output
-                            result["cache_read"] += read
-                            result["cache_write"] += write
+                            add_usage(result, None, model, incoming, output, read, write)
                 except (OSError, UnicodeError):
                     continue
         if result["requests"] > claude_requests:

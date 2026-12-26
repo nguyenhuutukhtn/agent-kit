@@ -600,6 +600,48 @@ import json, sys
 assert [x for x in map(json.loads, open(sys.argv[1])) if x.get("task") == "PM-NULL"][-1]["pm"] is None
 PYPM
 
+# Multi-account PM usage: two config dirs, dedupe with CLAUDE_CONFIG_DIR, weekly summary.
+result "close pm reads two accounts, dedupes CLAUDE_CONFIG_DIR, weekly summary" python3 - "$HERE" "$T" "$REPO" <<'PYPM'
+import datetime, json, os, subprocess, sys
+here, base, repo = sys.argv[1:]
+sys.path.insert(0, os.path.join(here, "lib"))
+import importlib.util
+spec = importlib.util.spec_from_file_location("close_acc", os.path.join(here, "lib", "close.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+home = os.path.join(base, "acc-home"); os.makedirs(home)
+now = datetime.datetime.now(datetime.timezone.utc)
+for name, ident in ((".claude", "m1"), (".claude-b", "m2")):
+    d = os.path.join(home, name, "projects", "p"); os.makedirs(d)
+    with open(os.path.join(d, "s.jsonl"), "w") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": (now - datetime.timedelta(seconds=5)).isoformat(), "cwd": repo,
+            "message": {"id": ident, "model": "opus", "usage": {"input_tokens": 1, "output_tokens": 7}}}) + "\n")
+os.makedirs(os.path.join(home, ".claude-empty"))  # no projects/: ignored
+env = {k: v for k, v in os.environ.items() if k != "AGENT_CLAUDE_PROJECTS"}
+os.environ.clear(); os.environ.update(env)
+os.environ["HOME"] = home
+for cfg in ("", os.path.join(home, ".claude-b")):
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    if cfg: os.environ["CLAUDE_CONFIG_DIR"] = cfg
+    names = [a for a, _ in m.claude_roots()]
+    assert names == [".claude", ".claude-b"], names
+    p = m.pm_usage(os.path.join(base, "none.jsonl"), [], repo, (now - datetime.timedelta(seconds=60)).isoformat(), now.isoformat())
+    assert p["requests"] == 2 and p["output"] == 14, p
+    assert set(p["by_account"]) == {".claude", ".claude-b"} and p["by_account"][".claude-b"]["output"] == 7, p
+sc = os.path.join(base, "week.jsonl")
+with open(sc, "w") as f:
+    f.write(json.dumps({"task": "a", "closed_at": "2026-12-22T10:00:00+00:00", "pm": {"requests": 3, "input": 100, "cache_read": 5, "cache_write": 5, "output": 40}}) + "\n")
+    f.write(json.dumps({"task": "b", "closed_at": "2026-12-23T10:00:00+00:00", "pm": None}) + "\n")
+    f.write(json.dumps({"task": "c", "closed_at": "2026-12-15T10:00:00+00:00"}) + "\n")
+    f.write(json.dumps({"task": "d", "date": "2026-12-16", "result": "pass"}) + "\n")
+    f.write("garbage\n")
+out = subprocess.run([sys.executable, "-m", "agentkit.cli.pm_usage", "--scorecard", sc], cwd=here, capture_output=True, text=True, check=True).stdout
+rows = {l.split()[0]: l.split() for l in out.splitlines()[1:]}
+assert rows["2026-W52"][1:3] == ["2", "1"] and rows["2026-W52"][-1] == "40", out
+assert rows["2026-W51"][-1] == "unknown", out
+assert rows["2026-W51"][1:3] == ["2", "2"], out  # legacy `date`-only record counted as unknown
+one = subprocess.run([sys.executable, "-m", "agentkit.cli.pm_usage", "--scorecard", sc, "--weeks", "1"], cwd=here, capture_output=True, text=True).stdout
+assert "W51" not in one and "W52" in one, one
+PYPM
 result "close pm skips invalid windows and unreadable transcripts" python3 - "$HERE/lib/close.py" "$T" "$REPO" <<'PYPM'
 import builtins, datetime, importlib.util, json, os, sys
 from unittest.mock import patch
