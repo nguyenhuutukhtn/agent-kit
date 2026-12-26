@@ -188,13 +188,14 @@ wait
 
 # Docs-only Verify runs without the heavy lock even while another holder keeps it
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\ntest -s brief.md\n```\n' > brief.md
-reset
-AGENT_HOSTLOCK_CLASS=x AGENT_HOSTLOCK_LABEL=holder python3 "$HL" run heavy -- bash -c "echo holder >> '$T/order'; sleep 6" 2>/dev/null &
+reset; rm -f "$T/docs-done"
+# holder keeps the lock until the chain returns (bounded at 120 s), then marks that it released
+AGENT_HOSTLOCK_CLASS=x AGENT_HOSTLOCK_LABEL=holder python3 "$HL" run heavy -- bash -c "echo holder >> '$T/order'; n=0; while [[ ! -e '$T/docs-done' && \$n -lt 1200 ]]; do sleep 0.1; n=\$((n + 1)); done; echo released >> '$T/order'" 2>/dev/null &
 waitfor "$T/order"
-start=$SECONDS
 AGENT_CHAIN_VERIFY_SECONDS=2 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1
 check "docs-only Verify: passes while the heavy lock is held" "$(grep -c 'Verify PASS: test -s brief.md' build/logs/task.chain.md)" 1
 check "docs-only Verify: no lock wait" "$(grep -c 'Verify lock wait\|BLOCKED' build/logs/task.chain.md)" 0
-check "docs-only Verify: finished before the holder released" "$((SECONDS - start < 6 ? 1 : 0))" 1
+check "docs-only Verify: finished while the holder still held the lock" "$(grep -c '^released$' "$T/order")" 0
+touch "$T/docs-done"
 wait
 exit $((fails > 0))
