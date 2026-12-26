@@ -1,0 +1,3 @@
+# agent-kit default shellcheck settings (used only when the repo has no .shellcheckrc).
+shell=bash
+disable=SC1090,SC1091
