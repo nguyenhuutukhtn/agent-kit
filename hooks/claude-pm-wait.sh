@@ -4,10 +4,11 @@ SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 LIB="$SCRIPT_DIR/../lib"
 [[ -f "$LIB/chain_registry.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 { AGENT_KIT_LIB_DIR="$LIB" python3 -c '
-import json, os, subprocess, sys
+import json, os, select, subprocess, sys, time
 sys.path.insert(0, os.environ["AGENT_KIT_LIB_DIR"])
+from hook_stdin import read_stdin
 try:
-    p = json.loads(sys.stdin.read() or "{}")
+    p = json.loads(read_stdin() or "{}")
     if p.get("hook_event_name") != "Stop" or p.get("stop_hook_active") is True: sys.exit(0)
     cwd = p.get("cwd") or os.getcwd()
     try:

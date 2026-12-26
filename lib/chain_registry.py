@@ -23,6 +23,9 @@ import pipeline
 import runstatus
 import safefile
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentkit import chain_watch  # noqa: E402
+
 DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
 
 
@@ -433,10 +436,7 @@ def wait(args):
     if every != (not args) or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
         return usage()
     watched = []
-    if every:
-        # --all watches this repo's non-terminal chains plus terminal ones (re)launched since the wait
-        # began; old terminal records are never watched, so --new only needs to be accepted.
-        new = False
+    new = new and not every  # --all never watches old terminal records, so --new is moot
     began = now()
     # `--new` after a relaunch: a terminal record that started well before this wait belongs to the
     # previous run. Treat it as not registered until a newer record replaces it.
@@ -455,13 +455,10 @@ def wait(args):
             return False
         started = record.get('started')
         if ident not in first_terminal:
-            try:
-                moment = datetime.datetime.fromisoformat(started)
-            except (ValueError, TypeError):
+            moment = chain_watch.parse_time(started)
+            if moment is None:
                 first_terminal[ident] = None
                 return True
-            if moment.tzinfo is None:
-                moment = moment.replace(tzinfo=datetime.timezone.utc)
             if moment >= fresh_cutoff:
                 exempt.add(ident)
                 return False
@@ -473,38 +470,14 @@ def wait(args):
         exempt.add(ident)
         return False
     deadline = time.monotonic() + minutes * 60
-    try:
-        register_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS', '60'))
-        if not math.isfinite(register_seconds):
-            register_seconds = 60
-    except ValueError:
-        register_seconds = 60
-    try:
-        poll_seconds = float(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS', '2'))
-        if not math.isfinite(poll_seconds) or poll_seconds <= 0:
-            poll_seconds = 2
-    except ValueError:
-        poll_seconds = 2
+    register_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS'), 60)
+    poll_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS'), 2, positive=True)
     register_deadline = time.monotonic() + max(0, register_seconds)
-    initial = [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
-    if every:
-        initial = repo_chains()
+    initial = repo_chains() if every else [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
     seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
         if every:
-            for rec in repo_chains(persist_dead=True):
-                if rec['id'] in watched or rec['state'].startswith('READY'):
-                    continue
-                if rec['state'].startswith('NEEDS-PM'):
-                    try:
-                        moment = datetime.datetime.fromisoformat(rec.get('started'))
-                        if moment.tzinfo is None:
-                            moment = moment.replace(tzinfo=datetime.timezone.utc)
-                    except (ValueError, TypeError):
-                        continue
-                    if moment < fresh_cutoff:
-                        continue
-                watched.append(rec['id'])
+            watched += [r['id'] for r in repo_chains(persist_dead=True) if r['id'] not in watched and chain_watch.should_watch(r, fresh_cutoff)]
             args = list(watched)
             if not args:
                 if time.monotonic() >= register_deadline:
@@ -584,40 +557,19 @@ def wait(args):
 
 def repo_chains(persist_dead=False):
     """Chain records whose root belongs to the current repo/workspace."""
-    here = os.path.realpath(os.getcwd())
-    try:
-        top = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], stderr=subprocess.DEVNULL, text=True).strip()
-        here = os.path.realpath(top) or here
-    except (OSError, subprocess.CalledProcessError):
-        pass
-    common = None
-    try:
-        common = os.path.realpath(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], stderr=subprocess.DEVNULL, text=True).strip())
-    except (OSError, subprocess.CalledProcessError):
-        pass
+    def git(*cmd):
+        try:
+            return os.path.realpath(subprocess.check_output(['git', *cmd], stderr=subprocess.DEVNULL, text=True).strip())
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    here = git('rev-parse', '--show-toplevel') or os.path.realpath(os.getcwd())
+    common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
     try:
         names = sorted(os.listdir(DIRECTORY))
     except FileNotFoundError:
         return []
-    out = []
-    for name in names:
-        if not is_chain_record_file(name):
-            continue
-        rec = read(os.path.join(DIRECTORY, name), persist_dead=persist_dead)
-        if not rec or not isinstance(rec.get('state'), str) or not isinstance(rec.get('id'), str):
-            continue
-        if common and isinstance(rec.get('repo'), str) and os.path.realpath(rec['repo']) == common:
-            out.append(rec)
-            continue
-        paths = [rec.get('root'), rec.get('logs_root')] + list(rec.get('roots') or [])
-        for path in paths:
-            if not isinstance(path, str):
-                continue
-            real = os.path.realpath(path)
-            if real == here or real.startswith(here + os.sep) or here.startswith(real + os.sep):
-                out.append(rec)
-                break
-    return out
+    recs = [read(os.path.join(DIRECTORY, n), persist_dead=persist_dead) for n in names if is_chain_record_file(n)]
+    return [r for r in recs if chain_watch.in_repo(r, here, common)]
 
 
 def live_records():

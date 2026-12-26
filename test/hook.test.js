@@ -147,6 +147,7 @@ test('stdin that stays open is bounded and leaves no child', async () => {
   const subDir = tmp(); const pmDir = tmp();
   assert.strictEqual(await openStdin(HOOK, subDir), 0);
   assert.strictEqual(await openStdin(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), pmDir), 0);
+  assert.strictEqual(await openStdin(path.join(__dirname, '..', 'hooks', 'claude-pm-wait.sh'), tmp()), 0);
   assert.strictEqual(fs.readFileSync(path.join(subDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
   assert.strictEqual(fs.readFileSync(path.join(pmDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
 });
