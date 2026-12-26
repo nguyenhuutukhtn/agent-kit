@@ -1,9 +1,11 @@
 """Worker registry: one row per launcher name. Adding a provider = one adapter module + one row here."""
 from agentkit.adapters.workers.base import Row
+from agentkit.adapters.workers.claude import ClaudeProvider
 from agentkit.adapters.workers.deepseek import DeepseekProvider
 from agentkit.adapters.workers.qwen import QwenProvider
 
 ROWS = {
+    "claude": Row(ClaudeProvider, agent="claude"),
     "deepseek": Row(DeepseekProvider, agent="deepseek"),
     # glm = deepcode with a preset model; failover attempts re-run agent-deepseek, as the old exec did.
     "glm": Row(DeepseekProvider, agent="glm", env=(("AGENT_DEEPSEEK_AGENT", "glm"), ("AGENT_RUN_AGENT", "glm")),

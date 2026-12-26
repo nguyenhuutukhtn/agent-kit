@@ -97,27 +97,37 @@ class FakeLogs:
 
 
 class FakeStore:
-    def __init__(self):
-        self.records = {}
+    base: str
 
-    def run_path(self, run_id):
-        return "/runs/%s.run.json" % run_id
+    def __init__(self) -> None:
+        self.records: dict[str, dict[str, object]] = {}
+        self.base = "/runs"
 
-    def load_run(self, run_id):
-        return RunRecord(self.records.get(run_id, {}))
+    def run_path(self, run_id: str) -> str:
+        return os.path.join(self.base, run_id + ".run.json")
+
+    def load_run(self, run_id: str) -> RunRecord:
+        return RunRecord(dict(self.records.get(run_id, {})))
 
 
 class Harness:
     """One launcher invocation against fakes. lib_files: helper scripts that 'exist' under <script_root>/lib."""
 
-    def __init__(self, lib_files=("safefile.py", "usage.py", "ledger.py", "provider.py", "models.py", "tokencap.py"),
-                 env=None):
+    def __init__(self, lib_files: tuple[str, ...] = ("safefile.py", "usage.py", "ledger.py", "provider.py",
+                                                      "models.py", "tokencap.py", "quota.py"),
+                 env: dict[str, str] | None = None):
         self.tmp = tempfile.mkdtemp(prefix="ak-worker-test.")
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.tmp, "lib"))
         os.makedirs(self.home)
+        source_lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
         for name in lib_files:
-            open(os.path.join(self.tmp, "lib", name), "w").close()
+            source = os.path.join(source_lib, name)
+            target = os.path.join(self.tmp, "lib", name)
+            if os.path.isfile(source):
+                shutil.copyfile(source, target)
+            else:
+                open(target, "w").close()
         self.runner, self.clock, self.logs, self.store = FakeRunner(), FakeClock(), FakeLogs(), FakeStore()
         self.out, self.err = io.StringIO(), io.StringIO()
         self.env = {"HOME": self.home, "PATH": "/nonexistent", "AGENT_KIT_NO_ADDENDUM": "1"}

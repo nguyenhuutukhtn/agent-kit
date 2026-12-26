@@ -38,5 +38,5 @@ PY
 python3 "$HERE/lib/pipeline.py" render-prompt review "$HERE" "$T/review.prompt" "$T/ctx.json"
 ok "reviewer prompt names the outside files" "$(grep -c 'outside Owns: lib/b.py' "$T/review.prompt")" "1"
 ok "coder prompt: edit outside Owns without asking, report line" "$(grep -c 'outside Owns too, without asking.*Outside Owns:' "$HERE/share/prompts/code")" "1"
-ok "claude coder rules: no question for outside edits" "$(grep -c "Treat Owns as a planning hint (edit outside it without asking" "$HERE/bin/agent-claude")" "1"
+ok "claude coder rules: no question for outside edits" "$(grep -c "Treat Owns as a planning hint (edit outside it without asking" "$HERE/agentkit/adapters/workers/claude.py")" "1"
 exit "$failed"

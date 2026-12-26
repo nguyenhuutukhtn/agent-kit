@@ -23,7 +23,6 @@
  "heredocs": {
   "bin/agent-agy": 14,
   "bin/agent-chain": 8,
-  "bin/agent-claude": 3,
   "bin/agent-codex": 4,
   "bin/agent-kit": 4,
   "bin/agent-notify": 2,

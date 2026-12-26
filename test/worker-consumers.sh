@@ -2,7 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Regression: consumers outside the worker core (run.json readers, agent-route, agent-task close) accept the
-# run.json and usage ledger written by the shared worker flow and its deepseek/glm/qwen adapters.
+# run.json and usage ledger written by the shared worker flow and its deepseek/glm/qwen/claude adapters.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -28,7 +28,7 @@ pm_dir = "docs"
 briefs_dir = "docs/tasks"
 attribution = "none"
 [agents]
-allowed = ["deepseek", "glm", "qwen"]
+allowed = ["deepseek", "glm", "qwen", "claude"]
 TOML
 printf '# Token log\n\n| Date | Task | Agent/model (effort) | Quota delta | Notes |\n| --- | --- | --- | --- | --- |\n' >"$REPO/docs/token_log.md"
 printf '{"env":{"BASE_URL":"https://api.example.test/v1","API_KEY":"sk-secret"}}' >"$HOME/.deepcode/settings.json"
@@ -49,6 +49,12 @@ printf 'fake deepcode answer\n'
 EOF
 printf '#!/usr/bin/env bash\nprintf "fake qwen answer\\n"\n' >"$BIN/qwen"
 chmod +x "$BIN/deepcode" "$BIN/qwen"
+cat >"$BIN/claude" <<'EOF'
+#!/usr/bin/env bash
+[[ ${1:-} != --version ]] || { echo fake; exit 0; }
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"claude consumer regression","session_id":"qc-claude-session","num_turns":1,"usage":{"input_tokens":12,"cache_read_input_tokens":4,"output_tokens":3},"modelUsage":{"claude-test":{"requests":1}}}'
+EOF
+chmod +x "$BIN/claude"
 export PATH="$BIN:$HERE/bin:/usr/bin:/bin"
 FAIL=0
 result() {
@@ -131,5 +137,35 @@ assert record["launcher"] == "agent-deepseek" and record["model"] == "zai-org/gl
 assert record["status"] == "exit 0", record
 PY
 result "agent-status renders the glm run.json record" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-GLM 2>&1)" = "QC-GLM exit 0"' sh "$AGENT_RUNS_DIR" "$HERE"
+
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-claude" QC-CLAUDE --minutes 5 "claude consumer prompt" >/dev/null 2>&1)
+claude_status=$?
+result "claude run.json and ledger remain readable by outside consumers" python3 - "$AGENT_RUNS_DIR/QC-CLAUDE.run.json" "$REPO/build/logs/QC-CLAUDE.usage.jsonl" "$claude_status" <<'PY'
+import json, sys
+record_path, ledger_path, status = sys.argv[1:]
+assert status == "0", status
+record = json.load(open(record_path))
+assert record["id"] == "QC-CLAUDE" and record["agent"] == "claude", record
+assert record["launcher"] == "agent-claude" and record["status"] == "exit 0", record
+assert record["usage"]["prompt"] == 16 and record["usage"]["output"] == 3, record["usage"]
+lines = [json.loads(line) for line in open(ledger_path) if line.strip()]
+assert len(lines) == 1 and lines[0]["usage"]["prompt"] == 16 and lines[0]["usage"]["output"] == 3, lines
+PY
+result "agent-status renders the claude run.json record" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-CLAUDE 2>&1)" = "QC-CLAUDE exit 0"' sh "$AGENT_RUNS_DIR" "$HERE"
+
+# PM close must aggregate the claude adapter's ledger and mark its run record closed.
+claude_close_out=$(cd "$REPO" && agent-task close QC-CLAUDE --size S --result pass --note "claude consumer regression" 2>&1)
+claude_close_status=$?
+result "agent-task close consumes claude usage and closes its run record" python3 - "$REPO/docs/scorecard.jsonl" "$AGENT_RUNS_DIR/QC-CLAUDE.run.json" "$claude_close_status" "$claude_close_out" <<'PY'
+import json, sys
+score_path, record_path, status, out = sys.argv[1:]
+assert status == "0", (status, out)
+entries = [json.loads(line) for line in open(score_path) if line.strip()]
+entry = next(row for row in entries if row["task"] == "QC-CLAUDE")
+assert entry["task"] == "QC-CLAUDE" and entry["totals"]["prompt"] == 16 and entry["totals"]["output"] == 3, entry
+record = json.load(open(record_path))
+assert record.get("closed"), record
+assert "1 runs" in out, out
+PY
 
 exit "$FAIL"
