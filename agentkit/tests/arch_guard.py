@@ -5,6 +5,7 @@ Rewrite the baseline to the current (lower) numbers, never raising one:
 """
 
 import ast
+import importlib
 import json
 import os
 import re
@@ -296,18 +297,69 @@ def _git_show(root: str, ref: str, path: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def ratchet_vs_base(root: str = ROOT, base_branch: str = "main") -> list[str]:
-    """Failures versus the merge-base with the base branch; [] when there is no git base to compare."""
+def _repo_config(root: str) -> dict[str, Any]:
+    lib = os.environ.get("AGENT_KIT_LIB") or os.path.join(ROOT, "lib")
+    if os.path.isfile(os.path.join(lib, "config.py")) and lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        module = importlib.import_module("config")
+    except ImportError:
+        return {}
+    try:
+        return module.load(root, "repo")
+    except (OSError, ValueError, TypeError, KeyError, module.ConfigError):
+        return {}
+
+
+def _ref_task(root: str, git: Any, prefix: str) -> str:
+    refs = git("for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads", "refs/remotes")
+    for ref in refs.splitlines():
+        marker = prefix if ref.startswith(prefix) else "/" + prefix
+        if marker not in ref:
+            continue
+        name = ref.split(marker, 1)[1]
+        if os.path.isfile(os.path.join(root, "docs", "tasks", name + ".md")):
+            return name
+    subject = git("log", "-1", "--format=%s")
+    candidate = subject.split(":", 1)[0].strip() if ":" in subject else ""
+    if candidate and os.path.isfile(os.path.join(root, "docs", "tasks", candidate + ".md")):
+        return candidate
+    return ""
+
+
+def _task_id(root: str, git: Any, prefix: str, task_id: str | None) -> str:
+    if task_id:
+        return task_id
+    env_id = os.environ.get("AGENT_TASK_ID", "").strip()
+    if env_id:
+        return env_id
+    names = [git("symbolic-ref", "--quiet", "--short", "HEAD")]
+    names += [os.environ.get(env, "").strip() for env in ("GITHUB_HEAD_REF", "GITHUB_REF_NAME", "CI_COMMIT_REF_NAME")]
+    for name in names:
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return name[len(prefix) :]
+    return _ref_task(root, git, prefix)
+
+
+def ratchet_vs_base(root: str = ROOT, base_branch: str | None = None, task_id: str | None = None) -> list[str]:
+    """Failures versus the merge-base with the base branch; an explicit skip line when no base resolves."""
 
     def git(*a: str) -> str:
         r = subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else ""
 
-    ref = git("merge-base", "HEAD", base_branch)
-    old_py = _git_show(root, ref, "pyproject.toml") if ref else None
-    if old_py is None:
-        return []
-    old_bl = _git_show(root, ref, "basedpyright-baseline.json")
+    cfg = _repo_config(root)
+    base = base_branch or str(cfg.get("repo.base_branch") or "main")
+    prefix = str(cfg.get("repo.branch_prefix") or "task/")
+    ref = ""
+    for candidate in (base, f"origin/{base}"):
+        ref = git("merge-base", "HEAD", candidate)
+        if ref:
+            break
+    if not ref:
+        return ["ratchet skipped: no base ref"]
+    old_py = _git_show(root, ref, "pyproject.toml") or ""
+    old_bl = _git_show(root, ref, "basedpyright-baseline.json") or ""
 
     def read(rel: str) -> str:
         path = os.path.join(root, rel)
@@ -317,10 +369,10 @@ def ratchet_vs_base(root: str = ROOT, base_branch: str = "main") -> list[str]:
             return f.read()
 
     cur = ratchet_measure(read("pyproject.toml"), read("basedpyright-baseline.json"))
-    brief = ""
-    branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch.startswith("task/"):
-        brief = read(f"docs/tasks/{branch[5:]}.md")
+    task = _task_id(root, git, prefix, task_id)
+    brief = read(f"docs/tasks/{task}.md") if task else ""
+    if task and not brief:
+        brief = _git_show(root, "HEAD", f"docs/tasks/{task}.md") or ""
     return ratchet_failures(cur, ratchet_measure(old_py, old_bl), ratchet_allowed(brief))
 
 

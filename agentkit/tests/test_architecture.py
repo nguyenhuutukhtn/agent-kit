@@ -2,8 +2,10 @@
 
 import copy
 import os
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from agentkit.tests import arch_guard as ag
 
@@ -13,6 +15,25 @@ def _write(root, rel, text):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def _git(root: str, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+def _commit(root: str, msg: str) -> None:
+    _git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        msg,
+    )
 
 
 def _base():
@@ -63,6 +84,67 @@ class TestRatchet(unittest.TestCase):
 
     def test_current_tree_not_above_base_branch(self):
         self.assertEqual(ag.ratchet_vs_base(), [])
+
+    def _repo(self, base: str = "main") -> str:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = td.name
+        _git(root, "init", "-q")
+        _write(root, "pyproject.toml", self.PY)
+        _write(root, "basedpyright-baseline.json", self.BL)
+        _git(root, "add", "-A")
+        _commit(root, "base")
+        _git(root, "branch", "-M", base)
+        return root
+
+    def _grow(self, root: str) -> None:
+        _write(root, "pyproject.toml", self.PY.replace('["E501"]', '["E501", "C901"]'))
+        _git(root, "add", "-A")
+        _commit(root, "grow")
+
+    def test_base_branch_from_config(self):
+        root = self._repo("dev")
+        _write(root, ".agent-kit.toml", '[repo]\nbase_branch = "dev"\n')
+        _git(root, "add", "-A")
+        _commit(root, "config")
+        _git(root, "checkout", "-q", "-b", "task/T")
+        self._grow(root)
+        fails = ag.ratchet_vs_base(root)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("C901", fails[0])
+
+    def test_missing_local_base_falls_back_to_origin(self):
+        root = self._repo("dev")
+        _write(root, ".agent-kit.toml", '[repo]\nbase_branch = "dev"\n')
+        _git(root, "add", "-A")
+        _commit(root, "config")
+        _git(root, "update-ref", "refs/remotes/origin/dev", "HEAD")
+        _git(root, "checkout", "-q", "-b", "task/T")
+        _git(root, "branch", "-D", "dev")
+        self._grow(root)
+        fails = ag.ratchet_vs_base(root)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("C901", fails[0])
+
+    def test_missing_base_reports_skip_line(self):
+        root = self._repo("topic")
+        self.assertEqual(ag.ratchet_vs_base(root), ["ratchet skipped: no base ref"])
+
+    def test_detached_head_finds_ratchet_header_from_task_id(self):
+        root = self._repo()
+        _git(root, "checkout", "-q", "-b", "task/T1")
+        _write(root, "docs/tasks/T1.md", "# T1\nOwns: `a`\nRatchet: raise allowed — migrating a\n")
+        self._grow(root)
+        _git(root, "checkout", "-q", "--detach", "HEAD")
+        _git(root, "branch", "-D", "task/T1")
+        self.assertEqual(ag.ratchet_vs_base(root, task_id="T1"), [])
+        with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "task/T1"}):
+            self.assertEqual(ag.ratchet_vs_base(root), [])
+        empty_env = {"AGENT_TASK_ID": "", "GITHUB_HEAD_REF": "", "GITHUB_REF_NAME": "", "CI_COMMIT_REF_NAME": ""}
+        with mock.patch.dict(os.environ, empty_env):
+            fails = ag.ratchet_vs_base(root)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("C901", fails[0])
 
 
 class TestFixtures(unittest.TestCase):

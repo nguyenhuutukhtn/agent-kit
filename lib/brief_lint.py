@@ -73,12 +73,7 @@ class LintError(Exception):
 
 
 def git(repo: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", repo, *args],
-        capture_output=True,
-        text=True,
-        errors="replace",
-    )
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="replace")
 
 
 class Ref:
@@ -457,7 +452,7 @@ class Linter:
                 self.split_acceptance = match.group(1).strip()
         self.check_stages(text)
         self.check_consumers(text)
-        self.findings += [("warn", "Output", m) for m in brief_lib.legacy_tooling_warnings("\n".join(section_text(unfenced(text), n) or "" for n in ("Input", "Output")))]
+        self.findings += [("warn", "Output", m) for m in legacy_tooling_warnings("\n".join(section_text(unfenced(text), n) or "" for n in ("Input", "Output")))]
         self.check_bug(text)
         self.size_reason = self.size_warning(text, size)
         self.check_owns_size(text, size)
@@ -608,8 +603,7 @@ class Linter:
         if not bug.strip():
             self.error("bug brief", "Bug header is empty")
         header_lines = [
-            line for line in header_text(text).splitlines()
-            if not line.lstrip().startswith("<!--")
+            line for line in header_text(text).splitlines() if not line.lstrip().startswith("<!--")
         ]
         if TODO_RE.search("\n".join(header_lines)):
             self.error("bug brief", "header still TODO")
@@ -754,10 +748,7 @@ class Linter:
             return
         expected = [f"{directory}/{slug}-acceptance.sh" for slug in slugs for directory in TESTER_DIRS]
         expected_str = expected[0] if len(expected) == 1 else ", ".join(expected[:-1]) + " or " + expected[-1]
-        self.error(
-            "Tester",
-            f"no acceptance script for {value} (expected {expected_str}); write none or a tester ID",
-        )
+        self.error("Tester", f"no acceptance script for {value} (expected {expected_str}); write none or a tester ID")
 
     def tester_script_exists(self, candidates: list[str]) -> bool:
         task_id = self.args.id or os.path.splitext(os.path.basename(self.args.brief))[0]
@@ -1483,6 +1474,15 @@ def parse(argv: list[str]):
         print(f"agent-brief: invalid tool: {args.tool}", file=sys.stderr)
         raise SystemExit(2)
     return args
+
+
+def legacy_tooling_warnings(body: str) -> list[str]:
+    if re.search(r"per-file-ignores|format exclude|baseline file|basedpyright-baseline\.json", body, re.I):
+        return []
+    edit = re.search(r"noqa|--fix\b|ruff format|legacy files", body, re.I)
+    if not edit or not re.search(r"\b(?:ruff|lint\w*|format\w*|basedpyright|pyright|type-?check\w*)\b", body, re.I):
+        return []
+    return [f"mentions `{edit.group(0)}` for lint/format tooling, which edits legacy files outside Owns; record the debt in tool config instead (ruff `per-file-ignores`, ruff format `exclude`, basedpyright-baseline.json) and leave legacy files untouched"]
 
 
 def main() -> int:

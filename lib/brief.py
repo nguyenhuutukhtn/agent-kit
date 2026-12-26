@@ -261,14 +261,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def legacy_tooling_warnings(body: str) -> list[str]:
-    """Warn when Input/Output plan lint/format edits to legacy files instead of recording config/baseline."""
-    if re.search(r"per-file-ignores|format exclude|baseline file", body, re.I):
-        return []
-    edit = re.search(r"noqa|--fix\b|ruff format|legacy files", body, re.I)
-    if not edit or not re.search(r"\b(?:ruff|lint\w*|format\w*|basedpyright|pyright|type-?check\w*)\b", body, re.I):
-        return []
-    return [f"mentions `{edit.group(0)}` for lint/format tooling, which edits legacy files outside Owns; record the debt in "
-            "tool config instead (ruff `per-file-ignores`, ruff format `exclude`, basedpyright-baseline.json) and leave legacy files untouched"]

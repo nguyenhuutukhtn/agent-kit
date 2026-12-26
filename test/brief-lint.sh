@@ -1439,5 +1439,12 @@ base_brief LEGACY_CFG "$HDR" "## Output
 $VERIFY_BODY"
 out=$(lint_repo LEGACY_CFG)
 ok "lint stays silent when the brief uses per-file-ignores" "$(has "$out" 'legacy files')|$(has "$out" 'mentions')|$(status_of "$out")" "no|no|0"
+base_brief LEGACY_BASELINE "$HDR" "## Output
+
+1. Record the diagnostics in basedpyright-baseline.json; do not ruff format the legacy files.
+
+$VERIFY_BODY"
+out=$(lint_repo LEGACY_BASELINE)
+ok "lint stays silent when the brief uses basedpyright-baseline.json" "$(has "$out" 'legacy files')|$(has "$out" 'mentions')|$(status_of "$out")" "no|no|0"
 
 exit "$FAIL"
