@@ -103,6 +103,7 @@ provider-failover	bash test/provider-failover.sh
 opencode	bash test/opencode.sh
 quota	bash test/quota.sh
 paseo-quota	bash test/paseo-quota.sh
+paseo-pipeline	bash test/paseo-pipeline.sh
 paseo-agy-accounts	bash test/paseo-agy-accounts.sh
 paseo-agy-wrapper	bash test/paseo-agy-wrapper.sh
 statusline	bash test/statusline.sh

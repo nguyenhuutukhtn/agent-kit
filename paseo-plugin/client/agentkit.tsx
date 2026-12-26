@@ -8,16 +8,18 @@ import { snapshotRpc, detailRpc, quotaRpc, tokensRpc } from "../shared/agentkit"
 import type { Chain, Kind, Run } from "../shared/agentkit";
 import { AnswerSheet } from "./answer";
 import { ICON, KIND_ICON as KIND_ICON_FOR } from "./icons";
-import { DANGER_TEXT, LOG, ON_STATUS, RING, STATUS, STEPS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
+import { DANGER_TEXT, LOG, NOTE_TEXT, RING, STATUS, TYPE, ago, cap, clock, buildQuota, describeError, took } from "./status";
 import { TokensSection } from "./tokens";
 import { QuotaList } from "./quota";
 import { TeamBoard } from "./team";
 import { Shots } from "./shots";
 import { Links } from "./links";
+import { Focus, Pips, PrLink, PrPill, Pill, Stepper } from "./pipeline-ui";
+import { pipelineView, recentLine } from "./pipeline";
 import { Banner, Btn, Card, Chip, Head, KindIcon, MONO, More, Row, Tag } from "./ui";
 import type { UI } from "./ui";
 
-type Item = { id: string; kind: Kind; label: string; detail: string | null; repo: string | null; when: string | null };
+type Item = { id: string; kind: Kind; label: string; detail: string | null; repo: string | null; when: string | null; pipeline?: Chain["pipeline"] };
 const useNow = (ms = 5000) => { const [now, set] = useState(Date.now()); useEffect(() => { const t = setInterval(() => set(Date.now()), ms); return () => clearInterval(t); }, [ms]); return now; };
 const page = (compact: boolean) => ({ padding: compact ? 16 : 24, gap: 24, width: "100%" as const, maxWidth: 720, alignSelf: "center" as const });
 const small = (ui: UI) => ({ fontSize: TYPE.sm, color: ui.theme.colors.foregroundMuted });
@@ -27,17 +29,6 @@ const model = (r: Run | undefined) => (r ? [r.agent, r.model].filter(Boolean).jo
 function Skeleton({ ui }: { ui: UI }) {
   const bar = (w: string | number, h: number) => ({ width: w as number, height: h, borderRadius: h / 2, backgroundColor: ui.theme.colors.surface2 });
   return <View accessibilityLabel="Loading" style={{ gap: 10 }}>{[0, 1, 2].map(i => <Card key={i} ui={ui}><View style={bar("45%", 14)} /><View style={bar("80%", 12)} /><View style={bar("100%", 4)} /></Card>)}</View>;
-}
-
-function Track({ ui, step, kind }: { ui: UI; step: number; kind: Kind }) {
-  const s = STATUS[kind];
-  return <View style={{ flexDirection: "row", gap: 4 }}>{STEPS.map((name, i) => {
-    const done = i + 1 < step, current = i + 1 === step;
-    return <View key={name} style={{ flex: 1, gap: 6 }}>
-      <View style={{ height: 4, borderRadius: 2, backgroundColor: done ? s.fg : current ? s.border : ui.theme.colors.border }} />
-      <Text style={{ fontSize: TYPE.xs, fontWeight: current ? "600" : "400", color: done || current ? s.fg : ui.theme.colors.foregroundMuted }}>{current ? `● ${name}` : name}</Text>
-    </View>;
-  })}</View>;
 }
 
 export function Main({ theme, layout, openScreen }: PluginScreenProps & { openScreen: (input: PluginOpenScreenInput) => void }) {
@@ -82,7 +73,7 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
   const subGroups = [...new Set(liveRuns.filter(r => r.subagent).map(r => r.repo || "unknown"))].sort().map(name => ({ name, list: liveRuns.filter(r => r.subagent && (r.repo || "unknown") === name) }));
   const hiddenSub = runs.filter(r => r.subagent && !r.waiting && r.kind !== "running" && inRepo(r)).length;
   const finished: Item[] = [
-    ...chains.filter(ch => ch.kind !== "running" && inRepo(ch)).map(ch => ({ id: ch.id, kind: ch.kind, label: ch.label, detail: ch.detail, repo: ch.repo, when: ch.phase_started || ch.started })),
+    ...chains.filter(ch => ch.kind !== "running" && inRepo(ch)).map(ch => ({ id: ch.id, kind: ch.kind, label: ch.label, detail: ch.detail, repo: ch.repo, when: ch.phase_started || ch.started, pipeline: ch.pipeline })),
     ...runs.filter(r => !r.waiting && r.kind !== "running" && inRepo(r) && (showSub || !r.subagent) && !chains.some(ch => owns(ch, r))).map(r => ({ id: r.id, kind: r.kind, label: r.label, detail: r.detail, repo: r.repo, when: r.ended || r.started })),
   ].sort((a, b) => Date.parse(b.when || "") - Date.parse(a.when || ""));
   const runningCount = runningChains.length + runningRuns.length + subGroups.reduce((n, g) => n + g.list.length, 0);
@@ -121,39 +112,39 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
           <View style={{ flex: 1, gap: 2 }}><Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>Nothing needs your answer</Text>
             <Text style={small(ui)}>{`Checked ${ago(data.dataUpdatedAt, now)} ago · ${chains.filter(ch => ch.kind === "running").length} chains running`}</Text></View>
         </View></Card>}
-        {waiting.map(r => <Card key={r.id} ui={ui} border={STATUS["needs-answer"].border}>
+        {waiting.map(r => { const wview = pipelineView(chains.find(ch => owns(ch, r))?.pipeline, "needs-answer"); return <Card key={r.id} ui={ui} border={STATUS["needs-answer"].border}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Icon icon={ICON.chat} size={18} color={STATUS["needs-answer"].fg} />
-            <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
+            <Text style={{ flexShrink: 1, fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
             {r.repo && <Tag ui={ui} text={r.repo} />}
             <View style={{ flexGrow: 1 }} />
             <View style={{ height: 24, paddingHorizontal: 8, borderRadius: 12, backgroundColor: STATUS["needs-answer"].bg, justifyContent: "center" }}><Text style={{ fontSize: TYPE.xs, fontWeight: "600", color: STATUS["needs-answer"].fg }}>{`Waiting ${ago(r.asked || r.started, now)}`}</Text></View>
           </View>
-          <Text style={small(ui)}>{`${model(r)} · asked by the coder`}</Text>
+          {wview ? <Focus ui={ui} view={wview} /> : <Text style={small(ui)}>{`${model(r)} · asked by the coder`}</Text>}
           <Text numberOfLines={2} style={{ fontSize: TYPE.md, lineHeight: 22, color: c.foreground }}>{r.question}</Text>
           <Btn ui={ui} label="Read and answer" variant="primary" onPress={() => setAnswering(r.id)} />
-        </Card>)}
+        </Card>; })}
       </View>
 
       {runningCount > 0 && <View style={{ gap: 10 }}>
         <Head ui={ui} title="Running" count={runningCount} kind="running" />
         {runningChains.map(ch => {
           const worker = runs.find(r => owns(ch, r) && r.kind === "running");
+          const view = pipelineView(ch.pipeline, "running");
           return <Card key={ch.id} ui={ui} gap={12} onPress={() => open(ch.id)} label={`Open ${ch.id}`}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
-              <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{ch.id}</Text>
+              <Text style={{ flexShrink: 1, fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{ch.id}</Text>
               {ch.repo && <Tag ui={ui} text={ch.repo} />}
-              <Text style={{ ...small(ui), marginLeft: "auto" }}>{`${ch.detail || ch.label} · ${ch.step}/4 · ${ago(ch.started, now)}`}</Text>
+              <Text style={{ ...small(ui), marginLeft: "auto" }}>{`${ago(ch.started, now)} total`}</Text>
             </View>
-            <Track ui={ui} step={ch.step} kind="running" />
-            {worker && <Text style={small(ui)}>{model(worker)}</Text>}
+            {view ? <Focus ui={ui} view={view} /> : <Text style={small(ui)}>{[ch.detail || ch.label, worker ? model(worker) : ""].filter(Boolean).join(" · ")}</Text>}
           </Card>;
         })}
         {runningRuns.map(r => <Card key={r.id} ui={ui} onPress={() => open(r.id)} label={`Open ${r.id}`}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: STATUS.running.fg }} />
-            <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
+            <Text style={{ flexShrink: 1, fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{r.id}</Text>
             {r.repo && <Tag ui={ui} text={r.repo} />}
             <Text style={{ ...small(ui), marginLeft: "auto" }}>{`Running · ${ago(r.started, now)}`}</Text>
           </View>
@@ -191,16 +182,22 @@ export function Main({ theme, layout, openScreen }: PluginScreenProps & { openSc
           <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>Show Claude subagents</Text>
         </Pressable>}
         <View style={{ backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: "hidden" }}>
-          {(older ? finished : finished.slice(0, 5)).map((it, i, all) => <Row key={it.id} ui={ui} last={i === all.length - 1 && (older || finished.length <= 5)}>
+          {(older ? finished : finished.slice(0, 5)).map((it, i, all) => { const rl = recentLine(it.pipeline, it.kind, it.label), pv = pipelineView(it.pipeline, it.kind); return <Row key={it.id} ui={ui} last={i === all.length - 1 && (older || finished.length <= 5)}>
             <Pressable accessibilityRole="button" accessibilityLabel={`Open ${it.id}`} onPress={() => open(it.id)} style={{ minHeight: 64, paddingVertical: 10, paddingLeft: 14, paddingRight: 12, flexDirection: "row", alignItems: "center", gap: 12 }}>
               <KindIcon kind={it.kind} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{it.id}</Text>
-                <Text style={small(ui)}>{[it.label, it.detail, it.repo, ago(it.when, now)].filter(Boolean).join(" · ")}</Text>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ flexShrink: 1, fontSize: TYPE.md, fontWeight: "600", color: c.foreground }}>{it.id}</Text>
+                  {it.repo && <Tag ui={ui} text={it.repo} />}
+                  {rl.pr && <View style={{ marginLeft: "auto" }}><PrPill pr={rl.pr} /></View>}
+                </View>
+                <Text style={small(ui)}>{[rl.head, it.pipeline ? "" : it.detail, it.pipeline ? "" : it.repo, ago(it.when, now)].filter(Boolean).join(" · ")}</Text>
+                {it.kind === "ready" && pv && <Pips ui={ui} slots={pv.slots} />}
+                {rl.reason !== "" && <Text numberOfLines={2} style={{ fontSize: TYPE.xs, lineHeight: 17, color: c.foregroundMuted }}>{rl.reason}</Text>}
               </View>
               <Icon icon={ICON.chevron} size={18} color={RING} />
             </Pressable>
-          </Row>)}
+          </Row>; })}
           {!older && finished.length > 5 && <More ui={ui} label={`Show ${finished.length - 5} older`} onPress={() => setOlder(true)} />}
         </View>
       </View>}
@@ -224,36 +221,40 @@ function sentence(kind: Kind, detail: string | null, n: { fix: number; design: n
 
 export function Detail({ theme, layout, params }: PluginScreenProps) {
   const ui: UI = { theme, compact: layout.compact }, c = theme.colors;
-  const detail = useRpc(detailRpc);
+  const detail = useRpc(detailRpc), snapshot = useRpc(snapshotRpc);
   const id = typeof params.id === "string" ? params.id : "";
   const data = useQuery({ queryKey: ["agentkit", "detail", id], queryFn: () => detail({ id }), enabled: !!id, refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
   const [all, setAll] = useState(false), [full, setFull] = useState(false), [brief, setBrief] = useState(false), [doc, setDoc] = useState<null | "review" | "report">(null);
   const d = data.data;
   const row = d?.chain || d?.run || null;
-  const kind: Kind = row?.kind || "running";
+  const heldChain = !!d?.chain && (d.chain.phase === "held" || !!d.chain.pipeline?.stages.some(x => x.status === "held"));
+  const snap = useQuery({ queryKey: ["agentkit", "snapshot"], queryFn: () => snapshot({}), enabled: !!d?.chain, refetchInterval: 5000, refetchIntervalInBackground: false, retry: 1 });
   const findings = d?.findings ?? [];
   const counts = { fix: findings.filter(f => !f.design).length, design: findings.filter(f => f.design).length };
   const lines = (d?.log_tail || "").replace(/\n$/, "").split("\n").filter((_, i, a) => a.length > 1 || a[0] !== "");
   const lastLines = lines.slice(-8);
-  const step = d?.chain ? d.chain.step : 0;
+  const heldName = d?.chain?.pipeline?.stages.find(x => x.status === "held")?.name;
+  const owned = d?.chain ? (snap.data?.runs ?? []).filter(r => r.waiting && owns(d.chain!, r)) : [];
+  const waitingRun = d?.run?.waiting ? d.run : owned.find(r => r.id === `${id}-${heldName}`) || owned.find(r => r.id === id) || owned[0] || null;
+  const kind: Kind = heldChain && (row?.kind === "running" || !!waitingRun) ? "needs-answer" : row?.kind || "running";
   const s = STATUS[kind];
-  const stepNote = (i: number): string => {
-    if (i === 0) return model(d?.run || undefined) || "coder";
-    if (i === 1) return d?.chain?.phase === "verify" && d.chain.phase_detail ? d.chain.phase_detail : "build and test checks";
-    if (i === 2) return d?.verdict ? `verdict ${d.verdict}${findings.length ? ` · ${findings.length} findings${counts.design ? `, ${counts.design} design` : ""}` : ""}` : "cross-family reviewer";
-    return kind === "needs-pm" && step <= 3 ? "waits for the PM's decisions" : kind === "ready" && !row?.detail ? "not needed" : "fix round";
-  };
+  const pv = pipelineView(d?.chain?.pipeline, kind);
+  const [answering, setAnswering] = useState(false), [draft, setDraft] = useState("");
   return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={page(layout.compact)}>
     {data.error && <Banner ui={ui} kind="danger" text={describeError(data.error).schema ? describeError(data.error).line : describeError(data.error).line || "Could not load this item."} action="Retry" onAction={() => void data.refetch()} />}
     {data.isLoading && <Skeleton ui={ui} />}
+    {answering && waitingRun && <AnswerSheet ui={ui} run={waitingRun} draft={draft} setDraft={setDraft} onClose={() => setAnswering(false)} onSent={() => void data.refetch()} />}
     {d && row && <>
       <Card ui={ui} border={s.border} gap={10}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <Chip ui={ui} kind={kind} text={row.label} />
-          {row.detail && <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>{row.detail}</Text>}
+          <Chip ui={ui} kind={kind} text={kind === "needs-answer" ? "Needs your answer" : row.label} />
+          {row.detail && kind !== "needs-answer" && <Text style={{ fontSize: TYPE.sm, color: c.foreground }}>{row.detail}</Text>}
         </View>
         <Text style={{ fontSize: TYPE.md, lineHeight: 22, color: c.foreground }}>{sentence(kind, row.detail, counts)}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 14, rowGap: 6 }}>
+        {pv && (kind === "needs-pm" || kind === "failed") && pv.reason !== "" && <View style={{ padding: 10, borderRadius: 10, backgroundColor: s.bg }}><Text selectable style={{ fontSize: TYPE.sm, lineHeight: 20, color: kind === "failed" ? DANGER_TEXT : NOTE_TEXT }}>{pv.reason}</Text></View>}
+        {pv && kind === "ready" && pv.pr && <PrLink pr={pv.pr} text={pv.pr.label === "Open pull request" ? "Open pull request ›" : `Open ${pv.pr.label} in browser ›`} />}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 14, rowGap: 6 }}>
+          {pv && pv.fix >= 1 && <Pill ui={ui} tone="loop" text={`Fix #${pv.fix}`} />}
           {[row.repo, d.chain ? (clock(d.chain.started) ? `started ${clock(d.chain.started)}` : "") : (clock(d.run?.started ?? null) ? `started ${clock(d.run?.started ?? null)}` : ""), d.chain && kind !== "running" ? (took(d.chain.started, d.chain.phase_started) ? `took ${took(d.chain.started, d.chain.phase_started)}` : "") : ""].filter(Boolean).map(t => <Text key={t} style={small(ui)}>{t}</Text>)}
           <Text style={{ fontFamily: MONO, fontSize: TYPE.xs, color: c.foregroundMuted }}>{d.chain?.state || d.run?.status}</Text>
         </View>
@@ -300,28 +301,9 @@ export function Detail({ theme, layout, params }: PluginScreenProps) {
       {d.chain && <Links ui={ui} id={id} />}
       {d.shots && d.shots.length > 0 && <Shots ui={ui} id={id} shots={d.shots} />}
 
-      {d.chain && <View style={{ gap: 10 }}>
-        <Head ui={ui} title="Pipeline" />
-        <View style={{ padding: 16, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, borderRadius: 14 }}>
-          {STEPS.map((name, i) => {
-            const n = i + 1, pending = n > step, current = n === step, ready = kind === "ready";
-            const done = n < step || (current && ready);
-            const color = done ? STATUS.ready.fg : current ? s.fg : RING;
-            const last = i === STEPS.length - 1;
-            return <View key={name} style={{ flexDirection: "row", gap: 12 }}>
-              <View style={{ alignItems: "center" }}>
-                {pending
-                  ? <View style={{ width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: RING, backgroundColor: c.surface1 }} />
-                  : <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: color, alignItems: "center", justifyContent: "center" }}><Icon icon={done ? ICON.check : KIND_ICON_FOR[kind]} size={14} color={ON_STATUS} /></View>}
-                {!last && <View style={{ width: 2, flexGrow: 1, minHeight: 18, backgroundColor: n < step ? STATUS.ready.border : c.border }} />}
-              </View>
-              <View style={{ gap: 2, paddingBottom: last ? 0 : 14, flex: 1 }}>
-                <Text style={{ fontSize: TYPE.md, fontWeight: "600", color: pending ? c.foregroundMuted : c.foreground }}>{name}</Text>
-                <Text style={small(ui)}>{stepNote(i)}</Text>
-              </View>
-            </View>;
-          })}
-        </View>
+      {d.chain && pv && <View style={{ gap: 10 }}>
+        <Head ui={ui} title="Pipeline" right={pv.fix >= 1 ? <Pill ui={ui} tone="loop" text={`Fix #${pv.fix}`} /> : undefined} />
+        <Stepper ui={ui} pipeline={d.chain.pipeline!} kind={kind} now={Date.now()} reason={pv.reason} onAnswer={waitingRun ? () => setAnswering(true) : undefined} />
       </View>}
 
       {findings.length > 0 && <View style={{ gap: 10 }}>

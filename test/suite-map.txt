@@ -143,7 +143,7 @@ extension/package.json              node run
 extension/*                         node
 office3d/*                          all
 paseo-plugin/*.md                   none
-paseo-plugin/*                      paseo-quota
+paseo-plugin/*                      paseo-quota paseo-pipeline
 paseo-agy-accounts/*.md             none
 paseo-agy-accounts/bin/agy-wrapper  paseo-agy-wrapper
 paseo-agy-accounts/package.json     paseo-agy-accounts paseo-agy-wrapper

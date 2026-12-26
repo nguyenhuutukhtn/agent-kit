@@ -17,6 +17,7 @@ import close
 import redact
 import runstatus
 import safefile
+from agentkit.shared import pipeline_view
 
 ID = re.compile(r'^[A-Za-z0-9._-]+$')
 RUNS = os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs')
@@ -201,8 +202,7 @@ def chain_row(record):
     kind, label, detail = classify(state, record.get('phase'))
     phase = record.get('phase')
     step = 4 if isinstance(state, str) and state.startswith('READY') else STEPS.get(phase) or state_step(state)
-    row.update(repo=repo_name(record.get('root')), kind=kind, label=label, detail=detail, step=step)
-    row.update(title=chain_title(record), coder=run_agent(record.get('id')), reviewer=run_agent(f"{record.get('id')}-review"))
+    row.update(repo=repo_name(record.get('root')), kind=kind, label=label, detail=detail, step=step, pipeline=pipeline_view.chain_pipeline(RUNS, record.get('id')), title=chain_title(record), coder=run_agent(record.get('id')), reviewer=run_agent(f"{record.get('id')}-review"))
     return row
 
 
