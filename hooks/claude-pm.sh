@@ -8,8 +8,8 @@ LIB="$SCRIPT_DIR/../lib"
 CLAUDE_PROCS="$LIB/claude_procs.py"
 { AGENT_KIT_LIB_DIR="$LIB" AGENT_KIT_CLAUDE_PROCS="$CLAUDE_PROCS" python3 -c '
 import fcntl, json, os, re, select, subprocess, sys, time, tempfile
-sys.path.insert(0, os.environ["AGENT_KIT_LIB_DIR"])
-from hook_stdin import read_stdin
+sys.path[:0] = [os.environ["AGENT_KIT_LIB_DIR"], os.path.dirname(os.environ["AGENT_KIT_LIB_DIR"].rstrip("/"))]
+from agentkit.shared.hook_stdin import read_stdin
 directory = sys.argv[1]
 def write(path, value):
     fd, tmp = tempfile.mkstemp(prefix=".pm-state.", dir=directory)
