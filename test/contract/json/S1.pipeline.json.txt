@@ -2,7 +2,22 @@
  "fix_rounds": "int",
  "head": "str",
  "id": "str",
+ "reason": "null",
  "stages": [
+  {
+   "account": "null",
+   "agent": "null",
+   "attempt": "int",
+   "edge": "null",
+   "ended": "null",
+   "model": "null",
+   "name": "str",
+   "question": "null",
+   "reason": "null",
+   "started": "null",
+   "status": "str",
+   "url": "null"
+  },
   {
    "account": "null",
    "agent": "null",
@@ -12,6 +27,7 @@
    "model": "null",
    "name": "str",
    "question": "null",
+   "reason": "null",
    "started": "null",
    "status": "str"
   },
@@ -24,6 +40,7 @@
    "model": "null",
    "name": "str",
    "question": "null",
+   "reason": "null",
    "started": "str",
    "status": "str"
   },
@@ -36,6 +53,7 @@
    "model": "str",
    "name": "str",
    "question": "null",
+   "reason": "null",
    "started": "str",
    "status": "str"
   }

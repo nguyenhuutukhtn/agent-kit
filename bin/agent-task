@@ -124,6 +124,22 @@ if [[ -n $bug_url ]]; then
     exit $?
 fi
 
+# Record the `agent-task pr` outcome on the chain's pipeline.json pr stage (no-op without a pipeline record).
+pr_recorded() { # pr_recorded <function> [first|last]: which printed line is the PR url
+    local fn=$1 pick=${2:-last} out err rc url
+    out=$(mktemp); err=$(mktemp)
+    set +e; (set -e; "$fn") >"$out" 2>"$err"; rc=$?; set -e
+    cat "$out"; cat "$err" >&2
+    if ((rc == 0)); then
+        if [[ $pick == first ]]; then url=$(head -n 1 "$out"); else url=$(tail -n 1 "$out"); fi
+        python3 "$lib/pipeline.py" pr-result "$id" pass "$url" 2>/dev/null || true
+    else
+        python3 "$lib/pipeline.py" pr-result "$id" fail "$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300)" 2>/dev/null || true
+    fi
+    rm -f "$out" "$err"
+    return "$rc"
+}
+
 if [[ $mode == workspace ]]; then
     [[ $dry_run == no ]] || usage
     case $action in
@@ -131,7 +147,7 @@ if [[ $mode == workspace ]]; then
         check) workspace_check_task ;;
         ci) [[ $ci_route == no ]] || { echo "agent-task: ci --route is single-repo only" >&2; exit 2; }; workspace_ci_task ;;
         start) workspace_start_task ;;
-        pr) workspace_pr_task ;;
+        pr) pr_recorded workspace_pr_task first ;;
         done) workspace_done_task ;;
         report) workspace_report_task ;;
         close) close_task ;;
@@ -150,7 +166,7 @@ case $action in
         [[ -z $comments_run ]] || args+=(--run "$comments_run")
         [[ $verbose == no ]] || args+=(--verbose)
         python3 "$lib/prcomments.py" "${args[@]}" ;;
-    pr) pr_task ;;
+    pr) pr_recorded pr_task ;;
     done) done_task ;;
     report) report_task ;;
     close) close_task ;;

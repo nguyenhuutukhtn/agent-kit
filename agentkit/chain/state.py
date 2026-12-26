@@ -14,10 +14,10 @@ import tempfile
 from agentkit.shared import deps
 
 
-STAGES = ("code", "verify", "test", "review", "join", "check")
+STAGES = ("code", "verify", "test", "review", "join", "check", "pr")
 
 
-STAGES_WITH_QUALITY = ("code", "verify", "test", "review", "quality", "join", "check")
+STAGES_WITH_QUALITY = ("code", "verify", "test", "review", "quality", "join", "check", "pr")
 
 
 STATUSES = ("pending", "running", "pass", "pm-fixed", "fail", "held", "skipped")
@@ -72,7 +72,7 @@ def atomic_write_json(path: str, payload: dict, prefix: str = ".pipeline-") -> N
 
 
 def empty_stage(name: str) -> dict:
-    return {
+    stage = {
         "name": name,
         "status": "pending",
         "agent": None,
@@ -83,7 +83,11 @@ def empty_stage(name: str) -> dict:
         "attempt": 0,
         "edge": None,
         "question": None,
+        "reason": None,
     }
+    if name == "pr":
+        stage["url"] = None
+    return stage
 
 
 def stage_names(record: dict | None = None) -> tuple[str, ...]:
@@ -161,6 +165,8 @@ def update_stage(
     fix_rounds=_UNSET,
     tree=_UNSET,
     diff_lines=_UNSET,
+    url=_UNSET,
+    reason=_UNSET,
 ) -> dict:
     if stage_name not in STAGES and stage_name != "quality":
         raise ValueError(f"unknown stage: {stage_name}")
@@ -190,6 +196,10 @@ def update_stage(
             stage["edge"] = edge or None
         if question is not _UNSET:
             stage["question"] = question
+        if url is not _UNSET:
+            stage["url"] = url or None
+        if reason is not _UNSET:
+            stage["reason"] = reason or None
         if state is not _UNSET:
             record["state"] = state
         if fix_rounds is not _UNSET:
@@ -203,7 +213,16 @@ def update_stage(
         return record
 
 
-def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head=_UNSET) -> dict:
+def _halted_stage(record: dict) -> dict | None:
+    stages = [s for s in record.get("stages", []) if isinstance(s, dict)]
+    for wanted in (("fail",), ("running", "held")):
+        for stage in stages:
+            if stage.get("status") in wanted:
+                return stage
+    return None
+
+
+def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head=_UNSET, reason=_UNSET) -> dict:
     with record_lock(ident):
         record = read_pipeline(ident) or make_record(ident)
         _ensure_stages(record)
@@ -215,8 +234,30 @@ def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head
             record["tree"] = tree or None
         if head is not _UNSET:
             record["head"] = head or None
+        if reason is not _UNSET:
+            # The one-line State: text of a NEEDS-PM / failed end goes on the top level and the halted stage; READY clears it.
+            record["reason"] = reason or None
+            for stage in record["stages"]:
+                if stage.get("name") != "pr":
+                    stage["reason"] = None
+            halted = _halted_stage(record) if reason else None
+            if halted is not None:
+                halted["reason"] = reason
         atomic_write_json(pipeline_path(ident), record)
         return record
+
+
+def record_pr(ident: str, status: str, text: str = "") -> dict | None:
+    """`agent-task pr` outcome on the pr stage: pass + url, or fail + reason. No-op without a pipeline record."""
+    record = read_pipeline(ident)
+    if record is None:
+        return None
+    now = now_iso()
+    prior = next((s for s in record["stages"] if s.get("name") == "pr"), {})
+    return update_stage(
+        ident, "pr", status=status, started=prior.get("started") or now, ended=now,
+        url=text if status == "pass" else None, reason=text if status == "fail" else None,
+    )
 
 
 def set_pool_wait(ident: str, stage_name: str, agent: str | None = None, model: str | None = None, account: str | None = None) -> dict:
@@ -250,7 +291,11 @@ def reset_from(ident: str, from_stage: str, *, also_reset: tuple[str, ...] | lis
                 stage["ended"] = None
                 stage["edge"] = None
                 stage["question"] = None
+                stage["reason"] = None
+                if "url" in stage:
+                    stage["url"] = None
         record["state"] = "running"
+        record["reason"] = None
         if tree is not _UNSET:
             record["tree"] = tree or None
         atomic_write_json(pipeline_path(ident), record)
@@ -311,6 +356,12 @@ def mark_dead(ident: str, state_message: str | None = None, directory: str | Non
             stage["edge"] = "chain-died"
             stage["question"] = None
         record["state"] = state_message
+        record["reason"] = state_message
+        for stage in record["stages"]:
+            if stage.get("name") != "pr":
+                stage["reason"] = None
+        for stage in active:
+            stage["reason"] = state_message
         atomic_write_json(path, record)
         return state_message
 
@@ -374,6 +425,10 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
             continue
 
         if status == "skipped":
+            continue
+
+        # Verify never ran after a code/rebase failure the PM fixed: it runs first (need_verify), then the stage rerun.
+        if stage_name == "verify" and need_verify and status in ("pending", None):
             continue
 
         # The PM committed on the branch after code/rebase failed: the stage counts as pm-fixed; Verify judges the new tree.
@@ -575,6 +630,7 @@ __all__ = [
     '_UNSET',
     'chains_dir',
     'pipeline_path',
+    'record_pr',
     'check_cache_path',
     'record_lock',
     'now_iso',

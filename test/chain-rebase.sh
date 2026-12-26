@@ -122,6 +122,12 @@ git add -A; git commit -qm work; git merge -q main >/dev/null 2>&1; printf 'pm\n
 "$SOURCE/bin/agent-chain" --rerun task --from verify >/dev/null 2>&1; code=$?; name='rerun after PM commits: --from verify accepted, code stage pm-fixed'
 check test "$code" -eq 0; check test "$(python3 -c 'import json,os,sys; r=json.load(open(os.path.join(os.environ["AGENT_RUNS_DIR"],"chains","task.pipeline.json"))); print([s["status"] for s in r["stages"] if s["name"]=="code"][0])')" = pm-fixed
 fi
+if case_wanted 'rerun from review after pm commits'; then
+reset_case; setup_branch conflict; makebrief 'true'; run_chain
+git add -A; git commit -qm work; git merge -q main >/dev/null 2>&1; printf 'pm\ntwo\n' > a.txt; git add -A; git commit -qm 'pm catch-up merge'
+"$SOURCE/bin/agent-chain" --rerun task --from review >/dev/null 2>&1; code=$?; name='rerun after PM commits: --from review accepted (Verify pending runs first), code stage pm-fixed'
+check test "$code" -eq 0; check test "$(python3 -c 'import json,os,sys; r=json.load(open(os.path.join(os.environ["AGENT_RUNS_DIR"],"chains","task.pipeline.json"))); print([s["status"] for s in r["stages"] if s["name"]=="code"][0])')" = pm-fixed
+fi
 if case_wanted 'rebase conflict with conflictMarkerSize 10 unresolved'; then
 reset_case; setup_branch conflict; git config merge.conflictMarkerSize 10; before=$(git rev-parse HEAD); makebrief 'true'; run_chain; name='rebase conflict with merge.conflictMarkerSize=10 left unresolved: NEEDS-PM, branch unchanged'
 check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check test "$(git rev-parse HEAD)" = "$before"; check test "$(cat a.txt)" = $'task\ntwo'; git config --unset merge.conflictMarkerSize

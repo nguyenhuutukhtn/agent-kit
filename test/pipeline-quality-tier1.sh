@@ -32,7 +32,7 @@ python3 - "$AGENT_RUNS_DIR/chains/Q1.pipeline.json" <<'PYQ1' && q1_ok=1 || true
 import json, sys
 p = json.load(open(sys.argv[1]))
 s = {x['name']: x for x in p['stages']}
-assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'quality', 'join', 'check'], p['stages']
+assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'quality', 'join', 'check', 'pr'], p['stages']
 assert p['state'] == 'NEEDS-PM: FIX after one fix round', p
 assert p['fix_rounds'] == 1 and s['code']['edge'] == 'fix-round-1', p
 assert s['join']['status'] == 'fail' and s['join']['edge'] == 'quality-block', s['join']

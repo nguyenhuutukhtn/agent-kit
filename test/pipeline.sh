@@ -33,7 +33,7 @@ assert p['state'] == 'READY', p
 assert p['fix_rounds'] == 0, p
 assert isinstance(p['tree'], str) and len(p['tree']) == 64, p
 stages = {s['name']: s for s in p['stages']}
-assert [s['name'] for s in p['stages']] == ['code', 'verify', 'test', 'review', 'join', 'check']
+assert [s['name'] for s in p['stages']] == ['code', 'verify', 'test', 'review', 'join', 'check', 'pr']
 for name in ('code', 'verify', 'review', 'join', 'check'):
     assert stages[name]['status'] == 'pass', (name, stages[name])
     assert stages[name]['started'] and stages[name]['ended'], (name, stages[name])
