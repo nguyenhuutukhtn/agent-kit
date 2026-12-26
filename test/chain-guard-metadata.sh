@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 set -uo pipefail
 # Review worktree guard (bin/agent-opencode): own edits are caught, writes to shared Git metadata by other chains are not.
 export AGENT_KIT_JAIL=off

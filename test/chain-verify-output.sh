@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Verify output: failing tests named with a log path, timeouts labelled, capped workers judged by Verify, parallel lines in one hostlock hold.
 . "$(dirname "$0")/chain-lib.sh"
