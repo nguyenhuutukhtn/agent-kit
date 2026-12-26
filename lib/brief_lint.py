@@ -23,7 +23,6 @@ sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import brief as brief_lib  # noqa: E402
 from agentkit.owns_glob import looks_like_new_file, owns_overlap  # noqa: E402
 
-
 USAGE = (
     "usage: brief_lint.py lint --root R --mode repo|workspace --brief PATH "
     "[--id ID] [--tool T] [--base-branch B] [--branch-prefix P] [--repo REL]... [--worktree DIR] | "
@@ -458,6 +457,7 @@ class Linter:
                 self.split_acceptance = match.group(1).strip()
         self.check_stages(text)
         self.check_consumers(text)
+        self.findings += [("warn", "Output", m) for m in brief_lib.legacy_tooling_warnings("\n".join(section_text(unfenced(text), n) or "" for n in ("Input", "Output")))]
         self.check_bug(text)
         self.size_reason = self.size_warning(text, size)
         self.check_owns_size(text, size)

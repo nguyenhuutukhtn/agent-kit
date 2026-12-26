@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from typing import Any
 
 from agentkit.shared import deps
 from agentkit.chain.stage_plan import resolve_pm_dir
@@ -587,7 +588,34 @@ def outside_owns_report_line(report_text: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _allowed_header(brief_text: str, key: str) -> bool:
+    brief: Any = deps.brief
+    value = str(brief.header_segment(brief_text, key) or "")
+    return bool(re.match(r"^allowed\s+(?:—|-)\s+\S", value.strip()))
+
+
+def mass_edit_limit(root: str) -> int:
+    """Max files outside Owns before the gate stops (`chain.mass_edit_limit`, default 5)."""
+    config: Any = deps.config
+    try:
+        mode = "workspace" if config.workspace_header(os.path.join(root, ".agent-kit.toml")) else "repo"
+        return int(config.load_full(root, mode)[0].get("chain.mass_edit_limit", 5))
+    except (OSError, ValueError, TypeError, KeyError, config.ConfigError):
+        return 5
+
+
+def mass_edit_refusal(brief_text: str, outside: list[str], limit: int) -> str | None:
+    """Stop text when more than `limit` files lie outside Owns and the brief has no `Mass-edit: allowed — <reason>`."""
+    if len(outside) <= limit or _allowed_header(brief_text, "Mass-edit"):
+        return None
+    return (f"mass edit: {len(outside)} files outside Owns (limit {limit}): " + ", ".join(outside[:10])
+            + ". Record legacy debt in tool config (ruff per-file-ignores, format exclude, baseline) and revert the edits,"
+            " or add the brief header `Mass-edit: allowed — <reason>`")
+
+
 __all__ = [
+    'mass_edit_limit',
+    'mass_edit_refusal',
     'STOPWORDS',
     'PLACEHOLDER_RE',
     '_BARE_CLAIM_RE',
