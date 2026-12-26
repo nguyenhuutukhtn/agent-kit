@@ -147,6 +147,7 @@ test('stdin that stays open is bounded and leaves no child', async () => {
   const subDir = tmp(); const pmDir = tmp();
   assert.strictEqual(await openStdin(HOOK, subDir), 0);
   assert.strictEqual(await openStdin(path.join(__dirname, '..', 'hooks', 'claude-pm.sh'), pmDir), 0);
+  assert.strictEqual(await openStdin(path.join(__dirname, '..', 'hooks', 'claude-pm-wait.sh'), tmp()), 0);
   assert.strictEqual(fs.readFileSync(path.join(subDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
   assert.strictEqual(fs.readFileSync(path.join(pmDir, 'hook-errors.log'), 'utf8').trim().split('\n').length, 1);
 });
@@ -250,6 +251,7 @@ test('install-hooks adds one claude-pm entry for each PM event including Session
   for (let i = 0; i < 2; i++) assert.strictEqual(spawnSync('python3', [installer, '--settings', settings], { encoding: 'utf8' }).status, 0);
   const hooks = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
   for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.strictEqual(hooks[event].flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm.sh')).length, 1);
+  assert.strictEqual(hooks.Stop.flatMap((g) => g.hooks).filter((h) => h.command.includes('claude-pm-wait.sh')).length, 1);
 });
 
 test('install-hooks refuses a real install when claude-pm is missing', () => {
@@ -379,4 +381,22 @@ test('Codex hook installer merges, backs up and is idempotent', () => {
   const result = spawnSync('python3', [path.join(hooks, 'install_hooks.py'), '--codex', '--hooks-file', target], { encoding: 'utf8' });
   assert.notStrictEqual(result.status, 0); assert.match(result.stderr, /codex-read-guard\.sh does not exist/);
   assert.strictEqual(fs.existsSync(target), false);
+});
+
+test('Stop wait hook names an unwatched NEEDS-PM chain and is silent when a wait is alive', async () => {
+  const dir = tmp(); const repo = fs.realpathSync(tmp()); const chains = path.join(dir, 'chains'); fs.mkdirSync(chains);
+  fs.writeFileSync(path.join(chains, 'LOST.json'), JSON.stringify({ id: 'LOST', state: 'NEEDS-PM: verify failed', root: repo }));
+  fs.writeFileSync(path.join(chains, 'HELDX.json'), JSON.stringify({ id: 'HELDX', state: 'HELD: question', root: repo }));
+  fs.writeFileSync(path.join(chains, 'RUNX.json'), JSON.stringify({ id: 'RUNX', state: 'running', root: repo, pid: process.pid }));
+  const hook = path.join(__dirname, '..', 'hooks', 'claude-pm-wait.sh');
+  const input = JSON.stringify({ hook_event_name: 'Stop', session_id: 'abcdef123456', cwd: repo });
+  const first = await guardedSpawn(hook, dir, input);
+  assert.strictEqual(first.status, 0); assert.match(JSON.parse(first.stdout).systemMessage, /LOST.*HELDX|HELDX.*LOST/); assert.match(JSON.parse(first.stdout).systemMessage, /RUNX/);
+  const fake = path.join(repo, 'agent-chain'); fs.writeFileSync(fake, '#!/bin/bash\nsleep 30\n'); fs.chmodSync(fake, 0o755);
+  const waiter = spawn(fake, ['--wait', '--all', '--new'], { cwd: repo, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 100; i++) { const r = spawnSync('pgrep', ['-f', fake]); if (r.status === 0) break; await new Promise((resolve) => setTimeout(resolve, 50)); }
+    const second = await guardedSpawn(hook, dir, input);
+    assert.strictEqual(second.status, 0); assert.strictEqual(second.stdout, '');
+  } finally { waiter.kill(); }
 });

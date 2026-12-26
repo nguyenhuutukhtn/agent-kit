@@ -861,7 +861,7 @@ S1="$T/start-findings"; start_repo "$S1"
 printf '# S1\nSuggested agent: agent-codex\nOwns: `ghost/x.ts`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S1/docs/tasks/S1.md"
 start_status=0
 (cd "$S1" && agent-task start S1 >"$T/s1.out" 2>"$T/s1.err") || start_status=$?
-ok "start prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/s1.err")|$start_status" "1|1|0"
+ok "start prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/x.ts' "$T/s1.err")|$(grep -c '^lint: 0 errors, 2 warnings$' "$T/s1.err")|$start_status" "1|1|0"
 
 S2="$T/start-clean"; start_repo "$S2"
 printf '# S2\nSuggested agent: agent-codex\nOwns: `src/`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$S2/docs/tasks/S2.md"
@@ -881,7 +881,7 @@ S4="$T/start-many"; start_repo "$S4"
 { printf '# S4\nOwns:'; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf ' `ghost/n%s.ts`' "$n"; done; printf '\n\n## Verify\n\n```sh\ntrue\n```\n'; } >"$S4/docs/tasks/S4.md"
 many_start=0
 (cd "$S4" && agent-task start S4 >"$T/s4.out" 2>"$T/s4.err") || many_start=$?
-ok "start caps lint findings at ten" "$(grep -c '^lint: warn:' "$T/s4.err")|$(grep -c '^lint: 0 errors, 13 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
+ok "start caps lint findings at ten" "$(grep -c '^lint: warn:' "$T/s4.err")|$(grep -c '^lint: 0 errors, 14 warnings$' "$T/s4.err")|$(grep -c '^lint:' "$T/s4.err")|$many_start" "10|1|11|0"
 
 # Workspace start: the same advisory lint, resolved through the workspace root.
 WS="$T/workspace-start"; mkdir -p "$WS/app/a" "$WS/lib/b" "$WS/docs/tasks"
@@ -897,7 +897,7 @@ done
 printf '# WS1\nRepo: app/a, lib/b · Base: main\nOwns: `ghost/never.ts`\n\n## Verify\n\nVerify cwd: app/a\n\n```sh\ntrue\n```\n' >"$WS/docs/tasks/WS1.md"
 ws_start=0
 (cd "$WS" && AGENT_KIT_FAKE_MODE=workspace agent-task start WS1 >"$T/ws1.out" 2>"$T/ws1.err") || ws_start=$?
-ok "start workspace prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
+ok "start workspace prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 0 errors, 2 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
 
 # ---- installed layout: bin dir without a sibling lib/ ----
 . "$HERE/test/installed-layout.sh"
@@ -1347,6 +1347,9 @@ git -C "$R" add -A; git -C "$R" commit -qm "owns fixtures"; git -C "$R" update-r
 printf '# AREA4\nOwns: `Makefile`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA4.md"
 printf '# AREA5\nOwns: `src/v1.0/`\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA5.md"
 out4=$(SHOW_OWNS_HINT=1 lint_repo AREA4); out5=$(SHOW_OWNS_HINT=1 lint_repo AREA5)
+printf '# AREA6\nOwns: `src/brand-new.ts` (new)\n\n## Verify\n\n```sh\ntrue\n```\n' >"$R/docs/tasks/AREA6.md"
+out6=$(SHOW_OWNS_HINT=1 lint_repo AREA6)
+ok "lint warns on a single-file Owns whose file does not exist yet" "$(has "$out6" 'only single files')" "yes"
 ok "lint warns on an extensionless single file, not on a dotted directory" "$(has "$out4" 'only single files')|$(has "$out5" 'only single files')" "yes|no"
 
 # Whole-suite Verify rules (AK-test-fix-scope).
@@ -1406,5 +1409,12 @@ bash test/beta.sh
 out=$(lint_repo RULE_SELFDIR); ok "a directory Owns never expands to @self suites" "$(has "$out" 'bash test/alpha.sh')|$(has "$out" 'bash test/eta.sh')" 'no|no'
 rm -f "$R/test/suite-map.txt" "$R/lib/mapped.py"
 
-exit "$FAIL"
+# ---- Owns overlap: glob-vs-glob intersection, not only glob-vs-literal ----
+ovl() { PYTHONPATH="$HERE/lib" python3 -c 'import sys; from brief_lint import owns_overlap as o; print("yes" if o(sys.argv[1], sys.argv[2]) else "no")' "$1" "$2"; }
+ok "owns overlap: lib/*.py vs lib/chain_*.py" "$(ovl 'lib/*.py' 'lib/chain_*.py')" yes
+ok "owns overlap: test/** vs test/pipeline-*.sh" "$(ovl 'test/**' 'test/pipeline-*.sh')" yes
+ok "owns overlap: lib/a*.py vs lib/*b.py (glob-vs-glob, neither matches the other)" "$(ovl 'lib/a*.py' 'lib/*b.py')" yes
+ok "owns no overlap: lib/*.py vs docs/*.md" "$(ovl 'lib/*.py' 'docs/*.md')" no
+ok "owns no overlap: lib/*.py vs lib/*.sh" "$(ovl 'lib/*.py' 'lib/*.sh')" no
 
+exit "$FAIL"

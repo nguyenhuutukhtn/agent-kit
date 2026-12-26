@@ -97,6 +97,10 @@ case "${FAKE_CASE:-}" in
     edit-build-untracked)
         printf 'changed\n' >> "$PWD/build/extra/note.txt"
         ;;
+    write-silent)
+        printf 'x\n' > "$PWD/reviewer-wrote.txt"
+        exit 1
+        ;;
     write)
         printf 'x\n' > "$PWD/reviewer-wrote.txt"
         printf '%s\n' '{"type":"text","sessionID":"ses_test","part":{"text":"VERDICT: PASS"}}'
@@ -422,6 +426,16 @@ set -e
 [[ $rc_mod != 0 ]]
 grep -qxF 'NO VERDICT: reviewer modified the worktree (reviewer-wrote.txt)' build/logs/MODIFIED.out
 ! grep -q '^VERDICT:' build/logs/MODIFIED.out
+rm -f reviewer-wrote.txt
+# review-shell-modified-silent: edits a file, no output, non-zero exit: "modified the worktree" wins over "did not start".
+set +e
+FAKE_CASE=write-silent agent-opencode MODSIL --role review hello >/dev/null 2>&1
+rc_ms=$?
+set -e
+[[ $rc_ms != 0 ]]
+grep -qxF 'NO VERDICT: reviewer modified the worktree (reviewer-wrote.txt)' build/logs/MODSIL.out
+! grep -q 'did not start' build/logs/MODSIL.out
+printf 'ok review-shell-modified-silent\n'
 rm -f reviewer-wrote.txt
 printf 'ok review-shell-modified\n'
 # review-log-portable-hash: a failing sha256sum must not hide a newly written verdict.

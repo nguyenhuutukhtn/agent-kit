@@ -17,6 +17,8 @@ test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers
 test/hostlock.sh                    hostlock
+agentkit/cli/static_check.py               static
+share/static/*                      static
 test/contract/*                     contract
 test/contract.py                    contract
 test/contract-case.sh                contract
@@ -45,7 +47,7 @@ bin/agent-codex                     addendum cache codex-proxy jail-wrappers pro
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap contract installed-smoke
 bin/agent-fake                      forge contract installed-smoke
 bin/agent-glm                       run contract installed-smoke
-bin/agent-kit                       cache check-reuse ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker contract installed-smoke
+bin/agent-kit                       cache check-reuse ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker contract installed-smoke static
 bin/agent-netcheck                  run contract installed-smoke
 bin/agent-notify                    run contract installed-smoke
 bin/agent-opencode opencode chain-guard-metadata contract installed-smoke
@@ -76,7 +78,7 @@ lib/ci.py ci contract installed-smoke
 lib/claude_procs.py                 agy-status node run contract installed-smoke
 lib/close.py close agy-status snapshot contract installed-smoke
 lib/codex_proxy.py                  codex-proxy contract installed-smoke
-lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback installed-smoke
+lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback installed-smoke static
 lib/flutter-sdk.sh                  cache contract installed-smoke
 lib/forge-github.sh forge prcomments ci check-reuse contract installed-smoke
 lib/forge-gitlab.sh gitlab contract installed-smoke
@@ -115,6 +117,7 @@ share/models.toml                   addendum chain-cli chain-flow chain-fix-scop
 # --- Hooks (hooks/) ---
 hooks/claude-pm-guard.sh            pm-guard
 hooks/claude-pm.sh                  node
+hooks/claude-pm-wait.sh             node
 hooks/claude-read-guard.sh          node
 hooks/claude-statusline.sh          statusline
 hooks/claude-subagent.sh            node

@@ -1,0 +1,4 @@
+# agent-kit default ruff settings (used only when the repo has no ruff.toml / pyproject [tool.ruff]).
+line-length = 200
+[lint]
+select = ["E9", "F"]

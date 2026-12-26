@@ -18,8 +18,10 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import brief as brief_lib  # noqa: E402
+from agentkit.owns_glob import looks_like_new_file, owns_overlap  # noqa: E402
 
 
 USAGE = (
@@ -319,21 +321,6 @@ def owns_paths(value: str) -> list[str]:
             if expanded and expanded not in paths:
                 paths.append(expanded)
     return paths
-
-
-def owns_overlap(a: str, b: str) -> bool:
-    """True when two Owns paths (directories, files or globs) can cover the same file.
-
-    Compared segment by segment: a glob segment matches by fnmatch, never widened to its parent.
-    """
-    import fnmatch
-    left, right = a.strip("/").split("/"), b.strip("/").split("/")
-    if not a.strip("/") or not b.strip("/"):
-        return True
-    for x, y in zip(left, right):
-        if x != y and not fnmatch.fnmatchcase(x, y) and not fnmatch.fnmatchcase(y, x):
-            return False
-    return True
 
 
 def owns_covers_path(owns: list[str], path: str) -> bool:
@@ -812,7 +799,7 @@ class Linter:
         if not self.owns:
             self.warn("Owns", "Owns not checked (no backticked paths)")
             return
-        if all(not re.search(r"[*?\[{]", path) and self.owns_is_file(path) for path in self.owns):
+        if all(not re.search(r"[*?\[{]", path) and self.owns_names_file(path) for path in self.owns):
             self.warn("Owns", "Owns lists only single files: write Owns at area level (a directory or glob); it is a planning hint, not a limit")
         for path, is_new in owns:
             if path.startswith("/") or ".." in path.split("/"):
@@ -826,6 +813,11 @@ class Linter:
             if is_new and self.has_existing_ancestor_dir(path, allow_root=True):
                 continue
             self.warn("Owns", f"{path} will be created")
+
+    def owns_names_file(self, path: str) -> bool:
+        """True for an existing file, or a not-yet-existing path that names a file (no directory on any ref or in the worktree)."""
+        full = self.worktree_file(path)
+        return self.owns_is_file(path) or (not self.path_exists(path, "tree") and not (full and os.path.isdir(full)) and looks_like_new_file(path))
 
     def owns_is_file(self, path: str) -> bool:
         """True when the path is a file on a ref or in the task worktree (never guessed from its name)."""
