@@ -152,4 +152,28 @@ name='repo .agent-kit.toml chain.catch_up=off skips catch-up'
 check test "$code" -eq 0; check contains build/logs/task.chain.md 'catch-up off (chain.catch_up)'; check test "$(git rev-parse HEAD)" = "$before"; check not_contains build/logs/task.chain.md 'Rebase:'
 unset AGENT_TEST_REAL_CONFIG; rm -f .agent-kit.toml; git checkout -q main; git branch -qD task-catchup
 fi
+if case_wanted 'wait --all prints every chain | wait --all includes a chain launched after the wait started'; then
+reset_case; mkdir -p "$AGENT_RUNS_DIR/chains"
+python3 - "$SOURCE/bin/agent-chain" "$SOURCE/lib" "$AGENT_RUNS_DIR/chains" "$PWD" <<'PYWAITALL'
+import json, os, subprocess, sys, time
+chain, lib, chains, cwd = sys.argv[1:]
+sys.path.insert(0, lib)
+import chain_registry
+import datetime
+def put(ident, state, started=None):
+    rec = dict(id=ident, state=state, root=cwd, started=started or datetime.datetime.now(datetime.timezone.utc).isoformat(), pid=os.getpid(), pid_start=chain_registry.process_start(os.getpid()))
+    json.dump(rec, open(os.path.join(chains, ident + '.json'), 'w'))
+env = dict(os.environ, AGENT_CHAIN_WAIT_POLL_SECONDS='0.05')
+for i in 'AB': put(i, 'running')
+put('D', 'NEEDS-PM: old', '2020-01-01T00:00:00+00:00')
+w = subprocess.Popen([chain, '--wait', '--all', '--new', '--minutes', '1'], env=env, cwd=cwd, stdout=subprocess.PIPE, text=True)
+# No timing dependence: a record started after the wait began is watched whenever the waiter first sees it.
+put('C', 'running')
+put('B', 'NEEDS-PM: test')
+out, _ = w.communicate(timeout=30)
+assert w.returncode == 6, (w.returncode, out)
+assert 'D' not in out.split() and 'A running' in out and 'B NEEDS-PM: test' in out and 'C running' in out, out
+PYWAITALL
+name='wait --all prints every chain and includes a later launch'; check test "$?" -eq 0
+fi
 suite_done

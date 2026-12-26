@@ -43,6 +43,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
 - Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) remain unchanged. `--wait` exit codes: `0` READY, `2` usage error, `3` timeout (`--minutes`), `4` question, `5` review over target, `6` NEEDS-PM, `7` unknown ID (`no such chain <ID>` on stderr after the registration grace `AGENT_CHAIN_WAIT_REGISTER_SECONDS`).
+- `agent-chain --wait --all [--new]` watches every non-terminal chain of the current repo, including chains launched after it started, and wakes on the first state change (READY, NEEDS-PM, question, review over target), printing one line per chain. Exit codes are the same. After every launch and every wake, run `agent-chain --wait --all --new` in the background. The `Stop` hook `claude-pm-wait.sh` reminds the PM of running or NEEDS-PM/HELD chains while no `agent-chain --wait` is alive for the repo (never blocks).
 
 ## HELD (Worker Questions)
 

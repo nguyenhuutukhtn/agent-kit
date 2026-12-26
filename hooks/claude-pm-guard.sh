@@ -217,12 +217,12 @@ try:
                 for ident in detached_ids:
                     if not detached_launch_ok(p, ident):
                         continue
-                    warnings.append("launched %s: register a background wait now (agent-wait %s with run_in_background)" % (ident, ident))
+                    warnings.append("launched %s: register a background wait now (agent-chain --wait --all --new with run_in_background)" % ident)
         if not pre:
             wait = chain_wait
             poll = any(name is not None and is_poll_command(name, args) for name, args, assign, detached, background in parsed)
             if wait and inp.get("run_in_background") is not True:
-                warnings.append("agent-kit polling guard: run agent-chain --wait <ID>... --new with run_in_background; it wakes you on NEEDS-PM, a worker question or READY.")
+                warnings.append("agent-kit polling guard: run agent-chain --wait --all --new with run_in_background; it wakes you on NEEDS-PM, a worker question or READY.")
             elif poll:
                 now = time.time(); polls = [t for t in state.get("polls", []) if isinstance(t, (int, float)) and now - 600 <= t <= now]
                 polls.append(now)

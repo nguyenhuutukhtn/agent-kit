@@ -113,6 +113,7 @@ share/models.toml                   addendum chain-cli chain-flow chain-fix-scop
 # --- Hooks (hooks/) ---
 hooks/claude-pm-guard.sh            pm-guard
 hooks/claude-pm.sh                  node
+hooks/claude-pm-wait.sh             node
 hooks/claude-read-guard.sh          node
 hooks/claude-statusline.sh          statusline
 hooks/claude-subagent.sh            node

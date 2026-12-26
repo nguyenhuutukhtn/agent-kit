@@ -419,18 +419,24 @@ def phase(args):
 
 def wait(args):
     def usage():
-        print('usage: agent-chain --wait ID [ID...] [--minutes N] [--new]', file=sys.stderr)
+        print('usage: agent-chain --wait ID [ID...] | --all [--minutes N] [--new]', file=sys.stderr)
         return 2
     new = '--new' in args
-    args = [x for x in args if x != '--new']
+    every = '--all' in args
+    args = [x for x in args if x not in ('--new', '--all')]
     minutes = 240
     if '--minutes' in args:
         i = args.index('--minutes')
         if i != len(args)-2 or not args[-1].isdigit() or int(args[-1]) < 1:
             return usage()
         minutes = int(args[-1]); args = args[:i]
-    if not args or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
+    if every != (not args) or any(not re.fullmatch(r'[A-Za-z0-9._-]+', x) for x in args):
         return usage()
+    watched = []
+    if every:
+        # --all watches this repo's non-terminal chains plus terminal ones (re)launched since the wait
+        # began; old terminal records are never watched, so --new only needs to be accepted.
+        new = False
     began = now()
     # `--new` after a relaunch: a terminal record that started well before this wait belongs to the
     # previous run. Treat it as not registered until a newer record replaces it.
@@ -481,8 +487,31 @@ def wait(args):
         poll_seconds = 2
     register_deadline = time.monotonic() + max(0, register_seconds)
     initial = [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
+    if every:
+        initial = repo_chains()
     seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
+        if every:
+            for rec in repo_chains(persist_dead=True):
+                if rec['id'] in watched or rec['state'].startswith('READY'):
+                    continue
+                if rec['state'].startswith('NEEDS-PM'):
+                    try:
+                        moment = datetime.datetime.fromisoformat(rec.get('started'))
+                        if moment.tzinfo is None:
+                            moment = moment.replace(tzinfo=datetime.timezone.utc)
+                    except (ValueError, TypeError):
+                        continue
+                    if moment < fresh_cutoff:
+                        continue
+                watched.append(rec['id'])
+            args = list(watched)
+            if not args:
+                if time.monotonic() >= register_deadline:
+                    print('no chains to watch', file=sys.stderr)
+                    return 2
+                time.sleep(poll_seconds)
+                continue
         records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
         missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
         if missing:
@@ -521,13 +550,13 @@ def wait(args):
                 continue
             if live_replacement(record['id']):
                 states[index] = 'running'
-        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if all(s.startswith('READY') for s in states) else 3 if time.monotonic() >= deadline else None
+        done = any(s.startswith('READY') for s in states) if every else all(s.startswith('READY') for s in states)
+        code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if done else 3 if time.monotonic() >= deadline else None
         if code is not None:
-            if code != 5:
-                for r in records:
-                    print(r['id'], r['state'])
-                    if r['state'] != 'running':
-                        print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
+            for r in records:
+                print(r['id'], r['state'])
+                if r['state'] != 'running':
+                    print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
                 if asking[0] in held_questions:
                     question = held_questions[asking[0]]
@@ -551,6 +580,44 @@ def wait(args):
                 print('review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: agent-chain --replace-reviewer %s --reviewer %s' % (r['id'], reviewer, elapsed(started) // 60, cap, activity(r), r['id'], reviewer))
             return code
         time.sleep(poll_seconds)
+
+
+def repo_chains(persist_dead=False):
+    """Chain records whose root belongs to the current repo/workspace."""
+    here = os.path.realpath(os.getcwd())
+    try:
+        top = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], stderr=subprocess.DEVNULL, text=True).strip()
+        here = os.path.realpath(top) or here
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    common = None
+    try:
+        common = os.path.realpath(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], stderr=subprocess.DEVNULL, text=True).strip())
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    try:
+        names = sorted(os.listdir(DIRECTORY))
+    except FileNotFoundError:
+        return []
+    out = []
+    for name in names:
+        if not is_chain_record_file(name):
+            continue
+        rec = read(os.path.join(DIRECTORY, name), persist_dead=persist_dead)
+        if not rec or not isinstance(rec.get('state'), str) or not isinstance(rec.get('id'), str):
+            continue
+        if common and isinstance(rec.get('repo'), str) and os.path.realpath(rec['repo']) == common:
+            out.append(rec)
+            continue
+        paths = [rec.get('root'), rec.get('logs_root')] + list(rec.get('roots') or [])
+        for path in paths:
+            if not isinstance(path, str):
+                continue
+            real = os.path.realpath(path)
+            if real == here or real.startswith(here + os.sep) or here.startswith(real + os.sep):
+                out.append(rec)
+                break
+    return out
 
 
 def live_records():
