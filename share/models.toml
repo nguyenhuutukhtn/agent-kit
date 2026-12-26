@@ -13,7 +13,7 @@
 #   family      model family for cross-family review: gpt | deepseek | minimax | glm | gemini | claude | qwen | muse
 #   roles       subset of coding, review, research, qc
 #   cost_class  subscription | pay-per-use | free-temp | scarce
-#   quota_pool  pool name agent-quota reports: deploy | opencode-free | codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse | claude
+#   quota_pool  pool name agent-quota reports: deploy | opencode-free | opencode-go | codex | deepseek | vercel | luna-relay | agy-gemini | agy-claude | glm | muse | claude
 #   effort      default effort ("" = launcher default)
 #   minutes_S / minutes_M / minutes_L   wall-clock caps per task size
 #   launch      command template; {ID} {effort} {minutes} are filled in
@@ -418,3 +418,12 @@ ask_first = false
 status = "active"
 until = ""
 note = "2026-12-21: OpenCode built-in free DeepSeek model (cost 0, no API key)."
+
+[model.opencode-go]
+like = "opencode-free"
+id = "opencode-go/deepseek-v4.1-flash"
+roles = ["coding", "review", "research", "qc"]
+cost_class = "subscription"
+quota_pool = "opencode-go"
+launch = "agent-opencode {ID} --role coding --model opencode-go/deepseek-v4.1-flash --minutes {minutes}"
+note = "OpenCode Go subscription ($10/month); 5h, weekly and monthly usage limits via agent-quota."

@@ -29,7 +29,7 @@ ENUMS = {
     "tool": {"opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
     "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},
     "cost_class": {"subscription", "pay-per-use", "free-temp", "scarce"},
-    "quota_pool": {"deploy", "opencode-free", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
+    "quota_pool": {"deploy", "opencode-free", "opencode-go", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
     "status": {"active", "paused", "removed"},
 }
 

@@ -3,7 +3,7 @@
 export AGENT_KIT_JAIL=off
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-T=$(mktemp -d); SERVER_PID=; CLAUDE_SERVER_PID=; trap 'if [[ -n $SERVER_PID ]]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi; if [[ -n $CLAUDE_SERVER_PID ]]; then kill "$CLAUDE_SERVER_PID" 2>/dev/null || true; wait "$CLAUDE_SERVER_PID" 2>/dev/null || true; fi; rm -rf "$T"' EXIT
+T=$(mktemp -d); SERVER_PID=; CLAUDE_SERVER_PID=; GO_SERVER_PID=; trap 'if [[ -n $SERVER_PID ]]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi; if [[ -n $CLAUDE_SERVER_PID ]]; then kill "$CLAUDE_SERVER_PID" 2>/dev/null || true; wait "$CLAUDE_SERVER_PID" 2>/dev/null || true; fi; if [[ -n $GO_SERVER_PID ]]; then kill "$GO_SERVER_PID" 2>/dev/null || true; wait "$GO_SERVER_PID" 2>/dev/null || true; fi; rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_KIT_MODELS="$T/no-models.toml" AGENT_QUOTA_CODEX_DIR="$T/sessions" AGENT_KIT_NOW=2026-11-12T00:00:00Z
 export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_PROVIDERS="$T/providers"
 export no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
@@ -257,6 +257,71 @@ rm -f "$AGENT_KIT_CACHE/vercel-credits.json"
 printf '200\n{"balance":"0.41"}' > "$T/response"
 "$CLI" --gate vercel 10 > /dev/null; high=$?
 if [[ $low -eq 4 && $high -eq 0 ]]; then echo 'ok vercel gate below floor'; else echo "FAIL vercel gate below floor: $low $high"; FAIL=1; fi
+
+# OpenCode Go usage endpoint tests with a local HTTP stub
+cat > "$T/go_server.py" <<'PYTEST'
+import http.server, pathlib, sys, threading
+root = pathlib.Path(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with (root / "go_hits").open("a") as f: f.write("hit\n")
+        with (root / "go_auth").open("a") as f: f.write(self.headers.get("Authorization", "") + "\n")
+        code, body = (root / "go_response").read_text().split("\n", 1)
+        self.send_response(int(code)); self.end_headers(); self.wfile.write(body.encode())
+    def log_message(self, *args): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+(root / "go_port").write_text(str(server.server_port))
+timer = threading.Timer(50, server.shutdown); timer.daemon = True; timer.start()
+server.serve_forever()
+PYTEST
+printf '200\n{"usage":{}}' > "$T/go_response"
+: > "$T/go_hits"
+: > "$T/go_auth"
+python3 "$T/go_server.py" "$T" & GO_SERVER_PID=$!
+for i in $(seq 1 100); do [[ -s "$T/go_port" ]] && break; sleep 0.05; done
+export AGENT_KIT_OPENCODE_GO_USAGE_URL="http://127.0.0.1:$(cat "$T/go_port")/inference/go/v1/usage"
+unset AGENT_KIT_OPENCODE_AUTH
+rm -f "$HOME/.local/share/opencode/auth.json" "$AGENT_KIT_CACHE/opencode-go-usage.json"
+"$CLI" --pool opencode-go > "$T/go"
+ok 'opencode-go missing credentials is n/a' "$(cat "$T/go")" 'opencode-go - - n/a -'
+ok 'opencode-go missing credentials no request' "$(wc -l < "$T/go_hits" | tr -d ' ')" 0
+mkdir -p "$HOME/.local/share/opencode"
+printf '%s\n' '{"opencode-go":{"type":"api","key":"SECRET_GO_KEY"},"other":{"key":"SECRET_OTHER_KEY"}}' > "$HOME/.local/share/opencode/auth.json"
+chmod 600 "$HOME/.local/share/opencode/auth.json"
+printf '200\n{"usage":{"rolling":{"status":"ok","percent":3,"resetsAt":"2026-12-27T02:26:29.000Z"},"weekly":{"status":"ok","percent":36,"resetsAt":"2026-12-28T00:00:00.000Z"},"monthly":{"status":"ok","percent":55,"resetsAt":"2027-01-09T08:02:24.000Z"}}}' > "$T/go_response"
+"$CLI" --pool opencode-go > "$T/go"
+"$CLI" --pool opencode-go --json > "$T/go.json"
+if grep -q '^opencode-go - 5h 97% 2026-12-27T02:26:29Z$' "$T/go" &&
+   grep -q '^opencode-go - weekly 64% 2026-12-28T00:00:00Z$' "$T/go" &&
+   grep -q '^opencode-go - monthly 45% 2027-01-09T08:02:24Z$' "$T/go" &&
+   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert [(x["window"],x["remaining"],x["reset"]) for x in r]==[("5h",97,"2026-12-27T02:26:29Z"),("weekly",64,"2026-12-28T00:00:00Z"),("monthly",45,"2027-01-09T08:02:24Z")]' "$T/go.json"; then
+    echo 'ok opencode-go three windows parse'
+else
+    echo "FAIL opencode-go three windows parse: $(cat "$T/go")"; FAIL=1
+fi
+if grep -qx 'Bearer SECRET_GO_KEY' "$T/go_auth" && ! grep -qE 'SECRET_GO_KEY|SECRET_OTHER_KEY' "$T/go" "$T/go.json" && ! grep -r -qE 'SECRET_GO_KEY|SECRET_OTHER_KEY' "$AGENT_KIT_CACHE"; then
+    echo 'ok opencode-go request auth and credential redaction'
+else
+    echo 'FAIL opencode-go request auth and credential redaction'; FAIL=1
+fi
+ok 'opencode-go cache reused' "$(wc -l < "$T/go_hits" | tr -d ' ')" 1
+"$CLI" --gate opencode-go 46 >/dev/null; go_gate_high=$?
+"$CLI" --gate opencode-go 45 >/dev/null; go_gate_ok=$?
+if [[ $go_gate_high -eq 4 && $go_gate_ok -eq 0 ]]; then echo 'ok opencode-go gate uses the most constrained window'; else echo "FAIL opencode-go gate uses the most constrained window: $go_gate_high $go_gate_ok"; FAIL=1; fi
+export AGENT_KIT_NOW=2026-11-12T00:11:00Z
+printf '500\nerror' > "$T/go_response"
+"$CLI" --pool opencode-go > "$T/go-stale"
+ok 'opencode-go stale cache shows age on failure' "$(cat "$T/go-stale")" "$(printf 'opencode-go - 5h 97%% (11m ago) 2026-12-27T02:26:29Z\nopencode-go - weekly 64%% (11m ago) 2026-12-28T00:00:00Z\nopencode-go - monthly 45%% (11m ago) 2027-01-09T08:02:24Z')"
+export AGENT_KIT_NOW=2026-11-12T00:00:00Z
+rm -f "$AGENT_KIT_CACHE/opencode-go-usage.json"
+AGENT_KIT_OPENCODE_GO_USAGE_URL="http://127.0.0.1:1/inference/go/v1/usage" "$CLI" --pool opencode-go > "$T/go-down"; go_down_rc=$?
+ok 'opencode-go unreachable is n/a' "$(cat "$T/go-down")|$go_down_rc" 'opencode-go - - n/a -|0'
+printf '200\n{"usage":{"rolling":{"percent":60,"resetsAt":"2026-11-11T00:00:00.000Z"},"weekly":{"percent":20,"resetsAt":"2026-12-28T00:00:00.000Z"},"monthly":{"percent":10,"resetsAt":"2027-01-09T08:02:24.000Z"}}}' > "$T/go_response"
+"$CLI" --pool opencode-go > "$T/go-past"
+if grep -q '^opencode-go - 5h 100% -$' "$T/go-past"; then echo 'ok opencode-go past reset is full'; else echo "FAIL opencode-go past reset is full: $(cat "$T/go-past")"; FAIL=1; fi
+rm -f "$HOME/.local/share/opencode/auth.json" "$AGENT_KIT_CACHE/opencode-go-usage.json"
+"$CLI" --pool opencode-go > "$T/go-noauth"
+ok 'opencode-go missing credentials with no cache is n/a' "$(cat "$T/go-noauth")" 'opencode-go - - n/a -'
 
 # Claude live usage tests with local HTTP stub
 cat > "$T/claude_server.py" <<'PYTEST'
