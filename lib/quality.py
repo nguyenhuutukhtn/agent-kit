@@ -429,7 +429,8 @@ def finding_lines(text: str, level: str | None = None) -> list[str]:
 def parse_quality_output(text: str) -> dict:
     level_findings = {level: finding_lines(text, level) for level in LEVELS}
     impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:.*|##\s+Impact\b.*)$", text, re.M))
-    last = next((ln.rstrip("\r") for ln in reversed(text.splitlines()) if ln.strip()), "")
+    last = next((ln.rstrip("\r") for ln in reversed(text.splitlines())
+                 if ln.strip() and not ln.strip().startswith("usage: model=")), "")
     final = re.fullmatch(r"VERDICT: (PASS|FIX)", last)
     if not final or not impact:
         verdict = "MISSING"
