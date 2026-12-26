@@ -34,6 +34,7 @@ from agentkit.chain.state import (
     read_answer_text,
     read_check_cache,
     record_lock,
+    record_pr,
     reset_from,
     set_pool_wait,
     tree_hash,
@@ -70,7 +71,7 @@ def _cmd_stage(argv: list[str]) -> int:
         if flag == "--inc-attempt":
             kwargs["inc_attempt"] = True
             i += 1
-        elif flag in ("--agent", "--model", "--account", "--started", "--ended", "--edge", "--question", "--state", "--fix-rounds", "--tree", "--diff-lines"):
+        elif flag in ("--agent", "--model", "--account", "--started", "--ended", "--edge", "--question", "--state", "--fix-rounds", "--tree", "--diff-lines", "--url", "--reason"):
             val = argv[i + 1]
             key = flag[2:].replace("-", "_")
             kwargs[key] = None if val == "__NULL__" else val
@@ -92,6 +93,12 @@ def _cmd_top(argv: list[str]) -> int:
         kwargs[key] = None if val == "__NULL__" else val
         i += 2
     update_top(ident, **kwargs)
+    return 0
+
+
+def _cmd_pr_result(argv: list[str]) -> int:
+    # pr-result ID pass|fail TEXT  (TEXT = PR/MR url for pass, one-line reason for fail)
+    record_pr(argv[1], argv[2], argv[3] if len(argv) > 3 else "")
     return 0
 
 
@@ -466,6 +473,7 @@ _HANDLERS = {
     "init": _cmd_init,
     "stage": _cmd_stage,
     "top": _cmd_top,
+    "pr-result": _cmd_pr_result,
     "pool-wait": _cmd_pool_wait,
     "reset-from": _cmd_reset_from,
     "tree-hash": _cmd_tree_hash,

@@ -140,10 +140,10 @@ precode_catch_up() {
     fi
     git -C "$wd" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || { STATE='NEEDS-PM: catch-up merge failed (see chain log)'; finish; }
     while IFS= read -r -d '' f; do unmerged+=("$f"); done < <(git -C "$wd" diff --name-only --diff-filter=U -z)
-    CATCHUP_PENDING=1 CATCHUP_PATHS=("${unmerged[@]}")
-    echo "Catch-up conflicts: ${unmerged[*]}" >> "$LOG"
-    CATCHUP_NOTE=$'\nCatch-up merge of '"$ref"$' is in progress in the worktree with conflicts in: '"${unmerged[*]}"$'\nResolve every conflict marker keeping both sides'"'"' intent, then do the task; run no git merge/commit/add yourself, the chain commits the merge after Verify passes.\n'
-    REBASE_NOTE="merged: resolved ${unmerged[*]}"
+    CATCHUP_PENDING=1 CATCHUP_PATHS=(${unmerged[@]+"${unmerged[@]}"})
+    echo "Catch-up conflicts: ${unmerged[*]-}" >> "$LOG"
+    CATCHUP_NOTE=$'\nCatch-up merge of '"$ref"$' is in progress in the worktree with conflicts in: '"${unmerged[*]-}"$'\nResolve every conflict marker keeping both sides'"'"' intent, then do the task; run no git merge/commit/add yourself, the chain commits the merge after Verify passes.\n'
+    REBASE_NOTE="merged: resolved ${unmerged[*]-}"
     if [[ $AUTO_CODER != 1 ]]; then # explicit coder command: the prompt is its last argument
         python3 -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { STATE='NEEDS-PM: cannot add the catch-up note to the coder prompt'; finish; }
     fi
@@ -154,9 +154,9 @@ commit_catchup_merge() { # after Verify passed
     local wd=${WORKTREE:-$ROOT} f left=
     while IFS= read -r -d '' f; do # files the merge left unmerged must be free of conflict markers
         if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then left+="${left:+,}$f"; fi
-    done < <(printf '%s\0' "${CATCHUP_PATHS[@]}")
+    done < <(printf '%s\0' ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"})
     if [[ -n $left ]]; then p_stage code fail --ended now --edge rebase-conflict; STATE="NEEDS-PM: rebase conflict: $left (catch-up merge left in progress in $wd; resolve and commit it)"; finish; fi
-    git -C "$wd" add -- "${CATCHUP_PATHS[@]}" >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify --no-edit >>"$LOG" 2>&1 \
+    git -C "$wd" add -- ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"} >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify --no-edit >>"$LOG" 2>&1 \
         || { STATE='NEEDS-PM: cannot commit the catch-up merge'; finish; }
     CATCHUP_PENDING=0
 }

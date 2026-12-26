@@ -30,16 +30,23 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
       "ended": null,
       "attempt": 1,
       "edge": null,
-      "question": null
+      "question": null,
+      "reason": null
     }
   ],
   "fix_rounds": 0,
-  "tree": "<sha256>"
+  "tree": "<sha256>",
+  "head": "<sha>",
+  "reason": null
 }
 ```
 
-- Stage names (ordered): `code`, `verify`, `test`, `review`, `join`, `check`; with `quality.enabled = true` the ordered list is `code`, `verify`, `test`, `review`, `quality`, `join`, `check`.
-- Stage statuses: `pending`, `running`, `pass`, `fail`, `held`, `skipped`.
+- Stage names (ordered): `code`, `verify`, `test`, `review`, `join`, `check`, `pr`; with `quality.enabled = true` the ordered list is `code`, `verify`, `test`, `review`, `quality`, `join`, `check`, `pr`.
+- Stage statuses: `pending`, `running`, `pass`, `pm-fixed`, `fail`, `held`, `skipped`. `pm-fixed` (edge `pm-commits`) marks a failed/blocked `code` or rebase stage the PM fixed by committing on the branch; Verify judges the new tree.
+- `pr` stage: `pending` until `agent-task pr <ID>` runs (a chain that never reaches PR leaves it `pending`), then `pass` with `url` (the PR/MR link) or `fail` with `reason`; it also carries `started` and `ended`. `url` exists only on this stage.
+- `reason` (top level and per stage): every NEEDS-PM or failed end writes the same one-line text as the `State:` line of `build/logs/<ID>.chain.md` at top level and on the stage that halted; READY clears it (`null`).
+- `head` (top level): the worktree HEAD recorded when the chain finished; `--rerun` compares it to the current HEAD to detect PM commits.
+- Old readers keep working: all of the above are additive fields.
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
 - Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) remain unchanged. `--wait` exit codes: `0` READY, `2` usage error, `3` timeout (`--minutes`), `4` question, `5` review over target, `6` NEEDS-PM, `7` unknown ID (`no such chain <ID>` on stderr after the registration grace `AGENT_CHAIN_WAIT_REGISTER_SECONDS`).
@@ -235,11 +242,11 @@ Before Verify (new chain, `--rerun --from code|verify`, or `--rerun ID --from re
 `chain.catch_up` (`auto` default, `merge`, `rebase`, `off`) picks the method. `auto`: a pushed branch (the remote has a branch of the same name, or it has an upstream) gets `git merge origin/<base>`, one merge commit with the old HEAD an ancestor, so a plain `git push` works; an unpushed branch is rebased.
 `merge` and `rebase` force that method; `off` skips catch-up and logs `catch-up off (chain.catch_up)`. The merge report line is `Rebase: merged: clean|resolved <files>`.
 
-Catch-up before the coder: when `chain.catch_up = merge`, or the brief has a line `Catch-up: merge`, and the branch is behind its base, the chain merges the base itself, outside the jail (a jailed coder cannot write the worktree gitdir), before the coder starts. A clean merge is committed (`Catch-up: merging N commit(s)` in the log). On conflicts the merge stays open, the coder prompt gains the conflict list, and the chain commits the merge after Verify passes; markers left in the unmerged files end in `NEEDS-PM: rebase conflict: <files> (catch-up merge left in progress ...)`.
+Catch-up before the coder: when `chain.catch_up = merge`, or the brief has a line `Catch-up: merge` (honoured only with `chain.catch_up = auto`), and the branch is behind its base, the chain merges the base itself, outside the jail (a jailed coder cannot write the worktree gitdir), before the coder starts. A clean merge is committed (`Catch-up: merging N commit(s)` in the log). On conflicts the merge stays open, the coder prompt gains the conflict list, and the chain commits the merge after Verify passes; markers left in the unmerged files end in `NEEDS-PM: rebase conflict: <files> (catch-up merge left in progress ...)`.
 
 Merge in progress: if a merge, rebase or cherry-pick is unfinished in the worktree, the chain stops with `NEEDS-PM: merge in progress in <path>; commit or abort it` before any rebase attempt.
 
-Rerun after PM commits: the chain records the worktree HEAD when it finishes (`head` in `pipeline.json`). If a code or rebase stage failed or was blocked and HEAD has since moved forward (the PM committed a catch-up merge or a hand fix), `agent-chain --rerun ID --from verify|review|gate` is accepted: the code stage is recorded as `pm-fixed` (edge `pm-commits`) instead of `fail`, and Verify runs on the new tree. Without new commits the old refusal (`upstream stage code has not passed`) stands.
+Rerun after PM commits: the chain records the worktree HEAD when it finishes (`head` in `pipeline.json`). If a code or rebase stage failed or was blocked and HEAD has since moved forward (the PM committed a catch-up merge or a hand fix), `agent-chain --rerun ID --from verify|review|gate` is accepted (with `--from review`, Verify, still pending, runs first, then review): the code stage is recorded as `pm-fixed` (edge `pm-commits`) instead of `fail`, and Verify runs on the new tree. Without new commits the old refusal (`upstream stage code has not passed`) stands.
 Merge conflicts take the same coder-resolve / `NEEDS-PM` path; a merge is never completed with conflict markers left. `agent-task pr` refuses a behind branch under every value.
 
 ## Code layout

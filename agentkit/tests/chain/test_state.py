@@ -158,6 +158,49 @@ class StateTest(unittest.TestCase):
         ok, _, err = state.validate_rerun("PM1", "gate", base, {"pm_commits": True})
         self.assertTrue(ok, err)
 
+    def test_validate_rerun_from_review_with_pending_verify_runs_verify_first(self):
+        state.init_pipeline("PM3")
+        state.update_stage("PM3", "code", status="fail", edge="rebase-conflict")
+        base = state.tree_hash({"files": {"a": "1"}})
+        ok, also, err = state.validate_rerun("PM3", "review", base, {"tree_hash": base, "pm_commits": True})
+        self.assertTrue(ok, err)
+        self.assertIn("verify", also)
+        ok, _, err = state.validate_rerun("PM3", "review", base, {"tree_hash": base})
+        self.assertFalse(ok)
+        self.assertIn("upstream stage code has not passed", err)
+
+    def test_mark_dead_sets_reason(self):
+        state.init_pipeline("DEAD1")
+        state.update_stage("DEAD1", "verify", status="running")
+        msg = state.mark_dead("DEAD1")
+        record = state.read_pipeline("DEAD1")
+        self.assertEqual(record["reason"], msg)
+        self.assertEqual({s["name"]: s["reason"] for s in record["stages"] if s["reason"]}, {"verify": msg})
+
+    def test_pr_stage_and_reason(self):
+        state.init_pipeline("PR1")
+        record = state.read_pipeline("PR1")
+        self.assertEqual([s["name"] for s in record["stages"]][-2:], ["check", "pr"])
+        pr = record["stages"][-1]
+        self.assertEqual((pr["status"], pr["url"], pr["reason"]), ("pending", None, None))
+        self.assertIsNone(state.record_pr("NOPE", "pass", "u"))
+        state.update_stage("PR1", "review", status="fail")
+        state.update_top("PR1", state="NEEDS-PM: review failed", reason="NEEDS-PM: review failed")
+        record = state.read_pipeline("PR1")
+        self.assertEqual(record["reason"], "NEEDS-PM: review failed")
+        self.assertEqual({s["name"]: s["reason"] for s in record["stages"] if s["reason"]}, {"review": "NEEDS-PM: review failed"})
+        state.update_top("PR1", state="READY", reason=None)
+        record = state.read_pipeline("PR1")
+        self.assertIsNone(record["reason"])
+        self.assertTrue(all(s["reason"] is None for s in record["stages"]))
+        state.record_pr("PR1", "pass", "https://x/pr/1")
+        pr = state.read_pipeline("PR1")["stages"][-1]
+        self.assertEqual((pr["status"], pr["url"], pr["reason"]), ("pass", "https://x/pr/1", None))
+        self.assertTrue(pr["started"] and pr["ended"])
+        state.record_pr("PR1", "fail", "refusing: dirty")
+        pr = state.read_pipeline("PR1")["stages"][-1]
+        self.assertEqual((pr["status"], pr["url"], pr["reason"]), ("fail", None, "refusing: dirty"))
+
     def test_pm_fixed_status_counts_as_passed_and_cli_records_it(self):
         import subprocess
         from agentkit.cli import pipeline as cli

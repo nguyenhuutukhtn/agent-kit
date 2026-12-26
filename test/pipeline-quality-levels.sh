@@ -74,7 +74,7 @@ python3 - "$AGENT_RUNS_DIR/chains/Q8.pipeline.json" <<'PYQ8' && q8_ok=1 || true
 import json, sys
 p = json.load(open(sys.argv[1]))
 assert p['state'] == 'READY', p
-assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'join', 'check'], p['stages']
+assert [x['name'] for x in p['stages']] == ['code', 'verify', 'test', 'review', 'join', 'check', 'pr'], p['stages']
 assert 'quality_enabled' not in p and 'diff_lines' not in p, p
 PYQ8
 q8_sum=$(cat build/logs/Q8.chain.md 2>/dev/null || true)
