@@ -105,5 +105,17 @@
   "lib/usage.py",
   "lib/verify.py",
   "lib/verify_run.py"
- ]
+ ],
+ "noqa": {
+  "agentkit/cli/static_check.py": 1,
+  "agentkit/cli/worker.py": 3,
+  "agentkit/tests/test_architecture.py": 1,
+  "lib/brief_lint.py": 3,
+  "lib/bugbrief.py": 1,
+  "lib/chain_registry.py": 1,
+  "lib/claude_procs.py": 1,
+  "lib/close.py": 1,
+  "lib/tracker.py": 2,
+  "lib/usage.py": 3
+ }
 }

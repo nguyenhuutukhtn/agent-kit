@@ -13,7 +13,7 @@ hasnt() { if grep -qF -- "$3" <<<"$2"; then echo "FAIL $1: unexpected '$3' in: $
 
 # Fake tools log their args to $T/calls; FAKE_FAIL=<tool> makes it fail with findings.
 mkdir -p "$T/fake"
-for tool in shellcheck ruff pyright tsc eslint; do
+for tool in shellcheck shfmt ruff basedpyright pyright lint-imports tsc eslint; do
     cat > "$T/fake/$tool" <<EOF
 #!/usr/bin/env bash
 echo "$tool \$*" >> "$T/calls"
@@ -50,7 +50,10 @@ run "$FP"
 ok pass-rc "$RC" 0
 has pass-shellcheck "$OUT" "static: shellcheck PASS (3 files"
 has pass-ruff "$OUT" "static: ruff PASS (1 files"
-has pass-pyright "$OUT" "static: pyright PASS (1 files"
+has pass-basedpyright "$OUT" "static: basedpyright PASS (1 files"
+has pass-shfmt "$OUT" "static: shfmt PASS (3 files"
+has pass-ruff-format "$OUT" "static: ruff-format PASS (1 files"
+hasnt pass-no-lint-imports "$OUT" "lint-imports"
 hasnt no-ts-default "$OUT" "static: tsc"
 calls=$(cat "$T/calls")
 has route-sh "$calls" "a.sh"
@@ -68,16 +71,16 @@ has fail-line "$OUT" "static: ruff FAIL"
 has fail-findings "$OUT" "ruff finding 1"
 hasnt fail-capped "$OUT" "ruff finding 50"
 has fail-log "$OUT" "build/logs/static-ruff-"
-log=$(sed -n 's/^static: full output: //p' <<<"$OUT")
+log=$(sed -n 's/^static: full output: //p' <<<"$OUT" | head -1)
 ok fail-log-full "$(grep -c finding "$log")" 60
-has other-still-runs "$OUT" "static: pyright PASS"
+has other-still-runs "$OUT" "static: basedpyright PASS"
 
 run "$FP" --json
 ok json-rc "$RC" 0
-ok json-shape "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(sorted(d[0]), [x["tool"] for x in d])' "$OUT")" "['files', 'findings_path', 'seconds', 'status', 'tool'] ['shellcheck', 'ruff', 'pyright']"
-FAKE_FAIL=pyright run "$FP" --json
+ok json-shape "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(sorted(d[0]), [x["tool"] for x in d])' "$OUT")" "['files', 'findings_path', 'seconds', 'status', 'tool'] ['shellcheck', 'shfmt', 'ruff', 'ruff-format', 'basedpyright']"
+FAKE_FAIL=basedpyright run "$FP" --json
 ok json-fail-rc "$RC" 1
-has json-fail-path "$OUT" "static-pyright-"
+has json-fail-path "$OUT" "static-basedpyright-"
 
 : > "$T/calls"
 run "$FP" --files a.py
@@ -95,10 +98,16 @@ run "$T/bare"
 ok missing-rc "$RC" 0
 has missing-line "$OUT" "static: shellcheck skipped (not installed)"
 has missing-ruff "$OUT" "static: ruff skipped (not installed)"
+run "$T/bare" --require
+ok require-flag-rc "$RC" 3
+has require-flag-names "$OUT" "basedpyright, ruff, shellcheck, shfmt"
+AGENT_STATIC_REQUIRE=1 run "$T/bare"
+ok require-env-rc "$RC" 3
+has require-env-names "$OUT" "basedpyright, ruff, shellcheck, shfmt"
 printf '[static]\nrequire = true\n' > "$R/.agent-kit.toml"
 run "$T/bare"
 ok require-rc "$RC" 3
-has require-names "$OUT" "pyright, ruff, shellcheck"
+has require-names "$OUT" "basedpyright, ruff, shellcheck, shfmt"
 printf '[repo]\nstatic = "none"\n' > "$R/.agent-kit.toml"
 run "$FP"
 ok disabled-rc "$RC" 0
@@ -156,4 +165,62 @@ has workspace-msg "$OUT" "static: run inside a repository (workspace mode not su
 ok cli "$(cd "$R" && PATH="$FP" AGENT_KIT_MODELS="$T/none" "$HERE/bin/agent-kit" static --files a.py | head -1 | cut -c1-26)" "static: ruff PASS (1 files"
 ok config-key "$(cd "$R" && "$HERE/bin/agent-kit" config repo.static)" ""
 ok config-require "$(cd "$R" && "$HERE/bin/agent-kit" config static.require)" "false"
+
+# python=pyright runs pyright; python=basedpyright runs basedpyright (never mapped)
+printf '[repo]\nstatic = "python=pyright"\n' > "$R/.agent-kit.toml"
+: > "$T/calls"; run "$FP"
+ok pyright-rc "$RC" 0
+has pyright-runs "$OUT" "static: pyright PASS"
+hasnt pyright-not-based "$OUT" "static: basedpyright"
+has pyright-bin "$(cat "$T/calls")" "pyright "
+printf '[repo]\nstatic = "python=basedpyright"\n' > "$R/.agent-kit.toml"
+: > "$T/calls"; run "$FP"
+ok basedpyright-rc "$RC" 0
+has basedpyright-runs "$OUT" "static: basedpyright PASS"
+hasnt basedpyright-not-pyright "$OUT" "static: pyright"
+rm -f "$R/.agent-kit.toml"
+
+# lint-imports only with import-linter config, or when explicitly requested
+run "$FP"
+hasnt lint-imports-no-config "$OUT" "lint-imports"
+printf '[repo]\nstatic = "python=ruff,lint-imports"\n' > "$R/.agent-kit.toml"
+run "$FP"
+has lint-imports-explicit "$OUT" "static: lint-imports PASS"
+rm -f "$R/.agent-kit.toml"
+printf '[tool.ruff]\n[tool.importlinter]\n' > "$R/pyproject.toml"
+run "$FP"
+has lint-imports-config "$OUT" "static: lint-imports PASS"
+
+# ruff format --check runs for changed files and --full, with force-exclude
+: > "$T/calls"; run "$FP"
+has ruff-format-changed "$(cat "$T/calls")" "ruff format --check --force-exclude a.py"
+: > "$T/calls"; run "$FP" --full
+has ruff-format-full "$(cat "$T/calls")" "ruff format --check --force-exclude"
+
+# --full checks tracked non-legacy shell files even when unchanged since HEAD; legacy-shell skips listed files, not new bin/ or lib/ scripts
+git -C "$R" add -A; git -C "$R" commit -qm work
+: > "$T/calls"; run "$FP" --full
+has full-unchanged-shell "$(grep '^shellcheck' "$T/calls")" "a.sh"
+mkdir -p "$R/bin" "$R/lib"
+printf '#!/usr/bin/env bash\necho newbin\n' > "$R/bin/new-tool"
+echo 'echo newlib' > "$R/lib/new-helper.sh"
+echo 'echo old' > "$R/old-legacy.sh"
+printf '[tool.agent-kit.static]\nlegacy-shell = ["old-legacy.sh"]\n' >> "$R/pyproject.toml"
+: > "$T/calls"; run "$FP" --full
+calls=$(grep '^shellcheck' "$T/calls")
+has full-keeps-shell "$calls" "new.sh"
+has full-checks-new-bin "$calls" "bin/new-tool"
+has full-checks-new-lib "$calls" "lib/new-helper.sh"
+hasnt full-skips-legacy "$calls" "old-legacy.sh"
+
+# Python 3.10 fallback: missing tomllib warns once and still checks files
+OUT=$(cd "$R" && PATH="$FP" AGENT_KIT_MODELS="$T/none" PYTHONPATH="$HERE" python3 -c 'import sys; sys.modules["tomllib"] = None; from agentkit.cli import static_check; raise SystemExit(static_check.main(["--full"]))' 2>&1); RC=$?
+ok py310-tomllib-rc "$RC" 0
+has py310-tomllib-warn "$OUT" "static: warning: tomllib unavailable"
+has py310-tomllib-runs "$OUT" "static: shellcheck PASS"
+
+# .venv/bin tools win over PATH
+mkdir -p "$R/.venv/bin"; sed 's/^echo "ruff /echo "venv-ruff /' "$T/fake/ruff" > "$R/.venv/bin/ruff"; chmod +x "$R/.venv/bin/ruff"
+: > "$T/calls"; run "$FP"
+has venv-preferred "$(cat "$T/calls")" "venv-ruff check"
 exit $FAIL

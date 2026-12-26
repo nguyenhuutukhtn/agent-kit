@@ -1,0 +1,447 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-kit"
+version = "0.2.0"
+description = "Agent Kit: worker launchers, chains, task lifecycle and routing"
+requires-python = ">=3.11"
+dependencies = [
+    "psutil>=6.0",
+    "pathspec>=0.12",
+    "filelock>=3.15",
+    "pydantic>=2.7",
+    "tomlkit>=0.12",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.5",
+    "pytest-timeout>=2.3",
+    "ruff>=0.17.8",
+    "basedpyright>=1.20",
+    "import-linter>=2.0",
+    "shellcheck-py>=0.10",
+    "shfmt-py>=3.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["agentkit"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["build", "node_modules", ".venv"]
+
+[tool.ruff.lint]
+select = ["F", "E", "B", "UP", "SIM", "N", "C90", "PLR0913", "BLE", "G", "LOG", "I"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-positional-args = 5
+
+# Legacy files outside V1 ownership: findings recorded here, never rewritten.
+# Remove an entry when a V-task migrates the file.
+[tool.ruff.lint.per-file-ignores]
+"agentkit/adapters/local.py" = ["SIM105", "UP031"]
+"agentkit/adapters/workers/base.py" = ["E501", "N818", "SIM105", "UP031", "UP035", "UP045"]
+"agentkit/adapters/workers/deepseek.py" = ["B904", "C901", "E501", "UP031"]
+"agentkit/adapters/workers/deepseek_failover.py" = ["C901", "UP031"]
+"agentkit/adapters/workers/qwen.py" = ["UP031"]
+"agentkit/chain/acceptance.py" = ["B033", "B905", "C901", "E501", "I001", "SIM102"]
+"agentkit/chain/command_parser.py" = ["C901", "E501", "I001", "SIM102"]
+"agentkit/chain/resume.py" = ["C901", "I001", "SIM108"]
+"agentkit/chain/stage_plan.py" = ["BLE001", "E501", "I001", "SIM103"]
+"agentkit/chain/state.py" = ["C901", "E501", "I001", "PLR0913", "SIM102", "SIM105", "UP017"]
+"agentkit/chain/tester_smoke.py" = ["C901", "I001"]
+"agentkit/chain_watch.py" = ["UP017"]
+"agentkit/cli/pipeline.py" = ["C901", "E501", "E731", "I001", "SIM105", "SIM115", "UP031"]
+"agentkit/cli/pm_usage.py" = ["E501", "UP031"]
+"agentkit/cli/worker.py" = ["UP031"]
+"agentkit/drift.py" = ["C901", "UP031"]
+"agentkit/owns_glob.py" = ["B905", "UP033"]
+"agentkit/ports/worker.py" = ["UP035", "UP045"]
+"agentkit/routing/select.py" = ["BLE001", "C901", "E501", "PLR0913", "SIM102", "SIM103", "SIM108"]
+"agentkit/shared/hook_stdin.py" = ["E401", "E701", "I001"]
+"agentkit/shared/unwatched.py" = ["BLE001", "E401", "E501", "E701", "E731", "I001", "UP031"]
+"agentkit/shared/verify_heavy.py" = ["E741"]
+"agentkit/tests/_fakes.py" = ["E501"]
+"agentkit/tests/chain/test_acceptance.py" = ["E501", "F401"]
+"agentkit/tests/chain/test_command_parser.py" = ["E501"]
+"agentkit/tests/chain/test_resume.py" = ["E501", "F401"]
+"agentkit/tests/chain/test_stage_plan.py" = ["E501"]
+"agentkit/tests/chain/test_state.py" = ["E501", "E731", "I001", "UP031"]
+"agentkit/tests/cli/test_cli_pipeline.py" = ["E501"]
+"agentkit/tests/routing/test_routing.py" = ["E501", "F401"]
+"agentkit/tests/test_chain_watch.py" = ["UP017"]
+"agentkit/tests/test_drift.py" = ["E501", "E741"]
+"agentkit/tests/test_worker_adapters.py" = ["E501", "UP031"]
+"agentkit/tests/test_worker_base.py" = ["UP031"]
+"agentkit/tests/worker_fakes.py" = ["UP031"]
+"hooks/install_hooks.py" = ["E401", "E501", "E701", "I001", "UP031"]
+"lib/agy_ask_mcp.py" = ["C901", "E501"]
+"lib/brief.py" = ["B007", "C901", "E501", "E701", "I001"]
+"lib/brief_lint.py" = ["B905", "C901", "E501", "E701", "I001", "SIM108"]
+"lib/bugbrief.py" = ["C901", "E501", "I001", "PLR0913", "SIM105"]
+"lib/chain_registry.py" = ["B007", "B905", "C901", "E501", "E702", "F401", "I001", "SIM105", "UP017", "UP031"]
+"lib/ci.py" = ["C901", "E501", "E701", "E702", "UP022", "UP031"]
+"lib/claude_procs.py" = ["B904", "BLE001", "C901", "E501", "SIM105", "UP031"]
+"lib/close.py" = ["B904", "C901", "E501", "F841", "PLR0913", "SIM105", "SIM108", "SIM115", "UP031"]
+"lib/codex_proxy.py" = ["C901", "N815", "SIM105"]
+"lib/config.py" = ["B904", "C901", "E501", "E701", "I001", "SIM102", "SIM115", "UP037"]
+"lib/hostlock.py" = ["C901", "E501", "SIM105"]
+"lib/jail.py" = ["C901", "E501", "F401", "I001", "PLR0913"]
+"lib/ledger.py" = ["BLE001", "SIM105", "SIM115"]
+"lib/models.py" = ["BLE001", "C901", "E501", "F841", "PLR0913", "SIM102", "UP017"]
+"lib/pipeline.py" = ["E402", "I001"]
+"lib/prcomments.py" = ["C901", "E501", "E701", "E702", "UP022", "UP031"]
+"lib/provider.py" = ["C901", "E501", "I001", "PLR0913", "UP017", "UP031"]
+"lib/quality.py" = ["BLE001", "C901", "E501", "I001", "PLR0913"]
+"lib/quota.py" = ["B007", "BLE001", "C901", "E501", "E701", "I001", "SIM102", "SIM105", "UP017", "UP022", "UP031", "UP041"]
+"lib/redact.py" = ["BLE001", "E501"]
+"lib/review.py" = ["I001", "SIM108"]
+"lib/review_levels.py" = ["BLE001", "E501", "PLR0913"]
+"lib/runstatus.py" = ["BLE001", "C901", "SIM105", "UP031"]
+"lib/safefile.py" = ["B904", "C901", "SIM105", "SIM115", "UP031"]
+"lib/snapshot.py" = ["B034", "BLE001", "C901", "E501", "E741", "UP017", "UP031"]
+"lib/status_archive.py" = ["BLE001", "C901", "E701", "E702", "UP031"]
+"lib/tokencap.py" = ["BLE001", "E501", "E702", "E741", "SIM105", "UP017", "UP031"]
+"lib/tracker.py" = ["BLE001", "C901", "E501", "F401", "SIM108"]
+"lib/usage.py" = ["B904", "BLE001", "C901", "E501", "PLR0913", "SIM105", "SIM115", "UP031"]
+"lib/verify.py" = ["BLE001", "E401", "E402", "E501", "E701", "E702", "E741", "F401", "I001", "SIM102", "SIM105", "SIM115", "UP031"]
+"lib/verify_run.py" = ["C901", "E401", "E501", "I001", "UP031"]
+"test/contract.py" = ["B904", "E401", "E501", "I001", "SIM115", "UP031"]
+
+[tool.ruff.format]
+line-ending = "lf"
+# Legacy files are excluded from formatting; drop a path when a V-task migrates it.
+exclude = [
+    "agentkit/__init__.py",
+    "agentkit/adapters/__init__.py",
+    "agentkit/adapters/local.py",
+    "agentkit/adapters/workers/__init__.py",
+    "agentkit/adapters/workers/base.py",
+    "agentkit/adapters/workers/deepseek.py",
+    "agentkit/adapters/workers/deepseek_failover.py",
+    "agentkit/adapters/workers/qwen.py",
+    "agentkit/adapters/workers/registry.py",
+    "agentkit/chain/__init__.py",
+    "agentkit/chain/acceptance.py",
+    "agentkit/chain/command_parser.py",
+    "agentkit/chain/resume.py",
+    "agentkit/chain/stage_plan.py",
+    "agentkit/chain/state.py",
+    "agentkit/chain/tester_smoke.py",
+    "agentkit/chain_watch.py",
+    "agentkit/cli/pipeline.py",
+    "agentkit/cli/pm_usage.py",
+    "agentkit/cli/worker.py",
+    "agentkit/drift.py",
+    "agentkit/owns_glob.py",
+    "agentkit/ports/__init__.py",
+    "agentkit/ports/worker.py",
+    "agentkit/routing/__init__.py",
+    "agentkit/routing/select.py",
+    "agentkit/shared/__init__.py",
+    "agentkit/shared/deps.py",
+    "agentkit/shared/hook_stdin.py",
+    "agentkit/shared/run_record.py",
+    "agentkit/shared/unwatched.py",
+    "agentkit/shared/verify_heavy.py",
+    "agentkit/tests/__init__.py",
+    "agentkit/tests/_fakes.py",
+    "agentkit/tests/chain/__init__.py",
+    "agentkit/tests/chain/test_acceptance.py",
+    "agentkit/tests/chain/test_command_parser.py",
+    "agentkit/tests/chain/test_resume.py",
+    "agentkit/tests/chain/test_stage_plan.py",
+    "agentkit/tests/chain/test_state.py",
+    "agentkit/tests/chain/test_tester_smoke.py",
+    "agentkit/tests/cli/__init__.py",
+    "agentkit/tests/cli/test_cli_pipeline.py",
+    "agentkit/tests/routing/__init__.py",
+    "agentkit/tests/routing/test_routing.py",
+    "agentkit/tests/shared/__init__.py",
+    "agentkit/tests/shared/test_deps.py",
+    "agentkit/tests/test_chain_watch.py",
+    "agentkit/tests/test_drift.py",
+    "agentkit/tests/test_package.py",
+    "agentkit/tests/test_worker_adapters.py",
+    "agentkit/tests/test_worker_base.py",
+    "agentkit/tests/worker_fakes.py",
+    "hooks/install_hooks.py",
+    "lib/agy_ask_mcp.py",
+    "lib/brief.py",
+    "lib/brief_lint.py",
+    "lib/bugbrief.py",
+    "lib/chain_registry.py",
+    "lib/ci.py",
+    "lib/claude_procs.py",
+    "lib/close.py",
+    "lib/codex_proxy.py",
+    "lib/config.py",
+    "lib/hostlock.py",
+    "lib/jail.py",
+    "lib/ledger.py",
+    "lib/models.py",
+    "lib/pipeline.py",
+    "lib/prcomments.py",
+    "lib/provider.py",
+    "lib/quality.py",
+    "lib/quota.py",
+    "lib/redact.py",
+    "lib/review.py",
+    "lib/review_levels.py",
+    "lib/runstatus.py",
+    "lib/safefile.py",
+    "lib/snapshot.py",
+    "lib/status_archive.py",
+    "lib/tokencap.py",
+    "lib/tracker.py",
+    "lib/usage.py",
+    "lib/verify.py",
+    "lib/verify_run.py",
+    "test/contract.py",
+]
+
+[tool.agent-kit.static]
+# Legacy shell files are excluded from shellcheck/shfmt (ratchet: drop a path when migrated).
+legacy-shell = [
+    "bin/agent-agy",
+    "bin/agent-answer",
+    "bin/agent-ask",
+    "bin/agent-asking",
+    "bin/agent-brief",
+    "bin/agent-chain",
+    "bin/agent-claude",
+    "bin/agent-codex",
+    "bin/agent-deepseek",
+    "bin/agent-fake",
+    "bin/agent-glm",
+    "bin/agent-kit",
+    "bin/agent-netcheck",
+    "bin/agent-notify",
+    "bin/agent-opencode",
+    "bin/agent-port-stop",
+    "bin/agent-quota",
+    "bin/agent-qwen",
+    "bin/agent-review",
+    "bin/agent-route",
+    "bin/agent-run",
+    "bin/agent-status",
+    "bin/agent-stop",
+    "bin/agent-task",
+    "bin/agent-tell",
+    "bin/agent-wait",
+    "bin/agent-watch",
+    "hooks/claude-pm-guard.sh",
+    "hooks/claude-pm-wait.sh",
+    "hooks/claude-pm.sh",
+    "hooks/claude-read-guard.sh",
+    "hooks/claude-statusline.sh",
+    "hooks/claude-subagent.sh",
+    "hooks/codex-read-guard.sh",
+    "hooks/dump-sample.sh",
+    "install.sh",
+    "lib/chain-common.sh",
+    "lib/chain-fix.sh",
+    "lib/chain-flow.sh",
+    "lib/chain-loop.sh",
+    "lib/chain-quality.sh",
+    "lib/chain-rebase.sh",
+    "lib/chain-review.sh",
+    "lib/chain-test.sh",
+    "lib/chain-tree.sh",
+    "lib/chain-verify.sh",
+    "lib/flutter-sdk.sh",
+    "lib/forge-github.sh",
+    "lib/forge-gitlab.sh",
+    "lib/run-root.sh",
+    "lib/task-check.sh",
+    "lib/task-ci.sh",
+    "lib/task-close.sh",
+    "lib/task-common.sh",
+    "lib/task-done.sh",
+    "lib/task-pr.sh",
+    "lib/task-start.sh",
+    "lib/task-ws.sh",
+    "lib/toolpick.sh",
+    "paseo-claude-accounts/scripts/setup-account.sh",
+    "test/addendum.sh",
+    "test/agy-accounts.sh",
+    "test/agy-edit-only.sh",
+    "test/agy-interrupt.sh",
+    "test/agy-status.sh",
+    "test/all-selftest.sh",
+    "test/all.sh",
+    "test/brief-lint-paths.sh",
+    "test/brief-lint-scope.sh",
+    "test/brief-lint.sh",
+    "test/bugbrief.sh",
+    "test/cache.sh",
+    "test/chain-admission-2.sh",
+    "test/chain-admission.sh",
+    "test/chain-cli.sh",
+    "test/chain-fix-scope.sh",
+    "test/chain-flow.sh",
+    "test/chain-guard-metadata.sh",
+    "test/chain-lib.sh",
+    "test/chain-opencode.sh",
+    "test/chain-owns-soft.sh",
+    "test/chain-peak.sh",
+    "test/chain-ready.sh",
+    "test/chain-rebase.sh",
+    "test/chain-replace-pm.sh",
+    "test/chain-replace-verify-2.sh",
+    "test/chain-replace-verify.sh",
+    "test/chain-reviewers.sh",
+    "test/chain-severity.sh",
+    "test/chain-verify-output.sh",
+    "test/chain-workspace.sh",
+    "test/check-reuse.sh",
+    "test/check-scope.sh",
+    "test/ci.sh",
+    "test/claude.sh",
+    "test/close.sh",
+    "test/codex-loopback.sh",
+    "test/codex-proxy.sh",
+    "test/config.sh",
+    "test/contract-case.sh",
+    "test/contract.sh",
+    "test/fake_agent.sh",
+    "test/forge.sh",
+    "test/gitlab.sh",
+    "test/hostlock.sh",
+    "test/init-block.sh",
+    "test/installed-layout.sh",
+    "test/installed-smoke.sh",
+    "test/jail-wrappers.sh",
+    "test/jail.sh",
+    "test/lifecycle.sh",
+    "test/log-rotate.sh",
+    "test/models.sh",
+    "test/opencode.sh",
+    "test/orient.sh",
+    "test/parallel-acceptance.sh",
+    "test/paseo-agy-accounts.sh",
+    "test/paseo-agy-wrapper.sh",
+    "test/paseo-quota.sh",
+    "test/pipeline-auto.sh",
+    "test/pipeline-escalate.sh",
+    "test/pipeline-fix-budget.sh",
+    "test/pipeline-fix-rounds.sh",
+    "test/pipeline-gate.sh",
+    "test/pipeline-hold.sh",
+    "test/pipeline-lib.sh",
+    "test/pipeline-policy.sh",
+    "test/pipeline-quality-gate.sh",
+    "test/pipeline-quality-levels.sh",
+    "test/pipeline-quality-tier1.sh",
+    "test/pipeline-route.sh",
+    "test/pipeline-stages.sh",
+    "test/pipeline-tester-launch.sh",
+    "test/pipeline-tester-smoke.sh",
+    "test/pipeline.sh",
+    "test/pm-guard.sh",
+    "test/prcomments.sh",
+    "test/provider-failover.sh",
+    "test/qc-refactor-r3-consumer.sh",
+    "test/quiet.sh",
+    "test/quota.sh",
+    "test/redact.sh",
+    "test/run.sh",
+    "test/snapshot.sh",
+    "test/static.sh",
+    "test/status-archive.sh",
+    "test/statusline.sh",
+    "test/task-ws.sh",
+    "test/tokencap.sh",
+    "test/tracker.sh",
+    "test/unit.sh",
+    "test/wait.sh",
+    "test/worker-consumers.sh",
+]
+
+[tool.basedpyright]
+include = ["agentkit"]
+exclude = ["**/__pycache__", ".venv", "build", "node_modules"]
+typeCheckingMode = "strict"
+baselineFile = "basedpyright-baseline.json"
+
+[tool.importlinter]
+root_packages = ["agentkit"]
+include_external_packages = false
+
+[[tool.importlinter.contracts]]
+name = "cli-features-shared layers"
+type = "layers"
+containers = ["agentkit"]
+exhaustive = true
+exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift", "owns_glob"]
+layers = [
+    "cli",
+    "chain | routing | (task) | (review) | (workers)",
+    "ports",
+    "shared",
+]
+
+[[tool.importlinter.contracts]]
+name = "adapters-shared layers"
+type = "layers"
+containers = ["agentkit"]
+layers = [
+    "adapters",
+    "ports",
+    "shared",
+]
+
+[[tool.importlinter.contracts]]
+name = "features are independent"
+type = "layers"
+containers = ["agentkit"]
+layers = [
+    "chain | routing | (task) | (review) | (workers)",
+]
+
+[[tool.importlinter.contracts]]
+name = "features do not import adapters"
+type = "forbidden"
+source_modules = ["agentkit", "agentkit.*"]
+forbidden_modules = ["agentkit.adapters"]
+allowed_imports = [
+    "agentkit.cli -> agentkit.adapters",
+    "agentkit.cli -> agentkit.adapters.**",
+    "agentkit.cli.** -> agentkit.adapters",
+    "agentkit.cli.** -> agentkit.adapters.**",
+    "agentkit.tests -> agentkit.adapters",
+    "agentkit.tests -> agentkit.adapters.**",
+    "agentkit.tests.** -> agentkit.adapters",
+    "agentkit.tests.** -> agentkit.adapters.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "adapters do not import features"
+type = "forbidden"
+source_modules = ["agentkit.adapters"]
+forbidden_modules = ["agentkit.*"]
+allowed_imports = [
+    "agentkit.adapters -> agentkit.ports",
+    "agentkit.adapters -> agentkit.ports.**",
+    "agentkit.adapters.** -> agentkit.ports",
+    "agentkit.adapters.** -> agentkit.ports.**",
+    "agentkit.adapters -> agentkit.shared",
+    "agentkit.adapters -> agentkit.shared.**",
+    "agentkit.adapters.** -> agentkit.shared",
+    "agentkit.adapters.** -> agentkit.shared.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "production does not import tests"
+type = "forbidden"
+source_modules = ["agentkit", "agentkit.*"]
+forbidden_modules = ["agentkit.tests"]

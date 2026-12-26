@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """agent-kit static: run static-analysis tools on changed files only (shellcheck, ruff, pyright, tsc, eslint)."""
+
 from __future__ import annotations
 
+import fnmatch
+import importlib
 import json
 import os
 import re
@@ -9,22 +12,73 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Protocol, TypedDict, cast
 
-# config.py is a legacy lib/ module; lib/ sits beside agentkit/ in the repo and in the installed layout.
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for _dir in (os.environ.get("AGENT_KIT_LIB", ""), os.path.join(_ROOT, "lib")):
-    if _dir and os.path.isfile(os.path.join(_dir, "config.py")):
-        sys.path.insert(0, _dir)
-        break
-import config as cfg  # noqa: E402
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
 
-USAGE = "usage: agent-kit static [--base <ref>] [--files <path>...] [--full] [--json]"
+
+class _ConfigModule(Protocol):
+    ConfigError: type[Exception]
+
+    def resolve_root(self) -> tuple[str, str]: ...
+    def load(self, root: str, mode: str) -> dict[str, object]: ...
+    def shipped_share_file(self, name: str) -> str | None: ...
+
+
+class ToolResult(TypedDict):
+    tool: str
+    status: str
+    files: int
+    seconds: float
+    findings_path: str | None
+    output: str
+
+
+class StaticOptions(TypedDict):
+    base: str | None
+    files: list[str] | None
+    full: bool
+    json: bool
+    require: bool
+
+
+def _load_config() -> _ConfigModule:
+    # config.py is a legacy lib/ module; lib/ sits beside agentkit/ in the repo and in the installed layout.
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for directory in (os.environ.get("AGENT_KIT_LIB", ""), os.path.join(root, "lib")):
+        if directory and os.path.isfile(os.path.join(directory, "config.py")):
+            sys.path.insert(0, directory)
+            break
+    return cast(_ConfigModule, importlib.import_module("config"))
+
+
+cfg = _load_config()
+
+USAGE = "usage: agent-kit static [--base <ref>] [--files <path>...] [--full|--all] [--json] [--require]"
 TYPES = ("shell", "python", "ts")
-TOOLS = {"shell": ("shellcheck",), "python": ("ruff", "pyright"), "ts": ("tsc", "eslint")}
+TOOLS = {
+    "shell": ("shellcheck", "shfmt"),
+    "python": ("ruff", "ruff-format", "basedpyright", "pyright", "lint-imports"),
+    "ts": ("tsc", "eslint"),
+}
 TS_EXT = (".ts", ".tsx", ".js", ".jsx")
 CAP_LINES = 40
 SHEBANG = re.compile(rb"^#!\s*(?:/usr/bin/env\s+(?:-S\s+)?)?\S*\b(?:ba)?sh\b")
-ESLINT_CONFIGS = ("eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml")
+ESLINT_CONFIGS = (
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.json",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+)
 
 
 def git(root: str, *args: str) -> list[str]:
@@ -40,7 +94,9 @@ def changed_files(root: str, base: str, full: bool) -> list[str] | None:
         mb = git(root, "merge-base", base, "HEAD") or git(root, "merge-base", "origin/" + base, "HEAD")
         if not mb:
             return None
-        names = git(root, "diff", "--name-only", "--diff-filter=d", mb[0]) + git(root, "ls-files", "--others", "--exclude-standard")
+        names = git(root, "diff", "--name-only", "--diff-filter=d", mb[0]) + git(
+            root, "ls-files", "--others", "--exclude-standard"
+        )
     return sorted({n for n in names if os.path.isfile(os.path.join(root, n))})
 
 
@@ -65,15 +121,29 @@ def has_any(root: str, names: tuple[str, ...]) -> bool:
     return any(os.path.exists(os.path.join(root, n)) for n in names)
 
 
+def _default_python_typechecker(root: str) -> str:
+    if find_tool(root, "basedpyright") is not None:
+        return "basedpyright"
+    if find_tool(root, "pyright") is not None:
+        return "pyright"
+    return "basedpyright"
+
+
 def plan(root: str, spec: str) -> dict[str, list[str]]:
     if not spec.strip():
-        out = {"shell": ["shellcheck"], "python": ["ruff", "pyright"], "ts": []}
+        out = {
+            "shell": ["shellcheck", "shfmt"],
+            "python": ["ruff", "ruff-format", _default_python_typechecker(root)],
+            "ts": [],
+        }
+        if has_importlinter_config(root):
+            out["python"].append("lint-imports")
         if has_any(root, ("tsconfig.json",)):
             out["ts"].append("tsc")
         if has_any(root, ESLINT_CONFIGS):
             out["ts"].append("eslint")
         return out
-    out = {t: [] for t in TYPES}
+    out: dict[str, list[str]] = {t: [] for t in TYPES}
     for entry in spec.split():
         kind, sep, tools = entry.partition("=")
         if not sep or kind not in TYPES:
@@ -81,13 +151,28 @@ def plan(root: str, spec: str) -> dict[str, list[str]]:
         for tool in filter(None, tools.split(",")):
             if tool not in TOOLS[kind]:
                 raise ValueError(f"repo.static: unknown {kind} tool '{tool}'")
-            out[kind].append(tool)
+            if tool not in out[kind]:
+                out[kind].append(tool)
     return out
 
 
 def find_tool(root: str, tool: str) -> str | None:
+    tool = "ruff" if tool == "ruff-format" else tool
+    venv_tool = os.path.join(root, ".venv", "bin", tool)
+    if os.access(venv_tool, os.X_OK):
+        return venv_tool
     local = os.path.join(root, "node_modules", ".bin", tool)
     return shutil.which(tool) or (local if tool in ("tsc", "eslint") and os.access(local, os.X_OK) else None)
+
+
+def has_importlinter_config(root: str) -> bool:
+    if has_any(root, (".importlinter",)) or has_toml_table(root, "tool.importlinter"):
+        return True
+    try:
+        with open(os.path.join(root, "setup.cfg"), encoding="utf-8") as handle:
+            return any(line.strip() == "[importlinter]" for line in handle)
+    except OSError:
+        return False
 
 
 def default_file(name: str) -> str | None:
@@ -102,28 +187,91 @@ def has_toml_table(root: str, table: str) -> bool:
         return False
 
 
-def command(root: str, tool: str, exe: str, files: list[str]) -> list[str]:
-    extra: list[str] = []
-    if tool == "shellcheck" and not os.path.exists(os.path.join(root, ".shellcheckrc")) and default_file("shellcheckrc"):
-        extra = ["--rcfile", default_file("shellcheckrc") or ""]
-        return [exe, *extra, *files]
+def _str_dict(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        return {}
+    raw = cast(dict[object, object], value)
+    return {key: item for key, item in raw.items() if isinstance(key, str)}
+
+
+def legacy_shell_patterns(root: str) -> list[str]:
+    pyproject = os.path.join(root, "pyproject.toml")
+    if not os.path.isfile(pyproject):
+        return []
+    if tomllib is None:
+        print(
+            "static: warning: tomllib unavailable (Python <3.11); skipping pyproject.toml tool config",
+            file=sys.stderr,
+        )
+        return []
+    try:
+        with open(pyproject, "rb") as handle:
+            data = _str_dict(tomllib.load(handle))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    tool = _str_dict(data.get("tool"))
+    plugin = _str_dict(tool.get("agent-kit"))
+    section = _str_dict(plugin.get("static"))
+    patterns = section.get("legacy-shell")
+    if not isinstance(patterns, list):
+        return []
+    return [pattern for pattern in cast(list[object], patterns) if isinstance(pattern, str)]
+
+
+def _fallback_args(flag: str, default_name: str, has_config: bool) -> list[str]:
+    if has_config:
+        return []
+    path = default_file(default_name)
+    return [flag, path] if path else []
+
+
+def _python_command(root: str, tool: str, exe: str, files: list[str]) -> list[str] | None:
     if tool == "ruff":
-        if not (has_any(root, ("ruff.toml", ".ruff.toml")) or has_toml_table(root, "tool.ruff")) and default_file("ruff.toml"):
-            extra = ["--config", default_file("ruff.toml") or ""]
-        return [exe, "check", *extra, *files]
+        has_config = has_any(root, ("ruff.toml", ".ruff.toml")) or has_toml_table(root, "tool.ruff")
+        return [exe, "check", "--force-exclude", *_fallback_args("--config", "ruff.toml", has_config), *files]
+    if tool == "ruff-format":
+        return [exe, "format", "--check", "--force-exclude", *files]
     if tool == "pyright":
-        if not (has_any(root, ("pyrightconfig.json",)) or has_toml_table(root, "tool.pyright")) and default_file("pyrightconfig.json"):
-            extra = ["-p", default_file("pyrightconfig.json") or ""]
-        return [exe, *extra, *files]
+        has_config = has_any(root, ("pyrightconfig.json",)) or has_toml_table(root, "tool.pyright")
+        return [exe, *_fallback_args("-p", "pyrightconfig.json", has_config), *files]
+    if tool == "basedpyright":
+        has_config = (
+            has_any(root, ("pyrightconfig.json",))
+            or has_toml_table(root, "tool.basedpyright")
+            or has_toml_table(root, "tool.pyright")
+        )
+        return [exe, *_fallback_args("-p", "pyrightconfig.json", has_config), *files]
+    if tool == "lint-imports":
+        return [exe, "--no-logo", "--no-cache"]
+    return None
+
+
+def command(root: str, tool: str, exe: str, files: list[str]) -> list[str]:
+    if tool == "shellcheck":
+        has_config = os.path.exists(os.path.join(root, ".shellcheckrc"))
+        return [
+            exe,
+            "--severity=warning",
+            "--shell=bash",
+            *_fallback_args("--rcfile", "shellcheckrc", has_config),
+            *files,
+        ]
+    if tool == "shfmt":
+        return [exe, "-d", "-i", "4", "-ci", "-bn", *files]
+    py_cmd = _python_command(root, tool, exe, files)
+    if py_cmd is not None:
+        return py_cmd
     if tool == "tsc":
         return [exe, "--noEmit"]
     return [exe, *files]
 
 
-def run_tool(root: str, tool: str, exe: str, files: list[str], logdir: str) -> dict:
+def run_tool(root: str, tool: str, exe: str, files: list[str], logdir: str) -> ToolResult:
     start = time.time()
     try:
-        proc = subprocess.run(command(root, tool, exe, files), cwd=root, capture_output=True, text=True, errors="replace")
+        proc = subprocess.run(
+            command(root, tool, exe, files), cwd=root, capture_output=True, text=True, errors="replace"
+        )
         status, output = ("PASS" if proc.returncode == 0 else "FAIL"), proc.stdout + proc.stderr
     except OSError as exc:
         status, output = "FAIL", f"cannot run {tool}: {exc}\n"
@@ -134,11 +282,81 @@ def run_tool(root: str, tool: str, exe: str, files: list[str], logdir: str) -> d
         path = os.path.join(logdir, f"static-{tool}-{int(time.time())}-{os.getpid()}.log")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(output)
-    return {"tool": tool, "status": status, "files": len(files), "seconds": seconds, "findings_path": path, "output": output}
+    return {
+        "tool": tool,
+        "status": status,
+        "files": len(files),
+        "seconds": seconds,
+        "findings_path": path,
+        "output": output,
+    }
 
 
-def parse_args(argv: list[str]) -> dict:
-    opts = {"base": None, "files": None, "full": False, "json": False}
+def _basedpyright_runs(root: str, exe: str, files: list[str]) -> list[list[str]]:
+    agentkit_files = [name for name in files if name.startswith("agentkit/")]
+    other_files = [name for name in files if not name.startswith("agentkit/")]
+    runs: list[list[str]] = []
+    if agentkit_files:
+        runs.append([exe, *agentkit_files])
+    if other_files:
+        lib_config = os.path.join(root, "pyrightconfig.lib.json")
+        if os.path.isfile(lib_config):
+            runs.append([exe, "-p", lib_config, *other_files])
+        else:
+            runs.append(command(root, "basedpyright", exe, other_files))
+    return runs
+
+
+def run_basedpyright(root: str, exe: str, files: list[str], logdir: str) -> ToolResult:
+    start = time.time()
+    outputs: list[str] = []
+    statuses: list[str] = []
+    for invocation in _basedpyright_runs(root, exe, files):
+        try:
+            proc = subprocess.run(invocation, cwd=root, capture_output=True, text=True, errors="replace")
+            statuses.append("PASS" if proc.returncode == 0 else "FAIL")
+            outputs.append(proc.stdout + proc.stderr)
+        except OSError as exc:
+            statuses.append("FAIL")
+            outputs.append(f"cannot run basedpyright: {exc}\n")
+    status = "FAIL" if "FAIL" in statuses else "PASS"
+    output = "".join(outputs)
+    seconds = round(time.time() - start, 1)
+    path = None
+    if status == "FAIL":
+        os.makedirs(logdir, exist_ok=True)
+        path = os.path.join(logdir, f"static-basedpyright-{int(time.time())}-{os.getpid()}.log")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(output)
+    return {
+        "tool": "basedpyright",
+        "status": status,
+        "files": len(files),
+        "seconds": seconds,
+        "findings_path": path,
+        "output": output,
+    }
+
+
+def skipped_result(tool: str, files: int) -> ToolResult:
+    return {"tool": tool, "status": "SKIPPED", "files": files, "seconds": 0, "findings_path": None, "output": ""}
+
+
+def _set_flag(opts: StaticOptions, arg: str) -> bool:
+    if arg in ("--full", "--all"):
+        opts["full"] = True
+        return True
+    if arg == "--json":
+        opts["json"] = True
+        return True
+    if arg == "--require":
+        opts["require"] = True
+        return True
+    return False
+
+
+def parse_args(argv: list[str]) -> StaticOptions:
+    opts: StaticOptions = {"base": None, "files": None, "full": False, "json": False, "require": False}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -147,20 +365,112 @@ def parse_args(argv: list[str]) -> dict:
             i += 2
         elif arg == "--files":
             i += 1
-            opts["files"] = []
+            files: list[str] = []
             while i < len(argv) and not argv[i].startswith("--"):
-                opts["files"].append(argv[i])
+                files.append(argv[i])
                 i += 1
-            if not opts["files"]:
+            if not files:
                 raise ValueError("--files needs at least one path")
-        elif arg in ("--full", "--json"):
-            opts[arg[2:]] = True
+            opts["files"] = files
+        elif _set_flag(opts, arg):
             i += 1
         else:
             raise ValueError(f"unknown argument {arg}")
     if opts["full"] and opts["files"] is not None:
         raise ValueError("--full and --files are mutually exclusive")
     return opts
+
+
+def non_legacy_shell(root: str, names: list[str]) -> list[str]:
+    patterns = legacy_shell_patterns(root)
+    return [name for name in names if not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)]
+
+
+def run_selected_tools(
+    root: str, tools: dict[str, list[str]], groups: dict[str, list[str]]
+) -> tuple[list[ToolResult], list[str]]:
+    results: list[ToolResult] = []
+    missing: list[str] = []
+    logdir = os.path.join(root, "build", "logs")
+    for kind in TYPES:
+        if not groups[kind]:
+            continue
+        for tool in tools[kind]:
+            if tool in ("lint-imports", "basedpyright"):
+                continue
+            exe = find_tool(root, tool)
+            if exe is None:
+                missing.append("ruff" if tool == "ruff-format" else tool)
+                results.append(skipped_result(tool, len(groups[kind])))
+                continue
+            results.append(run_tool(root, tool, exe, groups[kind], logdir))
+    if "basedpyright" in tools["python"] and groups["python"]:
+        exe = find_tool(root, "basedpyright")
+        if exe is None:
+            missing.append("basedpyright")
+            results.append(skipped_result("basedpyright", len(groups["python"])))
+        else:
+            results.append(run_basedpyright(root, exe, groups["python"], logdir))
+    if "lint-imports" in tools["python"]:
+        exe = find_tool(root, "lint-imports")
+        if exe is None:
+            missing.append("lint-imports")
+            results.append(skipped_result("lint-imports", len(groups["python"])))
+        else:
+            results.append(run_tool(root, "lint-imports", exe, groups["python"], logdir))
+    return results, missing
+
+
+def print_results(results: list[ToolResult], as_json: bool) -> None:
+    if as_json:
+        payload = [
+            {
+                "tool": r["tool"],
+                "status": r["status"],
+                "files": r["files"],
+                "seconds": r["seconds"],
+                "findings_path": r["findings_path"],
+            }
+            for r in results
+        ]
+        print(json.dumps(payload))
+        return
+    for result in results:
+        if result["status"] == "SKIPPED":
+            print(f"static: {result['tool']} skipped (not installed)")
+            continue
+        print(f"static: {result['tool']} {result['status']} ({result['files']} files, {result['seconds']}s)")
+        if result["status"] == "FAIL":
+            lines = result["output"].splitlines()
+            print("\n".join(lines[:CAP_LINES]))
+            if len(lines) > CAP_LINES:
+                print(f"... {len(lines) - CAP_LINES} more lines")
+            print(f"static: full output: {result['findings_path']}")
+
+
+def select_groups(root: str, opts: StaticOptions, values: dict[str, object]) -> dict[str, list[str]] | int:
+    opt_files = opts["files"]
+    if opt_files is not None:
+        names = sorted({os.path.relpath(os.path.abspath(f), root) for f in opt_files if os.path.isfile(f)})
+    else:
+        base = opts["base"] or str(values["repo.base_branch"])
+        found = changed_files(root, base, opts["full"])
+        if found is None:
+            print(f"static: cannot resolve base {base}", file=sys.stderr)
+            return 2
+        names = found
+    groups: dict[str, list[str]] = {t: [] for t in TYPES}
+    for name in names:
+        kind = file_type(root, name)
+        if kind:
+            groups[kind].append(name)
+    if opts["full"]:
+        groups["shell"] = non_legacy_shell(root, groups["shell"])
+    return groups
+
+
+def _is_required(opts: StaticOptions, values: dict[str, object]) -> bool:
+    return bool(values["static.require"]) or opts["require"] or os.environ.get("AGENT_STATIC_REQUIRE") == "1"
 
 
 def main(argv: list[str]) -> int:
@@ -178,7 +488,7 @@ def main(argv: list[str]) -> int:
     if mode == "workspace":
         print("static: run inside a repository (workspace mode not supported yet)", file=sys.stderr)
         return 2
-    spec = values["repo.static"].strip()
+    spec = str(values["repo.static"]).strip()
     if spec == "none":
         print("static: disabled")
         return 0
@@ -187,49 +497,15 @@ def main(argv: list[str]) -> int:
     except ValueError as exc:
         print(f"static: {exc}", file=sys.stderr)
         return 2
-    if opts["files"] is not None:
-        names = sorted({os.path.relpath(os.path.abspath(f), root) for f in opts["files"] if os.path.isfile(f)})
-    else:
-        base = opts["base"] or values["repo.base_branch"]
-        found = changed_files(root, base, opts["full"])
-        if found is None:
-            print(f"static: cannot resolve base {base}", file=sys.stderr)
-            return 2
-        names = found
-    groups: dict[str, list[str]] = {t: [] for t in TYPES}
-    for name in names:
-        kind = file_type(root, name)
-        if kind:
-            groups[kind].append(name)
-    results, missing = [], []
-    for kind in TYPES:
-        if not groups[kind]:
-            continue
-        for tool in tools[kind]:
-            exe = find_tool(root, tool)
-            if exe is None:
-                missing.append(tool)
-                results.append({"tool": tool, "status": "SKIPPED", "files": len(groups[kind]), "seconds": 0, "findings_path": None, "output": ""})
-                continue
-            results.append(run_tool(root, tool, exe, groups[kind], os.path.join(root, "build", "logs")))
-    if opts["json"]:
-        print(json.dumps([{k: r[k] for k in ("tool", "status", "files", "seconds", "findings_path")} for r in results]))
-    else:
-        for r in results:
-            if r["status"] == "SKIPPED":
-                print(f"static: {r['tool']} skipped (not installed)")
-                continue
-            print(f"static: {r['tool']} {r['status']} ({r['files']} files, {r['seconds']}s)")
-            if r["status"] == "FAIL":
-                lines = r["output"].splitlines()
-                print("\n".join(lines[:CAP_LINES]))
-                if len(lines) > CAP_LINES:
-                    print(f"... {len(lines) - CAP_LINES} more lines")
-                print(f"static: full output: {r['findings_path']}")
-    if missing and values["static.require"]:
+    groups = select_groups(root, opts, values)
+    if isinstance(groups, int):
+        return groups
+    results, missing = run_selected_tools(root, tools, groups)
+    print_results(results, opts["json"])
+    if missing and _is_required(opts, values):
         print(f"static: required tools not installed: {', '.join(sorted(set(missing)))}", file=sys.stderr)
         return 3
-    return 1 if any(r["status"] == "FAIL" for r in results) else 0
+    return 1 if any(result["status"] == "FAIL" for result in results) else 0
 
 
 if __name__ == "__main__":

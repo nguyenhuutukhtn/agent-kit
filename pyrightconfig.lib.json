@@ -1,0 +1,6 @@
+{
+  "include": ["lib", "hooks"],
+  "exclude": ["**/__pycache__", ".venv", "build", "node_modules"],
+  "typeCheckingMode": "basic",
+  "baselineFile": "basedpyright-baseline.json"
+}
