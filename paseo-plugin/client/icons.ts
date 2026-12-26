@@ -8,6 +8,7 @@ export const ICON = {
   check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.4),
   cross: svg('<path d="M7 7l10 10"/><path d="M17 7L7 17"/>', 2.4),
   running: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>'),
+  skip: svg('<circle cx="12" cy="12" r="9"/><path d="M5.6 18.4L18.4 5.6"/>'),
   chevron: svg('<path d="M9 6l6 6-6 6"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>'),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5v.5"/>'),

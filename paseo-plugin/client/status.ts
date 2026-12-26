@@ -12,7 +12,6 @@ export const RING = "#8A8A85";
 export const DANGER_TEXT = "#7F1D1D", NOTE_TEXT = "#5C2A06", ON_STATUS = "#FFFFFF";
 export const LOG = { bg: "#1C1C1A", fg: "#E8E8E3" };
 export const TYPE = { xs: 12, sm: 14, md: 16, lg: 18, xl: 20 } as const;
-export const STEPS = ["Code", "Verify", "Review", "Fix"] as const;
 
 export function ago(date: string | number | null | undefined, now = Date.now()): string {
   const ms = typeof date === "number" ? date : date ? Date.parse(date) : NaN;
