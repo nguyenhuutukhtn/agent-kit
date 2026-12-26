@@ -107,7 +107,6 @@
   "lib/verify_run.py"
  ],
  "noqa": {
-  "agentkit/cli/static_check.py": 1,
   "agentkit/cli/worker.py": 3,
   "agentkit/tests/test_architecture.py": 1,
   "lib/brief_lint.py": 3,
