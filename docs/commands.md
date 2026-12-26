@@ -2,7 +2,7 @@
 
 - `agent-task ci <ID>` summarizes CI failures and saves full job logs under `build/logs`.
 
-`agent-task check <ID>` prints a verdict and red case names while saving full output under `build/logs`; pass `--verbose` to stream the full output. `--detach [--pr]` runs the check in its own session and records running|pass|fail|died under `<runs>/checks/<ID>.json` (`--pr` runs `agent-task pr` only after pass); `check`/`pr` run from another checkout use the task's worktree.
+`agent-task check <ID>` prints a verdict and red case names while saving full output under `build/logs`; pass `--verbose` to stream the full output. `--detach [--pr]` runs the check in its own session and records running|pass|fail|died under `<runs>/checks/<ID>.json` (`--pr` runs `agent-task pr` only after pass); `check`/`pr` run from another checkout use the task's worktree. When changed paths include any `*.py`, `*.sh`, `bin/*`, or `lib/*` file, the selection also runs `static-full`.
 
 Launch worker agents (codex, deepcode/DeepSeek, qwen, agy) from any repo and watch them live in VSCode/Cursor.
 A PM session starts a worker in the background, a tab opens by itself, the user can message the PM from the tab,

@@ -306,6 +306,10 @@ if unmapped_path is not None:
 if unknown_suite is not None:
     select_all(f"unknown suite: {unknown_suite}")
 
+source_patterns = ("*.py", "*.sh", "bin/*", "lib/*")
+if any(fnmatch.fnmatchcase(p, pat) for p in changed for pat in source_patterns):
+    selected.add("static-full")
+
 chosen = [(name, cmd) for name, cmd in suites if name in selected]
 with open(out_path, "w", encoding="utf-8") as out:
     for name, cmd in chosen:
