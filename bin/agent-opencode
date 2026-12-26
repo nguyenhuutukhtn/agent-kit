@@ -385,7 +385,7 @@ PY
     fi
 fi
 [[ $status == 75 && -z "$WT_CHANGED" ]] && exit "$status"
-if [[ $ROLE == review && $status != 0 && "$(log_sig)" == "$LOG_BEFORE" ]]; then
+if [[ $ROLE == review && $status != 0 && -z "$WT_CHANGED" && "$(log_sig)" == "$LOG_BEFORE" ]]; then
     # agent-run exited without writing anything: any log on disk is stale, never parse it.
     printf 'NO VERDICT: reviewer did not start (agent-run exit %s)\n' "$status" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.out" || exit 3
     exit "$status"

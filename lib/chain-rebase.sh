@@ -97,7 +97,7 @@ rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch
         (( ${#unmerged[@]} > 0 )) || rebase_fail 'merge stopped without conflicted files'
         rebase_resolve "$wd" "$ref" "${unmerged[@]}"
         for f in "${unmerged[@]}"; do
-            if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+            if [[ -f $wd/$f ]] && grep -qE '^(<{7,}|>{7,})( |$)' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
         done
         git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
         git -C "$wd" diff --name-only --diff-filter=U | grep -q . && rebase_fail 'unresolved files remain'
@@ -155,7 +155,7 @@ run_rebase_stage() {
             (( ${#unmerged[@]} > 0 )) || rebase_fail 'rebase stopped without conflicted files'
             rebase_resolve "$wd" "$ref" "${unmerged[@]}"
             for f in "${unmerged[@]}"; do
-                if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+                if [[ -f $wd/$f ]] && grep -qE '^(<{7,}|>{7,})( |$)' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
             done
             git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
             GIT_EDITOR=true git -C "$wd" -c core.editor=true rebase --continue >>"$LOG" 2>&1 || true

@@ -2,7 +2,7 @@
  "file_lines": {
   "bin/agent-agy": 1484,
   "bin/agent-run": 1068,
-  "lib/brief_lint.py": 1513,
+  "lib/brief_lint.py": 1505,
   "lib/config.py": 907,
   "lib/models.py": 923,
   "lib/snapshot.py": 896
