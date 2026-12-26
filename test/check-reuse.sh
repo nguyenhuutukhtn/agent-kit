@@ -429,4 +429,29 @@ printf 'ignored\n' >"$REPO/ignored.out"
 result "gitignored file edit keeps the tree hash and reuses the check" test "$m4|$(reused "$T/chainmanual.c4")|$(cnt "$T/chainmanual.count")" = "0|1|$mcount2"
 unset FAKE_REVIEW_VERDICTS
 
+# 5. check/pr from the main checkout use the task's worktree; no worktree keeps the refusal.
+setup_check_repo wtmain "echo run >> $T/wtmain.count; echo CHECK-OK"
+git -C "$REPO" checkout -q main
+git -C "$REPO" worktree add -q "$T/wtmain-R1" task/R1
+(cd "$REPO" && agent-task check R1 >"$T/wtmain.o1" 2>&1); w1=$?
+result "check from the main checkout runs in the task worktree" test "$w1|$(cnt "$T/wtmain.count")|$(git -C "$REPO" branch --show-current)" = "0|1|main"
+git -C "$REPO" worktree remove --force "$T/wtmain-R1"
+(cd "$REPO" && agent-task check R1 >"$T/wtmain.o2" 2>&1); w2=$?
+result "check from the main checkout without a worktree still refuses" test "$w2|$(grep -c 'refusing: must be on' "$T/wtmain.o2")" = "1|1"
+
+# 6. check --detach through the CLI: from the main checkout, --base, --pr, and refusal without a worktree.
+detach_state() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/checks/R1.json" 2>/dev/null; }
+detach_wait() { local i; for i in $(seq 1 150); do [[ $(detach_state) == running || -z $(detach_state) ]] || return 0; sleep 0.2; done; return 1; }
+setup_check_repo detach "echo run >> $T/detach.count; echo CHECK-OK"
+git -C "$REPO" checkout -q main
+(cd "$REPO" && agent-task check R1 --detach --base main >"$T/detach.o0" 2>&1); d0=$?
+result "check --detach without a worktree refuses at once" test "$d0|$(grep -c 'refusing: must be on' "$T/detach.o0")|$(detach_state)" = "1|1|"
+git -C "$REPO" worktree add -q "$T/detach-R1" task/R1
+: >"$GH_LOG"
+(cd "$REPO" && agent-task check R1 --detach --pr --base main >"$T/detach.o1" 2>&1); d1=$?
+detach_wait
+result "check --detach --pr --base from the main checkout passes in the worktree" test "$d1|$(detach_state)|$(cnt "$T/detach.count")|$(grep -c '^pr ' "$GH_LOG")" = "0|pass|1|$(grep -c '^pr ' "$GH_LOG")" -a "$(grep -c '^pr ' "$GH_LOG")" -ge 1
+result "check --detach log lives in the task worktree" test -s "$T/detach-R1/build/logs/R1.detach.txt"
+git -C "$REPO" worktree remove --force "$T/detach-R1"
+
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse"; else exit 1; fi

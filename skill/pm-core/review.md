@@ -51,3 +51,12 @@ never at a stale main checkout.
 ## Chain review severity
 
 The chain reviewer grades each finding `BLOCK`, `SHOULD` or `NOTE`; only BLOCK findings start a fix round, SHOULD/NOTE go to `Follow-ups (not blocking)` in `ID.chain.md` and the PR body. Triage `NEEDS-PM: BLOCK after N fix rounds` and `NEEDS-PM: fix rounds diverging` from the summary tables (finding, level, round first seen; round, diff lines, BLOCK count, findings by file) and read code only for findings that keep recurring.
+
+## Detached checks and PM hygiene
+
+- Start every full check with `agent-task check <ID> --detach [--pr]` (survives a session reset; status via `agent-chain --wait --all`, exit 0 pass, 8 fail, 9 died). Never write ad-hoc wait loops; use `agent-chain --wait`.
+- On session start, reconcile every "running" item in the handoff with its live status and rerun the dead ones.
+- Resolve merge conflicts per hunk, never by taking a whole file side.
+- Briefs keep extra report rows (measurements) out of the Output|Evidence table; the acceptance gate counts rows.
+- A task that adds a lint/format/type tool over the codebase records legacy debt in config or baselines and never edits legacy files.
+- PM corrections go into the brief before a rerun, not only via `agent-tell`.

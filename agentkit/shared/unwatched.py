@@ -1,5 +1,7 @@
 """Detect open agent-chain runs that no `agent-chain --wait` watches (used by PM hooks)."""
-import os, subprocess
+import os, subprocess, time
+
+RECENT_SECONDS = 24 * 3600
 
 
 def _git(path, *args):
@@ -15,7 +17,10 @@ def unwatched_message(cwd):
     cwd = os.path.realpath(top or cwd)
     os.chdir(cwd)
     import chain_registry, claude_procs
-    open_chains = [r for r in chain_registry.repo_chains() if r["state"] == "running" or r["state"].startswith(("NEEDS-PM", "HELD"))]
+    def recent(r):  # started or changed in the last 24 h (record file mtime = last change)
+        try: return time.time() - os.path.getmtime(os.path.join(chain_registry.DIRECTORY, r["id"] + ".json")) < RECENT_SECONDS
+        except OSError: return False
+    open_chains = [r for r in chain_registry.repo_chains() if (r["state"] == "running" or r["state"].startswith(("NEEDS-PM", "HELD"))) and recent(r)]
     if not open_chains: return None
     procs = claude_procs._processes()
     if procs is None: return None

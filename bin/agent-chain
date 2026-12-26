@@ -12,7 +12,7 @@ fi
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-if [[ $1 == --wait ]]; then shift; python3 "$LIB/chain_registry.py" wait "$@"; exit $?; fi
+if [[ $1 == --wait ]]; then shift; PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" python3 -m agentkit.cli.check_detach wait "$@"; exit $?; fi
 for module in common verify tree fix rebase test review quality flow loop; do
     [[ -r "$LIB/chain-$module.sh" && -f "$LIB/chain-$module.sh" ]] || { echo "agent-chain: missing chain module: chain-$module.sh" >&2; exit 1; }
 done
