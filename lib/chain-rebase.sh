@@ -3,6 +3,7 @@ rebase_undo() {
     [[ -n $REBASE_ORIG && -n $REBASE_UNDO ]] || return 0
     local wd=${WORKTREE:-$ROOT} target=${REBASE_WIP:-$REBASE_ORIG}
     git -C "$wd" rebase --abort >/dev/null 2>&1 || true
+    git -C "$wd" merge --abort >/dev/null 2>&1 || true
     git -C "$wd" reset -q --hard "$target" >>"$LOG" 2>&1 || true
     [[ $target == "$REBASE_ORIG" ]] || git -C "$wd" reset -q --mixed "$REBASE_ORIG" >>"$LOG" 2>&1 || true
     [[ -z ${REBASE_INDEX:-} ]] || git -C "$wd" read-tree "$REBASE_INDEX" >>"$LOG" 2>&1 || true
@@ -67,11 +68,56 @@ PYRB
     [[ $CODER_EXIT -eq 0 ]] || rebase_fail "coder exit $CODER_EXIT"
 }
 
+rebase_pushed() { # 0 when the remote has a branch of the same name or the branch has an upstream
+    local wd=${WORKTREE:-$ROOT} br
+    br=$(git -C "$wd" branch --show-current 2>/dev/null) || return 1
+    [[ -n $br ]] || return 1
+    git -C "$wd" rev-parse -q --verify "$br@{upstream}" >/dev/null 2>&1 && return 0
+    git -C "$wd" remote get-url origin >/dev/null 2>&1 && git -C "$wd" ls-remote --exit-code --heads origin "refs/heads/$br" >/dev/null 2>&1
+}
+
+rebase_method() { # prints merge or rebase for the configured chain.catch_up
+    case $CATCH_UP in
+        merge|rebase) echo "$CATCH_UP" ;;
+        *) if rebase_pushed; then echo merge; else echo rebase; fi ;;
+    esac
+}
+
+rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch, the coder resolves conflicts
+    local wd=$1 ref=$2 f base rounds=0
+    local -a unmerged=()
+    base=$(resolve_base_branch)
+    if [[ $REBASE_WIP != "$REBASE_ORIG" ]]; then git -C "$wd" reset -q --hard "$REBASE_ORIG" >>"$LOG" 2>&1 || rebase_fail 'cannot set the work aside'; fi
+    if git -C "$wd" merge -q -m "Merge origin/$base into $(git -C "$wd" branch --show-current)" "$ref" >>"$LOG" 2>&1; then
+        REBASE_NOTE=clean
+    else
+        git -C "$wd" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || rebase_fail 'git merge failed'
+        rounds=1
+        while IFS= read -r -d '' f; do unmerged+=("$f"); done < <(git -C "$wd" diff --name-only --diff-filter=U -z)
+        (( ${#unmerged[@]} > 0 )) || rebase_fail 'merge stopped without conflicted files'
+        rebase_resolve "$wd" "$ref" "${unmerged[@]}"
+        for f in "${unmerged[@]}"; do
+            if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+        done
+        git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
+        git -C "$wd" diff --name-only --diff-filter=U | grep -q . && rebase_fail 'unresolved files remain'
+        git -C "$wd" commit -q --no-edit >>"$LOG" 2>&1 || rebase_fail 'cannot complete the merge'
+        REBASE_NOTE="resolved $REBASE_FILES"
+    fi
+    git -C "$wd" merge-base --is-ancestor "$ref" HEAD 2>/dev/null || rebase_fail 'git merge did not complete'
+    if [[ $REBASE_WIP != "$REBASE_ORIG" ]]; then # carry the uncommitted work back on top of the merge
+        git -C "$wd" cherry-pick -n "$REBASE_WIP" >>"$LOG" 2>&1 || rebase_fail 'cannot carry the working tree across the merge'
+        git -C "$wd" reset -q >>"$LOG" 2>&1 || true
+    fi
+    REBASE_NOTE="merged: $REBASE_NOTE"
+}
+
 rebase_in_progress() { [[ -d $(git -C "$1" rev-parse --git-path rebase-merge) || -d $(git -C "$1" rev-parse --git-path rebase-apply) ]]; }
 
 run_rebase_stage() {
     local wd=${WORKTREE:-$ROOT} ref behind rounds=0 f
     local -a unmerged=()
+    if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; return 0; fi
     rebase_probe; rc=$?
     [[ $rc -ne 2 ]] || return 0
     [[ $rc -eq 0 ]] || rebase_block "$REBASE_ERR"
@@ -95,7 +141,9 @@ run_rebase_stage() {
         REBASE_WIP=$(git -C "$wd" rev-parse HEAD)
     fi
     REBASE_UNDO=1
-    if git -C "$wd" rebase "$ref" >>"$LOG" 2>&1; then
+    if [[ $(rebase_method) == merge ]]; then
+        rebase_merge "$wd" "$ref"
+    elif git -C "$wd" rebase "$ref" >>"$LOG" 2>&1; then
         REBASE_NOTE=clean
     else
         rebase_in_progress "$wd" || rebase_fail 'git rebase failed'
@@ -115,7 +163,7 @@ run_rebase_stage() {
         git -C "$wd" merge-base --is-ancestor "$ref" HEAD 2>/dev/null || rebase_fail 'git rebase did not complete'
         REBASE_NOTE="resolved $REBASE_FILES"
     fi
-    if [[ $REBASE_WIP != "$REBASE_ORIG" && $(git -C "$wd" log -1 --format=%s) == "$REBASE_WIP_MSG" ]]; then
+    if [[ $REBASE_NOTE != merged:* && $REBASE_WIP != "$REBASE_ORIG" && $(git -C "$wd" log -1 --format=%s) == "$REBASE_WIP_MSG" ]]; then
         git -C "$wd" reset -q --mixed HEAD~1 >>"$LOG" 2>&1 || rebase_fail 'cannot restore the working tree'
     fi
     echo "Rebase: $REBASE_NOTE" >> "$LOG"

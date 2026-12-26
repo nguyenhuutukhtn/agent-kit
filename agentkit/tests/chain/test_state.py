@@ -128,6 +128,21 @@ class StateTest(unittest.TestCase):
         self.assertNotEqual(state.tree_hash(outside), state.tree_hash({"files": {"a": "1"}}))
         self.assertEqual(state.tree_hash("not-a-dict"), state.tree_hash({}))
 
+    def test_validate_rerun_capped_coder_with_edits_continues_to_verify(self):
+        state.init_pipeline("V2")
+        state.update_stage("V2", "code", status="fail")
+        state.update_stage("V2", "verify", status="pass")
+        state.update_stage("V2", "test", status="skipped")
+        base = state.tree_hash({"files": {"a": "1"}})
+        entry = {"tree_hash": base, "coder_failed": True, "coder_exit": 124, "coder_changed_tree": True}
+        ok, also, err = state.validate_rerun("V2", "review", base, entry)
+        self.assertTrue(ok, err)
+        self.assertIn("verify", also)
+        untouched = {"tree_hash": base, "coder_failed": True, "coder_exit": 124}
+        ok, _, err = state.validate_rerun("V2", "review", base, untouched)
+        self.assertFalse(ok)
+        self.assertIn("upstream stage code has not passed", err)
+
     def test_validate_rerun(self):
         state.init_pipeline("V1")
         state.update_stage("V1", "code", status="pass", state="running")

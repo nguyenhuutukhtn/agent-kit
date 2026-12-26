@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain cases on verify, workspace (see test/chain-lib.sh for the shared fixture)
 . "$(dirname "$0")/chain-lib.sh"
@@ -27,7 +28,7 @@ if case_wanted 'chain invalid workspace state'; then
 reset_case; printf 'null\n' > build/tasks/task.json; run_err; name='chain invalid workspace state'; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rm -f build/tasks/task.json; mkdir build/tasks/task.json; run_err; check test "$code" -eq 2; check contains "$T/stderr" 'cannot read workspace task state:'; rmdir build/tasks/task.json
 fi
 if case_wanted 'chain missing verify cwd'; then
-reset_case; workspace_state 1; REMOVE_CODER_DIR="$T/worktree"; export REMOVE_CODER_DIR; makebrief 'echo verify-command'; run_chain; name='chain missing verify cwd'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'verify failed: echo verify-command'; unset REMOVE_CODER_DIR; mv "$T/worktree.gone" "$T/worktree"
+reset_case; workspace_state 1; REMOVE_CODER_DIR="$T/worktree"; export REMOVE_CODER_DIR; makebrief 'echo verify-command'; run_chain; name='chain missing verify cwd'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'verify env: echo verify-command'; unset REMOVE_CODER_DIR; mv "$T/worktree.gone" "$T/worktree"
 fi
 if case_wanted 'chain missing review tree'; then
 reset_case; workspace_state 1; REMOVE_REVIEW_DIR="$T/worktree"; export REMOVE_REVIEW_DIR; run_chain; name='chain missing review tree'; check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: cannot read tree'; unset REMOVE_REVIEW_DIR; mv "$T/worktree.gone" "$T/worktree"; rm -f build/tasks/task.json

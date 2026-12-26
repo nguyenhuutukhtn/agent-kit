@@ -126,7 +126,7 @@ def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
     state = state or ''
     if coder_failed and (state.startswith('NEEDS-PM: coder exit ') or state == 'NEEDS-PM: coder interrupted (resume)'):
         return True
-    if state.startswith('NEEDS-PM: verify failed:') and verify_passed is False:
+    if state.startswith(('NEEDS-PM: verify failed:', 'NEEDS-PM: verify timeout:', 'NEEDS-PM: verify env:')) and verify_passed is False:
         return True
     if review_verdict_state(state) or state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'READY (2 fix rounds)', 'NEEDS-PM: review input missing'):
         return True
@@ -136,7 +136,7 @@ def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
     # Only a chain that already ran its fix round may be replaced after a failed fix, route or
     # post-fix Verify: the replacement reruns Verify on the post-fix tree and reviews it.
     return bool(fix_ran) and (state == 'NEEDS-PM: fix failed' or state.startswith('NEEDS-PM: route failed')
-                              or state.startswith('NEEDS-PM: verify failed after fix:'))
+                              or state.startswith(('NEEDS-PM: verify failed after fix:', 'NEEDS-PM: verify timeout after fix:', 'NEEDS-PM: verify env after fix:')))
 
 
 def entry_flags(ident):
@@ -170,8 +170,13 @@ def admit(args):
     account = args[11] if len(args) > 11 else ''
     if account == 'auto':
         account = ''
-    with open(brief, encoding='utf-8') as f:
-        segment = header_segment(f.read(), 'Owns') or ''
+    try:
+        with open(brief, encoding='utf-8') as f:
+            segment = header_segment(f.read(), 'Owns') or ''
+    except OSError:
+        # A rerun whose brief vanished keeps the Owns of the previous record.
+        previous = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) or {}
+        segment = ', '.join(previous.get('owns_raw') or previous.get('owns') or [])
     owns = []
     raw_owns = [re.sub(r'^(?:\./)+', '', p).rstrip('/') for p in owns_paths(segment)]
     for path in owns_paths(segment):

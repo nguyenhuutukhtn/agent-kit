@@ -48,6 +48,7 @@ DEFAULTS = {
     "pr.body": "short",
     "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
     "sandbox.net_checks": [],
+    "sandbox.loopback_modes": [],
     "sandbox.mise_dir": ".",
     "sandbox.jail": "auto",
     "sandbox.jail_rw": [],
@@ -58,7 +59,11 @@ DEFAULTS = {
     "review.cap_minutes": 0,
     "review.shell": True,
     "chain.max_fix_rounds": 1,
+    "chain.catch_up": "auto",
     "verify.max_suites": 4,
+    "verify.parallel": 3,
+    "verify.retry_max_minutes": 3,
+    "verify.lock_wait_minutes": 60,
     "chain.diverge_growth_pct": 30,
     "quality.enabled": False,
     "quality.diff_lines": 1000,
@@ -91,11 +96,13 @@ DEFAULTS = {
     "tracker.deploy_check": "",
     "tracker.deploy_env": "",
 }
-ARRAY_KEYS = {"sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
+# Cache-flag modes of agent-codex (--go, --pnpm, --npm, --flutter, --gradle); sandbox.loopback_modes names a subset.
+CACHE_MODES = ("go", "pnpm", "npm", "flutter", "gradle")
+ARRAY_KEYS = {"sandbox.loopback_modes", "sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
 BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell"}
 QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count", "chain.diverge_growth_pct"}
-QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites"}
-QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct"}
+QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites", "verify.parallel", "verify.retry_max_minutes", "verify.lock_wait_minutes"}
+QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct", "verify.retry_max_minutes"}
 ENUMS = {
     "sandbox.jail": {"auto", "require", "off"},
     "repo.forge": {"github", "gitlab"},
@@ -103,6 +110,7 @@ ENUMS = {
     "pr.body": {"short", "full"},
     "review.post": {"inline", "summary", "none"},
     "tracker.kind": {"", "meegle"},
+    "chain.catch_up": {"auto", "merge", "rebase", "off"},
 }
 ROUTING_ROLES = ("coding", "review", "research", "qc")
 ROUTING_KEYS = {
@@ -446,6 +454,10 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
             if key in ("sandbox.jail_rw", "sandbox.jail_hide"):
                 if any(not (os.path.isabs(item) or item.startswith("~/")) or ".." in item.split("/") or any(c in item for c in "\n\r\t") or not os.path.exists(os.path.expanduser(item)) for item in value):
                     raise ConfigError(f"{path}:{number}: {key}: expected existing absolute or ~/ paths without .. components (got {raw_value})")
+            if key == "sandbox.loopback_modes":
+                unknown = [item for item in value if item not in CACHE_MODES]
+                if unknown:
+                    raise ConfigError(f"{path}:{number}: sandbox.loopback_modes: unknown mode {unknown[0]!r}; expected any of {', '.join(CACHE_MODES)} (got {raw_value})")
             if key == "sandbox.mise_dir":
                 if os.path.isabs(value) or ".." in value.split(os.sep):
                     raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT (got {raw_value})")

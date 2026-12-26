@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Run the repository's check suites with isolated temporary directories.
 export AGENT_KIT_JAIL=off
 set -u
@@ -11,12 +12,12 @@ timing=$(mktemp "${TMPDIR:-/tmp}/agent-test-timing.XXXXXX") || exit 1  # kept af
 mkdir -p "$rundir/guard"
 export AGENT_NOTIFY=0
 export AGENT_TEST_NOTIFY_LOG="$rundir/notify-calls.log"
-for notifier in notify-send osascript; do
+for notifier in notify-send osascript paplay pw-play canberra-gtk-play aplay play; do
     cat >"$rundir/guard/$notifier" <<'STUB'
 #!/usr/bin/env bash
-printf '%s' "${0##*/}" >> "$AGENT_TEST_NOTIFY_LOG"
-printf ' <%s>' "$@" >> "$AGENT_TEST_NOTIFY_LOG"
-printf '\n' >> "$AGENT_TEST_NOTIFY_LOG"
+args=''; for a in "$@"; do args="$args <$a>"; done
+printf '[%s] %s%s\n' "${AGENT_TEST_SUITE:-?}" "${0##*/}" "$args" >> "$AGENT_TEST_NOTIFY_LOG"
+exit 99
 STUB
     chmod +x "$rundir/guard/$notifier"
 done
@@ -49,6 +50,7 @@ gitlab	bash test/gitlab.sh
 claude	bash test/claude.sh
 chain-cli	bash test/chain-cli.sh
 chain-flow	bash test/chain-flow.sh
+chain-verify-output	bash test/chain-verify-output.sh
 chain-peak	bash test/chain-peak.sh
 chain-ready	bash test/chain-ready.sh
 chain-owns-soft	bash test/chain-owns-soft.sh
@@ -56,6 +58,7 @@ chain-rebase	bash test/chain-rebase.sh
 chain-fix-scope	bash test/chain-fix-scope.sh
 chain-severity	bash test/chain-severity.sh
 chain-reviewers	bash test/chain-reviewers.sh
+chain-guard-metadata	bash test/chain-guard-metadata.sh
 chain-opencode	bash test/chain-opencode.sh
 chain-workspace	bash test/chain-workspace.sh
 chain-admission	bash test/chain-admission.sh
@@ -100,6 +103,7 @@ statusline	bash test/statusline.sh
 addendum	bash test/addendum.sh
 init-block	bash test/init-block.sh
 codex-proxy	bash test/codex-proxy.sh
+codex-loopback	bash test/codex-loopback.sh
 check-reuse	bash test/check-reuse.sh
 check-scope	bash test/check-scope.sh
 all-selftest	bash test/all-selftest.sh
@@ -389,7 +393,7 @@ pids=() names=() starts=()
 run_suite() {
     local name=$1 command=$2 idx=$3
     mkdir -p "$rundir/tmp-$idx"
-    ( export TMPDIR="$rundir/tmp-$idx"; nice -n 10 bash -c "$command" ) >"$rundir/$name.log" 2>&1
+    ( export TMPDIR="$rundir/tmp-$idx" AGENT_TEST_SUITE="$name"; nice -n 10 bash -c "$command" ) >"$rundir/$name.log" 2>&1
     printf '%s\n' "$?" >"$rundir/status-$idx"
 }
 collect() {

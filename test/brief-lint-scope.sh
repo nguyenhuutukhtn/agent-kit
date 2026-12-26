@@ -1,3 +1,4 @@
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Sourced by test/brief-lint.sh: Verify runs feature tests only; the whole suite is the PR gate.
 scope_brief() { # name verify-command [extra header line]

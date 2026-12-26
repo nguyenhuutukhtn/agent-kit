@@ -1,5 +1,15 @@
 # agent-chain module: fork/join and fix-round loop, check, final rebase and finish. Sourced by bin/agent-chain; defines chain_flow_loop() only, sets no traps or shell options.
 chain_flow_loop() {
+    collect_test_result() {
+        if [[ -f $PRIVATE/test.result ]]; then
+            TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
+            TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
+            TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
+        else
+            TEST_VERDICT=none
+        fi
+        tree "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    }
 # Fork/join and fix-round loop: (test || review) -> join -> [fix -> verify -> ...] -> check
 if [[ $NO_REVIEW == 1 ]]; then
     p_stage test skipped --edge no-review
@@ -69,31 +79,18 @@ else
 
             if [[ $RUN_TEST == 1 && $RUN_REVIEW == 1 ]]; then
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
-                run_tester "$PRIVATE/test.result" &
-                TEST_PID=$!
-                run_review || true
-                wait "$TEST_PID"; TEST_PID=
+                # The tester may write tests: finish it first, re-baseline the tree guard, then review the result.
+                run_tester "$PRIVATE/test.result" || true
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                if [[ -f $PRIVATE/test.result ]]; then
-                    TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
-                    TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
-                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
-                else
-                    TEST_VERDICT=none
-                fi
+                collect_test_result
+                run_review || true
             elif [[ $RUN_REVIEW == 1 ]]; then
                 run_review || true
             elif [[ $RUN_TEST == 1 ]]; then
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
                 run_tester "$PRIVATE/test.result"
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                if [[ -f $PRIVATE/test.result ]]; then
-                    TEST_VERDICT=$(sed -n '1p' "$PRIVATE/test.result")
-                    TEST_CMD=$(sed -n '2p' "$PRIVATE/test.result")
-                    TEST_ERR=$(sed -n '3p' "$PRIVATE/test.result")
-                else
-                    TEST_VERDICT=none
-                fi
+                collect_test_result
             fi
             if [[ $TEST_VERDICT == PASS ]]; then
                 LAST_TEST_PASS_TREE=$CURRENT_TREE_HASH
@@ -312,6 +309,9 @@ PYMISSING
             FIX_FINDINGS_FILE="$ROOT/build/logs/$ID.chain-findings.txt"
             FIX_INSTRUCTIONS="Review returned FIX for $ID. Fix every review finding listed in $FIX_FINDINGS_FILE: $(cat "$FINDINGS")"
         fi
+        if [[ -s $PRIVATE/verify-fail.prev ]]; then
+            FIX_INSTRUCTIONS="$FIX_INSTRUCTIONS Failing Verify tests (full output build/logs/$ID.verify.log): $(tr '\n' ';' < "$PRIVATE/verify-fail.prev")"
+        fi
         FIX_VERIFY_LINES=$(python3 -c 'import json,sys; print("\n".join(l for l,_ in json.load(open(sys.argv[1])) if l.strip() and not l.lstrip().startswith("#")))' "$VERIFY_PAIRS" 2>/dev/null) || FIX_VERIFY_LINES=
         python3 - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" "$FIX_VERIFY_LINES" <<'PYFIXCTX'
 import json, sys
@@ -415,13 +415,16 @@ PYTFIX
                 else
                     p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge fix-round-1 --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
                     python3 "$LIB/chain_registry.py" phase "$ID" fix || true
+                    FIX_FP=$(tree_fingerprint); CAP_CONTINUED=0
                     route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+                    if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
                     if [[ $ROUTE_STATUS -ne 0 ]]; then
                         ROUTE_REASON="$(route_reason)"
                         case $ROUTE_REASON in
                             'deepcode start failed'*|'deepcode resume failed'*)
                                 printf 'Fix start failed; retrying route\n' >>"$LOG"
                                 route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+                                if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
                                 if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
                                 ;;
                         esac
@@ -430,7 +433,14 @@ PYTFIX
                         p_stage code fail --ended now --edge route-failed
                         STATE="NEEDS-PM: route failed (exit $ROUTE_STATUS: $ROUTE_REASON)"; finish
                     fi
-                    if ! agent-status "$ID" --wait >>"$LOG" 2>&1; then
+                    if [[ ${CAP_CONTINUED:-0} == 1 ]]; then FIX_ST=0; else
+                        WAIT_OUT=$(agent-status "$ID" --wait 2>&1); FIX_ST=$?
+                        printf '%s\n' "$WAIT_OUT" >>"$LOG"
+                        if [[ $FIX_ST -eq 124 ]] || [[ $FIX_ST -eq 1 && $(printf '%s\n' "$WAIT_OUT" | head -n1) == "$ID exit 124"* ]]; then
+                            cap_continue "$FIX_FP" && FIX_ST=0
+                        fi
+                    fi
+                    if [[ $FIX_ST -ne 0 ]]; then
                         p_stage code fail --ended now --edge fix-failed
                         STATE='NEEDS-PM: fix failed'; finish
                     fi
@@ -573,7 +583,7 @@ print(",".join(h(e) for e in r), ",".join(h(e,"--short") for e in r))' "$PRIVATE
 fi
 
 # The base may have moved while the chain ran (or a rerun from a later stage skipped the rebase): catch up, then Verify and review rerun.
-rebase_probe; rc=$?
+rc=2; [[ $CATCH_UP == off ]] || { rebase_probe; rc=$?; }
 if [[ $rc -eq 1 ]]; then rebase_block "$REBASE_ERR"; fi
 if [[ $rc -eq 0 && $REBASE_BEHIND -gt 0 ]]; then
     if [[ ${AGENT_CHAIN_REBASE_RETRY:-0} -ge 2 ]]; then rebase_block "base moved again after ${AGENT_CHAIN_REBASE_RETRY} retries; still behind $REBASE_REF"; fi

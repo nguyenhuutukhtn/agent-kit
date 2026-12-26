@@ -65,7 +65,7 @@ pr_task() {
         behind_ref=$(git rev-parse -q --verify FETCH_HEAD) || { echo "refusing: cannot resolve origin/$base after fetch" >&2; exit 1; }
         behind_n=$(git rev-list --count "HEAD..$behind_ref") || { echo "refusing: cannot compare $branch with origin/$base" >&2; exit 1; }
         if (( behind_n > 0 )); then
-            echo "refusing: $branch is behind origin/$base by $behind_n commit(s); run: agent-chain --rerun $id --from rebase" >&2
+            echo "refusing: $branch is behind origin/$base by $behind_n commit(s); run: agent-chain --rerun $id --from rebase (chain.catch_up = off: merge origin/$base into the branch by hand)" >&2
             exit 1
         fi
     fi

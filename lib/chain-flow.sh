@@ -73,7 +73,7 @@ PYLOCK
 import os, sys
 sys.path.insert(0, sys.argv[1]); import chain_registry as r
 state = r.read(os.path.join(r.DIRECTORY, sys.argv[2] + '.json')).get('state', '')
-if r.review_verdict_state(state) or state.startswith('NEEDS-PM: verify failed: '):
+if r.review_verdict_state(state) or state.startswith(('NEEDS-PM: verify failed: ', 'NEEDS-PM: verify timeout: ', 'NEEDS-PM: verify env: ')):
     print(state)
 PYPMSTATE
     ) || exit 2
@@ -81,11 +81,14 @@ PYPMSTATE
 import json,sys
 entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
 # A hand fix after a Verify failure counts as a PM fix; an unchanged tree keeps the plain rerun (and its fix round).
-pm_fix = sys.argv[3] and not (sys.argv[3].startswith('NEEDS-PM: verify failed: ')
+pm_fix = sys.argv[3] and not (sys.argv[3].startswith(('NEEDS-PM: verify failed: ', 'NEEDS-PM: verify timeout: ', 'NEEDS-PM: verify env: '))
                                and (entry['tree'] == current or entry.get('coder_failed') is True))
 print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
+    if [[ $TREE_MODE == coder-failed ]] && ! python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); sys.exit(0 if str(e.get("coder_exit")) != "124" or e.get("coder_changed_tree") is True or e["tree"] != c else 1)' "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
+        echo 'agent-chain: coder hit its cap and left the tree unchanged; nothing to verify' >&2; exit 2
+    fi
     case $TREE_MODE in
         same|post-fix|coder-failed|pm-fix|changed) ;;
         *) echo 'agent-chain: cannot read review checkpoint' >&2; exit 2 ;;

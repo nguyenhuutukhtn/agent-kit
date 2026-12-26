@@ -59,7 +59,7 @@ flowchart LR
   next brief.
 
 **Workers as untrusted code**
-- Writing workers run in a shared filesystem jail with no network access.
+- Writing workers run in a shared filesystem jail (it does not isolate the network; loopback sockets work for tests). `agent-codex` uses Codex's native sandbox with no network by default; a repo can opt a mode in via `sandbox.loopback_modes`, which gives that mode full network including outbound (not loopback-only).
 - Network checks (for example a browser test) must be approved by the PM first. Approval snapshots every pinned
   file with a SHA-256 manifest; the worker can only run the snapshot, in a scrubbed environment.
 - PM-side tools refuse symlinks and hardlinks planted in log directories; logs are redacted before display.

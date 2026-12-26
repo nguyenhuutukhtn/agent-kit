@@ -29,12 +29,15 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | agents.allowed | ["codex", "deepseek", "qwen", "claude"] | Allowed agents (`codex`, `deepseek`, `glm`, `qwen`, `agy`, `claude`). `claude` enables the `agent-claude` launcher. Doctor finds it via `$CLAUDE_BIN`, `PATH`, or `~/.claude/local/claude`. |
 | agy.allow | [] | Additional agy command allow rules (array of strings; repo and workspace). |
 | sandbox.net_checks | [] | PM-approved network-check definitions; see below. |
+| sandbox.loopback_modes | [] | `agent-codex` cache-flag modes (any of `go`, `pnpm`, `npm`, `flutter`, `gradle`) whose native workspace-write sandbox gets `sandbox_workspace_write.network_access=true`, so tests can open local sockets. Opt-in only. Codex 0.163.0 has no loopback-only switch: **this opens outbound network too** (the offline dependency contract, `GOPROXY=off` and the caches, is unchanged; the PM review is the guard). Such workers can reach host `127.0.0.1` services, including the provider proxy. The default `[]` is off; a repo that lists a mode accepts full network (including outbound) for that mode. The agy/opencode bwrap jails are separate: they do not unshare the network (`lib/jail.py`), so they share the host network and outbound is open. Unknown names fail validation. Example: `loopback_modes = ["go", "pnpm"]`. |
 | sandbox.mise_dir | "." | Relative directory under the repo root where mise resolves worker toolchains. |
 | sandbox.jail | "auto" | For `agent-run --jail`, use bubblewrap when available; `require` fails if unavailable, `off` disables it. `AGENT_KIT_JAIL` overrides this setting. |
 | sandbox.jail_rw | [] | Additional existing absolute or `~/` paths writable in the jail, without `..` components. Git metadata, run records, host caches, and hidden paths remain protected. |
 | sandbox.jail_hide | [] | Existing absolute or `~/` paths, without `..` components, hidden in the jail after writable mounts. |
 | caps.token_hard | false | Enable a hard stop at six times the historical median uncached tokens; otherwise only warn. |
+| verify.lock_wait_minutes | 60 | Longest a chain Verify waits for the `heavy` host lock. The Verify cap (`--verify-minutes`) starts after the lock is acquired. Exceeding this ends the chain as `NEEDS-PM: verify blocked: host lock held by <holder>`. `AGENT_CHAIN_LOCK_WAIT_SECONDS` overrides it. |
 | hostlock.selftest | false | Marks this repo as an agent-kit self-test repo: its `agent-task check` and chain Verify queue behind other repos for the shared `heavy` host lock. Waiting longer than `AGENT_HOSTLOCK_STARVE_SECONDS` (default 1800) restores its normal FIFO turn. |
+| chain.catch_up | "auto" | How `agent-chain` catches a branch behind `origin/<base>` up before Verify: `auto` merges `origin/<base>` into a pushed branch (the remote has a branch of the same name, or it has an upstream; no history rewrite) and rebases an unpushed one; `merge` and `rebase` force that method; `off` skips catch-up (`agent-task pr` still refuses a behind branch). Other values are a config error. |
 | review.post | "inline" | inline, summary, or none; none prints the review without posting it. |
 | review.label | "AI review" | Label in the [label · reviewer] prefix on every review item. |
 | review.target_minutes | 10 | Positive soft review target in minutes; must be below the review cap. |
@@ -217,7 +220,7 @@ Flutter copies the project except `.git`, `build`, and `.dart_tool`, then runs `
 `npm ci --ignore-scripts --no-audit --no-fund`. Flutter requires `pubspec.lock`; npm requires `package-lock.json` or
 `npm-shrinkwrap.json`. pnpm likewise copies only its manifests;
 Go warming uses `GOFLAGS=-mod=readonly` to avoid rewriting `go.mod` or `go.sum`.
-Workers must ask with `agent-ask` and never use the network.
+Workers must ask with `agent-ask` for missing dependencies and keep to the offline caches (modes in `sandbox.loopback_modes` can open local sockets for tests).
 `sandbox.mise_dir` is a quoted relative path and rejects absolute paths and `..` components.
 
 `agent-kit workspace repos` expands those globs and prints only git repositories and worktrees, relative to
@@ -443,7 +446,7 @@ label = "AI review"
 
 ## Sandboxed worker network checks
 
-Codex’s native worker sandbox blocks network access; the shared bwrap jail leaves networking open. `sandbox.net_checks` defines commands that the
+Codex’s native worker sandbox blocks network access unless the mode is in `sandbox.loopback_modes` (default none; a listed mode enables full `network_access`, including outbound, not loopback-only); the shared bwrap jail leaves networking open (loopback sockets work for agy, opencode, deepseek and jailed claude/codex runs, `test/jail.sh`; a non-jailed `agent-claude` run uses Claude's own sandbox settings, loopback there is not verified). `sandbox.net_checks` defines commands that the
 unsandboxed `agent-run` parent may execute when a worker requests one:
 
 ~~~toml

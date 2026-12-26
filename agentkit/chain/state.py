@@ -372,6 +372,12 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
         if status == "skipped":
             continue
 
+        # A coder that ended on its cap (124) after editing is judged by Verify; an untouched tree still refuses.
+        if (stage_name == "code" and status == "fail" and entry.get("coder_failed") is True and str(entry.get("coder_exit")) == "124"
+                and (entry.get("coder_changed_tree") is True or current_hash != (entry.get("tree_hash") or tree_hash(entry.get("tree") or {})))):
+            need_verify = True
+            continue
+
         if record is not None and status != "pass":
             return False, [], f"cannot rerun from {from_stage}: upstream stage {stage_name} has not passed (status: {status or 'unknown'})"
 

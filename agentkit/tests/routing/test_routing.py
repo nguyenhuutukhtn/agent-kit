@@ -164,6 +164,16 @@ class RoutingTest(unittest.TestCase):
             choice = select.pick_stage_route("coding", "M", "low", "ID")
             self.assertEqual(choice["name"], "ask")
 
+    def test_pick_stage_route_qc_skips_agy(self):
+        out = '[{"name":"g","tool":"agy","id":"x"},{"name":"c","tool":"codex","id":"y"}]'
+        proc = mock.Mock(returncode=0, stdout=out)
+        with mock.patch.object(select.subprocess, "run", return_value=proc):
+            self.assertEqual(select.pick_stage_route("qc", "M", "low", "ID")["name"], "c")
+            self.assertEqual(select.pick_stage_route("coding", "M", "low", "ID")["name"], "g")
+        only = mock.Mock(returncode=0, stdout='[{"name":"g","tool":"agy","id":"x"}]')
+        with mock.patch.object(select.subprocess, "run", return_value=only):
+            self.assertIsNone(select.pick_stage_route("qc", "M", "low", "ID"))
+
 
 if __name__ == "__main__":
     unittest.main()

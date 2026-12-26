@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain rebase stage: a branch behind the base catches up before Verify; a coder run resolves conflicts.
 . "$(dirname "$0")/chain-lib.sh"
@@ -6,6 +7,8 @@ printf 'one\ntwo\n' > a.txt; git add a.txt; git commit -qm a; BASE0=$(git rev-pa
 cat > "$T/resolve-hook" <<'SH'
 if grep -q '^<<<<<<<' a.txt 2>/dev/null; then printf 'resolved\ntwo\n' > a.txt; fi
 SH
+git init -q --bare "$T/bare.git"; git remote set-url origin "$T/bare.git"  # a remote that has main but not the task branch
+sync_remote() { git push -q --force "$T/bare.git" main:main; }
 # setup_branch clean|conflict|none: task branch with uncommitted work; main moved on (or not)
 setup_branch() {
     rm -f build/logs/task.chain.md; git checkout -qf main; git reset -q --hard "$BASE0"; git branch -qD task 2>/dev/null
@@ -14,7 +17,7 @@ setup_branch() {
         clean) printf 'x\n' > b.txt; git add b.txt; git commit -qm 'main adds b' ;;
         conflict) printf 'main\ntwo\n' > a.txt; git commit -qam 'main edits a' ;;
     esac
-    git update-ref refs/remotes/origin/main main; git checkout -q task
+    git update-ref refs/remotes/origin/main main; sync_remote; git branch -q -D -r origin/task 2>/dev/null; git push -q --delete origin task 2>/dev/null; git checkout -q task
     if [[ $1 == clean ]]; then printf 'one\ntask\n' > a.txt; else printf 'task\ntwo\n' > a.txt; fi
     unset CODER_HOOK
 }
@@ -40,7 +43,7 @@ check test "$code" -eq 0; check not_contains build/logs/task.chain.md 'Rebase:';
 fi
 if case_wanted 'rebase rerun from rebase brings READY chain current'; then
 reset_case; setup_branch none; makebrief 'test -f b.txt || true'; run_chain
-git add -A; git commit -qm work; git checkout -q main; printf 'x\n' > b.txt; git add b.txt; git commit -qm 'main adds b'; git update-ref refs/remotes/origin/main main; git checkout -q task
+git add -A; git commit -qm work; git checkout -q main; printf 'x\n' > b.txt; git add b.txt; git commit -qm 'main adds b'; git update-ref refs/remotes/origin/main main; sync_remote; git checkout -q task
 "$SOURCE/bin/agent-chain" --rerun task --from rebase >/dev/null 2>&1; code=$?; name='rebase: --rerun --from rebase catches a READY chain up'
 check test "$code" -eq 0; check git merge-base --is-ancestor main HEAD; check contains build/logs/task.chain.md 'Rebase: clean'
 fi
@@ -50,7 +53,7 @@ check test "$code" -eq 6; check test "$(git diff --cached --name-only)" = a.txt;
 fi
 if case_wanted 'rebase conflicted filename with space'; then
 reset_case; git checkout -qf main; git reset -q --hard "$BASE0"; printf 'one\n' > 'sp ace*.txt'; git add -A; git commit -qm sp; BASE0=$(git rev-parse HEAD)
-setup_branch none; git checkout -q main; printf 'main\n' > 'sp ace*.txt'; git commit -qam m; git update-ref refs/remotes/origin/main main; git checkout -q task; printf 'task\n' > 'sp ace*.txt'
+setup_branch none; git checkout -q main; printf 'main\n' > 'sp ace*.txt'; git commit -qam m; git update-ref refs/remotes/origin/main main; sync_remote; git checkout -q task; printf 'task\n' > 'sp ace*.txt'
 cat > "$T/resolve-sp" <<'SH'
 if grep -q '^<<<<<<<' 'sp ace*.txt' 2>/dev/null; then printf 'resolved\n' > 'sp ace*.txt'; fi
 SH
@@ -58,43 +61,87 @@ makebrief 'grep -q resolved "sp ace*.txt"'; export CODER_HOOK="$T/resolve-sp"; r
 check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: resolved'
 git rm -qf 'sp ace*.txt' 2>/dev/null; git checkout -qf main 2>/dev/null; git reset -q --hard "$BASE0"
 fi
+# push_task: the task branch exists on the remote (pushed), with its current HEAD committed
+push_task() { git add -A; git commit -qm 'task work'; git push -q origin task; }
+if case_wanted 'catch-up auto merges a pushed branch'; then
+reset_case; setup_branch clean; push_task; old=$(git rev-parse HEAD); makebrief 'test -f b.txt'; run_chain; name='catch-up auto: pushed branch gets one merge commit, old HEAD stays an ancestor'
+check test "$code" -eq 0; check git merge-base --is-ancestor "$old" HEAD; check test "$(git rev-list --merges --count "$old"..HEAD)" = 1; check git merge-base --is-ancestor main HEAD; check contains build/logs/task.chain.md 'Rebase: merged: clean'; check test -f b.txt
+git push -q origin task; rc=$?; name='catch-up auto: plain git push of the merged branch (no force) succeeds'; check test $rc -eq 0
+fi
+if case_wanted 'catch-up auto rebases an unpushed branch'; then
+reset_case; setup_branch clean; makebrief 'test -f b.txt'; run_chain; name='catch-up auto: unpushed branch is rebased (no merge commit)'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: clean'; check test "$(git rev-list --merges --count main..HEAD)" = 0; check test "$(git log -1 --format=%s)" = 'main adds b'
+fi
+if case_wanted 'catch-up auto ignores tail-matching remote branch'; then
+reset_case; setup_branch clean; git push -q origin task:refs/heads/x/task; makebrief 'test -f b.txt'; run_chain; name='catch-up auto: remote has x/task only, local task is unpushed and rebased'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: clean'; check test "$(git rev-list --merges --count main..HEAD)" = 0; git push -q --delete origin x/task
+fi
+if case_wanted 'catch-up merge keeps uncommitted work'; then
+reset_case; setup_branch clean; push_task; printf 'more\n' > c.txt; makebrief 'test -f b.txt'; run_chain; name='catch-up merge: uncommitted work carried across the merge'
+check test "$code" -eq 0; check test "$(cat c.txt)" = more; check test -n "$(git status --porcelain c.txt)"; check test "$(git rev-list --merges --count main..HEAD)" = 1
+fi
+if case_wanted 'catch-up merge forced on an unpushed branch'; then
+reset_case; setup_branch clean; export CATCH_UP=merge; makebrief 'test -f b.txt'; git add -A; git commit -qm work; run_chain; name='catch-up merge: forced on an unpushed branch'
+check test "$code" -eq 0; check test "$(git rev-list --merges --count main..HEAD)" = 1; unset CATCH_UP
+fi
+if case_wanted 'catch-up rebase forced on a pushed branch'; then
+reset_case; setup_branch clean; push_task; export CATCH_UP=rebase; makebrief 'test -f b.txt'; run_chain; name='catch-up rebase: forced on a pushed branch'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: clean'; check test "$(git rev-list --merges --count main..HEAD)" = 0; unset CATCH_UP
+fi
+if case_wanted 'catch-up off skips the catch-up'; then
+reset_case; setup_branch clean; export CATCH_UP=off; makebrief 'true'; before=$(git rev-parse HEAD); run_chain; name='catch-up off: logged, branch untouched'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'catch-up off (chain.catch_up)'; check test "$(git rev-parse HEAD)" = "$before"; check not_contains build/logs/task.chain.md 'Rebase:'; unset CATCH_UP
+fi
+if case_wanted 'catch-up merge conflict resolved by coder'; then
+reset_case; setup_branch conflict; push_task; export CATCH_UP=merge CODER_HOOK="$T/resolve-hook"; makebrief 'grep -q resolved a.txt'; run_chain; name='catch-up merge conflict: coder resolves, one merge commit, no markers'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: merged: resolved a.txt'; check test "$(git rev-list --merges --count main..HEAD)" = 1; check not_contains a.txt '<<<<<<<'; unset CATCH_UP
+fi
+if case_wanted 'catch-up merge conflict unresolved needs pm'; then
+reset_case; setup_branch conflict; push_task; before=$(git rev-parse HEAD); export CATCH_UP=merge; makebrief 'true'; run_chain; name='catch-up merge conflict unresolved: NEEDS-PM, branch restored, no merge left open'
+check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check test "$(git rev-parse HEAD)" = "$before"; check test ! -e .git/MERGE_HEAD; check not_contains a.txt '<<<<<<<'; unset CATCH_UP
+fi
+if case_wanted 'config rejects unknown catch_up value'; then
+reset_case; mkdir -p "$T/cfg"; printf '[chain]\ncatch_up = "sideways"\n' > "$T/cfg/.agent-kit.toml"; out=$(cd "$T/cfg" && git init -q . && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1); name='config: unknown chain.catch_up is an error naming key and values'
+check test -n "$(printf '%s' "$out" | grep 'chain.catch_up: expected one of auto, merge, off, rebase')"
+printf '[chain]\ncatch_up = "off"\n' > "$T/cfg/.agent-kit.toml"; name='config: chain.catch_up = off accepted'; check test "$(cd "$T/cfg" && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1)" = off
+fi
 if case_wanted 'rebase base moves during the chain'; then
 reset_case; setup_branch none; makebrief 'true'; rm -f "$T/moved"
 cat > "$T/move-hook" <<'SH'
 [[ -e $T/moved ]] && exit 0; : > "$T/moved"
-new=$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m moved); git update-ref refs/heads/main "$new"; git update-ref refs/remotes/origin/main "$new"
+new=$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m moved); git update-ref refs/heads/main "$new"; git update-ref refs/remotes/origin/main "$new"; git push -q --force "$T/bare.git" main:main
 SH
 export CODER_HOOK="$T/move-hook" T; run_chain; name='rebase: base moving during the chain is rebased before READY'
 check test "$code" -eq 0; check git merge-base --is-ancestor main HEAD; check contains build/logs/task.chain.md 'Rebase: clean'
 fi
 if case_wanted 'rebase base keeps moving'; then
 reset_case; setup_branch none; cat > "$T/move-always" <<'SH'
-new=$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m moved); git update-ref refs/heads/main "$new"; git update-ref refs/remotes/origin/main "$new"
+new=$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m moved); git update-ref refs/heads/main "$new"; git update-ref refs/remotes/origin/main "$new"; git push -q --force "$T/bare.git" main:main
 SH
 makebrief "bash $T/move-always"; run_chain; name='rebase: base still moving after the retry limit is NEEDS-PM, never READY'
 check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase blocked'
 fi
 if case_wanted 'rebase stale tracking ref'; then
 reset_case; setup_branch none; makebrief 'true'
-git config --unset-all remote.origin.fetch 2>/dev/null; git checkout -q main; printf 'x\n' > b.txt; git add b.txt; git commit -qm 'main adds b'; git checkout -q task
+git config --unset-all remote.origin.fetch 2>/dev/null; git checkout -q main; printf 'x\n' > b.txt; git add b.txt; git commit -qm 'main adds b'; sync_remote; git checkout -q task
 run_chain; name='rebase: a stale origin/<base> ref is ignored, the fetched commit is the base'
 check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: clean'; check git merge-base --is-ancestor main HEAD; check test "$(git rev-parse refs/remotes/origin/main)" = "$BASE0"
 git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 fi
 if case_wanted 'rebase resolver prompt has base brief text'; then
-reset_case; setup_branch none; git checkout -q main; printf 'main\ntwo\n' > a.txt; mkdir -p docs/tasks; printf '# OTHER-BRIEF-MARKER-4242\n' > docs/tasks/other.md; git add a.txt docs/tasks; git commit -qm 'main edits a with brief'; git update-ref refs/remotes/origin/main main; git checkout -q task; printf 'task\ntwo\n' > a.txt
+reset_case; setup_branch none; git checkout -q main; printf 'main\ntwo\n' > a.txt; mkdir -p docs/tasks; printf '# OTHER-BRIEF-MARKER-4242\n' > docs/tasks/other.md; git add a.txt docs/tasks; git commit -qm 'main edits a with brief'; git update-ref refs/remotes/origin/main main; sync_remote; git checkout -q task; printf 'task\ntwo\n' > a.txt
 makebrief 'grep -q resolved a.txt'; export CODER_HOOK="$T/resolve-hook"; run_chain; name='rebase: the resolver prompt carries the base-side brief contents, not only paths'
 check test "$code" -eq 0; check contains "$T/calls" 'OTHER-BRIEF-MARKER-4242'
 rm -rf docs/tasks
 fi
 if case_wanted 'rebase task-pr refuses when behind'; then
-reset_case; setup_branch clean; makebrief 'true'; git commit -qam work; git branch -m task task/task
+reset_case; setup_branch clean; makebrief 'true'; mkdir -p build/logs; : > build/logs/task.chain.md; git add brief.md; git commit -qam work; git branch -m task task/task
 out=$("$SOURCE/bin/agent-task" pr task 2>&1); code=$?; name='rebase: agent-task pr refuses a branch behind the base and names the catch-up command'
-check test "$code" -ne 0; check test "$(grep -c -- 'agent-chain --rerun task --from rebase' <<<"$out")" -ge 1; check test "$(git rev-parse HEAD)" = "$(git rev-parse task/task)"; check test -z "$(git log --format=%s -1 | grep 'main adds b')"; git branch -m task/task task
+check test "$code" -ne 0; check test "$(grep -c -- 'agent-chain --rerun task --from rebase' <<<"$out")" -ge 1; check test "$(grep -c -- 'merge origin/main into the branch by hand' <<<"$out")" -ge 1; check test "$(git rev-parse HEAD)" = "$(git rev-parse task/task)"; check test -z "$(git log --format=%s -1 | grep 'main adds b')"; git branch -m task/task task
 fi
 if case_wanted 'rebase no tracking ref fetches remote base'; then
 reset_case; setup_branch none; makebrief 'true'
-rm -rf "$T/origin.git"; git clone -q --bare . "$T/origin.git"; git remote remove origin 2>/dev/null; git remote add origin "$T/origin.git"
+rm -rf "$T/origin.git"; git clone -q --bare . "$T/origin.git"; git -C "$T/origin.git" symbolic-ref HEAD refs/heads/main; git -C "$T/origin.git" branch -q -D task; git remote remove origin 2>/dev/null; git remote add origin "$T/origin.git"
 git update-ref -d refs/remotes/origin/main
 w=$(mktemp -d); git clone -q "$T/origin.git" "$w/c"; (cd "$w/c" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m remote-ahead && git push -q origin HEAD:main)
 rm -rf "$w"; run_chain; name='rebase: absent tracking ref still fetches the remote base and rebases onto it'

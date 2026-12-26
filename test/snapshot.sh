@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -165,7 +166,7 @@ chain=lambda i,state,phase=None,**k: put('chains/%s.json'%i,dict(id=i,state=stat
 start=subprocess.check_output(['ps','-o','lstart=','-p',str(os.getpid())],text=True,env=dict(os.environ,LC_ALL='C')).strip()
 for i,ph in (('c1','coding'),('c2','verify'),('c3','review'),('c4','fix'),('c5','verify-fix')):
  chain(i,'running',ph,pid=os.getpid(),pid_start=start)
-for i,st in (('d1','READY'),('d2','READY (1 fix round)'),('d3','NEEDS-PM: design finding'),('d4','NEEDS-PM: verify failed after fix'),('d5','NEEDS-PM: FIX without precise findings'),('d6','NEEDS-PM: route failed (exit 2: no route)'),('d7','NEEDS-PM: coder exit 1')):
+for i,st in (('d1','READY'),('d2','READY (1 fix round)'),('d3','NEEDS-PM: design finding'),('d4','NEEDS-PM: verify failed after fix'),('d5','NEEDS-PM: FIX without precise findings'),('d6','NEEDS-PM: route failed (exit 2: no route)'),('d7','NEEDS-PM: coder exit 1'),('d8','NEEDS-PM: verify timeout: sleep 30'),('d9','NEEDS-PM: verify env after fix: foo')):
  chain(i,st,'done' if i=='d1' else 'review')
 put('w.run.json',dict(base,id='w',status='running',holder=os.getpid(),started=date(1)))
 put('x0.run.json',dict(pb,id='x0',status='exit 0',cwd=root)); put('x1.run.json',dict(pb,id='x1',status='exit 3',cwd=root))
@@ -178,6 +179,7 @@ check('kind needs answer', kd(rr['w'])==('needs-answer','Needs your answer',None
 check('kind ready fix round', kd(cc['d1'])==('ready','Ready',None) and kd(cc['d2'])==('ready','Ready','1 fix round') and cc['d2']['state']=='READY (1 fix round)')
 check('kind needs pm design', kd(cc['d3'])==('needs-pm','Needs PM decision','design'))
 check('kind needs pm verify', kd(cc['d4'])==('needs-pm','Needs PM decision','verify failed') and kd(cc['d5'])==('needs-pm','Needs PM decision','unclear findings'))
+check('kind needs pm verify timeout env', kd(cc['d8'])==('needs-pm','Needs PM decision','verify timeout') and kd(cc['d9'])==('needs-pm','Needs PM decision','verify env'))
 check('kind failed other', kd(cc['d6'])==('failed','Failed','route failed') and kd(cc['d7'])==('failed','Failed','coder exit 1'))
 check('kind run exit codes', kd(rr['x0'])==('ready','Done',None) and kd(rr['x1'])==('failed','Failed','exit 3') and kd(rr['x2'])==('failed','Failed','killed (cap)') and kd(rr['x3'])==('failed','Failed','stale'))
 os.makedirs(root+'/.git',exist_ok=True); cc=rows()[1]

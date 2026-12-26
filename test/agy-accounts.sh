@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Shell tests for agent-agy account rotation (fake agy, no real login, temp dirs only).
 # Usage: bash test/agy-accounts.sh
-export AGENT_NOTIFY=0 # tests never fire real desktop notifications or sounds
 export AGENT_KIT_NO_ADDENDUM=1  # launchers skip the registry prompt addendum (tested in test/addendum.sh)
 export AGENT_AGY_NO_MODEL_CHECK=1
 export AGENT_NOTIFY_CHILD_TIMEOUT=0.2

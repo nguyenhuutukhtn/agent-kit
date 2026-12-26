@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # agent-chain cases on cli, flow (see test/chain-lib.sh for the shared fixture)
 . "$(dirname "$0")/chain-lib.sh"
@@ -111,7 +112,7 @@ if case_wanted 'chain red verify after fix needs pm'; then
 reset_case; makebrief '"$T/check" tracked'; REVIEW_VERDICT=FIX CHECK_FAIL=after_first FIX_PATH=tracked; export REVIEW_VERDICT CHECK_FAIL FIX_PATH; run_chain; name='chain red verify after fix needs pm'; check test "$code" -eq 6; check count_is agent-route 1; check contains build/logs/task.chain.md 'verify failed after fix'
 fi
 if case_wanted 'chain verify cap kills a hung line'; then
-reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 120; check no_sleep; check contains build/logs/task.chain.md 'verify failed: sleep 600'
+reset_case; makebrief 'sleep 600'; AGENT_CHAIN_VERIFY_SECONDS=1; export AGENT_CHAIN_VERIFY_SECONDS; start=$(date +%s); run_chain; elapsed=$(( $(date +%s) - start )); name='chain verify cap kills a hung line'; check test "$code" -eq 6; check test "$elapsed" -lt 120; check no_sleep; check contains build/logs/task.chain.md 'verify timeout: sleep 600'
 fi
 if case_wanted 'chain rejects bad coder command'; then
 reset_case; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- rm -rf x >/dev/null 2>&1; code=$?; name='chain rejects bad coder command'; check test "$code" -eq 2; check test ! -s "$T/calls"; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-codex OTHER-ID >/dev/null 2>&1; code=$?; check test "$code" -eq 2; check test ! -s "$T/calls"
@@ -131,5 +132,24 @@ fi
 if case_wanted 'chain stops on red verify | verify fails twice needs-pm'; then
 reset_case; CHECK_FAIL=always; export CHECK_FAIL; run_chain; name='chain stops on red verify'; check test "$code" -eq 6; check contains build/logs/task.chain.md '"$T/check"'; check count_is agent-notify 1; check count_is agent-deepseek 0
 name='verify fails twice needs-pm'; check test "$code" -eq 6; check test "$(cat "$T/check-count")" -eq 2
+fi
+if case_wanted 'repo config chain.catch_up off skips catch-up'; then
+reset_case
+git init -q --bare "$T/bare-catchup.git"
+git remote set-url origin "$T/bare-catchup.git"
+git push -q --force "$T/bare-catchup.git" main:main
+git checkout -qb task-catchup
+printf 'task\n' > tracked; git commit -qam 'task work'
+git checkout -q main
+printf 'base\n' >> tracked; git commit -qam 'main moves'
+git update-ref refs/remotes/origin/main main
+git push -q --force "$T/bare-catchup.git" main:main
+git checkout -q task-catchup
+printf '[chain]\ncatch_up = "off"\n' > .agent-kit.toml
+export AGENT_TEST_REAL_CONFIG=1
+before=$(git rev-parse HEAD); makebrief 'true'; run_chain
+name='repo .agent-kit.toml chain.catch_up=off skips catch-up'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'catch-up off (chain.catch_up)'; check test "$(git rev-parse HEAD)" = "$before"; check not_contains build/logs/task.chain.md 'Rebase:'
+unset AGENT_TEST_REAL_CONFIG; rm -f .agent-kit.toml; git checkout -q main; git branch -qD task-catchup
 fi
 suite_done

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Acceptance tests for agent-task check: known reds, fix-round scope (Parent:), typecheck reuse.
 export AGENT_NOTIFY=0

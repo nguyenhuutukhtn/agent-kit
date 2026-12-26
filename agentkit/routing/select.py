@@ -377,6 +377,9 @@ def pick_stage_route(
                     candidates = parse_pick_output(proc_ask.stdout, role=role, run_id=run_id)
     except OSError:
         return None
+    if role == "qc":
+        # The tester stage refuses agy (no headless shell); fall through to the next capable row.
+        candidates = [c for c in candidates if c.get("tool") != "agy"]
     if not candidates:
         return None
     if escalating:

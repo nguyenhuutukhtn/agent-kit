@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Offline acceptance tests for configuration, task/PR lifecycle, review posting and brief lookup.
 export AGENT_NOTIFY=0  # tests never fire real desktop notifications or sounds
