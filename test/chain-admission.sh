@@ -15,7 +15,7 @@ fi
 if case_wanted 'chain installed layout finds lib'; then
 # Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
 # safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; mkdir -p "$T/inst/bin" "$T/inst-lib"; cp "$SOURCE/bin/agent-chain" "$T/inst/bin/agent-chain"; cp "$SOURCE"/lib/chain-*.sh "$SOURCE/lib/brief.py" "$SOURCE/lib/brief_lint.py" "$SOURCE/lib/safefile.py" "$SOURCE/lib/hostlock.py" "$SOURCE/lib/chain_registry.py" "$SOURCE/lib/pipeline.py" "$SOURCE/lib/runstatus.py" "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$SOURCE/lib/verify.py" "$SOURCE/lib/verify_run.py" "$SOURCE/lib/provider.py" "$T/inst-lib/"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$T/inst-lib" "$T/inst/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+reset_case; rm -f build/tasks/task.json; . "$SOURCE/test/installed-layout.sh"; fake_installed_layout "$T/inst-home" "$SOURCE"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 fi
 if case_wanted 'installed layout agent-chain renders code prompt'; then
 reset_case; rm -f build/tasks/task.json

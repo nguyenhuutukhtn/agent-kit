@@ -172,10 +172,9 @@ roles = ["coding", "research", "review", "qc"]
 launch = "agent-opencode {ID} --role coding --minutes {minutes}"
 status = "active"
 TOML
-mkdir -p "$T/old-install/bin" "$T/old-install/lib" "$T/old-install/share"
-cp "$SOURCE/bin/agent-chain" "$T/old-install/bin/agent-chain"
-cp "$SOURCE"/lib/chain-*.sh "$SOURCE/lib/models.py" "$SOURCE/lib/config.py" "$T/old-install/lib/"
-python3 - "$SOURCE/share/models.toml" "$T/old-install/share/models.toml" <<'PYOLD'
+. "$SOURCE/test/installed-layout.sh"; fake_installed_layout "$T/old-home" "$SOURCE" || exit 1
+OLD_KIT=$INST_KIT; OLD_BIN=$INST_BIN
+python3 - "$SOURCE/share/models.toml" "$OLD_KIT/share/models.toml" <<'PYOLD'
 import re, sys
 text = open(sys.argv[1]).read()
 text = re.sub(r'(?ms)^\[model\.opencode-deploy\]\n.*?(?=^\[|\Z)', '', text)

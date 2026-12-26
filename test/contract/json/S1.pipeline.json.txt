@@ -1,5 +1,6 @@
 {
  "fix_rounds": "int",
+ "head": "str",
  "id": "str",
  "stages": [
   {

@@ -143,6 +143,47 @@ class StateTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("upstream stage code has not passed", err)
 
+    def test_validate_rerun_pm_commits_accepts_failed_code(self):
+        state.init_pipeline("PM1")
+        state.update_stage("PM1", "code", status="fail", edge="rebase-blocked")
+        state.update_stage("PM1", "verify", status="pass")
+        state.update_stage("PM1", "test", status="skipped")
+        base = state.tree_hash({"files": {"a": "1"}})
+        ok, _, _ = state.validate_rerun("PM1", "verify", base, {"tree_hash": base})
+        self.assertFalse(ok)
+        for stage in ("verify", "review"):
+            ok, also, err = state.validate_rerun("PM1", stage, base, {"tree_hash": base, "pm_commits": True})
+            self.assertTrue(ok, err)
+            self.assertIn("verify", also)
+        ok, _, err = state.validate_rerun("PM1", "gate", base, {"pm_commits": True})
+        self.assertTrue(ok, err)
+
+    def test_pm_fixed_status_counts_as_passed_and_cli_records_it(self):
+        import subprocess
+        from agentkit.cli import pipeline as cli
+        state.init_pipeline("PM2")
+        state.update_stage("PM2", "code", status="fail", edge="rebase-conflict")
+        repo = os.path.join(self.root, "pmrepo")
+        os.makedirs(repo)
+        git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "one")
+        state.update_top("PM2", head=git("rev-parse", "HEAD"))
+        self.assertFalse(cli._has_pm_commits("PM2", repo))
+        git("commit", "-q", "--allow-empty", "-m", "pm fix")
+        self.assertTrue(cli._has_pm_commits("PM2", repo))
+        base = state.tree_hash({"files": {"a": "1"}})
+        entry = os.path.join(self.root, "pm2.json")
+        with open(entry, "w", encoding="utf-8") as handle:
+            handle.write('{"tree_hash": "%s"}' % base)
+        self.assertEqual(cli._cmd_validate_rerun(["validate-rerun", "PM2", "verify", base, entry, repo]), 0)
+        code = next(st for st in state.read_pipeline("PM2")["stages"] if st["name"] == "code")
+        self.assertEqual(code["status"], "pm-fixed")
+        ok, _, err = state.validate_rerun("PM2", "review", base, {"tree_hash": base})
+        self.assertFalse(ok)  # verify has not passed; code no longer blocks
+        self.assertNotIn("stage code", err)
+
     def test_validate_rerun(self):
         state.init_pipeline("V1")
         state.update_stage("V1", "code", status="pass", state="running")

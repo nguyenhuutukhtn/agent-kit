@@ -900,16 +900,15 @@ ws_start=0
 ok "start workspace prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 0 errors, 1 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
 
 # ---- installed layout: bin dir without a sibling lib/ ----
-mkdir -p "$T/installed-bin" "$T/installed-lib"
-cp "$HERE/bin/agent-brief" "$T/installed-bin/"
-cp "$HERE"/lib/*.py "$T/installed-lib/"
+. "$HERE/test/installed-layout.sh"
+fake_installed_layout "$T/installed-home"
 installed_status=0
-installed_out=$(cd "$R" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1 | hide_owns_hint) || installed_status=$?
+installed_out=$(cd "$R" && AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1 | hide_owns_hint) || installed_status=$?
 ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 installed_status=0
 printf '# SNAPSHOT\nOwns: `src/base.txt`\n\n## Verify\n\n```sh\nbash test/scaffold.sh\n```\n' >"$V/docs/tasks/SNAPSHOT.md"
-installed_out=$(cd "$V" && AGENT_KIT_LIB="$T/installed-lib" "$T/installed-bin/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1 | hide_owns_hint) || installed_status=$?
+installed_out=$(cd "$V" && AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-brief" lint --brief "$V/docs/tasks/SNAPSHOT.md" 2>&1 | hide_owns_hint) || installed_status=$?
 ok "verify installed committed scaffold" "$installed_out|$installed_status" "lint: 0 errors, 0 warnings|0"
 
 # ---- bug briefs (Bug: header segment) ----

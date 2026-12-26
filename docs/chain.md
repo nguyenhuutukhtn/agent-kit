@@ -233,8 +233,16 @@ Before Verify (new chain, `--rerun --from code|verify`, or `--rerun ID --from re
 
 `chain.catch_up` (`auto` default, `merge`, `rebase`, `off`) picks the method. `auto`: a pushed branch (the remote has a branch of the same name, or it has an upstream) gets `git merge origin/<base>`, one merge commit with the old HEAD an ancestor, so a plain `git push` works; an unpushed branch is rebased.
 `merge` and `rebase` force that method; `off` skips catch-up and logs `catch-up off (chain.catch_up)`. The merge report line is `Rebase: merged: clean|resolved <files>`.
+
+Catch-up before the coder: when `chain.catch_up = merge`, or the brief has a line `Catch-up: merge`, and the branch is behind its base, the chain merges the base itself, outside the jail (a jailed coder cannot write the worktree gitdir), before the coder starts. A clean merge is committed (`Catch-up: merging N commit(s)` in the log). On conflicts the merge stays open, the coder prompt gains the conflict list, and the chain commits the merge after Verify passes; markers left in the unmerged files end in `NEEDS-PM: rebase conflict: <files> (catch-up merge left in progress ...)`.
+
+Merge in progress: if a merge, rebase or cherry-pick is unfinished in the worktree, the chain stops with `NEEDS-PM: merge in progress in <path>; commit or abort it` before any rebase attempt.
+
+Rerun after PM commits: the chain records the worktree HEAD when it finishes (`head` in `pipeline.json`). If a code or rebase stage failed or was blocked and HEAD has since moved forward (the PM committed a catch-up merge or a hand fix), `agent-chain --rerun ID --from verify|review|gate` is accepted: the code stage is recorded as `pm-fixed` (edge `pm-commits`) instead of `fail`, and Verify runs on the new tree. Without new commits the old refusal (`upstream stage code has not passed`) stands.
 Merge conflicts take the same coder-resolve / `NEEDS-PM` path; a merge is never completed with conflict markers left. `agent-task pr` refuses a behind branch under every value.
 
 ## Code layout
 
 `bin/agent-chain` keeps argument parsing, globals, the EXIT trap and module sourcing, then calls `chain_flow_start` and `chain_flow_loop`. Stage code lives in sourced modules (functions only, no traps or shell options), resolved from the repo `lib/` next to the bin, else `AGENT_KIT_LIB`/the installed lib: `lib/chain-common.sh` (shared helpers, prompts, `finish`), `chain-verify.sh` (Verify, acceptance gate), `chain-tree.sh` (tree and checkpoints), `chain-fix.sh` (coder runs, fix routing), `chain-rebase.sh`, `chain-test.sh`, `chain-review.sh`, `chain-quality.sh`, `chain-flow.sh` (sequencing up to the fork/join loop), `chain-loop.sh` (fork/join, fix rounds, check, final rebase).
+
+Test fixtures: `test/installed-layout.sh` (`fake_installed_layout <home> [<source>]`) lays out a fake install exactly like `install.sh` (bin, lib, agentkit without tests, share, hooks); suites that fake the installed layout use it instead of hand copies, and `test/installed-smoke.sh` runs the real `install.sh` into a temp HOME, imports every installed module and runs `--help` of every `bin/agent-*`.

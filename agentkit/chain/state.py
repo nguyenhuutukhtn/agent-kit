@@ -20,7 +20,7 @@ STAGES = ("code", "verify", "test", "review", "join", "check")
 STAGES_WITH_QUALITY = ("code", "verify", "test", "review", "quality", "join", "check")
 
 
-STATUSES = ("pending", "running", "pass", "fail", "held", "skipped")
+STATUSES = ("pending", "running", "pass", "pm-fixed", "fail", "held", "skipped")
 
 
 _UNSET = object()
@@ -203,7 +203,7 @@ def update_stage(
         return record
 
 
-def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET) -> dict:
+def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head=_UNSET) -> dict:
     with record_lock(ident):
         record = read_pipeline(ident) or make_record(ident)
         _ensure_stages(record)
@@ -213,6 +213,8 @@ def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET) -> d
             record["fix_rounds"] = int(fix_rounds)
         if tree is not _UNSET:
             record["tree"] = tree or None
+        if head is not _UNSET:
+            record["head"] = head or None
         atomic_write_json(pipeline_path(ident), record)
         return record
 
@@ -342,7 +344,9 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
             code = stage_map.get("code")
             status = code.get("status") if isinstance(code, dict) else None
             edge = code.get("edge") if isinstance(code, dict) else None
-            if status != "pass" and not (status == "fail" and edge == "acceptance-gate"):
+            if entry.get("pm_commits") is True and status == "fail":
+                return True, [], ""
+            if status not in ("pass", "pm-fixed") and not (status == "fail" and edge == "acceptance-gate"):
                 return False, [], f"cannot rerun from gate: upstream stage code has not passed (status: {status or 'unknown'})"
         return True, [], ""
 
@@ -372,13 +376,18 @@ def validate_rerun(ident: str, from_stage: str, current_hash: str, entry: dict) 
         if status == "skipped":
             continue
 
+        # The PM committed on the branch after code/rebase failed: the stage counts as pm-fixed; Verify judges the new tree.
+        if stage_name == "code" and status == "fail" and entry.get("pm_commits") is True:
+            need_verify = True
+            continue
+
         # A coder that ended on its cap (124) after editing is judged by Verify; an untouched tree still refuses.
         if (stage_name == "code" and status == "fail" and entry.get("coder_failed") is True and str(entry.get("coder_exit")) == "124"
                 and (entry.get("coder_changed_tree") is True or current_hash != (entry.get("tree_hash") or tree_hash(entry.get("tree") or {})))):
             need_verify = True
             continue
 
-        if record is not None and status != "pass":
+        if record is not None and status not in ("pass", "pm-fixed"):
             return False, [], f"cannot rerun from {from_stage}: upstream stage {stage_name} has not passed (status: {status or 'unknown'})"
 
         recorded = stage_trees.get(stage_name) or fallback_hash

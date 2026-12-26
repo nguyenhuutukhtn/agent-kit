@@ -97,8 +97,30 @@ reset_case; setup_branch conflict; push_task; export CATCH_UP=merge CODER_HOOK="
 check test "$code" -eq 0; check contains build/logs/task.chain.md 'Rebase: merged: resolved a.txt'; check test "$(git rev-list --merges --count main..HEAD)" = 1; check not_contains a.txt '<<<<<<<'; unset CATCH_UP
 fi
 if case_wanted 'catch-up merge conflict unresolved needs pm'; then
-reset_case; setup_branch conflict; push_task; before=$(git rev-parse HEAD); export CATCH_UP=merge; makebrief 'true'; run_chain; name='catch-up merge conflict unresolved: NEEDS-PM, branch restored, no merge left open'
-check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check test "$(git rev-parse HEAD)" = "$before"; check test ! -e .git/MERGE_HEAD; check not_contains a.txt '<<<<<<<'; unset CATCH_UP
+reset_case; setup_branch conflict; push_task; export CATCH_UP=merge; makebrief 'true'; run_chain; name='catch-up merge conflict unresolved: NEEDS-PM naming the files, merge left open for the PM'
+check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: rebase conflict: a.txt'; check contains build/logs/task.chain.md 'merge left in progress'; check test -e .git/MERGE_HEAD; git merge --abort 2>/dev/null; git reset -q --hard; unset CATCH_UP
+fi
+if case_wanted 'catch-up brief marker merges before the coder'; then
+reset_case; setup_branch clean; push_task; old=$(git rev-parse HEAD); makebrief 'test -f b.txt'; printf '\nCatch-up: merge\n' >> brief.md; run_chain; name='catch-up marker: merge happens before the coder, one merge commit, READY'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Catch-up: merging'; check test "$(git rev-list --merges --count "$old"..HEAD)" = 1; check test -f b.txt
+fi
+if case_wanted 'catch-up marker conflict goes to coder prompt'; then
+reset_case; setup_branch conflict; push_task; makebrief 'grep -q resolved a.txt'; printf '\nCatch-up: merge\n' >> brief.md; export CODER_HOOK="$T/resolve-hook"; run_chain; name='catch-up marker conflict: conflict list in the explicit coder prompt and log, merge committed after Verify'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'Catch-up conflicts: a.txt'; check contains "$T/calls" 'Catch-up merge of'; check test "$(git rev-list --merges --count main..HEAD)" = 1; check test ! -e .git/MERGE_HEAD; check not_contains a.txt '<<<<<<<'
+fi
+if case_wanted 'catch-up marker ignored when config forces rebase'; then
+reset_case; setup_branch clean; push_task; export CATCH_UP=rebase; makebrief 'test -f b.txt'; printf '\nCatch-up: merge\n' >> brief.md; run_chain; name='catch-up marker: chain.catch_up = rebase wins, no pre-coder merge'
+check test "$code" -eq 0; check not_contains build/logs/task.chain.md 'Catch-up: merging'; check test "$(git rev-list --merges --count main..HEAD)" = 0; unset CATCH_UP
+fi
+if case_wanted 'merge in progress stops before rebase'; then
+reset_case; setup_branch conflict; git add -A; git commit -qm work; git merge -q main >/dev/null 2>&1; makebrief 'true'; run_chain; name='merge in progress: NEEDS-PM naming the path, before any rebase attempt'
+check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: merge in progress in'; check contains build/logs/task.chain.md 'commit or abort it'; check test -e .git/MERGE_HEAD; check count_is agent-deepseek 0; git merge --abort 2>/dev/null; git reset -q --hard
+fi
+if case_wanted 'rerun after pm commits records pm-fixed'; then
+reset_case; setup_branch conflict; makebrief 'true'; run_chain
+git add -A; git commit -qm work; git merge -q main >/dev/null 2>&1; printf 'pm\ntwo\n' > a.txt; git add -A; git commit -qm 'pm catch-up merge'
+"$SOURCE/bin/agent-chain" --rerun task --from verify >/dev/null 2>&1; code=$?; name='rerun after PM commits: --from verify accepted, code stage pm-fixed'
+check test "$code" -eq 0; check test "$(python3 -c 'import json,os,sys; r=json.load(open(os.path.join(os.environ["AGENT_RUNS_DIR"],"chains","task.pipeline.json"))); print([s["status"] for s in r["stages"] if s["name"]=="code"][0])')" = pm-fixed
 fi
 if case_wanted 'config rejects unknown catch_up value'; then
 reset_case; mkdir -p "$T/cfg"; printf '[chain]\ncatch_up = "sideways"\n' > "$T/cfg/.agent-kit.toml"; out=$(cd "$T/cfg" && git init -q . && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1); name='config: unknown chain.catch_up is an error naming key and values'

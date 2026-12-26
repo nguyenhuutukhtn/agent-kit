@@ -678,10 +678,7 @@ PY
 ok "workspace done posts once per task across two repos" "$st_ws|$ws_counts" "0|1|1"
 
 # ---- 12. Installed-style layout: copied bin/ without sibling lib/, AGENT_KIT_LIB set ----
-mkdir -p "$T/inst-bin" "$T/inst-lib"
-cp "$HERE/bin/agent-task" "$HERE/bin/agent-kit" "$T/inst-bin/"
-cp "$HERE"/lib/task-*.sh "$T/inst-lib/"
-cp "$HERE"/lib/*.py "$HERE"/lib/forge-*.sh "$T/inst-lib/"
+. "$HERE/test/installed-layout.sh"; fake_installed_layout "$T/inst-home"
 RINST=$(new_repo inst)
 cat >"$RINST/.agent-kit.toml" <<'TOML'
 [repo]
@@ -699,22 +696,22 @@ post = false
 TOML
 git -C "$RINST" add .agent-kit.toml && git -C "$RINST" commit -qm cfg && git -C "$RINST" push -q
 write_bug_brief "$RINST/docs/tasks/INST-1.md" "INST-1" "Cause." "Fix." "Retest."
-(cd "$RINST" && AGENT_KIT_LIB="$T/inst-lib" PATH="$FAKEBIN:$T/inst-bin:$BASE_PATH" "$T/inst-bin/agent-task" start INST-1 >/dev/null 2>&1)
+(cd "$RINST" && AGENT_KIT_LIB="$INST_LIB" PATH="$FAKEBIN:$INST_BIN:$BASE_PATH" "$INST_BIN/agent-task" start INST-1 >/dev/null 2>&1)
 git -C "$RINST" push -q origin task/INST-1:main
 MLOG="$T/meegle-inst.log"; : >"$MLOG"
 st_inst=0
-(cd "$RINST" && AGENT_KIT_LIB="$T/inst-lib" FAKE_MEEGLE_LOG="$MLOG" PATH="$FAKEBIN:$T/inst-bin:$BASE_PATH" "$T/inst-bin/agent-task" done INST-1 >"$T/inst.out" 2>"$T/inst.err") || st_inst=$?
+(cd "$RINST" && AGENT_KIT_LIB="$INST_LIB" FAKE_MEEGLE_LOG="$MLOG" PATH="$FAKEBIN:$INST_BIN:$BASE_PATH" "$INST_BIN/agent-task" done INST-1 >"$T/inst.out" 2>"$T/inst.err") || st_inst=$?
 ok "installed layout runs tracker via AGENT_KIT_LIB" \
     "$st_inst|$(has "$(cat "$T/inst.out")" "tracker (dry-run): comment on 10000001:")" \
     "0|yes"
 
-mv "$T/inst-lib/task-ci.sh" "$T/inst-lib/task-ci.saved"
+mv "$INST_LIB/task-ci.sh" "$INST_LIB/task-ci.saved"
 st_missing=0
-(cd "$RINST" && AGENT_KIT_LIB="$T/inst-lib" PATH="$FAKEBIN:$T/inst-bin:$BASE_PATH" "$T/inst-bin/agent-task" check INST-1 >"$T/missing.out" 2>"$T/missing.err") || st_missing=$?
+(cd "$RINST" && AGENT_KIT_LIB="$INST_LIB" PATH="$FAKEBIN:$INST_BIN:$BASE_PATH" "$INST_BIN/agent-task" check INST-1 >"$T/missing.out" 2>"$T/missing.err") || st_missing=$?
 ok "installed layout reports missing task module" \
     "$([[ $st_missing -ne 0 ]] && echo nonzero || echo zero)|$(has "$(cat "$T/missing.err")" "task-ci.sh")" \
     "nonzero|yes"
-mv "$T/inst-lib/task-ci.saved" "$T/inst-lib/task-ci.sh"
+mv "$INST_LIB/task-ci.saved" "$INST_LIB/task-ci.sh"
 
 # ---- 13. Brief edited after start (add ## Evidence), removed by pr, done posts edited Evidence ----
 REDIT=$(new_repo edited-brief)
