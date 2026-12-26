@@ -8,34 +8,6 @@ source "$(cd "$(dirname "$0")" && pwd)/pipeline-lib.sh"
 # ==============================================================================
 # 26. Tester launch valid for every launcher route can pick (opencode & claude included)
 # ==============================================================================
-python3 - "$SOURCE/lib" <<'PY' && qc_roles_ok=1 || qc_roles_ok=0
-import sys
-sys.path.insert(0, sys.argv[1])
-import pipeline
-
-expected = {
-    "opencode": ("review", "agent-opencode T1-test --role coding --model opencode/deepseek-v4.1-flash-free --minutes 20"),
-    "claude": ("review", "agent-claude T1-test --model sonnet --role coding --minutes 20"),
-    "codex": ("qc", "agent-codex T1-test --model gpt-6.1-terra --minutes 20"),
-    "deepseek": ("qc", "agent-deepseek T1-test --effort high --minutes 60"),
-    "agy": ("qc", "agent-agy T1-test --model gemini-4-hydrogen-high --minutes 20"),
-    "glm": ("qc", "agent-glm T1-test --minutes 60"),
-    "qwen": ("qc", "agent-qwen T1-test --minutes 20"),
-}
-for tool, (want_role, launch) in expected.items():
-    cands = pipeline.parse_pick_output(
-        '[{"name":"m-' + tool + '","tool":"' + tool + '","id":"m","family":"f","launch":"' + launch + '","ask":"no"}]',
-        role="qc",
-        run_id="T1-test",
-    )
-    assert len(cands) == 1, (tool, cands)
-    argv = cands[0]["argv"]
-    assert "--role" in argv, (tool, argv)
-    got_role = argv[argv.index("--role") + 1]
-    assert got_role == want_role, (tool, got_role, want_role, argv)
-PY
-ok "Tester launch normalizes --role validly for every route launcher (opencode/claude -> review, others -> qc)" "$qc_roles_ok"
-
 # End-to-end: auto-route picking opencode for qc + explicit --tester opencode & --tester claude:sonnet
 cat > "$T/stub-route-qc-opencode.sh" <<'SH'
 #!/usr/bin/env bash

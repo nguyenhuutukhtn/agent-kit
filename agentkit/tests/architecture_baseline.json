@@ -5,7 +5,6 @@
   "lib/brief_lint.py": 1513,
   "lib/config.py": 907,
   "lib/models.py": 923,
-  "lib/pipeline.py": 3105,
   "lib/snapshot.py": 896
  },
  "func_lines": {
@@ -17,9 +16,6 @@
   "lib/close.py::pm_usage": 137,
   "lib/config.py::load_full": 136,
   "lib/config.py::snapshot_manifest": 122,
-  "lib/pipeline.py::_extract_shell_commands": 237,
-  "lib/pipeline.py::_process_segment": 133,
-  "lib/pipeline.py::main": 350,
   "lib/prcomments.py::main": 132,
   "lib/task-common.sh::pr_short_body": 367,
   "lib/task-pr.sh::pr_task": 151
@@ -47,7 +43,6 @@
   "lib/chain-review.sh": 9,
   "lib/chain-test.sh": 3,
   "lib/chain-tree.sh": 4,
-  "lib/chain-verify.sh": 1,
   "lib/flutter-sdk.sh": 3,
   "lib/run-root.sh": 1,
   "lib/task-check.sh": 1,

@@ -46,7 +46,7 @@ share/           shipped data (models.toml defaults)
 skill/           agent skills (PM, orchestration)
 ```
 
-Now: only `agentkit/__init__.py` and `agentkit/tests/` exist (R0). Each slice creates its packages.
+Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/` and `agentkit/tests/` exist (R0, R3). Each slice creates its packages.
 
 ## Dependency rules *(checked once the packages exist)*
 
@@ -66,7 +66,13 @@ Now: only `agentkit/__init__.py` and `agentkit/tests/` exist (R0). Each slice cr
 | Change | Now | Target |
 |---|---|---|
 | New worker provider | `bin/agent-<name>` copy of another launcher + `lib/provider.py` + chain case trees + models | 1 adapter in `agentkit/adapters/workers/` + 1 registry row (R1/R2) |
-| New chain stage | `lib/pipeline.py` constants + `stage_plan` + `lib/brief_lint.py` + `p_stage` calls | 1 `Stage` class + 1 registration in `agentkit/chain/` (R5) |
+| New chain stage | `agentkit/chain/stage_plan.py` constants + `stage_plan` + `lib/brief_lint.py` + `p_stage` calls | 1 `Stage` class + 1 registration in `agentkit/chain/` (R5) |
+| Pipeline state (`pipeline.json`, check cache) | `agentkit/chain/state.py` | same module behind a `StateStore` adapter (R5) |
+| Stage plan / prompts | `agentkit/chain/stage_plan.py` | `Stage` classes + registration in `agentkit/chain/` (R5) |
+| Pipeline shell command parser | `agentkit/chain/command_parser.py` | same module |
+| Acceptance gate / report parser | `agentkit/chain/acceptance.py` | same module |
+| Resume command / verdict parsing | `agentkit/chain/resume.py` | same module |
+| Pipeline CLI parsing | `agentkit/cli/pipeline.py` | `agentkit/cli/<command>.py` wrappers |
 | New config key | `lib/config.py` sets + `docs/config.md` + bash readers | 1 declaration in `agentkit/shared/config` schema; docs table generated or tested against it (R4) |
 | New CLI flag | launcher arg loop | `agentkit/cli/<command>.py`; contract snapshot updated in the same PR |
 | Run / chain record field | ad-hoc readers of `run.json` | `RunRecord` / `ChainRecord` schema behind `StateStore` (R1/R5) |
