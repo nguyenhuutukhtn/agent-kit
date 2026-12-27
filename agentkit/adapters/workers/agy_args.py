@@ -1,5 +1,7 @@
 """Argument parsing and validation for the Antigravity (agy) worker adapter."""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field

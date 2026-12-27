@@ -107,6 +107,7 @@ lib/ledger.py                       close run contract installed-smoke
 lib/models.py                       addendum chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 models opencode provider-failover quota contract installed-smoke
 lib/prcomments.py prcomments contract installed-smoke
 lib/provider.py                     chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close opencode provider-failover run contract installed-smoke
+lib/python.sh                       unit installed-smoke contract pm-guard
 lib/quota.py                        agy-accounts models paseo-quota quota statusline contract installed-smoke
 lib/redact.py redact bugbrief run snapshot contract installed-smoke
 lib/review.py                       forge gitlab run contract installed-smoke

@@ -5,13 +5,16 @@ export AGENT_KIT_JAIL=off
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PYTHONDONTWRITEBYTECODE=1
+unset AGENT_KIT_HOME AGENT_KIT_SOURCE
 if [ -x .venv/bin/python ]; then
     py=.venv/bin/python
 else
     py=python3
 fi
 status=0
-"$py" -m pytest agentkit/tests -q -p no:cacheprovider || status=$?
+extra=""
+"$py" -c 'import xdist' >/dev/null 2>&1 && extra="-n 4"
+"$py" -m pytest agentkit/tests -q -p no:cacheprovider $extra || status=$?
 if [ "$status" -eq 0 ]; then
     echo OK
 else

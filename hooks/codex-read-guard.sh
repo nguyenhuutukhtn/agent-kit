@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fail open if the payload or filesystem cannot be inspected.
-{ python3 -c '
+{ . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/lib/python.sh"; "$AGENT_KIT_PYTHON" -c '
 import glob, json, os, select, shlex, stat, sys, time
 
 def read_stdin():

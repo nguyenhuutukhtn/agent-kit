@@ -1,5 +1,7 @@
 """Pure helpers for the Codex adapter: JSONL session parse, safe Gradle cache seed and cache-dir checks."""
 
+from __future__ import annotations
+
 import json
 import os
 import re

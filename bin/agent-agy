@@ -5,4 +5,4 @@ USAGE='usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M]
 BIN_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 K="$BIN_DIR/.."; [[ -f "$K/agentkit/cli/worker.py" ]] || K="$BIN_DIR/../share/agent-kit"
 [[ -f "$K/agentkit/cli/worker.py" ]] || K="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
-exec python3 -I "$K/agentkit/cli/worker.py" agy "$BIN_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
+. "$K/lib/python.sh"; exec "$AGENT_KIT_PYTHON" -I "$K/agentkit/cli/worker.py" agy "$BIN_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"

@@ -1,5 +1,7 @@
 """Run-record reads and atomic field updates for the agy adapter (paths come from the StateStore port)."""
 
+from __future__ import annotations
+
 import json
 import os
 import stat

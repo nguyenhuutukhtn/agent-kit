@@ -13,10 +13,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Any, cast
 
 from agentkit.chain.state import check_content_key
+from agentkit.gate import report
+from agentkit.shared.lock import locked
 
 Record = dict[str, Any]
 
@@ -196,7 +199,23 @@ def _read_raw(key: str) -> Record | None:
     return rec
 
 
-def write_record(key: str, rec: Record) -> None:
+@contextlib.contextmanager
+def record_lock(key: str) -> Generator[None]:
+    directory = queue_dir()
+    os.makedirs(directory, exist_ok=True)
+    with locked(os.path.join(directory, f".{key}.lock")):
+        yield
+
+
+@contextlib.contextmanager
+def report_lock(key: str) -> Generator[None]:
+    directory = queue_dir()
+    os.makedirs(directory, exist_ok=True)
+    with locked(os.path.join(directory, f".{key}.report.lock")):
+        yield
+
+
+def _write_record_unlocked(key: str, rec: Record) -> None:
     directory = queue_dir()
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-")
@@ -207,6 +226,20 @@ def write_record(key: str, rec: Record) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def write_record(key: str, rec: Record) -> None:
+    with record_lock(key):
+        _write_record_unlocked(key, rec)
+
+
+def update_record(key: str, updater: Callable[[Record | None], Record | None]) -> Record | None:
+    with record_lock(key):
+        current = _read_raw(key)
+        updated = updater(current)
+        if updated is not None:
+            _write_record_unlocked(key, updated)
+        return updated
 
 
 def _elapsed(rec: Record) -> float:
@@ -230,10 +263,52 @@ def _drop_keys(rec: Record) -> None:
             remove_reuse(common, key)
 
 
-def _mark_died(key: str, rec: Record) -> None:
-    rec.update(state="died", ended=now_iso(), duration=_elapsed(rec))
-    _drop_keys(rec)
-    write_record(key, rec)
+def _record_matches(current: Record, rec: Record) -> bool:
+    return (
+        current.get("state") == rec.get("state")
+        and current.get("enqueued_ns") == rec.get("enqueued_ns")
+        and current.get("yields") == rec.get("yields")
+    )
+
+
+def _save_report_fields(key: str, rec: Record, snapshot: Record) -> None:
+    rec["pr"] = snapshot.get("pr")
+    rec["report_error"] = snapshot.get("report_error")
+    with record_lock(key):
+        current = _read_raw(key)
+        if current is None or not _record_matches(current, rec):
+            return
+        current["pr"] = snapshot.get("pr")
+        current["report_error"] = snapshot.get("report_error")
+        _write_record_unlocked(key, current)
+
+
+def report_record(key: str, rec: Record) -> None:
+    with report_lock(key):
+        current = _read_raw(key)
+        if current is not None and not _record_matches(current, rec):
+            return
+        snapshot = dict(rec)
+        report.report(snapshot)
+        _save_report_fields(key, rec, snapshot)
+
+
+def _mark_died(key: str) -> Record | None:
+    died: Record | None = None
+    with record_lock(key):
+        current = _read_raw(key)
+        if current is None:
+            return None
+        if current.get("state") != "running" or alive(current.get("pid")):
+            return current
+        current.update(state="died", ended=now_iso(), duration=_elapsed(current))
+        if not current.get("error"):
+            current["error"] = "worker died"
+        _drop_keys(current)
+        _write_record_unlocked(key, current)
+        died = current
+    report_record(key, died)
+    return died
 
 
 def read_record(key: str) -> Record | None:
@@ -241,7 +316,7 @@ def read_record(key: str) -> Record | None:
     if rec is None:
         return None
     if rec.get("state") == "running" and not alive(rec.get("pid")):
-        _mark_died(key, rec)
+        return _mark_died(key)
     return rec
 
 
@@ -254,6 +329,32 @@ def order_key(rec: Record) -> tuple[float, str]:
         return (stamp.timestamp(), str(rec.get("key") or ""))
     except ValueError:
         return (0.0, str(rec.get("key") or ""))
+
+
+def scan_queued_records(stamps: dict[str, tuple[int, int, int]]) -> list[Record]:
+    try:
+        entries = sorted(os.scandir(queue_dir()), key=lambda e: e.name)
+    except OSError:
+        return []
+    records: list[Record] = []
+    for entry in entries:
+        name = entry.name
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if stamps.get(name) == stamp:
+            continue
+        rec = _read_raw(name[:-5])
+        if rec is None:
+            continue
+        stamps[name] = stamp
+        if rec.get("state") == "queued":
+            records.append(rec)
+    return sorted(records, key=order_key)
 
 
 def all_records() -> list[Record]:
@@ -357,6 +458,9 @@ def make_record(spec: GateSpec, ident: str) -> Record:
         "failing": [],
         "pid": None,
         "job_pid": None,
+        "pr": None,
+        "report_error": None,
+        "error": None,
     }
 
 
@@ -410,6 +514,9 @@ def enqueue(ident: str, force: bool, root: str) -> tuple[int, str]:
     if existing is not None:
         _drop_keys(existing)
     rec = make_record(spec, ident)
+    snapshot = dict(rec)
+    report.report_pipeline(snapshot)
+    rec["report_error"] = snapshot.get("report_error")
     write_record(spec.key, rec)
     spawn_worker_if_needed()
     return 0, f"gate queued {short(spec.key)}"

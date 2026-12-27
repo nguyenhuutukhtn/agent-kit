@@ -6,23 +6,28 @@ import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable, Generator
 from typing import Any, cast
 from unittest import mock
 
-from agentkit.gate import core, worker
+from agentkit.chain import state
+from agentkit.gate import core, report, worker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-class GateTest(unittest.TestCase):
+class GateBase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = os.path.realpath(self.tmp.name)
         self.runs = os.path.join(self.dir, "runs")
+        self.fakebin = os.path.join(self.dir, "fakebin")
+        os.makedirs(self.fakebin, exist_ok=True)
+        self.install_gh()
         self.env = dict(os.environ)
         self.env.pop("AGENT_KIT_LIB", None)
         self.env.update(
@@ -36,18 +41,70 @@ class GateTest(unittest.TestCase):
                 "AGENT_NOTIFY": "0",
                 "AGENT_KIT_JAIL": "off",
                 "PYTHONPATH": ROOT,
-                "PATH": os.path.join(ROOT, "bin") + os.pathsep + os.environ.get("PATH", ""),
+                "PATH": self.fakebin + os.pathsep + os.path.join(ROOT, "bin") + os.pathsep + os.environ.get("PATH", ""),
             }
         )
+
+    def install_gh(self) -> None:
+        path = os.path.join(self.fakebin, "gh")
+        script = """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_LOG:-/dev/null}"
+if [[ -n ${GH_HIT_FILE:-} ]]; then : > "$GH_HIT_FILE"; fi
+if [[ -n ${GH_WAIT_FILE:-} ]]; then
+    while [[ ! -e $GH_WAIT_FILE ]]; do sleep 0.02; done
+fi
+if [[ -n ${GH_BODY_DIR:-} ]]; then
+    body_path="$GH_BODY_DIR/${3//\\//_}.md"
+    pr_url="https://example.test/pr/${3##*/}"
+else
+    body_path="${GH_BODY_FILE:-}"
+    pr_url="https://example.test/pr/1"
+fi
+if [[ $1 == pr && $2 == view ]]; then
+    if [[ "$*" == *"--json body"* ]]; then
+        if [[ -n ${GH_ERR:-} ]]; then echo "$GH_ERR" >&2; exit 1; fi
+        if [[ -n ${GH_NO_PR:-} ]]; then echo 'no pull requests found for branch' >&2; exit 1; fi
+        python3 -c 'import json,sys; print(json.dumps({"body": open(sys.argv[1], "rb").read().decode()}))' \
+            "${body_path:?}"
+    elif [[ "$*" == *"--json url"* ]]; then
+        echo "$pr_url"
+    elif [[ "$*" == *"--json title"* ]]; then
+        if [[ -n ${GH_TITLE_ERR:-} ]]; then echo "$GH_TITLE_ERR" >&2; exit 1; fi
+        echo "T1 - test"
+    fi
+elif [[ $1 == pr && $2 == edit ]]; then
+    if [[ -n ${GH_EDIT_ERR:-} ]]; then echo "$GH_EDIT_ERR" >&2; exit 1; fi
+    shift 2
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --body-file)
+                cp "$2" "${body_path:?}"
+                if [[ -n ${GH_BODY_LOG:-} ]]; then cat "$2" >> "$GH_BODY_LOG"; fi
+                shift 2
+                ;;
+            --title) shift 2 ;;
+            *) shift ;;
+        esac
+    done
+    echo "$pr_url"
+else
+    exit 1
+fi
+"""
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(script)
+        os.chmod(path, 0o755)
 
     def gate_env(self) -> dict[str, str]:
         return {
             "AGENT_RUNS_DIR": self.runs,
+            "AGENT_KIT_LIB": os.path.join(ROOT, "lib"),
             "AGENT_GATE_LOADAVG": "0",
             "AGENT_GATE_CPUS": "4",
             "AGENT_GATE_SAMPLE_SECONDS": "0.01",
             "AGENT_GATE_POLL_SECONDS": "0.05",
             "AGENT_GATE_KILL_GRACE_SECONDS": "0.2",
+            "PATH": self.env["PATH"],
         }
 
     @contextlib.contextmanager
@@ -149,6 +206,10 @@ class GateTest(unittest.TestCase):
         except OSError:
             return 0
 
+    def read_text(self, path: str) -> str:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
     def has_yields(self, key: str, expected: int) -> bool:
         rec = self.record_for(key)
         return bool(rec and rec.get("yields") == expected)
@@ -171,6 +232,218 @@ class GateTest(unittest.TestCase):
             if isinstance(pid, int) and pid != os.getpid():
                 with contextlib.suppress(OSError):
                     os.killpg(pid, signal.SIGKILL)
+
+    def report_record(self, repo: str, ident: str = "T1", state_name: str = "queued") -> dict[str, Any]:
+        spec = core.GateSpec(
+            root=repo,
+            common=os.path.realpath(os.path.join(repo, ".git")),
+            check_cmd="true",
+            full_cmd="AGENT_TEST_ALL=1 true",
+            patterns=[],
+            base_branch="main",
+            base_sha="a" * 40,
+            key="b" * 40,
+            check_key="c" * 40,
+            sha="d" * 40,
+            log=os.path.join(repo, "build", "logs", ident + ".gate.txt"),
+        )
+        rec = core.make_record(spec, ident)
+        rec["state"] = state_name
+        if state_name != "queued":
+            rec["started"] = "2026-12-27T10:00:00+00:00"
+        return rec
+
+    def stages_of(self, ident: str) -> list[dict[str, Any]]:
+        path = os.path.join(self.runs, "chains", ident + ".pipeline.json")
+        with open(path, encoding="utf-8") as handle:
+            record: Any = json.load(handle)
+        return cast(list[dict[str, Any]], record["stages"])
+
+    def write_pipeline(self, ident: str, payload: dict[str, Any]) -> None:
+        directory = os.path.join(self.runs, "chains")
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, ident + ".pipeline.json"), "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+
+    def stage_for(self, ident: str, name: str = state.FULL_GATE_STAGE) -> dict[str, Any]:
+        return next(s for s in self.stages_of(ident) if s["name"] == name)
+
+
+class GateTest(GateBase):
+    def test_gate_enqueue_and_worker_report_to_pr_and_pipeline(self) -> None:
+        body_file = os.path.join(self.dir, "pr-body-int.md")
+        body_log = os.path.join(self.dir, "pr-body-int.log")
+        gh_log = os.path.join(self.dir, "gh-int.log")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            handle.write("Initial\n")
+        repo = self.make_repo("report-int-repo", self.write_script("ok4", "exit 0\n"))
+        extra = {"GH_BODY_FILE": body_file, "GH_BODY_LOG": body_log, "GH_LOG": gh_log}
+        self.env.update(extra)
+        lock = self.hold_worker_lock()
+        try:
+            result = self.gate(repo, "I1")
+        finally:
+            os.close(lock)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        key = self.key8(result.stdout)
+        self.addCleanup(self.cleanup_record, key)
+        rec = self.record_for(key)
+        assert rec is not None
+        self.assertEqual(rec["state"], "queued")
+        self.assertIsNone(rec["pr"])
+        self.assertFalse(os.path.exists(gh_log))
+        self.assertEqual(self.read_text(body_file), "Initial\n")
+        self.assertEqual(self.stage_for("I1")["status"], "pending")
+        with self.patched_env(extra):
+            self.assertEqual(self.run_worker(), 0)
+            done = self.wait_state(key, {"pass"})
+            self.assertEqual(done["state"], "pass")
+            self.assertEqual(done["pr"], "https://example.test/pr/1")
+            history = self.read_text(body_log)
+            self.assertIn("Full gate: PENDING", history)
+            self.assertIn("Full gate: RUNNING", history)
+            self.assertIn("Full gate: GREEN", history)
+            body = self.read_text(body_file)
+            self.assertTrue(body.startswith("Initial\n"))
+            self.assertIn("Full gate: GREEN", body)
+            self.assertEqual(body.count(report.BLOCK_START), 1)
+            self.assertEqual(self.stage_for("I1")["status"], "pass")
+
+    def test_enqueue_returns_without_calling_forge(self) -> None:
+        gh_log = os.path.join(self.dir, "gh-stalled.log")
+        never_released = os.path.join(self.dir, "never-release")
+        repo = self.make_repo("enqueue-fast-repo", self.write_script("ok5", "exit 0\n"))
+        self.env.update({"GH_LOG": gh_log, "GH_WAIT_FILE": never_released})
+        lock = self.hold_worker_lock()
+        try:
+            result = self.gate(repo, "NQ1")
+        finally:
+            os.close(lock)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        key = self.key8(result.stdout)
+        self.addCleanup(self.cleanup_record, key)
+        self.assertFalse(os.path.exists(gh_log))
+        rec = self.record_for(key)
+        assert rec is not None
+        self.assertEqual(rec["state"], "queued")
+        self.assertEqual(self.stage_for("NQ1")["status"], "pending")
+        repo2 = self.make_repo("enqueue-fast-repo2", self.write_script("ok5b", "exit 0\n"))
+        with (
+            self.patched_env({"GH_LOG": gh_log, "GH_WAIT_FILE": never_released}),
+            mock.patch.object(report, "_report_pr", side_effect=AssertionError("forge called on enqueue")),
+            mock.patch.object(core, "spawn_worker_if_needed"),
+        ):
+            code, line = core.enqueue("NQ2", False, repo2)
+        self.assertEqual(code, 0)
+        self.assertTrue(line.startswith("gate queued "))
+        self.assertEqual(self.stage_for("NQ2")["status"], "pending")
+
+    def test_record_persisted_before_report_when_forge_blocks_or_raises(self) -> None:
+        repo = self.make_repo("persist-repo", self.write_script("ok6", "exit 0\n"))
+        hit = os.path.join(self.dir, "gh-hit")
+        release = os.path.join(self.dir, "gh-release")
+        body_file = os.path.join(self.dir, "pr-body-block.md")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            handle.write("Body\n")
+        extra = {
+            "GH_BODY_FILE": body_file,
+            "GH_HIT_FILE": hit,
+            "GH_WAIT_FILE": release,
+            "GH_ERR": "forge down",
+        }
+        with self.patched_env(extra):
+            rec = self.report_record(repo, ident="P1", state_name="running")
+            rec["pid"] = os.getpid()
+            full_key = str(rec["key"])
+            core.write_record(full_key, rec)
+            done = threading.Thread(target=worker.finish, args=(rec, worker.Attempt(False, 0, 0.0), 1.2))
+            done.start()
+            try:
+                self.wait_until(lambda: os.path.exists(hit))
+                mid = core.read_record(full_key)
+                assert mid is not None
+                self.assertEqual(mid["state"], "pass")
+                self.assertIsNotNone(mid["ended"])
+                self.assertEqual(mid["exit_code"], 0)
+                self.assertTrue(core.has_reuse(str(rec["repo"]), full_key))
+            finally:
+                with open(release, "w", encoding="utf-8"):
+                    pass
+                done.join(timeout=10.0)
+            self.assertFalse(done.is_alive())
+            after = core.read_record(full_key)
+            assert after is not None
+            self.assertEqual(after["state"], "pass")
+            self.assertIn("forge down", str(after["report_error"]))
+
+            cases: list[tuple[str, str, Callable[[dict[str, Any]], None]]] = [
+                ("pass", "pass", lambda r: worker.finish(r, worker.Attempt(False, 0, 0.0), 0.5)),
+                ("fail", "fail", lambda r: worker.finish(r, worker.Attempt(False, 1, 0.0), 0.5)),
+                ("starved", "starved", lambda r: worker.finish(r, worker.Attempt(True, 143, 0.0), 0.5)),
+                ("err", "fail", lambda r: worker.finish_error(r, "boom", 0.5)),
+            ]
+            for tag, expected, trigger in cases:
+                item = self.report_record(repo, ident=f"R{tag}", state_name="running")
+                item["key"] = (tag * 10).ljust(40, "0")[:40]
+                item["pid"] = os.getpid()
+                item["yields"] = 2 if expected == "starved" else 0
+                item_key = str(item["key"])
+                core.write_record(item_key, item)
+                seen_states: list[str] = []
+
+                def failing_report(
+                    snap: dict[str, Any],
+                    k: str = item_key,
+                    seen: list[str] = seen_states,
+                ) -> dict[str, Any]:
+                    raw = core.read_record(k)
+                    assert raw is not None
+                    seen.append(str(raw["state"]))
+                    snap["state"] = "running"
+                    raise RuntimeError("forge exploded")
+
+                with mock.patch.object(report, "report", side_effect=failing_report), self.assertRaises(RuntimeError):
+                    trigger(item)
+                self.assertEqual(seen_states, [expected])
+                persisted = core.read_record(item_key)
+                assert persisted is not None
+                self.assertEqual(persisted["state"], expected)
+
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            died = self.report_record(repo, ident="RD", state_name="running")
+            died["key"] = "9" * 40
+            died["pid"] = dead.pid
+            core.write_record("9" * 40, died)
+            died_seen: list[str] = []
+
+            def failing_died_report(snap: dict[str, Any]) -> dict[str, Any]:
+                with open(core.record_path("9" * 40), encoding="utf-8") as handle:
+                    raw: Any = json.load(handle)
+                died_seen.append(str(raw["state"]))
+                snap["state"] = "running"
+                raise RuntimeError("forge exploded")
+
+            with mock.patch.object(report, "report", side_effect=failing_died_report), self.assertRaises(RuntimeError):
+                core.read_record("9" * 40)
+            self.assertEqual(died_seen, ["died"])
+            persisted_died = core.read_record("9" * 40)
+            assert persisted_died is not None
+            self.assertEqual(persisted_died["state"], "died")
+
+            def mutating_report(snap: dict[str, Any]) -> dict[str, Any]:
+                snap["state"] = "running"
+                snap["pr"] = "https://example.test/pr/9"
+                snap["report_error"] = "warn"
+                return snap
+
+            with mock.patch.object(report, "report", side_effect=mutating_report):
+                core.report_record(full_key, after)
+            checked = core.read_record(full_key)
+            assert checked is not None
+            self.assertEqual(checked["state"], "pass")
+            self.assertEqual(checked["pr"], "https://example.test/pr/9")
+            self.assertEqual(checked["report_error"], "warn")
 
     def test_enqueue_attach_reuse_refuse_and_force(self) -> None:
         marker = os.path.join(self.dir, "ran")

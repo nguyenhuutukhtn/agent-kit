@@ -1,5 +1,7 @@
 """Codex offline cache flags: Gradle wrapper seed and Go/pnpm/Flutter/npm sandbox environment settings."""
 
+from __future__ import annotations
+
 import os
 import re
 import shutil

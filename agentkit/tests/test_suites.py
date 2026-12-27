@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 GUARD_TOOLS = ("notify-send", "osascript", "paplay", "pw-play", "canberra-gtk-play", "aplay", "play")
+TIMING_FILE = Path(__file__).resolve().parents[2] / "docs" / "refactor-baseline-timing.tsv"
 GUARD_SCRIPT = r"""#!/usr/bin/env bash
 args=''; for a in "$@"; do args="$args <$a>"; done
 printf '[%s] %s%s\n' "${AGENT_TEST_SUITE:-?}" "${0##*/}" "$args" >> "$AGENT_TEST_NOTIFY_LOG"
@@ -116,6 +117,29 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _timing_scores() -> dict[str, int]:
+    scores: dict[str, int] = {}
+    try:
+        with open(TIMING_FILE, encoding="utf-8") as handle:
+            for raw in handle:
+                parts = raw.rstrip("\r\n").split("\t")
+                if len(parts) < 2:
+                    continue
+                try:
+                    scores[parts[0]] = int(parts[1])
+                except ValueError:
+                    continue
+    except OSError:
+        return {}
+    return scores
+
+
+def _longest_first(suites: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    scores = _timing_scores()
+    ordered = sorted(enumerate(suites), key=lambda item: (-scores.get(item[1][0], -1), item[0]))
+    return [suite for _, suite in ordered]
+
+
 def _parse_suite_lines(lines: list[str]) -> list[tuple[str, str]]:
     suites: list[tuple[str, str]] = []
     for raw in lines:
@@ -132,9 +156,9 @@ def _parse_suite_lines(lines: list[str]) -> list[tuple[str, str]]:
 def load_suites() -> list[tuple[str, str]]:
     path = os.environ.get("AGENT_TEST_SUITE_FILE")
     if not path:
-        return list(DEFAULT_SUITES)
+        return _longest_first(list(DEFAULT_SUITES))
     with open(path, encoding="utf-8") as handle:
-        return _parse_suite_lines(handle.readlines())
+        return _longest_first(_parse_suite_lines(handle.readlines()))
 
 
 def suite_timeout(name: str) -> float:
@@ -260,7 +284,7 @@ def _main(argv: list[str]) -> int:
     if argv[1:2] != ["list"]:
         sys.stderr.write("usage: test_suites.py list\n")
         return 2
-    for name, command in DEFAULT_SUITES:
+    for name, command in _longest_first(list(DEFAULT_SUITES)):
         print(f"{name}\t{command}")
     return 0
 

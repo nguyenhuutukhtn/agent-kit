@@ -219,6 +219,8 @@ class RegistryTests(unittest.TestCase):
         assert command is not None
         wrapper = registry.render_wrapper(command, "/tmp/agent kit")
         self.assertLessEqual(len(wrapper.splitlines()), 5)
+        self.assertIn('AGENT_KIT_PYTHON="$root/current/venv/bin/python"', wrapper)
+        self.assertIn('PATH="$root/current/venv/bin:$PATH"', wrapper)
         self.assertIn('exec "$root/current/bin/agent-status" "$@"', wrapper)
         for construct in (",,", "declare -A", "[[ -v", "mapfile"):
             self.assertNotIn(construct, wrapper)

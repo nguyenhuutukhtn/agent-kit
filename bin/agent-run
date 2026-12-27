@@ -716,7 +716,7 @@ os.execvp(command[0], command)
 PY
 PID=$!
 # Do not publish a registry entry whose log path is not present yet.
-log_is_regular() {
+log_is_regular() { [[ -f "$LOG" && ! -L "$LOG" ]] || return 1
     python3 - "$ID.log" <<'PY'
 import os, stat, sys
 try:

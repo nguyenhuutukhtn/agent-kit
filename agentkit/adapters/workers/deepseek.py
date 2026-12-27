@@ -3,6 +3,9 @@
 Declares what only deepcode has: provider profiles and failover (lib/provider.py), the ~/.deepcode session scan,
 KILLED/FAILED markers and provider strikes. The shared flow is agentkit.adapters.workers.base.
 """
+
+from __future__ import annotations
+
 import hashlib
 import os
 import re

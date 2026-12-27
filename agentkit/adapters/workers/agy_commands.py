@@ -1,5 +1,7 @@
 """Pre-ID agy commands: --quota, --models and --account-add."""
 
+from __future__ import annotations
+
 import os
 import shutil
 from collections.abc import Callable

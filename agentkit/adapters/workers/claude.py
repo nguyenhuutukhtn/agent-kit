@@ -5,6 +5,8 @@ the stream-json result parser (usage line, report text, session id, permission d
 coding sandbox settings and the jail probe. The shared flow is agentkit.adapters.workers.base.
 """
 
+from __future__ import annotations
+
 import contextlib
 import importlib.util
 import json
@@ -217,11 +219,11 @@ def _rate_window(value: object) -> dict[str, object] | None:
     window = _obj(value)
     utilization = window.get("utilization")
     resets = window.get("resetsAt")
-    if isinstance(utilization, bool) or not isinstance(utilization, int | float):
+    if isinstance(utilization, bool) or not isinstance(utilization, (int, float)):
         return None
     if not math.isfinite(utilization) or not 0 <= utilization <= 1:
         return None
-    if isinstance(resets, bool) or not isinstance(resets, int | float) or not math.isfinite(resets):
+    if isinstance(resets, bool) or not isinstance(resets, (int, float)) or not math.isfinite(resets):
         return None
     return {"used_percentage": round(utilization * 100, 6), "resets_at": resets}
 

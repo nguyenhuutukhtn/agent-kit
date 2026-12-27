@@ -1,5 +1,7 @@
 """Shared protocols for worker adapters: the process runner and the typed Context they cast to."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 from typing import Protocol
 

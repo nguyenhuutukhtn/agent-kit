@@ -53,11 +53,12 @@ def _shell_double_quote(value: str) -> str:
 def render_wrapper(command: Command, root: str) -> str:
     return (
         "#!/usr/bin/env bash\n"
-        f'root="${{AGENT_KIT_HOME:-{_shell_double_quote(root)}}}"\n'
+        f'root="{_shell_double_quote(root)}"\n'
         '[ -f "$root/current/.complete" ] || { echo "agent-kit: release incomplete: $root/current" >&2; exit 1; }\n'
-        'if [ -z "${AGENT_KIT_SOURCE:-}" ] && [ -f "$root/source" ]; then '
+        'if [ -f "$root/source" ]; then '
         'IFS= read -r AGENT_KIT_SOURCE < "$root/source"; export AGENT_KIT_SOURCE; fi\n'
-        f'export AGENT_KIT_HOME="$root"; exec "$root/current/bin/{command.name}" "$@"\n'
+        f'export AGENT_KIT_HOME="$root" AGENT_KIT_PYTHON="$root/current/venv/bin/python" '
+        f'PATH="$root/current/venv/bin:$PATH"; exec "$root/current/bin/{command.name}" "$@"\n'
     )
 
 
