@@ -1,4 +1,4 @@
-"""Unit tests for the shared tolerant verdict and review-level parsers in lib/."""
+"""Unit tests for the shared verdict parser and the review-level parsers in lib/."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+
+from agentkit.shared import verdict
 
 LIB = Path(__file__).resolve().parents[2] / "lib"
 if str(LIB) not in sys.path:
@@ -108,6 +110,58 @@ class VerdictParseTest(unittest.TestCase):
             self.assertEqual(parsed[level], [f"a:1 — {level}: {message}"], text)
         block, other, unlevelled = review_levels.split_findings("a:1 — fix - one\n")
         self.assertEqual((block, other, unlevelled), (["a:1 — fix - one"], [], True))
+
+
+class SharedVerdictParseTest(unittest.TestCase):
+    """Shared verdict parser and filter tests."""
+
+    def test_parse_table_for_review_and_tester_sets(self):
+        """Table of accepted forms, caller sets, require-last and wrong or empty cases."""
+        review = ("PASS", "FIX")
+        tester = ("PASS", "FAIL")
+        cases = (
+            (review, "VERDICT: PASS", "PASS", False),
+            (review, "**VERDICT: FIX**", "FIX", False),
+            (review, "`VERDICT: PASS`", "PASS", False),
+            (review, "VERDICT: **PASS**", "PASS", False),
+            (review, "VERDICT: `FIX`", "FIX", False),
+            (review, "  VERDICT: PASS  ", "PASS", False),
+            (review, "VERDICT: PASS\nusage: model=x requests=1\n", "PASS", False),
+            (review, "VERDICT: FAIL\n**VERDICT: PASS**\n", "PASS", False),
+            (review, "VERDICT: PASS\nVERDICT: FIX\n", "FIX", False),
+            (review, "VERDICT: FAIL", None, False),
+            (review, "", None, False),
+            (review, "verdict: pass", None, False),
+            (tester, "VERDICT: PASS", "PASS", False),
+            (tester, "**VERDICT: FAIL**", "FAIL", False),
+            (tester, "`VERDICT: FAIL`", "FAIL", False),
+            (tester, "VERDICT: **PASS**", "PASS", False),
+            (tester, "VERDICT: FAIL\nusage: model=x\n", "FAIL", False),
+            (tester, "VERDICT: PASS\nVERDICT: FAIL\n", "FAIL", False),
+            (tester, "VERDICT: FIX", None, False),
+            (tester, "", None, False),
+            (review, "Impact: none\nVERDICT: PASS\nusage: model=x\n", "PASS", True),
+            (review, "Impact: none\n**VERDICT: PASS**\ntrailing words\n", None, True),
+        )
+        for allowed, text, expected, require_last in cases:
+            with self.subTest(allowed=allowed, text=text, require_last=require_last):
+                self.assertEqual(verdict.parse(text, allowed, require_last=require_last), expected)
+
+    def test_strip_removes_plain_and_wrapped_verdict_lines(self):
+        """strip drops plain and wrapped verdict lines and keeps other lines."""
+        text = (
+            "finding one\n"
+            "VERDICT: PASS\n"
+            "**VERDICT: FIX**\n"
+            "`VERDICT: FAIL`\n"
+            "VERDICT: **PASS**\n"
+            "VERDICT: `FAIL`\n"
+            "  VERDICT: FIX  \n"
+            "usage: model=x\n"
+            "keeping verdict prose\n"
+        )
+        self.assertEqual(verdict.strip(text), "finding one\nusage: model=x\nkeeping verdict prose\n")
+        self.assertEqual(verdict.strip(""), "")
 
 
 if __name__ == "__main__":

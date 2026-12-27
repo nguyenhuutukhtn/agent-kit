@@ -5,6 +5,7 @@ import re
 import shlex
 
 from agentkit.shared import deps
+from agentkit.shared.verdict import parse as parse_verdict
 from agentkit.chain.state import _safe_read_text
 from agentkit.shared.deps import resolve_coder_model_key
 
@@ -30,8 +31,8 @@ def parse_findings(text: str) -> tuple[list[str], bool, bool]:
 
 
 def parse_tester_verdict(text: str) -> str:
-    verdicts = re.findall(r"^VERDICT: (PASS|FAIL)$", text, re.M)
-    return verdicts[-1] if verdicts else "none"
+    """Last tester verdict (PASS or FAIL), or 'none'."""
+    return parse_verdict(text, ("PASS", "FAIL")) or "none"
 
 
 def escalate_coder(

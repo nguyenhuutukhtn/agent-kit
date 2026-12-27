@@ -10,10 +10,10 @@ from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from agentkit.ports.worker import DEVNULL, INHERIT, ProcessResult
+from agentkit.shared.verdict import strip as strip_verdicts
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 DENIED_RE = re.compile(r"permission requested:\s*([^\s(]+)\s*\((.+?)\);\s*auto-rejecting")
-VERDICTS = frozenset(("VERDICT: PASS", "VERDICT: FIX"))
 
 
 class StateError(Exception):
@@ -77,8 +77,8 @@ def report_text(log_text: str) -> str:
 
 
 def filter_verdicts(text: str) -> str:
-    kept = [line + "\n" for line in text.splitlines() if line not in VERDICTS]
-    return "".join(kept)
+    """Remove plain and wrapped verdict lines from review output."""
+    return strip_verdicts(text)
 
 
 def denied_reason(log_text: str) -> str:

@@ -48,6 +48,7 @@ agentkit/
     procs.py     the only liveness primitive: psutil identity (pid + create_time), zombie state and cwd
     paths.py     the only path-pattern matcher: gitignore-style covers for Owns, suite map, quality excludes and
                  check ignores; overlap for two Owns pattern lists
+    verdict.py   the only verdict parser: tolerant VERDICT line parse/strip for review, quality, tester and opencode
   tests/         unit tests, mirroring the package tree
 lib/             legacy (now): bash libraries and Python modules; shrinks slice by slice, nothing new goes here
 test/            bash e2e/smoke suites, contract snapshots (test/contract/), suite-map.txt
@@ -207,7 +208,7 @@ command key, FakeLogs/FakeStore/FakeClock in memory).
 | Stage plan / prompts | `agentkit/chain/stage_plan.py` | `Stage` classes + registration in `agentkit/chain/` (R5) |
 | Pipeline shell command parser | `agentkit/chain/command_parser.py` | same module |
 | Acceptance gate / report parser | `agentkit/chain/acceptance.py` | same module |
-| Resume command / verdict parsing | `agentkit/chain/resume.py` | same module |
+| Resume command / verdict parsing | `agentkit/chain/resume.py` / per-site verdict parsers | resume command in `agentkit/chain/resume.py`; verdict parsing in `agentkit/shared/verdict.py` |
 | Pipeline CLI parsing | `agentkit/cli/pipeline.py` | `agentkit/cli/<command>.py` wrappers |
 | New config key | `lib/config.py` sets + `docs/config.md` + bash readers | 1 declaration in `agentkit/shared/config` schema; docs table generated or tested against it (R4) |
 | New CLI flag | launcher arg loop | `agentkit/cli/<command>.py`; contract snapshot updated in the same PR |

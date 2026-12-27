@@ -26,6 +26,8 @@ class ResumeTest(unittest.TestCase):
         self.assertTrue(missing)
         self.assertEqual(resume.parse_findings("all good"), ([], False, False))
         self.assertEqual(resume.parse_tester_verdict("VERDICT: FAIL\nVERDICT: PASS\n"), "PASS")
+        self.assertEqual(resume.parse_tester_verdict("**VERDICT: FAIL**\n"), "FAIL")
+        self.assertEqual(resume.parse_tester_verdict("VERDICT: FIX\n"), "none")
         self.assertEqual(resume.parse_tester_verdict("nothing"), "none")
 
     def test_escalate_coder(self):
