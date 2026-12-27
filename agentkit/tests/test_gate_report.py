@@ -1,12 +1,13 @@
 import json
 import os
+import subprocess
 import threading
 import unittest
 from typing import Any
 from unittest import mock
 
 from agentkit.chain import state
-from agentkit.gate import core, report
+from agentkit.gate import core, report, worker
 from agentkit.tests.test_gate import GateBase
 
 
@@ -22,7 +23,7 @@ class GateReportTest(GateBase):
             report.report(rec)
             body = self.read_text(body_file)
             self.assertTrue(body.startswith("Intro body\nsecond line\n"))
-            self.assertIn("Full gate: PENDING dddddddd bbbbbbbb ", body)
+            self.assertIn("Full gate: PENDING dddddddd ffffffff ", body)
             self.assertEqual(body.count(report.BLOCK_START), 1)
             self.assertEqual(rec["pr"], "https://example.test/pr/1")
             self.assertIsNone(rec["report_error"])
@@ -34,7 +35,7 @@ class GateReportTest(GateBase):
             rec.update(state="running", started="2026-12-27T10:00:00+00:00")
             report.report(rec)
             body = self.read_text(body_file)
-            self.assertIn("Full gate: RUNNING dddddddd bbbbbbbb ", body)
+            self.assertIn("Full gate: RUNNING dddddddd ffffffff ", body)
             self.assertEqual(body.count(report.BLOCK_START), 1)
             self.assertEqual(body.count("Intro body\nsecond line\n"), 1)
             stage = self.stage_for("T1")
@@ -45,7 +46,7 @@ class GateReportTest(GateBase):
             rec.update(state="pass", ended="2026-12-27T10:01:00+00:00", duration=12.5)
             report.report(rec)
             body = self.read_text(body_file)
-            self.assertIn("Full gate: GREEN dddddddd bbbbbbbb 2026-12-27T10:01:00+00:00 12.5s ", body)
+            self.assertIn("Full gate: GREEN dddddddd ffffffff 2026-12-27T10:01:00+00:00 12.5s ", body)
             stage = self.stage_for("T1")
             self.assertEqual(stage["status"], "pass")
             self.assertEqual(stage["ended"], "2026-12-27T10:01:00+00:00")
@@ -59,7 +60,7 @@ class GateReportTest(GateBase):
             )
             report.report(rec)
             body = self.read_text(body_file)
-            self.assertIn("Full gate: RED dddddddd bbbbbbbb 2026-12-27T10:02:00+00:00 4.0s ", body)
+            self.assertIn("Full gate: RED dddddddd ffffffff 2026-12-27T10:02:00+00:00 4.0s ", body)
             self.assertIn("\nsuite-a\ntests/test_x.py::test_one\n", body)
             self.assertEqual(body.count(report.BLOCK_START), 1)
             self.assertEqual(body.count("Intro body\nsecond line\n"), 1)
@@ -127,13 +128,14 @@ class GateReportTest(GateBase):
             "state": "fail",
             "failing": names,
             "sha": "1234567890abcdef",
+            "tree": "fedcba9876543210",
             "tree_key": "abcdef1234567890",
             "ended": "2026-12-27T10:00:00+00:00",
             "duration": 3.2,
             "log": "/tmp/gate.log",
         }
         block = report.render_block(rec)
-        self.assertIn("Full gate: RED 12345678 abcdef12 2026-12-27T10:00:00+00:00 3.2s /tmp/gate.log", block)
+        self.assertIn("Full gate: RED 12345678 fedcba98 2026-12-27T10:00:00+00:00 3.2s /tmp/gate.log", block)
         for name in names[:10]:
             self.assertIn("\n" + name + "\n", block)
         self.assertNotIn("\nt10\n", block)
@@ -326,6 +328,258 @@ class GateReportTest(GateBase):
             assert final is not None
             self.assertEqual(final["state"], "running")
             self.assertEqual(final["started"], "2026-12-27T11:05:00+00:00")
+
+    def _commit_file(self, repo: str, name: str, content: str) -> tuple[str, str]:
+        with open(os.path.join(repo, name), "w", encoding="utf-8") as handle:
+            handle.write(content)
+        subprocess.run(["git", "-C", repo, "add", name], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", f"update {name}"], check=True)
+        sha = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        tree = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD^{tree}"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        return sha, tree
+
+    def test_newest_job_wins_pr_and_pipeline_when_older_finishes_late(self) -> None:
+        """Newer jobs keep PR and pipeline state when an older job finishes late."""
+        body_file = os.path.join(self.dir, "pr-body-order.md")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            handle.write("Order PR body\n")
+        repo = self.make_repo("order-repo", self.write_script("ord", "exit 0\n"))
+        sha1, tree1 = self._commit_file(repo, "f.txt", "v1\n")
+        extra = {"GH_BODY_FILE": body_file}
+        with self.patched_env(extra), mock.patch.object(core, "spawn_worker_if_needed"):
+            code1, line1 = core.enqueue("ORD1", False, repo)
+            self.assertEqual(code1, 0)
+            rec1 = self.record_for(self.key8(line1))
+            assert rec1 is not None
+            key1 = str(rec1["key"])
+            claimed1 = worker.claim(rec1)
+            assert claimed1 is not None
+            self.assertIn(f"Full gate: RUNNING {sha1[:8]} {tree1[:8]} ", self.read_text(body_file))
+
+            sha2, tree2 = self._commit_file(repo, "f.txt", "v2\n")
+            code2, line2 = core.enqueue("ORD1", False, repo)
+            self.assertEqual(code2, 0)
+            rec2 = self.record_for(self.key8(line2))
+            assert rec2 is not None
+            key2 = str(rec2["key"])
+            self.assertNotEqual(key1, key2)
+            self.assertEqual(self.stage_for("ORD1")["status"], "pending")
+            self.assertEqual(self.stage_for("ORD1")["key"], key2)
+            core.report_record(key2, rec2)
+            self.assertIn(f"Full gate: PENDING {sha2[:8]} {tree2[:8]} ", self.read_text(body_file))
+
+            worker.finish(claimed1, worker.Attempt(False, 1, 0.0), 1.0)
+            saved1 = core.read_record(key1)
+            assert saved1 is not None
+            self.assertEqual(saved1["state"], "fail")
+            self.assertEqual(saved1["exit_code"], 1)
+            self.assertIn(f"Full gate: PENDING {sha2[:8]} {tree2[:8]} ", self.read_text(body_file))
+            self.assertEqual(self.stage_for("ORD1")["status"], "pending")
+            self.assertEqual(self.stage_for("ORD1")["key"], key2)
+
+            claimed2 = worker.claim(rec2)
+            assert claimed2 is not None
+            worker.finish(claimed2, worker.Attempt(False, 0, 0.0), 1.0)
+            self.assertIn(f"Full gate: GREEN {sha2[:8]} {tree2[:8]} ", self.read_text(body_file))
+            self.assertEqual(self.stage_for("ORD1")["status"], "pass")
+            self.assertEqual(self.stage_for("ORD1")["key"], key2)
+
+            core.report_record(key1, saved1)
+            self.assertIn(f"Full gate: GREEN {sha2[:8]} {tree2[:8]} ", self.read_text(body_file))
+            self.assertEqual(self.stage_for("ORD1")["status"], "pass")
+            self.assertEqual(self.stage_for("ORD1")["key"], key2)
+
+            sha3, tree3 = self._commit_file(repo, "f.txt", "v3\n")
+            code3, line3 = core.enqueue("ORD1", False, repo)
+            self.assertEqual(code3, 0)
+            rec3 = self.record_for(self.key8(line3))
+            assert rec3 is not None
+            key3 = str(rec3["key"])
+            claimed3 = worker.claim(rec3)
+            assert claimed3 is not None
+
+            in_read = threading.Event()
+            release_read = threading.Event()
+            real_read = report.read_pr_body
+
+            def blocking_read(cwd: str, branch: str) -> str | None:
+                result = real_read(cwd, branch)
+                if not in_read.is_set():
+                    in_read.set()
+                    release_read.wait(timeout=5.0)
+                return result
+
+            with mock.patch.object(report, "read_pr_body", side_effect=blocking_read):
+                fin = threading.Thread(target=worker.finish, args=(claimed3, worker.Attempt(False, 0, 0.0), 0.5))
+                fin.start()
+                self.assertTrue(in_read.wait(timeout=5.0))
+                sha4, tree4 = self._commit_file(repo, "f.txt", "v4\n")
+                code4, line4 = core.enqueue("ORD1", False, repo)
+                self.assertEqual(code4, 0)
+                rec4 = self.record_for(self.key8(line4))
+                assert rec4 is not None
+                key4 = str(rec4["key"])
+                release_read.set()
+                fin.join(timeout=10.0)
+            self.assertFalse(fin.is_alive())
+            saved3 = core.read_record(key3)
+            assert saved3 is not None
+            self.assertEqual(saved3["state"], "pass")
+            self.assertNotIn(f"Full gate: GREEN {sha3[:8]} {tree3[:8]} ", self.read_text(body_file))
+            self.assertEqual(self.stage_for("ORD1")["status"], "pending")
+            self.assertEqual(self.stage_for("ORD1")["key"], key4)
+            core.report_record(key4, rec4)
+            self.assertIn(f"Full gate: PENDING {sha4[:8]} {tree4[:8]} ", self.read_text(body_file))
+
+    def test_enqueue_during_worker_shutdown_is_not_lost(self) -> None:
+        """Jobs enqueued while the worker shuts down are still run."""
+        repo1 = self.make_repo("shut-repo1", self.write_script("sh1", "exit 0\n"))
+        repo2 = self.make_repo("shut-repo2", self.write_script("sh2", "exit 0\n"))
+        repo3 = self.make_repo("shut-repo3", self.write_script("sh3", "exit 0\n"))
+        with self.patched_env({"GH_NO_PR": "1"}), mock.patch.object(core, "spawn_worker_if_needed") as spawner:
+            code1, line1 = core.enqueue("SH1", False, repo1)
+            self.assertEqual(code1, 0)
+            k1 = self.key8(line1)
+
+            in_join = threading.Event()
+            release_reporter = threading.Event()
+            real_report_all = worker.report_all_pending
+            paused_once = False
+
+            def pause_during_shutdown(
+                events: dict[tuple[str, object], threading.Event],
+                lock: threading.Lock,
+                stamps: dict[str, tuple[int, int, int]],
+                stop: threading.Event | None = None,
+            ) -> None:
+                nonlocal paused_once
+                real_report_all(events, lock, stamps, stop)
+                if not paused_once and stop is not None:
+                    paused_once = True
+                    if stop.wait(timeout=5.0):
+                        in_join.set()
+                        release_reporter.wait(timeout=5.0)
+
+            k2_box: list[str] = []
+            k3_box: list[str] = []
+            real_release = worker.release_worker_lock
+            released_once = False
+
+            def enqueue_before_unlock(lock_fd: int) -> None:
+                nonlocal released_once
+                if not released_once:
+                    released_once = True
+                    self.assertFalse(core.worker_lock_available())
+                    code3, line3 = core.enqueue("SH3", False, repo3)
+                    self.assertEqual(code3, 0)
+                    k3_box.append(self.key8(line3))
+                real_release(lock_fd)
+
+            with (
+                mock.patch.object(worker, "report_all_pending", side_effect=pause_during_shutdown),
+                mock.patch.object(worker, "release_worker_lock", side_effect=enqueue_before_unlock),
+            ):
+                runner = threading.Thread(target=worker.worker_main)
+                runner.start()
+                self.assertTrue(in_join.wait(timeout=5.0))
+                self.assertFalse(core.worker_lock_available())
+                code2, line2 = core.enqueue("SH2", False, repo2)
+                self.assertEqual(code2, 0)
+                k2_box.append(self.key8(line2))
+                release_reporter.set()
+                runner.join(timeout=15.0)
+
+            self.assertFalse(runner.is_alive())
+            self.assertTrue(core.worker_lock_available())
+            self.assertEqual(len(k2_box), 1)
+            self.assertEqual(len(k3_box), 1)
+            for key in (k1, k2_box[0], k3_box[0]):
+                rec = self.record_for(key)
+                assert rec is not None
+                self.assertEqual(rec["state"], "pass", rec)
+            self.assertEqual(spawner.call_count, 3)
+
+    def test_pr_block_uses_git_tree_hash_prefix_not_check_key(self) -> None:
+        """PR block uses the tree hash prefix rather than the check key."""
+        body_file = os.path.join(self.dir, "pr-body-tree.md")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            handle.write("Tree PR body\n")
+        repo = self.make_repo("tree-repo", self.write_script("treeok", "exit 0\n"))
+        expected_sha = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        expected_tree = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD^{tree}"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        extra = {"GH_BODY_FILE": body_file}
+        self.env.update(extra)
+        lock = self.hold_worker_lock()
+        try:
+            result = self.gate(repo, "TH1")
+        finally:
+            os.close(lock)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        key = self.key8(result.stdout)
+        self.addCleanup(self.cleanup_record, key)
+        with self.patched_env(extra):
+            self.assertEqual(self.run_worker(), 0)
+            rec = self.wait_state(key, {"pass"})
+            self.assertEqual(rec["tree"], expected_tree)
+            self.assertNotEqual(rec["tree"], rec["key"])
+            self.assertNotEqual(rec["tree"], rec["sha"])
+            body = self.read_text(body_file)
+            self.assertIn(f"Full gate: GREEN {expected_sha[:8]} {expected_tree[:8]} ", body)
+            self.assertNotIn(f"Full gate: GREEN {expected_sha[:8]} {str(rec['key'])[:8]} ", body)
+
+            legacy = dict(rec)
+            legacy.pop("tree", None)
+            report.report(legacy)
+            self.assertEqual(legacy.get("tree"), expected_tree)
+            self.assertIn(f"Full gate: GREEN {expected_sha[:8]} {expected_tree[:8]} ", self.read_text(body_file))
+
+    def test_gitlab_forge_reports_unsupported_once_visibly(self) -> None:
+        """Unsupported forges report once and visibly."""
+        gh_log = os.path.join(self.dir, "gh-gitlab.log")
+        script = self.write_script("glok", "exit 0\n")
+        repo = self.make_repo("gitlab-repo", script)
+        config_path = os.path.join(repo, ".agent-kit.toml")
+        with open(config_path, encoding="utf-8") as handle:
+            text = handle.read().replace('forge = "github"', 'forge = "gitlab"')
+        with open(config_path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        subprocess.run(["git", "-C", repo, "add", ".agent-kit.toml"], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", "gitlab forge"], check=True)
+        self.env["GH_LOG"] = gh_log
+        lock = self.hold_worker_lock()
+        try:
+            first = self.gate(repo, "GL1")
+            second = self.gate(repo, "GL1")
+        finally:
+            os.close(lock)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        key = self.key8(first.stdout)
+        self.addCleanup(self.cleanup_record, key)
+        self.assertIn("forge unsupported", first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout.strip(), f"gate attached {key}")
+        self.assertNotIn("forge unsupported", second.stderr)
+        queued = self.record_for(key)
+        assert queued is not None
+        self.assertEqual(queued["pr"], "none")
+        self.assertEqual(queued["report_error"], "forge unsupported")
+        with self.patched_env({"GH_LOG": gh_log}):
+            self.assertEqual(self.run_worker(), 0)
+            done = self.wait_state(key, {"pass"})
+            self.assertEqual(done["state"], "pass")
+            self.assertEqual(done["pr"], "none")
+            self.assertEqual(done["report_error"], "forge unsupported")
+            self.assertFalse(os.path.exists(gh_log))
+            self.assertEqual(self.stage_for("GL1")["status"], "pass")
+            self.assertIn("forge unsupported", core.describe_gate(done))
 
 
 if __name__ == "__main__":

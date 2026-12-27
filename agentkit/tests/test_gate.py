@@ -247,6 +247,7 @@ fi
             key="b" * 40,
             check_key="c" * 40,
             sha="d" * 40,
+            tree="f" * 40,
             log=os.path.join(repo, "build", "logs", ident + ".gate.txt"),
         )
         rec = core.make_record(spec, ident)
