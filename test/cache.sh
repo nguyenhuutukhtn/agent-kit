@@ -159,7 +159,7 @@ old = "if best is None or candidate > best[0]:"
 if text.count(old) != 1:
     raise SystemExit(2)
 with open(path, "w", encoding="utf-8") as handle:
-    handle.write(text.replace(old, "if best is None:"))
+    handle.write(text.replace(old, "if best is None or candidate < best[0]:"))
 PY
 mutated_node=$(pick_node "$PICK_REPO")
 cp "$TOOLPICK_SNAPSHOT" "$HERE/lib/toolpick.sh"

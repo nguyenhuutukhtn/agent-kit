@@ -14,6 +14,7 @@ from agentkit.chain.acceptance import (
     extract_acceptance,
     extract_output_bullets,
     format_acceptance_refusal,
+    latest_run_text,
     mass_edit_limit,
     mass_edit_refusal,
     outside_owns_files,
@@ -281,7 +282,7 @@ def _cmd_acceptance_gate(argv: list[str]) -> int:
     for label, full in files:
         read_names.append(label)
         if full is None:
-            text = _safe_read_text(root, ident + ".out", 262144) or ""
+            text = latest_run_text(_safe_read_text(root, ident + ".out", 262144) or "")
         else:
             text = _safe_read_repo_file(root, full, 262144) or ""
         passed, missing = check_acceptance_gate(brief_text, text)
