@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import tempfile
+from typing import Any, cast
 
 from agentkit.shared import deps
 from agentkit.shared.lock import locked
@@ -18,6 +19,9 @@ STAGES = ("code", "verify", "test", "review", "join", "check", "pr")
 
 
 STAGES_WITH_QUALITY = ("code", "verify", "test", "review", "quality", "join", "check", "pr")
+
+FULL_GATE_STAGE = "full-gate"
+OPTIONAL_STAGES = (FULL_GATE_STAGE,)
 
 
 STATUSES = ("pending", "running", "pass", "pm-fixed", "fail", "held", "skipped")
@@ -83,11 +87,14 @@ def empty_stage(name: str) -> dict:
     }
     if name == "pr":
         stage["url"] = None
+    if name == FULL_GATE_STAGE:
+        stage["log"] = None
+        stage["key"] = None
     return stage
 
 
 def stage_names(record: dict | None = None) -> tuple[str, ...]:
-    if record and record.get("quality_enabled"):
+    if record and cast(dict[str, Any], record).get("quality_enabled"):
         return STAGES_WITH_QUALITY
     return STAGES
 
@@ -125,6 +132,11 @@ def _ensure_stages(record: dict) -> dict:
         if name in existing:
             stage.update(existing[name])
         stages.append(stage)
+    for name in OPTIONAL_STAGES:
+        if name in existing:
+            optional_stage = cast(dict[str, Any], empty_stage(name))
+            optional_stage.update(cast(dict[str, Any], existing[name]))
+            cast(list[dict[str, Any]], stages).append(optional_stage)
     record["stages"] = stages
     return record
 
@@ -132,7 +144,14 @@ def _ensure_stages(record: dict) -> dict:
 def init_pipeline(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None,
                   quality_enabled: bool = False) -> dict:
     with record_lock(ident):
-        record = make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree, quality_enabled=quality_enabled)
+        existing = cast(dict[str, Any], read_pipeline(ident) or {})
+        record = cast(dict[str, Any], make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree, quality_enabled=quality_enabled))
+        stages = cast(list[dict[str, Any]], record["stages"])
+        for item in cast(list[Any], existing.get("stages") or []):
+            if isinstance(item, dict):
+                stage = cast(dict[str, Any], item)
+                if stage.get("name") in OPTIONAL_STAGES:
+                    stages.append(stage)
         atomic_write_json(pipeline_path(ident), record)
         return record
 
@@ -163,15 +182,18 @@ def update_stage(
     diff_lines=_UNSET,
     url=_UNSET,
     reason=_UNSET,
-) -> dict:
-    if stage_name not in STAGES and stage_name != "quality":
+) -> dict[str, Any]:
+    if stage_name not in STAGES and stage_name not in OPTIONAL_STAGES and stage_name != "quality":
         raise ValueError(f"unknown stage: {stage_name}")
     if status is not _UNSET and status not in STATUSES:
         raise ValueError(f"invalid status: {status}")
     with record_lock(ident):
         record = read_pipeline(ident) or make_record(ident)
         _ensure_stages(record)
-        stage = next(s for s in record["stages"] if s["name"] == stage_name)
+        stages = cast(list[dict[str, Any]], record["stages"])
+        if not any(stage["name"] == stage_name for stage in stages):
+            stages.append(cast(dict[str, Any], empty_stage(stage_name)))
+        stage = next(stage for stage in stages if stage["name"] == stage_name)
         if status is not _UNSET:
             stage["status"] = status
         if agent is not _UNSET:
@@ -209,11 +231,44 @@ def update_stage(
         return record
 
 
+def update_full_gate(
+    ident: str,
+    *,
+    status: str,
+    log: str,
+    key: str,
+    started: object = _UNSET,
+    ended: object = _UNSET,
+    reason: object = _UNSET,
+) -> dict[str, Any]:
+    if status not in STATUSES:
+        raise ValueError(f"invalid status: {status}")
+    with record_lock(ident):
+        record = cast(dict[str, Any], read_pipeline(ident) or make_record(ident))
+        _ensure_stages(record)
+        stages = cast(list[dict[str, Any]], record["stages"])
+        if not any(stage["name"] == FULL_GATE_STAGE for stage in stages):
+            stages.append(cast(dict[str, Any], empty_stage(FULL_GATE_STAGE)))
+        stage = next(stage for stage in stages if stage["name"] == FULL_GATE_STAGE)
+        stage["status"] = status
+        stage["log"] = log or None
+        stage["key"] = key or None
+        if started is not _UNSET:
+            stage["started"] = _resolve_ts(started)
+        if ended is not _UNSET:
+            stage["ended"] = _resolve_ts(ended)
+        if reason is not _UNSET:
+            stage["reason"] = reason or None
+        atomic_write_json(pipeline_path(ident), record)
+        return record
+
+
 def _halted_stage(record: dict) -> dict | None:
-    stages = [s for s in record.get("stages", []) if isinstance(s, dict)]
+    raw = cast(list[Any], cast(dict[str, Any], record).get("stages") or [])
+    stages = [cast(dict[str, Any], s) for s in raw if isinstance(s, dict)]
     for wanted in (("fail",), ("running", "held")):
         for stage in stages:
-            if stage.get("status") in wanted:
+            if stage.get("name") != FULL_GATE_STAGE and stage.get("status") in wanted:
                 return stage
     return None
 
@@ -234,7 +289,7 @@ def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head
             # The one-line State: text of a NEEDS-PM / failed end goes on the top level and the halted stage; READY clears it.
             record["reason"] = reason or None
             for stage in record["stages"]:
-                if stage.get("name") != "pr":
+                if stage.get("name") not in ("pr", FULL_GATE_STAGE):
                     stage["reason"] = None
             halted = _halted_stage(record) if reason else None
             if halted is not None:
@@ -303,6 +358,7 @@ def running_stage(ident: str, directory: str | None = None) -> str | None:
     if not record:
         return None
     active = [s["name"] for s in record.get("stages", []) if isinstance(s, dict) and s.get("status") in ("running", "held")]
+    active = [name for name in cast(list[str], active) if name != FULL_GATE_STAGE]
     return ", ".join(active) if active else None
 
 
@@ -342,6 +398,7 @@ def mark_dead(ident: str, state_message: str | None = None, directory: str | Non
             return None
         _ensure_stages(record)
         active = [s for s in record["stages"] if s.get("status") in ("running", "held")]
+        active = [s for s in cast(list[dict[str, Any]], active) if s.get("name") != FULL_GATE_STAGE]
         names = [s["name"] for s in active]
         if state_message is None:
             state_message = f"NEEDS-PM: chain died in {', '.join(names)}" if names else "NEEDS-PM: chain died"
@@ -354,7 +411,7 @@ def mark_dead(ident: str, state_message: str | None = None, directory: str | Non
         record["state"] = state_message
         record["reason"] = state_message
         for stage in record["stages"]:
-            if stage.get("name") != "pr":
+            if stage.get("name") not in ("pr", FULL_GATE_STAGE):
                 stage["reason"] = None
         for stage in active:
             stage["reason"] = state_message
@@ -622,6 +679,8 @@ def read_answer_text(root: str, ident: str, prev_inbox_lines: int = 0) -> str:
 __all__ = [
     'STAGES',
     'STAGES_WITH_QUALITY',
+    'FULL_GATE_STAGE',
+    'OPTIONAL_STAGES',
     'STATUSES',
     '_UNSET',
     'chains_dir',
@@ -639,6 +698,7 @@ __all__ = [
     'init_pipeline',
     '_resolve_ts',
     'update_stage',
+    'update_full_gate',
     'update_top',
     'set_pool_wait',
     'reset_from',

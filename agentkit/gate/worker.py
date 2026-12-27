@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -254,7 +255,14 @@ def execute(rec: Record) -> Attempt:
                 start_new_session=True,
             )
             rec["job_pid"] = proc.pid
-            core.write_record(key, rec)
+
+            def _set_job_pid(current: Record | None) -> Record | None:
+                if current is None or current.get("state") != "running":
+                    return None
+                current["job_pid"] = proc.pid
+                return current
+
+            core.update_record(key, _set_job_pid)
             yielded = monitor_job(proc)
             if yielded:
                 terminate_group(proc, kill_grace())
@@ -301,75 +309,153 @@ def next_queued() -> Record | None:
     return None
 
 
+def pending_poll_interval() -> float:
+    return min(0.2, poll_interval())
+
+
+def _claim_pending_token(
+    token: tuple[str, object],
+    events: dict[tuple[str, object], threading.Event],
+    lock: threading.Lock,
+) -> tuple[threading.Event, bool]:
+    with lock:
+        existing = events.get(token)
+        if existing is not None:
+            return existing, False
+        event = threading.Event()
+        events[token] = event
+        return event, True
+
+
+def report_pending(
+    rec: Record,
+    events: dict[tuple[str, object], threading.Event],
+    lock: threading.Lock,
+    wait: bool = False,
+) -> None:
+    key = str(rec.get("key") or "")
+    if not key:
+        return
+    event, owned = _claim_pending_token((key, rec.get("enqueued_ns")), events, lock)
+    if not owned:
+        if wait:
+            event.wait()
+        return
+    try:
+        fresh = core.read_record(key)
+        if fresh is None or fresh.get("state") != "queued":
+            return
+        if fresh.get("yields") or fresh.get("pr") is not None:
+            return
+        core.report_record(key, fresh)
+    finally:
+        event.set()
+
+
+def report_all_pending(
+    events: dict[tuple[str, object], threading.Event],
+    lock: threading.Lock,
+    stamps: dict[str, tuple[int, int, int]],
+    stop: threading.Event | None = None,
+) -> None:
+    for rec in core.scan_queued_records(stamps):
+        if stop is not None and stop.is_set():
+            return
+        report_pending(rec, events, lock)
+
+
+def _pending_loop(
+    stop: threading.Event,
+    events: dict[tuple[str, object], threading.Event],
+    lock: threading.Lock,
+) -> None:
+    interval = pending_poll_interval()
+    stamps: dict[str, tuple[int, int, int]] = {}
+    while not stop.is_set():
+        with contextlib.suppress(OSError):
+            report_all_pending(events, lock, stamps, stop)
+        stop.wait(interval)
+
+
 def claim(rec: Record) -> Record | None:
     key = str(rec.get("key") or "")
     if not key:
         return None
-    fresh = core.read_record(key)
-    if fresh is None or fresh.get("state") != "queued":
+
+    def _claim(current: Record | None) -> Record | None:
+        if current is None or current.get("state") != "queued":
+            return None
+        current.update(
+            state="running",
+            pid=os.getpid(),
+            worker_pid=os.getpid(),
+            started=core.now_iso(),
+            ended=None,
+            duration=None,
+            exit_code=None,
+            failing=[],
+            job_pid=None,
+            error=None,
+        )
+        return current
+
+    fresh = core.update_record(key, _claim)
+    if fresh is None:
         return None
-    fresh.update(
-        state="running",
-        pid=os.getpid(),
-        worker_pid=os.getpid(),
-        started=core.now_iso(),
-        ended=None,
-        duration=None,
-        exit_code=None,
-        failing=[],
-        job_pid=None,
-    )
-    core.write_record(key, fresh)
+    core.report_record(key, fresh)
     return fresh
 
 
 def finish_error(rec: Record, message: str, elapsed: float) -> None:
     key = str(rec["key"])
-    rec = core.read_record(key) or rec
-    log = str(rec.get("log") or "")
+    latest = core.read_record(key) or rec
+    log = str(latest.get("log") or "")
     try:
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a", encoding="utf-8") as handle:
             handle.write(message + "\n")
     except OSError:
         pass
-    common = str(rec.get("repo") or "")
-    check_key = str(rec.get("check_key") or key)
+    common = str(latest.get("repo") or "")
+    check_key = str(latest.get("check_key") or key)
     drop_reuse(common, key, check_key)
-    rec.update(
-        state="fail",
-        ended=core.now_iso(),
-        duration=round(elapsed, 3),
-        exit_code=1,
-        hostlock_wait=0.0,
-        failing=[],
-        job_pid=None,
-    )
-    core.write_record(key, rec)
+
+    def _fail(current: Record | None) -> Record | None:
+        target = current if current is not None else dict(latest)
+        target.update(
+            state="fail",
+            ended=core.now_iso(),
+            duration=round(elapsed, 3),
+            exit_code=1,
+            hostlock_wait=0.0,
+            failing=[],
+            job_pid=None,
+            error=message,
+        )
+        return target
+
+    saved = core.update_record(key, _fail)
+    if saved is not None:
+        core.report_record(key, saved)
 
 
-def finish(rec: Record, attempt: Attempt, elapsed: float) -> None:
-    key = str(rec["key"])
-    rec = core.read_record(key) or rec
-    common = str(rec.get("repo") or "")
-    check_key = str(rec.get("check_key") or key)
-    duration = round(elapsed, 3)
+def _apply_finish(target: Record, attempt: Attempt, duration: float) -> Record:
     if attempt.yielded:
-        yields = int(rec.get("yields") or 0) + 1
+        yields = int(target.get("yields") or 0) + 1
         if yields >= 3:
-            rec.update(
+            target.update(
                 state="starved",
                 yields=yields,
                 ended=core.now_iso(),
                 duration=duration,
                 exit_code=attempt.returncode,
                 hostlock_wait=attempt.hostlock_wait,
-                failing=log_failing(str(rec.get("log") or "")),
+                failing=log_failing(str(target.get("log") or "")),
                 job_pid=None,
+                error=None,
             )
-            drop_reuse(common, key, check_key)
         else:
-            rec.update(
+            target.update(
                 state="queued",
                 yields=yields,
                 started=None,
@@ -380,12 +466,12 @@ def finish(rec: Record, attempt: Attempt, elapsed: float) -> None:
                 failing=[],
                 pid=None,
                 job_pid=None,
+                error=None,
             )
-        core.write_record(key, rec)
-        return
+        return target
     state = "pass" if attempt.returncode == 0 else "fail"
-    failing = [] if state == "pass" else log_failing(str(rec.get("log") or ""))
-    rec.update(
+    failing = [] if state == "pass" else log_failing(str(target.get("log") or ""))
+    target.update(
         state=state,
         ended=core.now_iso(),
         duration=duration,
@@ -394,24 +480,53 @@ def finish(rec: Record, attempt: Attempt, elapsed: float) -> None:
         failing=failing,
         pid=os.getpid(),
         job_pid=None,
+        error=None,
     )
-    if state == "pass":
+    return target
+
+
+def finish(rec: Record, attempt: Attempt, elapsed: float) -> None:
+    key = str(rec["key"])
+    latest = core.read_record(key) or rec
+    common = str(latest.get("repo") or "")
+    check_key = str(latest.get("check_key") or key)
+    duration = round(elapsed, 3)
+
+    def _finish(current: Record | None) -> Record | None:
+        target = current if current is not None else dict(latest)
+        return _apply_finish(target, attempt, duration)
+
+    saved = core.update_record(key, _finish)
+    if saved is None:
+        return
+    if saved.get("state") == "pass":
         core.write_reuse(common, key)
         core.write_reuse(common, check_key)
-    else:
+    elif saved.get("state") in ("fail", "starved"):
         drop_reuse(common, key, check_key)
-    core.write_record(key, rec)
+    core.report_record(key, saved)
 
 
 def worker_main() -> int:
     lock = acquire_worker_lock()
     if lock is None:
         return 0
+    pending_events: dict[tuple[str, object], threading.Event] = {}
+    pending_lock = threading.Lock()
+    stop_pending = threading.Event()
+    reporter = threading.Thread(
+        target=_pending_loop,
+        args=(stop_pending, pending_events, pending_lock),
+        name="gate-pending-reporter",
+        daemon=True,
+    )
+    reporter.start()
     try:
         while True:
             queued = next_queued()
             if queued is None:
                 return 0
+            report_pending(queued, pending_events, pending_lock, wait=True)
             wait_for_idle()
             if not is_idle_now():
                 continue
@@ -426,4 +541,6 @@ def worker_main() -> int:
                 continue
             finish(rec, attempt, time.monotonic() - begin)
     finally:
+        stop_pending.set()
+        reporter.join(timeout=35.0)
         os.close(lock)
