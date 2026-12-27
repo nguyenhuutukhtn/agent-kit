@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,8 @@ class GateSpec:
     check_key: str
     sha: str
     log: str
+    tree: str = ""
+    forge: str = "github"
 
 
 def package_root() -> str:
@@ -190,6 +193,17 @@ def _read_raw(key: str) -> Record | None:
     return rec
 
 
+def task_id(rec: Record) -> str:
+    """Return the task id stored in a record."""
+    return str(rec.get("id") or rec.get("ID") or "")
+
+
+def _lock_token(name: str) -> str:
+    if ID_RE.fullmatch(name):
+        return name
+    return hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
 @contextlib.contextmanager
 def record_lock(key: str) -> Generator[None]:
     directory = queue_dir()
@@ -199,10 +213,20 @@ def record_lock(key: str) -> Generator[None]:
 
 
 @contextlib.contextmanager
-def report_lock(key: str) -> Generator[None]:
+def task_lock(ident: str) -> Generator[None]:
+    """Serialize work on records for one task id."""
     directory = queue_dir()
     os.makedirs(directory, exist_ok=True)
-    with locked(os.path.join(directory, f".{key}.report.lock")):
+    with locked(os.path.join(directory, f".task.{_lock_token(ident)}.lock")):
+        yield
+
+
+@contextlib.contextmanager
+def report_lock(scope: str) -> Generator[None]:
+    """Serialize report updates for one scope."""
+    directory = queue_dir()
+    os.makedirs(directory, exist_ok=True)
+    with locked(os.path.join(directory, f".report.{_lock_token(scope)}.lock")):
         yield
 
 
@@ -274,13 +298,54 @@ def _save_report_fields(key: str, rec: Record, snapshot: Record) -> None:
         _write_record_unlocked(key, current)
 
 
+def _task_records(ident: str) -> list[Record]:
+    if not ident:
+        return []
+    try:
+        names = os.listdir(queue_dir())
+    except OSError:
+        return []
+    records: list[Record] = []
+    for name in names:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        rec = _read_raw(name[:-5])
+        if rec is not None and task_id(rec) == ident:
+            records.append(rec)
+    return records
+
+
+def _max_task_enqueued_ns(ident: str) -> int:
+    return max((_enqueued_ns(rec) for rec in _task_records(ident)), default=0)
+
+
+def is_latest_for_task(rec: Record) -> bool:
+    """Return whether rec is the newest record for its task."""
+    ident = task_id(rec)
+    if not ident:
+        return True
+    mine = order_key(rec)
+    return not any(order_key(other) > mine for other in _task_records(ident))
+
+
+def _should_report(key: str, rec: Record) -> bool:
+    current = _read_raw(key)
+    if current is not None and not _record_matches(current, rec):
+        return False
+    return is_latest_for_task(rec)
+
+
 def report_record(key: str, rec: Record) -> None:
-    with report_lock(key):
-        current = _read_raw(key)
-        if current is not None and not _record_matches(current, rec):
+    ident = task_id(rec)
+    with report_lock(ident or key):
+        if not _should_report(key, rec):
             return
         snapshot = dict(rec)
-        report.report(snapshot)
+        guard_lock = (lambda: task_lock(ident)) if ident else None
+        with report.report_guard(is_current=lambda: _should_report(key, rec), pipeline_lock=guard_lock):
+            report.report(snapshot)
+        if not _should_report(key, rec):
+            return
         _save_report_fields(key, rec, snapshot)
 
 
@@ -311,15 +376,22 @@ def read_record(key: str) -> Record | None:
     return rec
 
 
-def order_key(rec: Record) -> tuple[float, str]:
+def _enqueued_ns(rec: Record) -> int:
     raw = rec.get("enqueued_ns")
-    if isinstance(raw, int | float):
-        return (float(raw), str(rec.get("key") or ""))
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    if isinstance(raw, float):
+        return int(raw)
     try:
         stamp = datetime.datetime.fromisoformat(str(rec.get("enqueued") or ""))
-        return (stamp.timestamp(), str(rec.get("key") or ""))
+        return int(stamp.timestamp() * 1_000_000_000)
     except ValueError:
-        return (0.0, str(rec.get("key") or ""))
+        return 0
+
+
+def order_key(rec: Record) -> tuple[int, str]:
+    """Return the ordering key for a queued record."""
+    return (_enqueued_ns(rec), str(rec.get("key") or ""))
 
 
 def scan_queued_records(stamps: dict[str, tuple[int, int, int]]) -> list[Record]:
@@ -371,7 +443,11 @@ def describe_gate(rec: Record) -> str:
         duration = float(raw) if raw is not None else 0.0
     except (TypeError, ValueError):
         duration = 0.0
-    return f"gate {rec.get('id')} {rec.get('state')} {duration:.1f}s {rec.get('log')}"
+    line = f"gate {rec.get('id')} {rec.get('state')} {duration:.1f}s {rec.get('log')}"
+    report_error = rec.get("report_error")
+    if isinstance(report_error, str) and "forge unsupported" in report_error:
+        line += " (forge unsupported)"
+    return line
 
 
 def build_spec(root: str, ident: str) -> tuple[GateSpec | None, str]:
@@ -382,9 +458,13 @@ def build_spec(root: str, ident: str) -> tuple[GateSpec | None, str]:
     if is_dirty(root, patterns):
         return None, "dirty tree"
     branch = config_value(root, "repo.base_branch").strip() or "main"
+    forge = config_value(root, "repo.forge").strip() or "github"
     sha = git_output(root, "rev-parse", "HEAD")
     if not sha:
         return None, "cannot resolve HEAD"
+    tree = git_output(root, "rev-parse", f"{sha}^{{tree}}")
+    if not tree:
+        return None, "cannot resolve HEAD tree"
     common = common_dir(root)
     base = base_sha(root, branch)
     full_cmd = full_command(check_cmd)
@@ -403,6 +483,8 @@ def build_spec(root: str, ident: str) -> tuple[GateSpec | None, str]:
         check_key=check_key,
         sha=sha,
         log=log,
+        tree=tree,
+        forge=forge,
     )
     return spec, ""
 
@@ -422,7 +504,8 @@ def _existing_outcome(existing: Record | None, spec: GateSpec, force: bool) -> t
     return None
 
 
-def make_record(spec: GateSpec, ident: str) -> Record:
+def make_record(spec: GateSpec, ident: str, enqueued_ns: int | None = None) -> Record:
+    """Build a queued record for a gate spec."""
     return {
         "state": "queued",
         "repo": spec.common,
@@ -430,6 +513,7 @@ def make_record(spec: GateSpec, ident: str) -> Record:
         "id": ident,
         "ID": ident,
         "sha": spec.sha,
+        "tree": spec.tree,
         "base": spec.base_sha,
         "base_branch": spec.base_branch,
         "key": spec.key,
@@ -438,7 +522,7 @@ def make_record(spec: GateSpec, ident: str) -> Record:
         "command": spec.full_cmd,
         "check_command": spec.check_cmd,
         "enqueued": now_iso(),
-        "enqueued_ns": time.time_ns(),
+        "enqueued_ns": time.time_ns() if enqueued_ns is None else enqueued_ns,
         "started": None,
         "ended": None,
         "duration": None,
@@ -455,7 +539,8 @@ def make_record(spec: GateSpec, ident: str) -> Record:
     }
 
 
-def _worker_lock_available() -> bool:
+def worker_lock_available() -> bool:
+    """Return whether the worker lock can be acquired."""
     os.makedirs(queue_dir(), exist_ok=True)
     path = os.path.join(queue_dir(), "worker.lock")
     with open(path, "a+", encoding="utf-8") as handle:
@@ -468,7 +553,7 @@ def _worker_lock_available() -> bool:
 
 
 def spawn_worker_if_needed() -> None:
-    if not _worker_lock_available():
+    if not worker_lock_available():
         return
     root = package_root()
     path = os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH", "")]))
@@ -485,6 +570,22 @@ def spawn_worker_if_needed() -> None:
         )
 
 
+def _warn_unsupported_forge(common: str, forge: str) -> None:
+    if forge == "github":
+        return
+    directory = queue_dir()
+    os.makedirs(directory, exist_ok=True)
+    marker = os.path.join(directory, f".unsupported-{_lock_token(common)}.seen")
+    try:
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return
+    except OSError:
+        return
+    os.close(fd)
+    print("forge unsupported", file=sys.stderr)
+
+
 def enqueue(ident: str, force: bool, root: str) -> tuple[int, str]:
     if not ID_RE.fullmatch(ident):
         return 2, "gate refused: bad ID"
@@ -494,20 +595,34 @@ def enqueue(ident: str, force: bool, root: str) -> tuple[int, str]:
         return 2, f"gate refused: {exc}"
     if spec is None:
         return 2, f"gate refused: {reason}"
+    _warn_unsupported_forge(spec.common, spec.forge)
     existing = read_record(spec.key)
     outcome = _existing_outcome(existing, spec, force)
     if outcome is not None:
         if existing is not None and existing.get("state") in ACTIVE_STATES:
             spawn_worker_if_needed()
         return outcome
-    remove_reuse(spec.common, spec.key)
-    remove_reuse(spec.common, spec.check_key)
-    if existing is not None:
-        _drop_keys(existing)
-    rec = make_record(spec, ident)
-    snapshot = dict(rec)
-    report.report_pipeline(snapshot)
-    rec["report_error"] = snapshot.get("report_error")
-    write_record(spec.key, rec)
+    with task_lock(ident):
+        remove_reuse(spec.common, spec.key)
+        remove_reuse(spec.common, spec.check_key)
+        if existing is not None:
+            _drop_keys(existing)
+        enqueued_ns = max(time.time_ns(), _max_task_enqueued_ns(ident) + 1)
+        rec = make_record(spec, ident, enqueued_ns=enqueued_ns)
+        if spec.forge != "github":
+            rec["pr"] = "none"
+            rec["report_error"] = "forge unsupported"
+        write_record(spec.key, rec)
+        snapshot = dict(rec)
+        report.report_pipeline(snapshot)
+        errors = [
+            error
+            for error in (snapshot.get("report_error"), "forge unsupported" if spec.forge != "github" else None)
+            if error
+        ]
+        combined = "; ".join(str(error) for error in errors) if errors else None
+        if combined != rec["report_error"]:
+            rec["report_error"] = combined
+            write_record(spec.key, rec)
     spawn_worker_if_needed()
     return 0, f"gate queued {short(spec.key)}"
