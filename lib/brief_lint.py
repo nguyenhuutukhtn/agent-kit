@@ -21,7 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import brief as brief_lib  # noqa: E402
-from agentkit.owns_glob import looks_like_new_file, owns_overlap  # noqa: E402
+from agentkit.shared.paths import covers, looks_like_new_file, overlap  # noqa: E402
+
+owns_overlap = overlap
 
 USAGE = (
     "usage: brief_lint.py lint --root R --mode repo|workspace --brief PATH "
@@ -319,15 +321,7 @@ def owns_paths(value: str) -> list[str]:
 
 def owns_covers_path(owns: list[str], path: str) -> bool:
     """True when a repo-relative file path lies under one of the Owns entries (globs matched as globs)."""
-    import fnmatch
-    parts = path.split("/")
-    for entry in owns:
-        pattern = entry.strip("/").split("/")
-        if not entry.strip("/"):
-            return True
-        if len(pattern) <= len(parts) and all(fnmatch.fnmatchcase(p, q) for p, q in zip(parts, pattern)):
-            return True
-    return False
+    return covers(owns, path)
 
 
 def clean_segment(segment: str) -> str:
@@ -491,7 +485,6 @@ class Linter:
         A single explicit file takes its first matching rule only (as test/all.sh does); a directory or glob
         collects every overlapping rule. '@self' counts only for an explicit test/<suite>.sh file.
         """
-        import fnmatch
         suites: list[str] = []
         try:
             with open(os.path.join(self.args.root, "test", "suite-map.txt"), encoding="utf-8") as handle:
@@ -505,9 +498,9 @@ class Linter:
             if len(fields) < 2:
                 continue
             if explicit:
-                if not fnmatch.fnmatchcase(path, fields[0]):
+                if not covers([fields[0]], path, legacy=True):
                     continue
-            elif not owns_overlap(path, fields[0]):
+            elif not overlap(path, fields[0]):
                 continue
             for suite in fields[1:]:
                 if suite == "@self" and self_suite:

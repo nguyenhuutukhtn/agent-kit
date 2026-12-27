@@ -2,7 +2,6 @@
 """Tier 1 quality gate and shared quality-review helpers (config, diff size, checklist)."""
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -11,7 +10,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config as kit_config
+from agentkit.shared.paths import covers
 
 LEVELS = ("BLOCK", "SHOULD", "NOTE")
 FINDING_RE = re.compile(
@@ -78,15 +79,7 @@ def checklist_text(root: str, values: dict | None = None) -> str:
 
 
 def excluded(path: str, patterns: list[str]) -> bool:
-    for pattern in patterns:
-        if not pattern:
-            continue
-        pat = pattern[3:] if pattern.startswith("**/") else pattern
-        if (fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, pat)
-                or fnmatch.fnmatchcase(os.path.basename(path), pattern)
-                or fnmatch.fnmatchcase(os.path.basename(path), pat)):
-            return True
-    return False
+    return covers([pattern for pattern in patterns if pattern], path, legacy=True)
 
 
 def git(wt: str, *args: str) -> subprocess.CompletedProcess:

@@ -64,7 +64,6 @@ max-positional-args = 5
 "agentkit/cli/pm_usage.py" = ["E501", "UP031"]
 "agentkit/cli/worker.py" = ["UP031"]
 "agentkit/drift.py" = ["C901", "UP031"]
-"agentkit/owns_glob.py" = ["B905", "UP033"]
 "agentkit/ports/worker.py" = ["UP035", "UP045"]
 "agentkit/routing/select.py" = ["BLE001", "C901", "E501", "PLR0913", "SIM102", "SIM103", "SIM108"]
 "agentkit/shared/hook_stdin.py" = ["E401", "E701", "I001"]
@@ -142,7 +141,6 @@ exclude = [
     "agentkit/cli/pm_usage.py",
     "agentkit/cli/worker.py",
     "agentkit/drift.py",
-    "agentkit/owns_glob.py",
     "agentkit/ports/__init__.py",
     "agentkit/ports/worker.py",
     "agentkit/routing/__init__.py",
@@ -388,7 +386,7 @@ name = "cli-features-shared layers"
 type = "layers"
 containers = ["agentkit"]
 exhaustive = true
-exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift", "owns_glob"]
+exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift"]
 layers = [
     "cli",
     "gate",
