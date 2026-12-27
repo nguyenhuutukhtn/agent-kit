@@ -134,7 +134,8 @@ check_fix_scope_sha() {
     local parent ref sha rel first
     [[ ${check_full:-} != yes && -f $brief_path ]] || return 0
     parent=$(brief_value "$brief_path" Parent 2>/dev/null) || return 0
-    [[ -n $parent && ${parent,,} != none ]] || return 0
+    [[ -n $parent ]] || return 0
+    case $parent in [Nn][Oo][Nn][Ee]) return 0 ;; esac
     for ref in "$prefix$parent" "origin/$prefix$parent"; do
         sha=$(git merge-base HEAD "$ref" 2>/dev/null) && [[ -n $sha ]] && { printf '%s' "$sha"; return 0; }
     done

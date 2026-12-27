@@ -1,4 +1,5 @@
 {
+ "bash_case": {},
  "file_lines": {
   "bin/agent-run": 1067,
   "lib/brief_lint.py": 1505,
@@ -25,13 +26,13 @@
   "bin/agent-notify": 2,
   "bin/agent-route": 1,
   "bin/agent-run": 19,
-  "bin/agent-status": 3,
+  "bin/agent-status": 2,
   "bin/agent-stop": 1,
   "bin/agent-wait": 1,
   "lib/chain-common.sh": 2,
   "lib/chain-fix.sh": 8,
   "lib/chain-flow.sh": 12,
-  "lib/chain-loop.sh": 8,
+  "lib/chain-loop.sh": 9,
   "lib/chain-quality.sh": 4,
   "lib/chain-rebase.sh": 2,
   "lib/chain-review.sh": 9,
@@ -39,7 +40,7 @@
   "lib/chain-tree.sh": 4,
   "lib/flutter-sdk.sh": 3,
   "lib/run-root.sh": 1,
-  "lib/task-check.sh": 1,
+  "lib/task-check.sh": 2,
   "lib/task-common.sh": 4,
   "lib/task-start.sh": 1,
   "lib/task-ws.sh": 4,
@@ -111,5 +112,9 @@
   "lib/close.py": 1,
   "lib/tracker.py": 2,
   "lib/usage.py": 3
+ },
+ "proc": {
+  "agentkit/cli/check_detach.py": 1,
+  "agentkit/gate/core.py": 1
  }
 }
