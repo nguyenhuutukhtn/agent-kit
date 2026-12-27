@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] [--detach [--pr]] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] [--detach [--pr]] | gate <ID> [--force] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
 # --help is never a task ID: print usage on stdout and succeed.
 for arg in "$@"; do
     [[ $arg == --help || $arg == -h ]] || continue
@@ -16,7 +16,7 @@ orig_args=("$action" "$id" "$@")
 verbose=no
 comments_action=list comments_run= ci_route=no
 worktree_flag=no no_worktree=no dry_run=no bug_url=
-detach=no detach_pr=no check_force= check_full= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
+detach=no detach_pr=no check_force= check_full= gate_force= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --fix|--done) [[ $comments_action == list ]] || usage; comments_action=${1#--}; shift ;;
@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
         *) usage ;;
     esac
 done
-[[ $action == start || $action == check || $action == ci || $action == comments || $action == pr || $action == done || $action == report || $action == close ]] || usage
+[[ $action == start || $action == check || $action == gate || $action == ci || $action == comments || $action == pr || $action == done || $action == report || $action == close ]] || usage
 [[ $verbose == no || $action == check || $action == ci || $action == comments ]] || { echo "agent-task: --verbose is only valid with check/ci/comments" >&2; exit 2; }
 [[ $action == comments || $comments_action == list ]] || usage
 [[ $ci_route == no || $action == ci ]] || usage
@@ -70,6 +70,7 @@ done
 [[ $detach == no || $action == check ]] || { echo "agent-task: --detach is only valid with check" >&2; exit 2; }
 [[ $detach_pr == no || $detach == yes ]] || { echo "agent-task: --pr is only valid with check --detach" >&2; exit 2; }
 if [[ $action == check ]]; then check_force=$close_force; close_force=; fi
+if [[ $action == gate ]]; then gate_force=$close_force; close_force=; fi
 [[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
 [[ -z $base_override || $action != comments ]] || { echo "agent-task: comments does not take --base" >&2; exit 2; }
 [[ -z $base_override || $action != close ]] || { echo "agent-task: close does not take --base" >&2; exit 2; }
@@ -166,6 +167,7 @@ if [[ $mode == workspace ]]; then
     case $action in
         comments) echo "agent-task: comments is single-repo only" >&2; exit 2 ;;
         check) workspace_check_task ;;
+        gate) echo "gate refused: workspace mode is not supported" >&2; exit 2 ;;
         ci) [[ $ci_route == no ]] || { echo "agent-task: ci --route is single-repo only" >&2; exit 2; }; workspace_ci_task ;;
         start) workspace_start_task ;;
         pr) pr_recorded workspace_pr_task first ;;
@@ -180,6 +182,10 @@ fi
 case $action in
     start) start_task ;;
     check) check_task ;;
+    gate)
+        gate_args=(gate "$id")
+        [[ -z $gate_force ]] || gate_args+=(--force)
+        PYTHONPATH="$script_root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.gate.cli "${gate_args[@]}" ;;
     ci) run_ci "$root" ;;
     comments)
         forge=$(config repo.forge); label=$(config review.label)

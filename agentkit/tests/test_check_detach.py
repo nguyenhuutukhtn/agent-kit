@@ -159,12 +159,11 @@ class DetachTest(unittest.TestCase):
         p = self.wait("--all", "--new", "--minutes", "1")
         self.assertEqual(p.returncode, 2)  # old finished: not watched
 
-    def test_wait_all_reports_check_finished_between_polls(self):
-        # a live chain keeps the wait going while a check starts and ends between two polls
+    def _live_chain(self) -> subprocess.Popen[bytes]:
         chain = subprocess.Popen(["sleep", "20"])
         self.addCleanup(chain.kill)
         chains = os.path.join(self.dir, "runs", "chains")
-        os.makedirs(chains)
+        os.makedirs(chains, exist_ok=True)
         with open(os.path.join(chains, "C.json"), "w") as f:
             json.dump(
                 {
@@ -176,8 +175,11 @@ class DetachTest(unittest.TestCase):
                 },
                 f,
             )
-        self.env["AGENT_CHAIN_WAIT_POLL_SECONDS"] = "3"
-        waiter = subprocess.Popen(
+        return chain
+
+    def _wait_all_proc(self, poll: str) -> subprocess.Popen[str]:
+        self.env["AGENT_CHAIN_WAIT_POLL_SECONDS"] = poll
+        return subprocess.Popen(
             [sys.executable, "-m", "agentkit.cli.check_detach", "wait", "--all", "--minutes", "1"],
             cwd=self.dir,
             env=self.env,
@@ -185,6 +187,11 @@ class DetachTest(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
+
+    def test_wait_all_reports_check_finished_between_polls(self):
+        # a live chain keeps the wait going while a check starts and ends between two polls
+        self._live_chain()
+        waiter = self._wait_all_proc("3")
         time.sleep(0.5)
         self.start(["sh", "-c", "exit 0"], pr=False)
         self.until("pass")
@@ -212,6 +219,67 @@ class DetachTest(unittest.TestCase):
         p = self.wait("T", "--minutes", "1")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("T check pass", p.stdout)
+
+    def _gate(
+        self, key: str, ident: str, state: str, duration: float = 1.5, ended: str | None = None
+    ) -> dict[str, Any]:
+        directory = os.path.join(self.dir, "runs", "test-gate")
+        os.makedirs(directory, exist_ok=True)
+        now = datetime.datetime.now(datetime.UTC).isoformat()
+        terminal = state not in ("queued", "running")
+        rec: dict[str, Any] = {
+            "key": key,
+            "id": ident,
+            "state": state,
+            "duration": duration,
+            "log": os.path.join(self.dir, "build", "logs", ident + ".gate.txt"),
+            "enqueued": now,
+            "ended": (now if ended is None else ended) if terminal else ended,
+        }
+        if state == "running":
+            rec["pid"] = os.getpid()
+        with open(os.path.join(directory, key + ".json"), "w") as f:
+            json.dump(rec, f)
+        return rec
+
+    def test_waiter_reports_gate_states_and_exit_codes(self) -> None:
+        for state, code in (("pass", 0), ("fail", 8), ("starved", 10), ("died", 9)):
+            with self.subTest(state=state):
+                self._gate("k", "G", state)
+                p = self.wait("G", "--minutes", "1")
+                self.assertEqual(p.returncode, code, p.stderr)
+                self.assertIn(f"gate G {state} 1.5s {os.path.join(self.dir, 'build', 'logs', 'G.gate.txt')}", p.stdout)
+
+    def test_wait_all_reports_fresh_gate_and_ignores_old(self) -> None:
+        self._gate("k", "G", "pass")
+        p = self.wait("--all", "--minutes", "1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gate G pass", p.stdout)
+        self._gate("k", "G", "pass", ended="2020-01-01T00:00:00+00:00")
+        old = self.wait("--all", "--new", "--minutes", "1")
+        self.assertEqual(old.returncode, 2, old.stderr)
+
+    def test_wait_all_wakes_on_gate_finished_between_polls(self) -> None:
+        self._live_chain()
+        self._gate("k", "G", "queued")
+        waiter = self._wait_all_proc("0.1")
+        time.sleep(0.3)
+        self._gate("k", "G", "pass")
+        out, err = waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 0, err)
+        self.assertIn("gate G pass", out)
+
+    def test_dead_gate_worker_pid_is_died_for_wait(self) -> None:
+        rec = self._gate("kd", "GD", "running")
+        proc = subprocess.Popen(["true"])
+        proc.wait()
+        rec["pid"] = proc.pid
+        directory = os.path.join(self.dir, "runs", "test-gate")
+        with open(os.path.join(directory, "kd.json"), "w") as f:
+            json.dump(rec, f)
+        p = self.wait("GD", "--minutes", "1")
+        self.assertEqual(p.returncode, 9, p.stderr)
+        self.assertIn("gate GD died", p.stdout)
 
     def test_wait_all_without_new_reports_fresh_finished_check(self):
         self.start(["sh", "-c", "exit 0"], pr=False)
