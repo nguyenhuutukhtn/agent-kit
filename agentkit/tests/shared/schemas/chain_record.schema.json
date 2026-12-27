@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "ReviewAttempt": {
+      "description": "One reviewer attempt nested in ChainRecord.review_attempts.",
+      "properties": {
+        "archive": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"Archive"},
+        "effort": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"Effort"},
+        "elapsed": {"anyOf":[{"type":"integer"},{"type":"null"}],"title":"Elapsed"},
+        "end": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"End"},
+        "end_reason": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"End Reason"},
+        "reviewer": {"title":"Reviewer","type":"string"},
+        "start": {"title":"Start","type":"string"},
+        "verdict": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"Verdict"}
+      },
+      "required": ["reviewer","effort","start","end","elapsed","end_reason","verdict","archive"],
+      "title": "ReviewAttempt",
+      "type": "object"
+    }
+  },
+  "description": "~/.agent-runs/chains/<ID>.json written by lib/chain_registry.py and lib/chain-flow.sh.",
+  "properties": {
+    "account": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Account"},
+    "brief": {"title":"Brief","type":"string"},
+    "ended": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Ended"},
+    "id": {"title":"Id","type":"string"},
+    "logs_root": {"title":"Logs Root","type":"string"},
+    "owns": {"items":{"type":"string"},"title":"Owns","type":"array"},
+    "owns_raw": {"items":{"type":"string"},"title":"Owns Raw","type":"array"},
+    "phase": {"title":"Phase","type":"string"},
+    "phase_detail": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Phase Detail"},
+    "phase_started": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Phase Started"},
+    "pid": {"title":"Pid","type":"integer"},
+    "pid_start": {"title":"Pid Start","type":"string"},
+    "pool": {"title":"Pool","type":"string"},
+    "release": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Release"},
+    "repo": {"title":"Repo","type":"string"},
+    "review_activity": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Review Activity"},
+    "review_attempts": {"anyOf":[{"items":{"$ref":"#/$defs/ReviewAttempt"},"type":"array"},{"type":"null"}],"default":null,"title":"Review Attempts"},
+    "review_cap": {"anyOf":[{"type":"integer"},{"type":"null"}],"default":null,"title":"Review Cap"},
+    "review_effort": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Review Effort"},
+    "review_over_target": {"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null,"title":"Review Over Target"},
+    "review_started": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Review Started"},
+    "review_target": {"anyOf":[{"type":"integer"},{"type":"null"}],"default":null,"title":"Review Target"},
+    "reviewer": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Reviewer"},
+    "root": {"title":"Root","type":"string"},
+    "roots": {"items":{"type":"string"},"title":"Roots","type":"array"},
+    "started": {"title":"Started","type":"string"},
+    "state": {"title":"State","type":"string"}
+  },
+  "required": ["id","repo","root","roots","logs_root","pid","pid_start","pool","owns","owns_raw","brief","started","state","phase"],
+  "title": "ChainRecord",
+  "type": "object"
+}

@@ -212,7 +212,7 @@ command key, FakeLogs/FakeStore/FakeClock in memory).
 | Pipeline CLI parsing | `agentkit/cli/pipeline.py` | `agentkit/cli/<command>.py` wrappers |
 | New config key | `lib/config.py` sets + `docs/config.md` + bash readers | 1 declaration in `agentkit/shared/config` schema; docs table generated or tested against it (R4) |
 | New CLI flag | launcher arg loop | `agentkit/cli/<command>.py`; contract snapshot updated in the same PR |
-| Run / chain record field | `agentkit/shared/run_record.py` for the worker core; ad-hoc readers elsewhere | `RunRecord` / `ChainRecord` schema behind `StateStore` (R1/R5) |
+| Run / chain / check record field | `agentkit/shared/run_record.py` for the worker core; ad-hoc readers elsewhere | `agentkit/shared/records.py` defines `RunRecord` / `ChainRecord` / `CheckRecord` models and JSON Schema snapshots behind `StateStore` (R1/R5) |
 | External call (process, network, clock) | direct `subprocess` / `time` | through a port; unit tests use the fake |
 
 When "Now" and "Target" differ and the slice has not run yet, follow "Now" but keep the new logic in Python and add a
