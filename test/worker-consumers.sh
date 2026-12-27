@@ -2,7 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
 # Regression: consumers outside the worker core (run.json readers, agent-route, agent-task close) accept the
-# run.json and usage ledger written by the shared worker flow and its deepseek/glm/qwen/claude adapters.
+# run.json and usage ledger written by the shared worker flow and its deepseek/glm/qwen/claude/opencode/codex adapters.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -28,7 +28,7 @@ pm_dir = "docs"
 briefs_dir = "docs/tasks"
 attribution = "none"
 [agents]
-allowed = ["deepseek", "glm", "qwen", "claude", "opencode"]
+allowed = ["deepseek", "glm", "qwen", "claude", "opencode", "codex"]
 TOML
 printf '# Token log\n\n| Date | Task | Agent/model (effort) | Quota delta | Notes |\n| --- | --- | --- | --- | --- |\n' >"$REPO/docs/token_log.md"
 printf '{"env":{"BASE_URL":"https://api.example.test/v1","API_KEY":"sk-secret"}}' >"$HOME/.deepcode/settings.json"
@@ -61,6 +61,14 @@ printf '%s\n' '{"type":"text","sessionID":"qc-opencode-session","part":{"text":"
 printf '%s\n' '{"type":"step_finish","sessionID":"qc-opencode-session","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
 EOF
 chmod +x "$BIN/opencode"
+cat >"$BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+while (($#)); do
+    if [[ $1 == -o && $# -ge 2 ]]; then printf 'codex consumer regression\n' >"$2"; shift 2; else shift; fi
+done
+printf '%s\n' '{"type":"thread.started","thread_id":"qc-codex-session"}'
+EOF
+chmod +x "$BIN/codex"
 export PATH="$BIN:$HERE/bin:/usr/bin:/bin"
 FAIL=0
 result() {
@@ -206,5 +214,19 @@ record = json.load(open(record_path))
 assert record.get("closed"), record
 assert "1 runs" in out, out
 PY
+
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-codex" QC-CODEX --minutes 5 "codex consumer prompt" >/dev/null 2>&1)
+cx_status=$?
+result "codex run.json is readable by agent-status and keeps adapter fields" python3 - "$AGENT_RUNS_DIR/QC-CODEX.run.json" "$REPO/build/logs/QC-CODEX.out" "$cx_status" <<'PY'
+import json, sys
+record_path, out_path, status = sys.argv[1:]
+assert status == "0", status
+record = json.load(open(record_path))
+assert record["id"] == "QC-CODEX" and record["agent"] == "codex", record
+assert record["launcher"] == "agent-codex" and record["status"] == "exit 0", record
+assert record["model"] == "gpt-6-luna" and record["capMinutes"] == 5, record
+assert "codex consumer regression" in open(out_path).read()
+PY
+result "agent-status renders the codex run.json record" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-CODEX 2>&1)" = "QC-CODEX exit 0"' sh "$AGENT_RUNS_DIR" "$HERE"
 
 exit "$FAIL"

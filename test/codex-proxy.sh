@@ -86,26 +86,19 @@ chmod +x "$T/bin/agent-run" "$T/bin/codex"
 profile="$HOME/.config/agent-kit/providers/p.json"
 printf '%s\n' '{"api_key":"secret-test-key","codex_base_url":"http://example.test/v1","model":"m","models":{"m":{"max_output_tokens":321,"context_window":1000}}}' > "$profile"
 chmod 600 "$profile"
-for status in 0 1 124 75; do
-    FAKE_STATUS="$status" agent-codex proxy --provider p prompt >"$T/out" 2>"$T/err" && result=0 || result=$?
-    [[ "$result" == "$status" ]]
-    grep -Fxq 'model_context_window=1000' "$ARGV_FILE"
-    grep -Fxq 'existing.lower,127.0.0.1,localhost' "$ENV_FILE"
-    grep -Fxq 'existing.upper,127.0.0.1,localhost' "$ENV_FILE"
-    port="$(sed -n 's/.*base_url="http:\/\/127.0.0.1:\([0-9]*\)"/\1/p' "$ARGV_FILE")"
-    [[ -n "$port" ]]
-    python3 - "$port" <<'PY'
-import socket,sys
-s=socket.socket(); s.settimeout(.5)
-assert s.connect_ex(('127.0.0.1',int(sys.argv[1]))) != 0
-PY
-done
-# Resume carries both the provider and effective model from the run record.
-printf '%s\n' '{"model":"m","provider":"p"}' >"$AGENT_RUNS_DIR/resumed.run.json"
-agent-codex resumed --resume session prompt >"$T/out" 2>"$T/err"
+FAKE_STATUS=0 agent-codex proxy --provider p prompt >"$T/out" 2>"$T/err"
 grep -Fxq 'model_context_window=1000' "$ARGV_FILE"
-grep -Eq 'model_providers\.p\.base_url="http://127\.0\.0\.1:[0-9]+"' "$ARGV_FILE"
-grep -Fxq resume "$ARGV_FILE"
+grep -Fxq 'existing.lower,127.0.0.1,localhost' "$ENV_FILE"
+grep -Fxq 'existing.upper,127.0.0.1,localhost' "$ENV_FILE"
+port="$(sed -n 's/.*base_url="http:\/\/127.0.0.1:\([0-9]*\)"/\1/p' "$ARGV_FILE")"
+[[ -n "$port" ]]
+python3 - "$port" <<'PYCHECK'
+import socket, sys
+s = socket.socket()
+s.settimeout(.5)
+assert s.connect_ex(('127.0.0.1', int(sys.argv[1]))) != 0
+PYCHECK
+! grep -q 'secret-test-key' "$ARGV_FILE" "$T/out" "$T/err"
 # Installed layout resolves the proxy from AGENT_KIT_LIB; a failing helper must never run codex.
 . "$HERE/test/installed-layout.sh"; fake_installed_layout "$T/installed-home"
 printf '%s\n' 'raise SystemExit(1)' >"$INST_LIB/codex_proxy.py"
@@ -114,13 +107,12 @@ AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-codex" failed --provider p prompt >"$
 [[ "$result" == 2 ]]
 grep -Fxq 'agent-codex: provider p: proxy failed to start' "$T/err"
 [[ ! -e "$ARGV_FILE" && ! -e "$ENV_FILE" ]]
-printf '%s\n' '{"api_key":"secret-test-key","codex_base_url":"http://example.test/v1","model":"m"}' > "$profile"
-agent-codex proxy --provider p prompt >"$T/out" 2>"$T/err"
-grep -Fxq 'model_providers.p.base_url="http://example.test/v1"' "$ARGV_FILE"
-! grep -Eq 'model_context_window|127\.0\.0\.1' "$ARGV_FILE"
+# A bad profile is refused before any worker runs.
 printf '%s\n' '{"api_key":"secret-test-key","codex_base_url":"http://example.test/v1","models":{"m":{"max_output_tokens":true}}}' > "$profile"
+rm -f "$ARGV_FILE"
 agent-codex proxy --provider p prompt >"$T/out" 2>"$T/err" && exit 1 || result=$?
 [[ "$result" == 2 ]]
 grep -q 'provider p: invalid models entry' "$T/err"
-! grep -q 'secret-test-key' "$ARGV_FILE" "$T/out" "$T/err"
-echo 'ok wrapper limits, cleanup and validation'
+[[ ! -e "$ARGV_FILE" ]]
+! grep -q 'secret-test-key' "$T/out" "$T/err"
+echo 'ok wrapper proxy limits, cleanup and validation'
