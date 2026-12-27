@@ -59,8 +59,46 @@ Each key has one JSON sidecar `test-gate/<key>.json`:
 | `exit_code` | command exit code (128 + signal when killed by a signal) |
 | `log` | path of `build/logs/<ID>.gate.txt` |
 | `failing` | failing suite/test names parsed from the log |
+| `error` | internal error text for a failed attempt or a died record |
+| `pr` | PR URL or branch the report updated, or `none` when the task branch has no PR |
+| `report_error` | last reporting failure (PR or pipeline); never changes the gate state |
 | `pid` / `worker_pid` | worker pid; a `running` record whose pid is dead becomes `died` on read |
 | `job_pid` | process group leader of the current attempt while running |
+
+## Reports
+
+Every state change (`queued`, `running`, `pass`, `fail`, `starved`, `died`) updates the PR body block
+for the task branch (`<repo.branch_prefix><ID>`, default `task/<ID>`) and the `full-gate` pipeline stage
+for the task ID.
+
+The PR block is delimited by `<!-- agent-kit:full-gate -->` and `<!-- /agent-kit:full-gate -->` and is
+replaced in place on every update; a PR body without the block gets it appended once and all other body
+text stays unchanged:
+
+```text
+<!-- agent-kit:full-gate -->
+Full gate: PENDING|RUNNING|GREEN|RED|STARVED|DIED <sha8> <tree8> <ISO date> <duration or -> <log path>
+<!-- /agent-kit:full-gate -->
+```
+
+A `RED` block lists up to 10 failing test/suite names from `failing`, one per line, followed by
+`... +N more` when more exist. A `RED` or `DIED` report with no parsed failing names shows
+`(no failing names: <reason>)`. The PR is updated through `lib/forge-github.sh`; when
+`repo.forge` is not `github` the report prints `forge unsupported` once, and when the task branch has no
+PR it is skipped quietly with `pr: none`. Reporting failures (gh down, no auth) never change the gate
+result and are stored in `report_error`.
+
+The Paseo pipeline stage `full-gate` uses the existing statuses and carries `log` and `key` fields:
+
+| gate state | stage status | reason |
+|---|---|---|
+| `queued` | `pending` | - |
+| `running` | `running` | - |
+| `pass` | `pass` | - |
+| `fail` / `starved` / `died` | `fail` | gate state (`fail`, `starved`, `died`) |
+
+`full-gate` is not in the default `STAGES`; the stage is created only when a gate job is enqueued. A
+pipeline without a gate is unchanged, and old pipeline files without the stage still load.
 
 ## Waiting
 
