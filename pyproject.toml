@@ -391,6 +391,7 @@ exhaustive = true
 exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift", "owns_glob"]
 layers = [
     "cli",
+    "gate",
     "chain | routing | (task) | (review) | (workers)",
     "ports",
     "shared",
