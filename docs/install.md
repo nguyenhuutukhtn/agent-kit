@@ -1,13 +1,59 @@
 # Installing agent-kit
 
-`./install.sh` copies the checkout into `~/.local/share/agent-kit` and `~/.local/bin` (unchanged in V1a). The
-release installer (immutable releases, `uv sync`, pinning, rollback, GC) is V1b, `AK-pkg-release`.
+`./install.sh` installs immutable releases under `${AGENT_KIT_HOME:-~/.local/share/agent-kit}` and refreshes the
+installed commands and compat files from `current`.
+
+## Bootstrap
+
+`install.sh` needs `uv`. It checks `AGENT_KIT_UV`, then `PATH` and `~/.local/bin/uv`. Without `uv` it prints one
+line naming the official installer (`curl -LsSf https://astral.sh/uv/install.sh | sh`) and exits non-zero;
+`--bootstrap-uv` downloads `uv` into `~/.local/bin` explicitly. Then it runs `python -m agentkit.cli.install`.
+
+```sh
+./install.sh
+```
+
+`--venv-from DIR` reuses a checkout venv's Python and the warm uv cache offline (`uv sync --offline --frozen
+--no-dev --no-editable`), and `--offline` uses the warm cache without a development Python. `./install.sh` picks
+`.venv` automatically when that directory exists; tests and Verify use `--venv-from .venv`. Set `AGENT_KIT_BIN_DIR`
+to override the command directory (default `~/.local/bin`).
+
+## Layout
+
+```
+~/.local/share/agent-kit/
+  releases/<git-sha>[-dirty-<hash>]/  immutable copy: agentkit/, bin/, lib/, share/, hooks/,
+                                      test/fake_agent.sh, USER.md, pyproject.toml, uv.lock, venv/
+  current -> releases/<sha>           atomic symlink switch (symlink + rename)
+  lib/                                real compat directory refreshed per file
+  source                              checkout path
+~/.local/bin/agent-*                  plain copies of bin/agent-* refreshed from current
+```
+
+The installer copies the payload to the release's final path, builds `venv/` with
+`uv sync --frozen --no-dev --no-editable`, smokes `python -m agentkit.cli agent-kit --version`, writes `.complete`
+last, switches `current`, refreshes the compat `lib/`, `share/`, `hooks/`, `test/fake_agent.sh`, `USER.md` and the
+compat `agentkit/` copy from `current`, and refreshes `~/.local/bin/agent-*` as plain script copies. A release
+without `.complete` is never selected; a failed smoke leaves `current` and installed commands unchanged, and the
+next install rebuilds that release. Skill links keep pointing at the checkout; the VS Code/Cursor extension copy
+is installed with the old `0.1.0` copy removed, as before.
+
+## Rollback
+
+```sh
+agent-kit rollback [sha]   # default: previous release by install time
+```
+
+`rollback` switches `current` to the named complete release (or the previous one) and refreshes the installed
+commands and compat copies from it. With no other release or an unknown/incomplete sha it exits non-zero with one
+line and changes nothing. A pre-V1b `install.sh` run over a V1b install still works: it overwrites `~/.local/bin`
+with full script copies and refreshes the real compat `lib/` and `agentkit/` directories.
 
 ## Development setup
 
 `pyproject.toml` declares the runtime dependencies (psutil, pathspec, filelock, pydantic, tomlkit) and the dev tool
-group; `uv.lock` pins them with hashes. `uv sync` creates the checkout `.venv` for tests and static tools. The
-installed runtime does not use these dependencies until V1b ships.
+group; `uv.lock` pins them with hashes. `uv sync` creates the checkout `.venv` for tests and static tools; installed
+release venvs carry the runtime dependencies.
 
 ## Coding standards
 

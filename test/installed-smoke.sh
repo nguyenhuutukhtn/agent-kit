@@ -3,13 +3,28 @@
 # Fast smoke (<15 s): install.sh into a temp HOME, import every installed lib/*.py and agentkit module, run --help for every bin/agent-*.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
+HOST_UV="${AGENT_KIT_UV:-$(command -v uv || true)}"
+if [[ -z "$HOST_UV" && -x "$HOME/.local/bin/uv" ]]; then HOST_UV="$HOME/.local/bin/uv"; fi
+if [[ -z "$HOST_UV" && -n "$REAL_HOME" && -x "$REAL_HOME/.local/bin/uv" ]]; then HOST_UV="$REAL_HOME/.local/bin/uv"; fi
+HOST_UV_CACHE="${UV_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/uv}"
+[[ -d "$HOST_UV_CACHE/archive-v0" ]] || HOST_UV_CACHE=""
+if [[ -z "$HOST_UV_CACHE" && -n "$REAL_HOME" && -d "$REAL_HOME/.cache/uv/archive-v0" ]]; then HOST_UV_CACHE="$REAL_HOME/.cache/uv"; fi
+if [[ -d "$HOST_UV_CACHE" ]] && ! python3 -c 'import os, sys; p = sys.argv[1]; sys.exit(0 if os.access(p, os.W_OK) and not (os.statvfs(p).f_flag & os.ST_RDONLY) else 1)' "$HOST_UV_CACHE"; then
+    cp -R "$HOST_UV_CACHE" "$T/uv-cache"; HOST_UV_CACHE="$T/uv-cache"; chmod -R u+w "$HOST_UV_CACHE"
+fi
+if [[ -n "$HOST_UV_CACHE" && -d "$HOST_UV_CACHE" ]]; then export UV_CACHE_DIR="$HOST_UV_CACHE"; fi
 export HOME="$T/home" CODEX_HOME="$T/home/.codex" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_JAIL=off
+export AGENT_KIT_HOME="$HOME/.local/share/agent-kit" AGENT_KIT_BIN_DIR="$HOME/.local/bin" AGENT_KIT_UV="$HOST_UV"
 mkdir -p "$HOME" "$AGENT_RUNS_DIR"
-bash "$HERE/install.sh" >"$T/install.out" 2>&1 || { cat "$T/install.out"; echo "FAIL install.sh"; exit 1; }
+bash "$HERE/install.sh" --venv-from "$HERE/.venv" >"$T/install.out" 2>&1 || { cat "$T/install.out"; echo "FAIL install.sh"; exit 1; }
 KIT="$HOME/.local/share/agent-kit"
 FAIL=0
 fail() { echo "FAIL $*"; FAIL=1; }
 [[ -d $KIT/agentkit && ! -d $KIT/agentkit/tests ]] || fail "installed agentkit package missing or ships tests"
+[[ -d $KIT/lib && ! -L $KIT/lib ]] || fail "compat lib is not a real directory"
+[[ -d $KIT/agentkit && ! -L $KIT/agentkit ]] || fail "compat agentkit is not a real directory"
+[[ -L $KIT/current && -f $KIT/current/.complete && -x $KIT/current/venv/bin/python ]] || fail "release current layout missing"
 # Import every installed module in one interpreter, from the installed copy only (cwd is the temp dir, not the checkout).
 (cd "$T" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$KIT/lib:$KIT" python3 -I -c '
 import importlib, importlib.util, os, pathlib, sys
@@ -46,5 +61,41 @@ for b in sorted(glob.glob(os.path.join(here, "bin", "agent-*"))):
         fails.append("%s --help (exit %d): %s" % (name, p.returncode, p.stdout[:200]))
 print("\n".join("FAIL " + f for f in fails)); sys.exit(1 if fails else 0)
 PYHELP
+# Doctor and orient should resolve the checkout and accept freshly generated wrappers.
+DOCTOR_OUT="$T/doctor.out"; ORIENT_OUT="$T/orient.out"
+git init -q "$T/project" || fail "create doctor fixture"
+(cd "$T/project" && AGENT_KIT_DOCTOR_FETCH=0 "$HOME/.local/bin/agent-kit" doctor >"$DOCTOR_OUT" 2>&1) || true
+(cd "$T/project" && "$HOME/.local/bin/agent-kit" orient >"$ORIENT_OUT" 2>&1) || true
+grep -q '^ok installed bin matches checkout' "$DOCTOR_OUT" || { grep -E 'installed|agent-kit source' "$DOCTOR_OUT"; fail "installed doctor wrapper drift"; }
+if grep -q 'agent-kit source.*not a git checkout\|WARN installed bin copies' "$DOCTOR_OUT"; then fail "installed doctor source"; fi
+grep -q '^== now ==' "$ORIENT_OUT" || fail "installed orient ran"
+if grep -q 'install drift:.*bin' "$ORIENT_OUT"; then fail "installed orient wrapper drift"; fi
+cp "$HOME/.local/bin/agent-status" "$T/status-wrapper"
+printf '# changed\n' >>"$HOME/.local/bin/agent-status"
+(cd "$T/project" && AGENT_KIT_DOCTOR_FETCH=0 "$HOME/.local/bin/agent-kit" doctor >"$DOCTOR_OUT" 2>&1) || true
+(cd "$T/project" && "$HOME/.local/bin/agent-kit" orient >"$ORIENT_OUT" 2>&1) || true
+grep -q '^WARN installed bin copies (1 files) differ' "$DOCTOR_OUT" || fail "doctor detects modified wrapper"
+grep -q 'install drift: 1 files (bin)' "$ORIENT_OUT" || fail "orient detects modified wrapper"
+cp "$T/status-wrapper" "$HOME/.local/bin/agent-status"
+# The pre-release installer must be able to replace wrappers and the real compat lib directory.
+OLD_SOURCE="$T/old-source"; OLD_CONTRACT="$T/old-contract"
+mkdir -p "$OLD_SOURCE" "$OLD_CONTRACT/test" "$T/artifacts"
+for item in bin lib share hooks extension skill test USER.md; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
+cp -R "$HERE/agentkit" "$OLD_SOURCE/agentkit"
+git -C "$HERE" show main:install.sh >"$OLD_SOURCE/install.sh" 2>/dev/null || git -C "$HERE" show origin/main:install.sh >"$OLD_SOURCE/install.sh" || fail "read pre-release installer"
+bash "$OLD_SOURCE/install.sh" >"$T/old-install.out" 2>&1 || fail "pre-release installer over release layout"
+ln -s "$HOME/.local/bin" "$OLD_CONTRACT/bin"
+ln -s "$KIT/lib" "$OLD_CONTRACT/lib"
+ln -s "$KIT/agentkit" "$OLD_CONTRACT/agentkit"
+ln -s "$HERE/test/contract" "$OLD_CONTRACT/test/contract"
+( unset AGENT_KIT_HOME AGENT_KIT_BIN_DIR AGENT_KIT_RELEASE; PATH="$HOME/.local/bin:$PATH" bash "$HERE/test/contract-case.sh" "$T/artifacts" ) >"$T/old-contract.out" 2>&1 || fail "pre-release contract fixtures"
+python3 - "$HERE/test/contract.py" "$T/contract-installed.py" "$KIT" <<'PYCONTRACT'
+import sys
+source, target, share = sys.argv[1:]
+text = open(source, encoding="utf-8").read()
+text = text.replace('"AGENT_KIT_JAIL": "off",', '"AGENT_KIT_SHARE": ' + repr(share) + ', "AGENT_KIT_JAIL": "off",')
+open(target, "w", encoding="utf-8").write(text)
+PYCONTRACT
+PATH="$HOME/.local/bin:$PATH" python3 -I "$T/contract-installed.py" "$OLD_CONTRACT" "$T/artifacts" >>"$T/old-contract.out" 2>&1 || { tail -20 "$T/old-contract.out"; fail "pre-release contract snapshots"; }
 [[ $FAIL -eq 0 ]] && echo "ok installed smoke"
 exit "$FAIL"

@@ -14,10 +14,21 @@ export AGENT_RUN_NETWATCH_INTERVAL=0.02
 export LANG="${LANG:-C.UTF-8}"
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
+HOST_UV="${AGENT_KIT_UV:-$(command -v uv || true)}"
+if [[ -z "$HOST_UV" && -x "$HOME/.local/bin/uv" ]]; then HOST_UV="$HOME/.local/bin/uv"; fi
+if [[ -z "$HOST_UV" && -n "$REAL_HOME" && -x "$REAL_HOME/.local/bin/uv" ]]; then HOST_UV="$REAL_HOME/.local/bin/uv"; fi
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/xdg"
 export XDG_CONFIG_HOME="$T/xdg"
+HOST_UV_CACHE="${UV_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/uv}"
+[[ -d "$HOST_UV_CACHE/archive-v0" ]] || HOST_UV_CACHE=""
+if [[ -z "$HOST_UV_CACHE" && -n "$REAL_HOME" && -d "$REAL_HOME/.cache/uv/archive-v0" ]]; then HOST_UV_CACHE="$REAL_HOME/.cache/uv"; fi
+if [[ -d "$HOST_UV_CACHE" ]] && ! python3 -c 'import os, sys; p = sys.argv[1]; sys.exit(0 if os.access(p, os.W_OK) and not (os.statvfs(p).f_flag & os.ST_RDONLY) else 1)' "$HOST_UV_CACHE"; then
+    cp -R "$HOST_UV_CACHE" "$T/uv-cache"; HOST_UV_CACHE="$T/uv-cache"; chmod -R u+w "$HOST_UV_CACHE"
+fi
+if [[ -n "$HOST_UV_CACHE" && -d "$HOST_UV_CACHE" ]]; then export UV_CACHE_DIR="$HOST_UV_CACHE"; fi
 export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts"  # never see the host's real extra agy accounts
 export AGENT_RUNS_DIR="$T/runs"
 real_user_turn_temp_leaks() { python3 - "$HOME/.agent-runs/user-turn.json" "$T" <<'PY'
@@ -497,8 +508,10 @@ ok "port-stop refuses own ancestor" "$ancestor_status|$ancestor_said|$ancestor_a
 # ---- install.sh: share layout and Remote-SSH extension destination ----
 INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0"
 EXT_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/extension/package.json")"
-env HOME="$INST" CODEX_HOME="$INST/.codex" bash "$HERE/install.sh" >/dev/null 2>&1
+env HOME="$INST" CODEX_HOME="$INST/.codex" AGENT_KIT_HOME="$INST/.local/share/agent-kit" AGENT_KIT_BIN_DIR="$INST/.local/bin" AGENT_KIT_UV="$HOST_UV" bash "$HERE/install.sh" --venv-from "$HERE/.venv" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
+missing_uv=$(env HOME="$INST" AGENT_KIT_UV="$T/no-uv" bash "$HERE/install.sh" 2>&1); missing_status=$?
+ok "install missing uv gives one line" "$missing_status|$(printf '%s\n' "$missing_uv" | wc -l | tr -d ' ')|$(printf '%s\n' "$missing_uv" | grep -c 'curl -LsSf https://astral.sh/uv/install.sh | sh')" "1|1|1"
 prompts_ok=yes
 for prompt in code fix test review; do cmp -s "$HERE/share/prompts/$prompt" "$INST/.local/share/agent-kit/share/prompts/$prompt" || prompts_ok=no; done
 ok "install copies share prompts" "$prompts_ok" "yes"
@@ -509,6 +522,8 @@ ok "install links pm-core skill" "$([[ -L "$INST/.claude/skills/pm-core" ]] && e
 ok "install links codex skills" "$([[ -L "$INST/.codex/skills/pm-core" && -L "$INST/.codex/skills/agent-orchestration" ]] && echo yes || echo no)" "yes"
 ok "install puts extension in vscode-server" "$([[ -f "$INST/.vscode-server/extensions/local.agent-monitor-$EXT_VER/package.json" ]] && echo yes || echo no)" "yes"
 ok "install removes old vscode-server extension" "$([[ -e "$INST/.vscode-server/extensions/local.agent-monitor-0.1.0" ]] && echo yes || echo no)" "no"
+rollback_out=$(env HOME="$INST" AGENT_KIT_HOME="$INST/.local/share/agent-kit" AGENT_KIT_BIN_DIR="$INST/.local/bin" "$INST/.local/bin/agent-kit" rollback 2>&1); rollback_status=$?
+ok "installed rollback without previous fails one line" "$rollback_status|$(printf '%s\n' "$rollback_out" | wc -l | tr -d ' ')|$(printf '%s\n' "$rollback_out" | grep -c '^agent-kit rollback: no previous release$')" "2|1|1"
 
 # ---- doctor: probes allowed CLIs, reports a missing one, and treats claude as optional ----
 DOCTOR_HOME="$T/doctor-home"; DOCTOR_BIN="$T/doctor-bin"
