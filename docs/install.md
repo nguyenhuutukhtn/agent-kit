@@ -1,7 +1,7 @@
 # Installing agent-kit
 
 `./install.sh` installs immutable releases under `${AGENT_KIT_HOME:-~/.local/share/agent-kit}` and refreshes the
-installed commands and compat files from `current`.
+installed commands and compat files from `current`, and prunes unpinned old releases.
 
 ## Bootstrap
 
@@ -27,7 +27,7 @@ to override the command directory (default `~/.local/bin`).
   current -> releases/<sha>           atomic symlink switch (symlink + rename)
   lib/                                real compat directory refreshed per file
   source                              checkout path
-~/.local/bin/agent-*                  generated wrappers (one per registry command) exec current/bin/<cmd>
+~/.local/bin/agent-*                  generated wrappers (one per registry command) pin one release and exec releases/<r>/bin/<cmd>
 ```
 
 The installer copies the payload to the release's final path, builds `venv/` with
@@ -35,13 +35,26 @@ The installer copies the payload to the release's final path, builds `venv/` wit
 last, switches `current`, refreshes the compat `lib/`, `share/`, `hooks/`, `test/fake_agent.sh`, `USER.md` and the
 compat `agentkit/` copy from `current`, and writes `~/.local/bin/agent-*` as generated wrappers from the command
 registry in `agentkit/cli/registry.py`. The registry lists every `bin/agent-*` command; every target is the
-release's own `bin/<cmd>`. Each bash 3.2-safe wrapper resolves the
-install root baked in at install time, refuses a release without `.complete` with a one-line error, exports
-`AGENT_KIT_PYTHON=$root/current/venv/bin/python` and prepends `$root/current/venv/bin` to `PATH`, and directly
-execs `$root/current/bin/<cmd> "$@"` so arguments pass verbatim and process parents are preserved. A release
-without `.complete` is never selected; a failed smoke leaves `current` and installed commands unchanged, and the
-next install rebuilds that release. Skill links keep pointing at the checkout; the VS Code/Cursor extension copy
-is installed with the old `0.1.0` copy removed, as before.
+release's own `bin/<cmd>`. Each bash 3.2-safe wrapper resolves the install root baked in at install time and pins
+one release: when `AGENT_KIT_RELEASE` is unset it resolves `current`, exports `AGENT_KIT_RELEASE=<release>` and runs
+from `releases/<release>` (`bin`, `AGENT_KIT_PYTHON` and `PATH` all from that release); when `AGENT_KIT_RELEASE` is
+set it uses that release if it has `.complete`, otherwise it exits non-zero with
+`agent-kit: release <r> not installed` (it never falls back to `current`). Children inherit `AGENT_KIT_RELEASE`, so
+nested `agent-*` calls keep the same release even after `install.sh` switches `current`. A missing `current/.complete`
+still prints `agent-kit: release incomplete: ...`; a failed smoke leaves `current` and installed commands unchanged,
+and the next install rebuilds that release. Skill links keep pointing at the checkout; the VS Code/Cursor extension
+copy is installed with the old `0.1.0` copy removed, as before.
+
+## Pinning and pruning
+
+`bin/agent-run` and `lib/chain_registry.py` record `release` as an optional field in `run.json` and chain records
+(records without it still load). After switching `current` and writing wrappers, `install.sh` prunes releases that
+are none of: `current`, the release named in `.previous` (the rollback target), or the `release` of a live run
+(status `running` per `lib/runstatus.py`: live pid, not a ghost) or of a chain record in a non-terminal state. The
+live-pin reader is `agentkit/shared/release_pins.py` (it does not import `lib/`). Prune prints each release it
+deletes. Race safety: prune skips releases younger than 10 minutes, so a pin written just after a release is built
+cannot lose its directory; reinstalling a sha that a live run pins keeps that release directory instead of deleting
+or rebuilding it.
 
 ## Python interpreter
 

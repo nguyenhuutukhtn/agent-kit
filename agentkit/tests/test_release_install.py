@@ -44,7 +44,7 @@ def _source(root: Path) -> Path:
     return source
 
 
-def _options(source: Path, root: Path) -> install.InstallOptions:
+def install_options(source: Path, root: Path) -> install.InstallOptions:
     home = root / "home"
     return install.InstallOptions(
         source=source,
@@ -79,7 +79,7 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = _source(root)
-            options = _options(source, root)
+            options = install_options(source, root)
             _write(options.home / ".vscode-server" / "extensions" / "local.agent-monitor-0.1.0" / "old", "old")
             real_skill = options.home / ".claude" / "skills" / "pm-core"
             _write(real_skill / "mine.md", "user data")
@@ -134,7 +134,7 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = _source(root)
-            options = _options(source, root)
+            options = install_options(source, root)
             with _patched_build() as _:
                 first = install.install(options)
             installed_before = (options.bin_dir / "agent-status").read_text(encoding="utf-8")
@@ -163,7 +163,7 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = _source(root)
-            options = _options(source, root)
+            options = install_options(source, root)
             name = install.release_id_for(source)
             stale = options.root / "releases" / name
             _write(stale / "stale.txt", "stale")
@@ -219,9 +219,10 @@ class RegistryTests(unittest.TestCase):
         assert command is not None
         wrapper = registry.render_wrapper(command, "/tmp/agent kit")
         self.assertLessEqual(len(wrapper.splitlines()), 5)
-        self.assertIn('AGENT_KIT_PYTHON="$root/current/venv/bin/python"', wrapper)
-        self.assertIn('PATH="$root/current/venv/bin:$PATH"', wrapper)
-        self.assertIn('exec "$root/current/bin/agent-status" "$@"', wrapper)
+        self.assertIn('AGENT_KIT_RELEASE="$release"', wrapper)
+        self.assertIn('AGENT_KIT_PYTHON="$root/releases/$release/venv/bin/python"', wrapper)
+        self.assertIn('PATH="$root/releases/$release/venv/bin:$PATH"', wrapper)
+        self.assertIn('exec "$root/releases/$release/bin/agent-status" "$@"', wrapper)
         for construct in (",,", "declare -A", "[[ -v", "mapfile"):
             self.assertNotIn(construct, wrapper)
         result = subprocess.run(["bash", "-n"], input=wrapper, text=True, capture_output=True)
@@ -242,7 +243,11 @@ class RegistryTests(unittest.TestCase):
             assert command is not None
             wrapper = Path(tmp) / "bin" / "agent-status"
             _write(wrapper, registry.render_wrapper(command, str(root)), 0o755)
-            env = {key: value for key, value in os.environ.items() if key not in ("AGENT_KIT_HOME", "AGENT_KIT_SOURCE")}
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in ("AGENT_KIT_HOME", "AGENT_KIT_SOURCE", "AGENT_KIT_RELEASE")
+            }
             failed = subprocess.run([str(wrapper)], capture_output=True, text=True, env=env)
             self.assertNotEqual(failed.returncode, 0)
             self.assertEqual(failed.stdout, "")
@@ -265,7 +270,7 @@ class RegistryTests(unittest.TestCase):
             root = Path(tmp)
             source = _source(root)
             _write(source / "bin" / "agent-unregistered", "#!/usr/bin/env bash\nexit 0\n", 0o755)
-            options = _options(source, root)
+            options = install_options(source, root)
             with _patched_build(), self.assertRaisesRegex(install.InstallError, "agent-unregistered"):
                 install.install(options)
 
