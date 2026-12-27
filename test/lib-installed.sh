@@ -49,9 +49,9 @@ installed_layout_use() {
     home="$final/home"
     ready="$home/.local/share/agent-kit/current/.complete"
     mkdir -p "$cache_root" || return 1
-    if [[ ! -f $ready ]]; then
-        local lock="$cache_root/$hash.lock" pid
-        while [[ ! -f $ready ]]; do
+    local lock="$cache_root/$hash.lock" pid
+    if [[ ! -f $ready || -d $lock ]]; then
+        while [[ ! -f $ready || -d $lock ]]; do
             if mkdir "$lock" 2>/dev/null; then
                 printf '%s\n' "$$" >"$lock/pid"
                 if [[ ! -f $ready ]]; then

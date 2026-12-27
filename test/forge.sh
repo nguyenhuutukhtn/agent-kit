@@ -162,6 +162,29 @@ result "done worktree removes merged" test "$wt_done" = 0
 done_merged_ok() { [[ ! -e $WT_PATH && ! -e $RWT/.git/worktrees/"$(basename "$WT_PATH")" && ! -e $RWT/.git/refs/heads/task/W1 && -f $RWT/build/logs/W1.check.txt && $(git -C "$RWT" branch --show-current) == "$main_branch_before" && $(git -C "$RWT" rev-parse HEAD) == "$main_head_before" && -n $(git -C "$RWT" status --porcelain) ]]; }
 result "done worktree leaves main checkout unchanged" done_merged_ok
 
+# Read-only installed-fixture cache inside the worktree must not block removal, and only the worktree is unlocked.
+RC=$(new_repo wt-cache)
+mkdir -p "$RC/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RC/.agent-kit.toml"; printf '# C1\n\n## Goal\nG\n' >"$RC/docs/tasks/C1.md"
+git -C "$RC" add .agent-kit.toml docs/tasks/C1.md; git -C "$RC" commit -qm setup; git -C "$RC" push -q
+(cd "$RC" && agent-task start C1 --worktree >"$T/cache-start.out" 2>"$T/cache-start.err"); cache_start=$?
+WC_PATH="$(dirname "$RC")/$(basename "$RC")-C1"
+mkdir -p "$WC_PATH/build/test-cache/installed/ro"
+printf 'ro\n' >"$WC_PATH/build/test-cache/installed/ro/release.txt"
+printf 'outside\n' >"$RC/build-keep-ro.txt"
+chmod a-w "$WC_PATH/build/test-cache/installed/ro/release.txt" "$WC_PATH/build/test-cache/installed/ro" "$WC_PATH/build/test-cache/installed" "$WC_PATH/build/test-cache" "$RC/build-keep-ro.txt"
+printf 'task work\n' >>"$WC_PATH/file.txt"
+git -C "$WC_PATH" add file.txt; git -C "$WC_PATH" commit -qm work
+git -C "$RC" push -q origin task/C1:main
+(cd "$RC" && agent-task done C1 >"$T/wt-cache.out" 2>"$T/wt-cache.err"); wt_cache=$?
+cache_done_ok() {
+    [[ $cache_start == 0 && $wt_cache == 0 && ! -e $WC_PATH && ! -e $RC/.git/worktrees/"$(basename "$WC_PATH")" ]] &&
+    ! git -C "$RC" show-ref --verify --quiet refs/heads/task/C1 &&
+    ! grep -q 'failed to remove worktree' "$T/wt-cache.err" &&
+    python3 -c 'import os,sys; sys.exit(0 if not os.stat(sys.argv[1]).st_mode & 0o222 else 1)' "$RC/build-keep-ro.txt"
+}
+result "done worktree removes read-only installed-fixture cache" cache_done_ok
+chmod u+w "$RC/build-keep-ro.txt"
+
 # Dirty and unmerged worktrees must remain intact.
 RWD=$(new_repo wt-dirty)
 mkdir -p "$RWD/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RWD/.agent-kit.toml"; printf '# D1\n\n## Goal\nG\n' >"$RWD/docs/tasks/D1.md"
