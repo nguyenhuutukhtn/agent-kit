@@ -143,10 +143,10 @@ touch "$PICK_REPO/pnpm-lock.yaml"
 : >"$PNPM_WARM_LOG"
 (cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" MISE_DATA_DIR="$PICK_DATA" /bin/bash "$HERE/bin/agent-kit" warm pnpm . >/dev/null 2>&1); warm_pnpm11=$?
 ok "warm pnpm11 uses mise-free pick" "$warm_pnpm11:$(cat "$PNPM_WARM_LOG")" "0:fetch --store-dir $PICK_REPO/build/pnpm-store"
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$T/installed-home"; INSTALLED_BIN=$INST_BIN INSTALLED_LIB=$INST_LIB
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
 : >"$CODEX_LOG"
-(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$INSTALLED_BIN:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" AGENT_KIT_LIB="$INSTALLED_LIB" MISE_DATA_DIR="$PICK_DATA" /bin/bash "$INSTALLED_BIN/agent-codex" CACHE-PNPM11-INSTALLED --pnpm prompt >/dev/null 2>&1); installed_pick=$?
+(cd "$PICK_REPO" && env PATH="$PICK_BIN:$FAKE:$INST_BIN:$HERE/bin:/usr/bin:/bin" HOME="$HOME" AGENT_RUNS_DIR="$AGENT_RUNS_DIR" AGENT_KIT_LIB="$INST_LIB" MISE_DATA_DIR="$PICK_DATA" /bin/bash "$INST_BIN/agent-codex" CACHE-PNPM11-INSTALLED --pnpm prompt >/dev/null 2>&1); installed_pick=$?
 installed_argv=$(cat "$CODEX_LOG")
 ok "toolpick installed copy" "$installed_pick:$([[ "$installed_argv" == *"npm_config_store_dir=\"$PICK_REPO/build/pnpm-store\""* ]] && echo yes || echo no)" "0:yes"
 TOOLPICK_SNAPSHOT="$T/toolpick.sh"; cp "$HERE/lib/toolpick.sh" "$TOOLPICK_SNAPSHOT"

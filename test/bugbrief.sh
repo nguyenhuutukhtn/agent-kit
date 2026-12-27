@@ -305,8 +305,8 @@ st=0
 ok "workspace mode dry-run bug prints stub and writes nothing" "$st|$([[ -e $W/docs/tasks/WBUG-DRY.md ]] && echo wrote || echo none)|$(has "$(cat "$T/wdry.out")" "# WBUG-DRY — ")" "0|none|yes"
 
 # ---- Installed-style layout: bin copied without sibling lib/ ----
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$T/inst-home"
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
 st=0
 (cd "$R" && AGENT_KIT_LIB="$INST_LIB" PATH="$T/meegle-bin:$INST_BIN:$BASE_PATH" "$INST_BIN/agent-task" start BUG-INST --dry-run --bug "$URL" >"$T/inst.out" 2>"$T/inst.err") || st=$?
 ok "installed layout runs --bug via AGENT_KIT_LIB" "$st|$(has "$(cat "$T/inst.out")" "# BUG-INST — ")" "0|yes"

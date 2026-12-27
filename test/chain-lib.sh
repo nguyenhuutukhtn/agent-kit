@@ -172,13 +172,14 @@ roles = ["coding", "research", "review", "qc"]
 launch = "agent-opencode {ID} --role coding --minutes {minutes}"
 status = "active"
 TOML
-. "$SOURCE/test/installed-layout.sh"; fake_installed_layout "$T/old-home" "$SOURCE" || exit 1
+. "$SOURCE/test/lib-installed.sh"; installed_layout_copy "$T/old-home" || exit 1
 OLD_KIT=$INST_KIT; OLD_BIN=$INST_BIN
-python3 - "$SOURCE/share/models.toml" "$OLD_KIT/share/models.toml" <<'PYOLD'
+python3 - "$SOURCE/share/models.toml" "$OLD_KIT/current/share/models.toml" "$OLD_KIT/share/models.toml" <<'PYOLD'
 import re, sys
 text = open(sys.argv[1]).read()
 text = re.sub(r'(?ms)^\[model\.opencode-deploy\]\n.*?(?=^\[|\Z)', '', text)
-open(sys.argv[2], 'w').write(text)
+for path in sys.argv[2:]:
+    open(path, 'w').write(text)
 PYOLD
 mkdir -p "$T/worktree" build/tasks
 ( cd "$T/worktree" && git init -q && git config user.email test@example.com && git config user.name test && printf 'workspace base\n' > base-only && printf 'original\n' > tracked && git add tracked base-only && git commit -qm base && git update-ref refs/remotes/origin/dev HEAD && printf 'workspace change\n' >> tracked && git commit -qam change )

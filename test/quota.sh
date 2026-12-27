@@ -171,9 +171,9 @@ p=sys.argv[1]; d=json.load(open(p)); d["five_hour"]["resets_at"]=1; json.dump(d,
 PYTEST
 "$CLI" --pool claude > "$T/rows"
 if [[ $(wc -l < "$T/rows") -eq 2 ]] && grep -q '^claude - 5h 100% -$' "$T/rows" && grep -q '^claude - weekly 59% ' "$T/rows" && ! grep -q 'ago' "$T/rows"; then echo 'ok claude past reset shows 100'; else echo 'FAIL claude past reset shows 100'; FAIL=1; fi
-mkdir -p "$T/installed/bin"
-cp "$CLI" "$T/installed/bin/agent-quota"
-AGENT_KIT_LIB="$HERE/lib" "$T/installed/bin/agent-quota" --pool claude > "$T/rows"
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
+"$INST_BIN/agent-quota" --pool claude > "$T/rows"
 if grep -q '^claude - weekly 59% ' "$T/rows" && ! grep -q 'ago' "$T/rows"; then echo 'ok installed layout claude rows'; else echo 'FAIL installed layout claude rows'; FAIL=1; fi
 python3 - "$AGENT_KIT_CACHE/claude-rate.json" <<'PYTEST'
 import json,sys

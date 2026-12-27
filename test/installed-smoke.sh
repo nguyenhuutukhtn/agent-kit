@@ -2,6 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 # Fast smoke (<15 s): install.sh into a temp HOME, import every installed lib/*.py and agentkit module, run --help for every bin/agent-*.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$HERE/test/lib-installed.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
 HOST_UV="${AGENT_KIT_UV:-$(command -v uv || true)}"
@@ -17,7 +18,7 @@ if [[ -n "$HOST_UV_CACHE" && -d "$HOST_UV_CACHE" ]]; then export UV_CACHE_DIR="$
 export HOME="$T/home" CODEX_HOME="$T/home/.codex" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_JAIL=off
 export AGENT_KIT_HOME="$HOME/.local/share/agent-kit" AGENT_KIT_BIN_DIR="$HOME/.local/bin" AGENT_KIT_UV="$HOST_UV"
 mkdir -p "$HOME" "$AGENT_RUNS_DIR"
-bash "$HERE/install.sh" --venv-from "$HERE/.venv" >"$T/install.out" 2>&1 || { cat "$T/install.out"; echo "FAIL install.sh"; exit 1; }
+installed_layout_copy "$HOME" || { echo "FAIL install.sh"; exit 1; }
 KIT="$HOME/.local/share/agent-kit"
 FAIL=0
 fail() { echo "FAIL $*"; FAIL=1; }

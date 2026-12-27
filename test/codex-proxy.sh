@@ -100,7 +100,7 @@ assert s.connect_ex(('127.0.0.1', int(sys.argv[1]))) != 0
 PYCHECK
 ! grep -q 'secret-test-key' "$ARGV_FILE" "$T/out" "$T/err"
 # Installed layout resolves the proxy from AGENT_KIT_LIB; a failing helper must never run codex.
-. "$HERE/test/installed-layout.sh"; fake_installed_layout "$T/installed-home"
+. "$HERE/test/lib-installed.sh"; installed_layout_copy "$T/installed-home"
 printf '%s\n' 'raise SystemExit(1)' >"$INST_LIB/codex_proxy.py"
 rm -f "$ARGV_FILE" "$ENV_FILE"
 AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-codex" failed --provider p prompt >"$T/out" 2>"$T/err" && exit 1 || result=$?

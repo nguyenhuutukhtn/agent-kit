@@ -13,16 +13,14 @@ if case_wanted 'chain docs brief verify cwd'; then
 reset_case; rm -f build/tasks/task.json; mkdir -p docs/tasks subdir; printf '## Verify\nVerify cwd: subdir\n- pwd -P > "$T/docs-task-cwd"\n' > docs/tasks/brief.md; "$SOURCE/bin/agent-chain" task --brief docs/tasks/brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain docs brief verify cwd'; check test "$code" -eq 0; check test "$(cat "$T/docs-task-cwd")" = "$(cd "$T/repo/subdir" && pwd -P)"; rm -f docs/tasks/brief.md
 fi
 if case_wanted 'chain installed layout finds lib'; then
-# Installed layout: bin/agent-chain is copied to a prefix with no lib/, so the shared parser and
-# safefile must come from AGENT_KIT_LIB (install.sh copies lib/*.py to ~/.local/share/agent-kit/lib).
-reset_case; rm -f build/tasks/task.json; . "$SOURCE/test/installed-layout.sh"; fake_installed_layout "$T/inst-home" "$SOURCE"; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
+# Installed layout: shared parser and safefile come from the installed library.
+reset_case; rm -f build/tasks/task.json; . "$SOURCE/test/lib-installed.sh"; installed_layout_use; AGENT_KIT_SHARE="$SOURCE" AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?; name='chain installed layout finds lib'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 fi
 if case_wanted 'installed layout agent-chain renders code prompt'; then
 reset_case; rm -f build/tasks/task.json
-INST_HOME="$T/installed-home"; rm -rf "$INST_HOME"; mkdir -p "$INST_HOME"
-env HOME="$INST_HOME" CODEX_HOME="$INST_HOME/.codex" bash "$SOURCE/install.sh" >/dev/null 2>&1
-HOME="$INST_HOME" "$INST_HOME/.local/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?
-name='installed layout agent-chain renders code prompt'; check test "$code" -eq 0; check test -f "$INST_HOME/.local/share/agent-kit/share/prompts/code"; check count_is agent-agy 1; check contains build/logs/task.chain.md 'State: READY'
+INST_HOME="$T/installed-home"; rm -rf "$INST_HOME"; . "$SOURCE/test/lib-installed.sh"; installed_layout_copy "$INST_HOME" || exit 1
+HOME="$INST_HOME" "$INST_BIN/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?
+name='installed layout agent-chain renders code prompt'; check test "$code" -eq 0; check test -f "$INST_KIT/share/prompts/code"; check count_is agent-agy 1; check contains build/logs/task.chain.md 'State: READY'
 fi
 if case_wanted 'parallel admission race'; then
 reset_case; rm -f build/tasks/task.json; rm -rf "$AGENT_RUNS_DIR/chains"
