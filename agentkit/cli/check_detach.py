@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 from agentkit.gate import core as gate_core
-from agentkit.shared import procs
+from agentkit.shared import procs, records
 
 Record = dict[str, Any]
 
@@ -64,23 +64,26 @@ def _path(ident: str) -> str:
 
 
 def write(rec: Record) -> None:
+    """Atomically write a check record preserving keys, order, types and unknown extras."""
+    model = rec if isinstance(rec, records.CheckRecord) else records.CheckRecord.from_data(rec)
+    data = model.dump()
     os.makedirs(directory(), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory(), prefix=".tmp-")
     with os.fdopen(fd, "w") as f:
-        json.dump(rec, f)
-    os.replace(tmp, _path(rec["id"]))
+        json.dump(data, f)
+    os.replace(tmp, _path(data["id"]))
 
 
 def read(ident: str) -> Record | None:
     """Record with a running state whose pid is gone reported (and stored) as died."""
     try:
         with open(_path(ident)) as f:
-            data: Any = json.load(f)
+            parsed = records.CheckRecord.parse(f.read())
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
+    if parsed is None:
         return None
-    rec = cast(Record, data)
+    rec = parsed.dump()
     if rec.get("id") != ident:
         return None
     if rec.get("state") == "running" and not _alive(rec.get("pid")):
@@ -192,10 +195,12 @@ def _chain_path(ident: str) -> str:
 def _chain_state(ident: str) -> str | None:
     try:
         with open(_chain_path(ident)) as f:
-            data: Any = json.load(f)
+            parsed = records.ChainRecord.parse(f.read())
     except (OSError, ValueError):
         return None
-    state: Any = cast(dict[str, Any], data).get("state")
+    if parsed is None:
+        return None
+    state = parsed.data.get("state")
     return state if isinstance(state, str) else None
 
 

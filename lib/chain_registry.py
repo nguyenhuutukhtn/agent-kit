@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from brief_lint import header_segment, owns_paths
+from agentkit.shared import records
 from agentkit.shared.paths import overlap
 from agentkit.shared.verdict import parse as parse_verdict
 import models
@@ -92,8 +93,8 @@ def persist_dead(ident, path):
     with record_lock(ident):
         try:
             with open(path, encoding='utf-8') as f:
-                record = json.load(f)
-            if record.get('state') != 'running' or probe(record['pid'], record.get('pid_start')) is not False:
+                record = records.parse_data(records.ChainRecord, f.read())
+            if not record or record.get('state') != 'running' or probe(record['pid'], record.get('pid_start')) is not False:
                 return False
             state = dead_state(record, path)
             record['state'] = state
@@ -124,8 +125,8 @@ def read(path: str, check_live: bool = True, persist_dead: bool = False) -> Any:
 def _read(path: str, check_live: bool = True, persist: bool = False) -> Any:
     try:
         with open(path, encoding='utf-8') as f:
-            record = json.load(f)
-        if check_live and record['state'] == 'running' and probe(record['pid'], record.get('pid_start')) is False:
+            record = records.parse_data(records.ChainRecord, f.read())
+        if record is not None and check_live and record['state'] == 'running' and probe(record['pid'], record.get('pid_start')) is False:
             record['state'] = dead_state(record, path)
             if persist:
                 persist_dead(record['id'], path)
@@ -135,12 +136,13 @@ def _read(path: str, check_live: bool = True, persist: bool = False) -> Any:
 
 
 def write(record):
+    model = record if isinstance(record, records.ChainRecord) else records.ChainRecord.from_data(record)
     os.makedirs(DIRECTORY, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=DIRECTORY, prefix='.chain-')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(record, f)
-        os.replace(temp, os.path.join(DIRECTORY, record['id'] + '.json'))
+            json.dump(model.dump(), f)
+        os.replace(temp, os.path.join(DIRECTORY, model.dump()['id'] + '.json'))
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
