@@ -28,6 +28,20 @@ LIB="$HERE/lib"
 SHARE="$HERE"
 INSTALLED=0
 [[ -d "$SHARE/hooks" ]] || { SHARE="${AGENT_KIT_SHARE:-$KIT}"; INSTALLED=1; }
+KIT_ROOT=$(dirname "$LIB")
+# Run an agentkit module from the kit root, never the current directory's tree.
+agentkit_module() {
+    local root=$1 module=$2
+    shift 2
+    AGENT_KIT_LIB="$LIB" PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" "$AGENT_KIT_PYTHON" -c '
+import runpy, sys
+root, module = sys.argv[1], sys.argv[2]
+sys.path = [entry for entry in sys.path if entry not in ("", ".")]
+sys.path.insert(0, root)
+sys.argv = [module, *sys.argv[3:]]
+runpy.run_module(module, run_name="__main__", alter_sys=True)
+' "$root" "$module" "$@"
+}
 agent_kit_block() {
     cat <<'B'
 <!-- agent-kit -->
@@ -135,7 +149,7 @@ if [[ "${1:-}" == "orient" ]]; then
     if [[ -n $pm_dir && -f $pm_dir/STATUS.md && -r $pm_dir/STATUS.md ]]; then
         now=$(awk '/^## Now[[:space:]]*$/ {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' "$pm_dir/STATUS.md" 2>/dev/null) && printf '%s\n' "$now" || echo 'unavailable: Now section'
     else echo 'unavailable: STATUS.md'; fi
-    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" "$AGENT_KIT_PYTHON" -m agentkit.drift orient 2>/dev/null || true
+    agentkit_module "$KIT_ROOT" agentkit.drift orient 2>/dev/null || true
     printf '== git ==\n'
     if [[ $("$AGENT_KIT_PYTHON" "$LIB/config.py" --root --mode 2>/dev/null) == workspace ]]; then
         if ws_root=$("$AGENT_KIT_PYTHON" "$LIB/config.py" --root 2>/dev/null) && ws_repos=$("$AGENT_KIT_PYTHON" "$LIB/config.py" --workspace-repos 2>/dev/null); then
@@ -197,18 +211,21 @@ fi
 
 if [[ "${1:-}" == "static" ]]; then
     shift
-    PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" exec "$AGENT_KIT_PYTHON" -m agentkit.cli.static_check "$@"
+    agentkit_module "$KIT_ROOT" agentkit.cli.static_check "$@"
+    exit $?
 fi
 if [[ "${1:-}" == "rollback" ]]; then
     shift
-    K="$(dirname "$LIB")"
+    K=$KIT_ROOT
     [[ -d "$K/agentkit" ]] || K="${AGENT_KIT_HOME:-$HOME/.local/share/agent-kit}"
-    PYTHONPATH="$K${PYTHONPATH:+:$PYTHONPATH}" exec "$AGENT_KIT_PYTHON" -m agentkit.cli rollback "$@"
+    agentkit_module "$K" agentkit.cli rollback "$@"
+    exit $?
 fi
 if [[ "${1:-}" == "pm-usage" ]]; then
     shift
     pm_dir=$("$AGENT_KIT_PYTHON" "$LIB/config.py" pm.pm_dir 2>/dev/null) || { echo "agent-kit pm-usage: pm.pm_dir not configured" >&2; exit 2; }
-    PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" exec "$AGENT_KIT_PYTHON" -m agentkit.cli.pm_usage --scorecard "$pm_dir/scorecard.jsonl" "$@"
+    agentkit_module "$KIT_ROOT" agentkit.cli.pm_usage --scorecard "$pm_dir/scorecard.jsonl" "$@"
+    exit $?
 fi
 if [[ "${1:-}" == "config" ]]; then
     shift
@@ -385,7 +402,7 @@ if [[ "${1:-}" == "doctor" ]]; then
     src=${AGENT_KIT_SOURCE:-$(cat "$SHARE/source" 2>/dev/null || echo "$HERE")}
     drift_args=(--source "$src")
     if ((INSTALLED)); then drift_args+=(--bin "$SNAPSHOT_BIN_DIR" --share "$SHARE"); fi
-    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" "$AGENT_KIT_PYTHON" -m agentkit.drift doctor "${drift_args[@]}" 2>/dev/null || true
+    agentkit_module "$KIT_ROOT" agentkit.drift doctor "${drift_args[@]}" 2>/dev/null || true
     if [[ ! -d $src ]]; then
         check info 'agent-kit source' "$src (source missing; re-run install.sh)"
     elif ! git -C "$src" rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then
