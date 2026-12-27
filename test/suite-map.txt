@@ -32,7 +32,7 @@ test/contract-case.sh                contract
 test/unit.sh                        unit
 agentkit/tests/conftest.py          all
 agentkit/tests/test_suites.py       all
-agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback installed-smoke
+agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback agy-accounts agy-edit-only agy-interrupt agy-status installed-smoke
 agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke

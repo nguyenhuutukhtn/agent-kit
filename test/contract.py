@@ -15,7 +15,7 @@ def scrub(text, home, tmp):
     for val, tag in ((home, "<HOME>"), (ROOT, "<REPO>"), (tmp, "<TMP>")):
         text = text.replace(val, tag)
         text = text.replace(os.path.realpath(val), tag)
-    text = re.sub(r"(<REPO>/)?bin/(agent-[\w-]+): line \d+:", r"bin/\2: line N:", text)
+    text = re.sub(r"(?:\S*/)?bin/(agent-[\w-]+): line \d+:", r"bin/\1: line N:", text)
     text = re.sub(r"/tmp/[\w.-]+", "<TMP>", text)
     return text
 
