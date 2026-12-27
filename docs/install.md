@@ -27,13 +27,17 @@ to override the command directory (default `~/.local/bin`).
   current -> releases/<sha>           atomic symlink switch (symlink + rename)
   lib/                                real compat directory refreshed per file
   source                              checkout path
-~/.local/bin/agent-*                  plain copies of bin/agent-* refreshed from current
+~/.local/bin/agent-*                  generated wrappers (one per registry command) exec current/bin/<cmd>
 ```
 
 The installer copies the payload to the release's final path, builds `venv/` with
 `uv sync --frozen --no-dev --no-editable`, smokes `python -m agentkit.cli agent-kit --version`, writes `.complete`
 last, switches `current`, refreshes the compat `lib/`, `share/`, `hooks/`, `test/fake_agent.sh`, `USER.md` and the
-compat `agentkit/` copy from `current`, and refreshes `~/.local/bin/agent-*` as plain script copies. A release
+compat `agentkit/` copy from `current`, and writes `~/.local/bin/agent-*` as generated wrappers from the command
+registry in `agentkit/cli/registry.py`. The registry lists every `bin/agent-*` command; every target is the
+release's own `bin/<cmd>` (no command runs from the release venv yet). Each bash 3.2-safe wrapper resolves the
+install root baked in at install time, refuses a release without `.complete` with a one-line error, and directly
+execs `$root/current/bin/<cmd> "$@"` so arguments pass verbatim and process parents are preserved. A release
 without `.complete` is never selected; a failed smoke leaves `current` and installed commands unchanged, and the
 next install rebuilds that release. Skill links keep pointing at the checkout; the VS Code/Cursor extension copy
 is installed with the old `0.1.0` copy removed, as before.
@@ -44,10 +48,11 @@ is installed with the old `0.1.0` copy removed, as before.
 agent-kit rollback [sha]   # default: previous release by install time
 ```
 
-`rollback` switches `current` to the named complete release (or the previous one) and refreshes the installed
-commands and compat copies from it. With no other release or an unknown/incomplete sha it exits non-zero with one
-line and changes nothing. A pre-V1b `install.sh` run over a V1b install still works: it overwrites `~/.local/bin`
-with full script copies and refreshes the real compat `lib/` and `agentkit/` directories.
+`rollback` switches `current` to the named complete release (or the previous one) and refreshes the compat
+copies from it; the generated wrappers point at `current`, so every installed command follows the rollback
+without a wrapper rewrite. With no other release or an unknown/incomplete sha it exits non-zero with one line and
+changes nothing. A pre-V1b `install.sh` run over a V1b install still works: it overwrites `~/.local/bin` with full
+script copies and refreshes the real compat `lib/` and `agentkit/` directories.
 
 ## Development setup
 

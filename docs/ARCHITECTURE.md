@@ -57,18 +57,21 @@ Installed layout (see `docs/install.md`):
   releases/<git-sha>[-dirty-<hash>]/  immutable release: bin/, lib/, agentkit/, share/, hooks/, venv/, .complete
   current -> releases/<sha>           atomic symlink switch; previous/rollback target
   lib/                                real compat copy refreshed per file from current
-~/.local/bin/agent-*                  plain copies of bin/agent-* refreshed from current
+~/.local/bin/agent-*                  generated wrappers from the command registry exec current/bin/<cmd>
 ```
 
 ## Install, current and rollback
 
 `install.sh` is a bash 3.2 bootstrap that finds `uv` (`AGENT_KIT_UV`, `PATH`, `~/.local/bin/uv`) and runs
 `python -m agentkit.cli.install`. It builds an immutable release (`uv sync --frozen --no-dev --no-editable`),
-smokes it, writes `.complete` last, then switches `current` atomically (symlink + rename) and refreshes the
-installed command copies and compat files from `current`. A release without `.complete` is never selected; a failed
-smoke leaves `current` and installed commands unchanged. `--venv-from .venv` (auto-used when present) and
-`--offline` reuse the warm uv cache offline. `agent-kit rollback [sha]` switches `current` to the named complete
-release or the previous one by install time and refreshes the installed commands and compat files from it.
+smokes it, writes `.complete` last, then switches `current` atomically (symlink + rename) and refreshes the compat
+files from `current`. The command registry in `agentkit/cli/registry.py` lists every `bin/agent-*` command; the
+installer writes `~/.local/bin/agent-*` as bash 3.2-safe wrappers that resolve the baked install root, refuse a
+release without `.complete`, and directly `exec "$root/current/bin/<cmd>" "$@"` (every target is the release's own
+`bin/<cmd>`; args pass verbatim). A release without `.complete` is never selected; a failed smoke leaves `current`
+and installed commands unchanged. `--venv-from .venv` (auto-used when present) and `--offline` reuse the warm uv
+cache offline. `agent-kit rollback [sha]` switches `current` to the named complete release or the previous one by
+install time and refreshes the compat files from it; the wrappers follow `current` without being rewritten.
 Skill links and extension copies stay as before; a pre-V1b `install.sh` over the new layout still works because
 the compat `lib/` and `agentkit/` directories are real directories.
 

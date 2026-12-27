@@ -6,13 +6,14 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import patch
 
-from agentkit.cli import install, rollback
+from agentkit.cli import install, registry, rollback
 
 
 def _write(path: Path, text: str, mode: int = 0o644) -> None:
@@ -29,7 +30,7 @@ def _source(root: Path) -> Path:
     source = root / "source"
     _write(source / "agentkit" / "__init__.py", '"""agentkit."""\n')
     _write(source / "agentkit" / "tests" / "test_x.py", "x = 1\n")
-    _write(source / "bin" / "agent-one", "#!/usr/bin/env bash\necho one\n", 0o755)
+    _write(source / "bin" / "agent-status", "#!/usr/bin/env bash\necho one\n", 0o755)
     _write(source / "lib" / "a.py", "VALUE = 'one'\n")
     _write(source / "share" / "prompts" / "code", "code prompt\n")
     _write(source / "hooks" / "h.sh", "#!/bin/sh\n", 0o755)
@@ -58,7 +59,7 @@ def _options(source: Path, root: Path) -> install.InstallOptions:
 
 def _complete_release(root: Path, name: str, value: str, mtime: int) -> Path:
     release = root / "releases" / name
-    _write(release / "bin" / "agent-one", f"#!/usr/bin/env bash\necho {value}\n", 0o755)
+    _write(release / "bin" / "agent-status", f"#!/usr/bin/env bash\necho {value}\n", 0o755)
     _write(release / "lib" / "a.py", f"VALUE = {value!r}\n")
     _write(release / "share" / "prompts" / "code", f"prompt {value}\n")
     _write(release / "agentkit" / "__init__.py", f'"""agentkit {value}."""\n')
@@ -89,14 +90,21 @@ class InstallTests(unittest.TestCase):
             self.assertTrue((release / ".complete").is_file())
             self.assertTrue((release / "venv" / "bin" / "python").is_file())
             self.assertFalse((release / "agentkit" / "tests").exists())
-            for item in ("bin/agent-one", "lib/a.py", "share/prompts/code", "hooks/h.sh", "USER.md"):
+            for item in ("bin/agent-status", "lib/a.py", "share/prompts/code", "hooks/h.sh", "USER.md"):
                 self.assertTrue((release / item).is_file(), item)
             self.assertEqual(os.readlink(options.root / "current"), f"releases/{name}")
+            command = registry.find_command("agent-status")
+            self.assertIsNotNone(command)
+            assert command is not None
             self.assertEqual(
-                (options.bin_dir / "agent-one").read_text(encoding="utf-8"),
-                (source / "bin" / "agent-one").read_text(encoding="utf-8"),
+                (options.bin_dir / "agent-status").read_text(encoding="utf-8"),
+                registry.render_wrapper(command, str(options.root)),
             )
-            self.assertTrue(os.access(options.bin_dir / "agent-one", os.X_OK))
+            self.assertNotEqual(
+                (options.bin_dir / "agent-status").read_text(encoding="utf-8"),
+                (source / "bin" / "agent-status").read_text(encoding="utf-8"),
+            )
+            self.assertTrue(os.access(options.bin_dir / "agent-status", os.X_OK))
             compat = options.root / "lib" / "a.py"
             self.assertTrue(compat.is_file())
             self.assertFalse((options.root / "lib").is_symlink())
@@ -129,9 +137,9 @@ class InstallTests(unittest.TestCase):
             options = _options(source, root)
             with _patched_build() as _:
                 first = install.install(options)
-            installed_before = (options.bin_dir / "agent-one").read_text(encoding="utf-8")
+            installed_before = (options.bin_dir / "agent-status").read_text(encoding="utf-8")
             compat_before = (options.root / "lib" / "a.py").read_text(encoding="utf-8")
-            _write(source / "bin" / "agent-one", "#!/usr/bin/env bash\necho two\n", 0o755)
+            _write(source / "bin" / "agent-status", "#!/usr/bin/env bash\necho two\n", 0o755)
             _write(source / "lib" / "a.py", "VALUE = 'two'\n")
             second = install.release_id_for(source)
             self.assertNotEqual(first, second)
@@ -142,7 +150,7 @@ class InstallTests(unittest.TestCase):
             ):
                 install.install(options)
             self.assertEqual(install.current_release(options.root), first)
-            self.assertEqual((options.bin_dir / "agent-one").read_text(encoding="utf-8"), installed_before)
+            self.assertEqual((options.bin_dir / "agent-status").read_text(encoding="utf-8"), installed_before)
             self.assertEqual((options.root / "lib" / "a.py").read_text(encoding="utf-8"), compat_before)
             self.assertFalse((options.root / "releases" / second / ".complete").exists())
             with _patched_build() as _:
@@ -184,6 +192,82 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(os.readlink(link), str(source / "skill" / "pm-core"))
 
 
+class RegistryTests(unittest.TestCase):
+    def test_registry_lists_every_bin_command(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        names = sorted(path.name for path in (repo / "bin").glob("agent-*") if path.is_file())
+        self.assertEqual(names, sorted(command.name for command in registry.COMMANDS))
+        self.assertEqual(registry.missing_commands(repo / "bin"), [])
+
+    def test_missing_commands_reports_unregistered_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp)
+            _write(bin_dir / "agent-status", "x", 0o755)
+            _write(bin_dir / "agent-extra", "x", 0o755)
+            self.assertEqual(registry.missing_commands(bin_dir), ["agent-extra"])
+
+    def test_written_wrapper_matches_registry_template(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install.write_wrappers(root / "bin", root)
+            for name, template in registry.render_wrappers(str(root)).items():
+                self.assertEqual((root / "bin" / name).read_text(encoding="utf-8"), template)
+
+    def test_wrapper_is_bash32_safe_and_short(self) -> None:
+        command = registry.find_command("agent-status")
+        self.assertIsNotNone(command)
+        assert command is not None
+        wrapper = registry.render_wrapper(command, "/tmp/agent kit")
+        self.assertLessEqual(len(wrapper.splitlines()), 5)
+        self.assertIn('exec "$root/current/bin/agent-status" "$@"', wrapper)
+        for construct in (",,", "declare -A", "[[ -v", "mapfile"):
+            self.assertNotIn(construct, wrapper)
+        result = subprocess.run(["bash", "-n"], input=wrapper, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_wrapper_refuses_incomplete_release_and_passes_args_verbatim(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            release = root / "releases" / "a"
+            _write(
+                release / "bin" / "agent-status",
+                '#!/usr/bin/env bash\nprintf "ppid=%s\\n" "$PPID"\nprintf "<%s>\\n" "$@"\n',
+                0o755,
+            )
+            os.symlink("releases/a", root / "current")
+            command = registry.find_command("agent-status")
+            self.assertIsNotNone(command)
+            assert command is not None
+            wrapper = Path(tmp) / "bin" / "agent-status"
+            _write(wrapper, registry.render_wrapper(command, str(root)), 0o755)
+            env = {key: value for key, value in os.environ.items() if key not in ("AGENT_KIT_HOME", "AGENT_KIT_SOURCE")}
+            failed = subprocess.run([str(wrapper)], capture_output=True, text=True, env=env)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(failed.stdout, "")
+            self.assertEqual(len(failed.stderr.splitlines()), 1)
+            _write(release / ".complete", "a\n")
+            result = subprocess.run(
+                [str(wrapper), "", "a b", "--jail-probe", "x", "y"],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [f"ppid={os.getpid()}", "<>", "<a b>", "<--jail-probe>", "<x>", "<y>"],
+            )
+
+    def test_install_fails_when_bin_command_is_missing_from_registry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _source(root)
+            _write(source / "bin" / "agent-unregistered", "#!/usr/bin/env bash\nexit 0\n", 0o755)
+            options = _options(source, root)
+            with _patched_build(), self.assertRaisesRegex(install.InstallError, "agent-unregistered"):
+                install.install(options)
+
+
 class RollbackTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -199,7 +283,13 @@ class RollbackTests(unittest.TestCase):
         self.assertEqual(rollback.rollback(self.root, self.bin_dir), "b")
         self.assertEqual(os.readlink(self.root / "current"), "releases/b")
         self.assertEqual((self.root / "lib" / "a.py").read_text(encoding="utf-8"), "VALUE = 'b'\n")
-        self.assertEqual((self.bin_dir / "agent-one").read_text(encoding="utf-8"), "#!/usr/bin/env bash\necho b\n")
+        command = registry.find_command("agent-status")
+        self.assertIsNotNone(command)
+        assert command is not None
+        self.assertEqual(
+            (self.bin_dir / "agent-status").read_text(encoding="utf-8"),
+            registry.render_wrapper(command, str(self.root)),
+        )
         self.assertEqual(install.read_previous(self.root), "c")
         self.assertEqual(rollback.rollback(self.root, self.bin_dir), "c")
         self.assertEqual(os.readlink(self.root / "current"), "releases/c")
@@ -208,6 +298,20 @@ class RollbackTests(unittest.TestCase):
         self.assertEqual((self.root / "share" / "prompts" / "code").read_text(encoding="utf-8"), "prompt a\n")
         self.assertEqual((self.root / "agentkit" / "__init__.py").read_text(encoding="utf-8"), '"""agentkit a."""\n')
         self.assertEqual(install.read_previous(self.root), "c")
+
+    def test_rollback_switches_current_without_rewriting_wrappers(self) -> None:
+        _complete_release(self.root, "a", "a", 100)
+        _complete_release(self.root, "b", "b", 200)
+        os.symlink("releases/b", self.root / "current")
+        install.write_wrappers(self.bin_dir, self.root)
+        wrapper = self.bin_dir / "agent-status"
+        before = (wrapper.stat().st_ino, wrapper.stat().st_mtime_ns)
+        self.assertEqual(rollback.rollback(self.root, self.bin_dir), "a")
+        after = (wrapper.stat().st_ino, wrapper.stat().st_mtime_ns)
+        self.assertEqual(before, after)
+        result = subprocess.run([str(wrapper)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "a\n")
 
     def test_rollback_default_prefers_previous_record(self) -> None:
         _complete_release(self.root, "a", "a", 100)
@@ -221,7 +325,7 @@ class RollbackTests(unittest.TestCase):
     def test_rollback_never_selects_incomplete_release(self) -> None:
         _complete_release(self.root, "a", "a", 100)
         incomplete = self.root / "releases" / "b"
-        _write(incomplete / "bin" / "agent-one", "partial\n")
+        _write(incomplete / "bin" / "agent-status", "partial\n")
         os.utime(incomplete, (500, 500))
         os.symlink("releases/a", self.root / "current")
         with self.assertRaises(install.InstallError):

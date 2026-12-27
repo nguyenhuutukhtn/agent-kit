@@ -510,6 +510,8 @@ INST="$T/install-home"; mkdir -p "$INST/.vscode-server/extensions/local.agent-mo
 EXT_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/extension/package.json")"
 env HOME="$INST" CODEX_HOME="$INST/.codex" AGENT_KIT_HOME="$INST/.local/share/agent-kit" AGENT_KIT_BIN_DIR="$INST/.local/bin" AGENT_KIT_UV="$HOST_UV" bash "$HERE/install.sh" --venv-from "$HERE/.venv" >/dev/null 2>&1
 ok "install.sh exits 0" "$?" "0"
+wrapper_count=$(grep -lF 'exec "$root/current/bin/' "$INST/.local/bin"/agent-* 2>/dev/null | wc -l | tr -d ' ')
+ok "install writes wrappers" "$wrapper_count|$(ls "$INST/.local/bin"/agent-* 2>/dev/null | wc -l | tr -d ' ')" "$(ls "$HERE"/bin/agent-* | wc -l | tr -d ' ')|$(ls "$HERE"/bin/agent-* | wc -l | tr -d ' ')"
 missing_uv=$(env HOME="$INST" AGENT_KIT_UV="$T/no-uv" bash "$HERE/install.sh" 2>&1); missing_status=$?
 ok "install missing uv gives one line" "$missing_status|$(printf '%s\n' "$missing_uv" | wc -l | tr -d ' ')|$(printf '%s\n' "$missing_uv" | grep -c 'curl -LsSf https://astral.sh/uv/install.sh | sh')" "1|1|1"
 prompts_ok=yes

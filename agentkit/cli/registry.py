@@ -1,0 +1,70 @@
+"""Command registry: one entry per ``bin/agent-*`` wrapper written by the installer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Command:
+    name: str
+
+
+COMMANDS: tuple[Command, ...] = (
+    Command("agent-agy"),
+    Command("agent-answer"),
+    Command("agent-ask"),
+    Command("agent-asking"),
+    Command("agent-brief"),
+    Command("agent-chain"),
+    Command("agent-claude"),
+    Command("agent-codex"),
+    Command("agent-deepseek"),
+    Command("agent-fake"),
+    Command("agent-glm"),
+    Command("agent-kit"),
+    Command("agent-netcheck"),
+    Command("agent-notify"),
+    Command("agent-opencode"),
+    Command("agent-port-stop"),
+    Command("agent-quota"),
+    Command("agent-qwen"),
+    Command("agent-review"),
+    Command("agent-route"),
+    Command("agent-run"),
+    Command("agent-status"),
+    Command("agent-stop"),
+    Command("agent-task"),
+    Command("agent-tell"),
+    Command("agent-wait"),
+    Command("agent-watch"),
+)
+
+
+def find_command(name: str) -> Command | None:
+    return next((command for command in COMMANDS if command.name == name), None)
+
+
+def _shell_double_quote(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+
+
+def render_wrapper(command: Command, root: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        f'root="${{AGENT_KIT_HOME:-{_shell_double_quote(root)}}}"\n'
+        '[ -f "$root/current/.complete" ] || { echo "agent-kit: release incomplete: $root/current" >&2; exit 1; }\n'
+        'if [ -z "${AGENT_KIT_SOURCE:-}" ] && [ -f "$root/source" ]; then '
+        'IFS= read -r AGENT_KIT_SOURCE < "$root/source"; export AGENT_KIT_SOURCE; fi\n'
+        f'export AGENT_KIT_HOME="$root"; exec "$root/current/bin/{command.name}" "$@"\n'
+    )
+
+
+def render_wrappers(root: str) -> dict[str, str]:
+    return {command.name: render_wrapper(command, root) for command in COMMANDS}
+
+
+def missing_commands(bin_dir: Path) -> list[str]:
+    existing = {path.name for path in bin_dir.glob("agent-*") if path.is_file()}
+    return sorted(existing - {command.name for command in COMMANDS})

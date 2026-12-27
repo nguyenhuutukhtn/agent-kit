@@ -25,6 +25,20 @@ fail() { echo "FAIL $*"; FAIL=1; }
 [[ -d $KIT/lib && ! -L $KIT/lib ]] || fail "compat lib is not a real directory"
 [[ -d $KIT/agentkit && ! -L $KIT/agentkit ]] || fail "compat agentkit is not a real directory"
 [[ -L $KIT/current && -f $KIT/current/.complete && -x $KIT/current/venv/bin/python ]] || fail "release current layout missing"
+for f in "$AGENT_KIT_BIN_DIR"/agent-*; do
+    name=${f##*/}
+    cmp -s "$f" "$HERE/bin/$name" && fail "$name is a plain copy, not a wrapper"
+    bash -n "$f" || fail "$name bash -n"
+    grep -qF 'exec "$root/current/bin/'"$name"'" "$@"' "$f" || fail "$name wrapper exec missing"
+    if grep -Eq '(\$\{[A-Za-z_][A-Za-z0-9_]*,,\}|declare -A|\[\[ -v|mapfile)' "$f"; then fail "$name bash-4 construct"; fi
+    [[ $(wc -l < "$f" | tr -d ' ') -le 5 ]] || fail "$name wrapper too long"
+done
+complete="$KIT/current/.complete"
+mv "$complete" "$complete.hold"
+incomplete_out=$("$AGENT_KIT_BIN_DIR/agent-status" 2>&1); incomplete_status=$?
+mv "$complete.hold" "$complete"
+[[ $incomplete_status -ne 0 && $(printf '%s\n' "$incomplete_out" | wc -l | tr -d ' ') -eq 1 ]] || fail "wrapper accepts release without .complete"
+grep -q '^agent-kit: release incomplete:' <<<"$incomplete_out" || fail "wrapper incomplete error line"
 # Import every installed module in one interpreter, from the installed copy only (cwd is the temp dir, not the checkout).
 (cd "$T" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$KIT/lib:$KIT" python3 -I -c '
 import importlib, importlib.util, os, pathlib, sys
@@ -80,10 +94,10 @@ cp "$T/status-wrapper" "$HOME/.local/bin/agent-status"
 # The pre-release installer must be able to replace wrappers and the real compat lib directory.
 OLD_SOURCE="$T/old-source"; OLD_CONTRACT="$T/old-contract"
 mkdir -p "$OLD_SOURCE" "$OLD_CONTRACT/test" "$T/artifacts"
-for item in bin lib share hooks extension skill test USER.md; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
-cp -R "$HERE/agentkit" "$OLD_SOURCE/agentkit"
+for item in bin lib share hooks extension skill test USER.md pyproject.toml uv.lock .venv; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
 git -C "$HERE" show main:install.sh >"$OLD_SOURCE/install.sh" 2>/dev/null || git -C "$HERE" show origin/main:install.sh >"$OLD_SOURCE/install.sh" || fail "read pre-release installer"
-bash "$OLD_SOURCE/install.sh" >"$T/old-install.out" 2>&1 || fail "pre-release installer over release layout"
+git -C "$HERE" archive main agentkit 2>/dev/null | tar -x -C "$OLD_SOURCE" || fail "read pre-release agentkit package"
+(cd "$OLD_SOURCE" && bash "$OLD_SOURCE/install.sh") >"$T/old-install.out" 2>&1 || fail "pre-release installer over release layout"
 ln -s "$HOME/.local/bin" "$OLD_CONTRACT/bin"
 ln -s "$KIT/lib" "$OLD_CONTRACT/lib"
 ln -s "$KIT/agentkit" "$OLD_CONTRACT/agentkit"

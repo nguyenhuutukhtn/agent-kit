@@ -6,18 +6,21 @@ Drift = a checkout file that is missing, differs or is unreadable in the install
 import argparse
 import os
 import sys
+from collections.abc import Iterator
+
+from agentkit.cli.registry import find_command, render_wrapper
 
 AREAS = ("bin", "lib", "agentkit", "share", "hooks", "USER.md")
 
 
-def _walk(root):
+def _walk(root: str) -> Iterator[str]:
     for base, dirs, files in os.walk(root):
         dirs.sort()
         for name in sorted(files):
             yield os.path.relpath(os.path.join(base, name), root)
 
 
-def _wanted(area, rel):
+def _wanted(area: str, rel: str) -> bool:
     name = os.path.basename(rel)
     if area == "bin":
         return name.startswith("agent-") and os.sep not in rel
@@ -28,7 +31,7 @@ def _wanted(area, rel):
     return True
 
 
-def read_source(share_dir):
+def read_source(share_dir: str) -> str:
     """Checkout path from AGENT_KIT_SOURCE or <share_dir>/source; '' when unknown."""
     src = os.environ.get("AGENT_KIT_SOURCE", "")
     if src:
@@ -40,7 +43,7 @@ def read_source(share_dir):
         return ""
 
 
-def _layout(source, bin_dir, share_dir):
+def _layout(source: str, bin_dir: str, share_dir: str) -> dict[str, tuple[str, str]]:
     """area -> (source dir, installed dir) for directory areas."""
     return {
         "bin": (os.path.join(source, "bin"), bin_dir),
@@ -51,7 +54,7 @@ def _layout(source, bin_dir, share_dir):
     }
 
 
-def _compare(src, dst):
+def _compare(src: str, dst: str) -> str:
     if not os.path.isfile(dst):
         return "missing"
     try:
@@ -61,15 +64,33 @@ def _compare(src, dst):
         return "unreadable"
 
 
-def check(source, bin_dir, share_dir):
+def _compare_wrapper(command_name: str, src: str, dst: str, root: str) -> str:
+    """Compare an installed bin/ entry with the wrapper rendered by the registry."""
+    command = find_command(command_name)
+    if command is None:
+        return _compare(src, dst)
+    if not os.path.isfile(dst):
+        return "missing"
+    try:
+        with open(dst, encoding="utf-8") as wrapper:
+            return "" if wrapper.read() == render_wrapper(command, root) else "differs"
+    except OSError:
+        return "unreadable"
+
+
+def check(source: str, bin_dir: str, share_dir: str) -> dict[str, list[tuple[str, str]]]:
     """Return {area: [(relpath, status)]} for every area; empty lists mean clean."""
-    result = {a: [] for a in AREAS}
+    result: dict[str, list[tuple[str, str]]] = {a: [] for a in AREAS}
     for area, (sdir, idir) in _layout(source, bin_dir, share_dir).items():
         if not os.path.isdir(sdir):
             continue
         for rel in _walk(sdir):
             if _wanted(area, rel):
-                status = _compare(os.path.join(sdir, rel), os.path.join(idir, rel))
+                src, dst = os.path.join(sdir, rel), os.path.join(idir, rel)
+                if area == "bin":
+                    status = _compare_wrapper(os.path.basename(rel), src, dst, share_dir)
+                else:
+                    status = _compare(src, dst)
                 if status:
                     result[area].append((rel, status))
     user = os.path.join(source, "USER.md")
@@ -80,12 +101,13 @@ def check(source, bin_dir, share_dir):
     return result
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="agentkit.drift")
     p.add_argument("mode", choices=("doctor", "orient"))
     p.add_argument("--source", default="")
-    p.add_argument("--bin", default=os.path.expanduser("~/.local/bin"))
-    p.add_argument("--share", default=os.path.expanduser("~/.local/share/agent-kit"))
+    p.add_argument("--bin", default=os.environ.get("AGENT_KIT_BIN_DIR") or os.path.expanduser("~/.local/bin"))
+    default_share = os.environ.get("AGENT_KIT_HOME") or os.path.expanduser("~/.local/share/agent-kit")
+    p.add_argument("--share", default=default_share)
     p.add_argument("--verbose", action="store_true", help="doctor: also list drifted files")
     a = p.parse_args(argv)
     source = a.source or read_source(a.share)
