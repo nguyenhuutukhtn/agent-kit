@@ -3,9 +3,12 @@
 Field names are frozen by test/contract/json/CT.run.json.txt; launchers read them through this module instead of
 ad-hoc json parsing.
 """
+
 import json
 import os
 from dataclasses import dataclass, field
+
+from agentkit.shared import records
 
 # Always present (contract snapshot), then the optional fields launchers and agent-run add.
 CORE_FIELDS = ("agent", "capMinutes", "cwd", "ended", "id", "log", "pid", "runner", "started", "status")
@@ -25,7 +28,10 @@ class RunRecord:
             value = json.loads(text)
         except ValueError:
             return cls()
-        return cls(value) if isinstance(value, dict) else cls()
+        if not isinstance(value, dict):
+            return cls()
+        model = records.RunRecord.from_data(value)
+        return cls(model.dump())
 
     def text(self, key):
         """String form of a str or int field (bool excluded); '' for anything else."""

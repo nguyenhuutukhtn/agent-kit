@@ -1,0 +1,16 @@
+{
+  "description": "<runs>/checks/<ID>.json written by agentkit/cli/check_detach.py.",
+  "properties": {
+    "finished": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"Finished"},
+    "id": {"title":"Id","type":"string"},
+    "log": {"title":"Log","type":"string"},
+    "pid": {"title":"Pid","type":"integer"},
+    "pr_url": {"anyOf":[{"type":"string"},{"type":"null"}],"title":"Pr Url"},
+    "repo": {"title":"Repo","type":"string"},
+    "started": {"title":"Started","type":"string"},
+    "state": {"title":"State","type":"string"}
+  },
+  "required": ["id","repo","state","pid","started","finished","log","pr_url"],
+  "title": "CheckRecord",
+  "type": "object"
+}
