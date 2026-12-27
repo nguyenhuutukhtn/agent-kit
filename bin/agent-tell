@@ -9,6 +9,7 @@ ID="${1:?usage: agent-tell <ID> <msg...>}"; shift
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-tell: cannot resolve run root" >&2; exit 2; fi
+. "${RUN_ROOT%/*}/python.sh"
 ROOT="$(agent_run_root "$ID")"
 [[ -n "$ROOT" ]] || { echo "agent-tell: cannot resolve run root" >&2; exit 2; }
-printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.inbox" && echo sent
+printf "%s\n" "$*" | "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" append "$ID.inbox" && echo sent

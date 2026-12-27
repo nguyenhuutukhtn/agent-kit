@@ -153,7 +153,7 @@ PYWRAPPER
 chmod +x "$T/probe-bin/python3"
 for result in fail unexpected; do
     status=0
-    PATH="$HERE/bin:$T/probe-bin:$PATH" PROBE_RESULT=$result agent-kit doctor >"$T/doctor" 2>"$T/doctor-err" || status=$?
+    PATH="$HERE/bin:$T/probe-bin:$PATH" PROBE_RESULT=$result AGENT_KIT_PYTHON="$T/probe-bin/python3" agent-kit doctor >"$T/doctor" 2>"$T/doctor-err" || status=$?
     [[ $status == "$current_status" ]]
     [[ $(grep -c ' AGENTS.md block ' "$T/doctor") == 1 ]]
     grep -Fxq 'WARN AGENTS.md block unknown probe result' "$T/doctor"

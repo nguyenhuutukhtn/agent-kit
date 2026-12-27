@@ -85,7 +85,7 @@ if [[ ! -e "$T/asked-once" ]]; then
 fi
 HOOK
 export CODER_HOOK="$T/ask-hook"
-"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/held.out" 2>&1 &
+AGENT_KIT_PYTHON="$T/bin/python3" "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/held.out" 2>&1 &
 hpid=$!
 wait_for 60 chain_phase_is held
 : > "$T/qtick"

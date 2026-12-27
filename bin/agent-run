@@ -6,23 +6,24 @@
 # Registry: ${AGENT_RUNS_DIR:-~/.agent-runs}/<ID>.run.json. Logs: <resolved root>/build/logs/<ID>.{log,killed,...}
 # The registry also records model/effort/capMinutes/provider/launcher so the Office can show the run at a glance.
 set -uo pipefail
-SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+resolve_script() { local p=$1 hops=0 target; if [[ $p != /* ]]; then if [[ $p == */* ]]; then p=$PWD/$p; else p=$(command -v -- "$p" 2>/dev/null || printf '%s' "$PWD/$p"); fi; fi; while [[ -L $p ]]; do hops=$((hops + 1)); if ((hops > 40)); then echo "agent-run: too many symlink hops resolving $p" >&2; exit 2; fi; target=$(readlink "$p") || break; case $target in /*) p=$target ;; *) p=$(dirname "$p")/$target ;; esac; done; printf '%s' "$p"; }
+run_script=$(resolve_script "${BASH_SOURCE[0]}") || exit 2; SCRIPT_ROOT=$(cd -P "$(dirname "$run_script")/.." && pwd)
 RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
-[[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-CHAIN_LIB=$(python3 -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))), "lib"))' "${BASH_SOURCE[0]}")
+[[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"; . "$RUNSTATUS_LIB/python.sh"
+CHAIN_LIB=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))), "lib"))' "${BASH_SOURCE[0]}")
 [[ -f "$CHAIN_LIB/chain_registry.py" ]] || CHAIN_LIB="$RUNSTATUS_LIB"
 
 JAIL_LIB="$RUNSTATUS_LIB/jail.py"
 if [[ "${1:-}" == --jail-probe ]]; then
     [[ $# -eq 1 ]] || exit 2
-    python3 "$JAIL_LIB" probe
+    "$AGENT_KIT_PYTHON" "$JAIL_LIB" probe
     exit $?
 fi
 
 # Open build/logs before the shell continuation starts, then inherit the trusted
 # descriptor as fd 9. This avoids validating a path and reopening it later.
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then
-    exec python3 - "$0" "$@" <<'PY'
+    exec "$AGENT_KIT_PYTHON" - "$0" "$@" <<'PY'
 import os
 import stat
 import subprocess
@@ -139,7 +140,7 @@ USAGE="usage: agent-run <ID> [--append] [--jail] [--role coding|review|qc|resear
 ID="${1:?$USAGE}"
 shift
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
-python3 "$CHAIN_LIB/chain_registry.py" owner "$ID"
+"$AGENT_KIT_PYTHON" "$CHAIN_LIB/chain_registry.py" owner "$ID"
 owner_status=$?
 if [[ $owner_status -ne 0 ]]; then
     if [[ $owner_status -eq 3 ]]; then exit 75; fi
@@ -161,7 +162,7 @@ HOLDER="${AGENT_RUN_HOLDER:-}"; unset AGENT_RUN_HOLDER
 RECORD_EXTRA=""
 RECORD_EXTRA_INPUT="${AGENT_RUN_RECORD_EXTRA:-}"; unset AGENT_RUN_RECORD_EXTRA
 if [[ -n "$RECORD_EXTRA_INPUT" ]]; then
-    RECORD_EXTRA="$(python3 - "$RECORD_EXTRA_INPUT" <<'PYEXTRA'
+    RECORD_EXTRA="$("$AGENT_KIT_PYTHON" - "$RECORD_EXTRA_INPUT" <<'PYEXTRA'
 import json, sys
 try:
     obj = json.loads(sys.argv[1])
@@ -206,7 +207,7 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 # Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
 # explicit, so they read them from the registry and pass real values down to the worker.
 if [[ -n "$APPEND" ]]; then
-    carried="$(python3 - "$RUNS/$ID.run.json" "$ID" "$CWD" <<'PY'
+    carried="$("$AGENT_KIT_PYTHON" - "$RUNS/$ID.run.json" "$ID" "$CWD" <<'PY'
 import glob, json, os, sys
 record = None
 try:
@@ -253,10 +254,10 @@ fi
 JAIL_ACTIVE=false
 JAIL_REASON=not-requested
 if [[ -n "$JAIL_REQUEST" ]]; then
-    JAIL_MODE=$(python3 "$JAIL_LIB" mode --root "$CWD") || exit 2
+    JAIL_MODE=$("$AGENT_KIT_PYTHON" "$JAIL_LIB" mode --root "$CWD") || exit 2
     JAIL_REASON=off
     if [[ "$JAIL_MODE" != off ]]; then
-        JAIL_PROBE_REASON=$(python3 "$JAIL_LIB" probe --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID" 2>&1)
+        JAIL_PROBE_REASON=$("$AGENT_KIT_PYTHON" "$JAIL_LIB" probe --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID" 2>&1)
         JAIL_STATUS=$?
         if [[ $JAIL_STATUS -eq 0 ]]; then
             JAIL_ACTIVE=true
@@ -292,7 +293,7 @@ fi
 # worker and its watchdog still own. Exit 75 also covers an ID owned by a running chain.
 # Checked before the log is opened, so a refusal leaves the log untouched.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
-    live_pid="$(python3 - "$RUNS/$ID.run.json" "$RUNSTATUS_LIB" <<'PY'
+    live_pid="$("$AGENT_KIT_PYTHON" - "$RUNS/$ID.run.json" "$RUNSTATUS_LIB" <<'PY'
 import json, sys
 import os
 sys.path.insert(0, sys.argv[2])
@@ -328,15 +329,14 @@ while [[ -L $src ]]; do
         *) src=$(dirname "$src")/$target ;;
     esac
 done
-SCRIPT_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
 CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
 REAL_HOME=$HOME
-AGENT_RUN_TOKEN=$(python3 -c 'import os; print(os.urandom(24).hex())')
+AGENT_RUN_TOKEN=$("$AGENT_KIT_PYTHON" -c 'import os; print(os.urandom(24).hex())')
 mkdir -p "$RUNS" "$RUNS/tmp"
 # Validate and create build/logs one component at a time before any repository mkdir.
-if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then python3 - "$CWD" <<'PY' || exit 2
+if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then "$AGENT_KIT_PYTHON" - "$CWD" <<'PY' || exit 2
 import os, stat, sys
 root = sys.argv[1]
 flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -363,7 +363,7 @@ fi
 RUNS_REAL=$(cd -P "$RUNS" && pwd)
 case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then exec 9<"$LOGS"; fi
-python3 - <<'PY' || exit $?
+"$AGENT_KIT_PYTHON" - <<'PY' || exit $?
 import os, stat
 metadata = os.fstat(9)
 if not stat.S_ISDIR(metadata.st_mode):
@@ -375,7 +375,7 @@ chmod 700 "$PRIVATE"
 swept_token=false
 sweeping_token=false
 token_pids() {
-    python3 - "$AGENT_RUN_TOKEN" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$AGENT_RUN_TOKEN" <<'PY'
 import os, sys
 token = b'AGENT_RUN_TOKEN=' + sys.argv[1].encode()
 for name in os.listdir('/proc'):
@@ -427,7 +427,7 @@ cp "$CONFIG" "$CONFIG_COPY"
 
 publish_file() { # Rename through the pre-worker logs-directory descriptor.
     [[ -f "$1" ]] || return 1
-    python3 - "$1" "${2##*/}" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$1" "${2##*/}" <<'PY'
 import os, stat, sys
 metadata = os.stat(sys.argv[1], follow_symlinks=False)
 if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
@@ -436,7 +436,7 @@ os.rename(sys.argv[1], sys.argv[2], dst_dir_fd=9)
 PY
 }
 safe_append() { # Refuse symlinks, hardlinks and special files without blocking.
-    python3 - "${1##*/}" "$2" <<'PY'
+    "$AGENT_KIT_PYTHON" - "${1##*/}" "$2" <<'PY'
 import os, stat, sys
 name, line = sys.argv[1:]
 flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -455,7 +455,7 @@ with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
 PY
 }
 safe_create_copy() { # Replace a pre-worker file through the trusted logs-directory descriptor.
-    python3 - "$CWD" "$1" "${2##*/}" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$CWD" "$1" "${2##*/}" <<'PY'
 import os, shutil, stat, sys
 root, source, name = sys.argv[1:]
 read_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -500,7 +500,7 @@ PY
 }
 
 # Remove stale protocol entries through the saved directory descriptor. Never recurse.
-python3 - "$ID" <<'PY'
+"$AGENT_KIT_PYTHON" - "$ID" <<'PY'
 import os, stat, sys
 run_id = sys.argv[1]
 exact = {f"{run_id}.killed", f"{run_id}.netreq", f"{run_id}.netseq"}
@@ -522,7 +522,7 @@ PY
 # The worker can edit the repository, so neither config nor approval files are read again.
 CHECK_NAMES=(); CHECK_COMMANDS=(); CHECK_PATHS=(); CHECK_TIMEOUTS=(); CHECK_APPROVED=(); CHECK_TREES=()
 APPROVAL_SOURCE=""
-SNAPSHOT="$(cd "$CWD" && python3 "$CONFIG" --net-snapshot)" || exit $?
+SNAPSHOT="$(cd "$CWD" && "$AGENT_KIT_PYTHON" "$CONFIG" --net-snapshot)" || exit $?
 while IFS='|' read -r check_name check_command check_paths check_timeout check_approved check_tree approval_source; do
     [[ -n "$check_name" ]] || continue
     CHECK_NAMES+=("$check_name"); CHECK_COMMANDS+=("$check_command"); CHECK_PATHS+=("$check_paths")
@@ -537,7 +537,7 @@ fi
 
 # A networked check gets a synthetic HOME containing only the two approved cache links.
 NET_HOME="$RUNS/netcheck-home"
-python3 - "$REAL_HOME" "$NET_HOME" <<'PY'
+"$AGENT_KIT_PYTHON" - "$REAL_HOME" "$NET_HOME" <<'PY'
 import os, shutil, sys
 real_home, net_home = sys.argv[1:]
 if os.path.islink(net_home):
@@ -578,7 +578,7 @@ if [[ -n "$BRIEF_ARG" ]]; then
     [[ -f "$BRIEF_ARG" ]] || { echo "agent-run: --brief file not found: $BRIEF_ARG" >&2; exit 2; }
     BRIEF="$BRIEF_ARG"
 else
-    BRIEFS_DIR="$(cd "$CWD" && python3 "$CONFIG" pm.briefs_dir)" || exit $?
+    BRIEFS_DIR="$(cd "$CWD" && "$AGENT_KIT_PYTHON" "$CONFIG" pm.briefs_dir)" || exit $?
 fi
 if [[ -z "$BRIEF" ]]; then
     if [[ -f "$BRIEFS_DIR/$ID.md" ]]; then BRIEF="$BRIEFS_DIR/$ID.md"; fi
@@ -599,13 +599,13 @@ unset AGENT_RUN_AGENT
 PREVIOUS_ASK=""
 ASK_CLEARED=""
 if [[ -e "$LOGS/$ID.ask" || -L "$LOGS/$ID.ask" ]]; then
-    ask_mtime=$(python3 "$SAFEFILE" --root "$CWD" mtime "$ID.ask" 2>/dev/null) || ask_mtime=""
-    answer_mtime=$(python3 "$SAFEFILE" --root "$CWD" mtime "$ID.answer" 2>/dev/null) || answer_mtime=""
+    ask_mtime=$("$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" mtime "$ID.ask" 2>/dev/null) || ask_mtime=""
+    answer_mtime=$("$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" mtime "$ID.answer" 2>/dev/null) || answer_mtime=""
     if [[ -n "$ask_mtime" && ( -z "$answer_mtime" || "$ask_mtime" -gt "$answer_mtime" ) ]]; then
         ASK_CLEARED=1
         # The note keeps the first 300 characters, read through safefile's no-follow rules; an unreadable ask
         # (unsafe entry) still records the cleanup, just without its text.
-        PREVIOUS_ASK=$(python3 - "$SAFEFILE" "$CWD" "$ID.ask" <<'PY2'
+        PREVIOUS_ASK=$("$AGENT_KIT_PYTHON" - "$SAFEFILE" "$CWD" "$ID.ask" <<'PY2'
 import subprocess, sys
 helper, root, name = sys.argv[1:4]
 try:
@@ -619,8 +619,8 @@ print(" ".join(text.split())[:300])
 PY2
         ) || PREVIOUS_ASK=""
     fi
-    python3 "$SAFEFILE" --root "$CWD" remove "$ID.ask" >/dev/null 2>&1 || true
-    python3 "$SAFEFILE" --root "$CWD" remove "$ID.answer" >/dev/null 2>&1 || true
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" remove "$ID.ask" >/dev/null 2>&1 || true
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" remove "$ID.answer" >/dev/null 2>&1 || true
 fi
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
@@ -631,20 +631,20 @@ TOKEN_CAP_LIB="$SCRIPT_ROOT/lib/tokencap.py"
 TOKEN_CAPS=""
 TOKEN_HARD=false
 if [[ "$LAUNCHER" == agent-codex && -n "$MODEL" && -n "$ROLE" && -f "$TOKEN_CAP_LIB" ]]; then
-    PM_DIR=$(cd "$CWD" && python3 "$CONFIG" pm.pm_dir) || exit $?
+    PM_DIR=$(cd "$CWD" && "$AGENT_KIT_PYTHON" "$CONFIG" pm.pm_dir) || exit $?
     case "$PM_DIR" in /*) ;; *) PM_DIR="$CWD/$PM_DIR" ;; esac
-    TOKEN_CAPS=$(python3 "$TOKEN_CAP_LIB" caps --scorecard "$PM_DIR/scorecard.jsonl" --model "$MODEL" --role "$ROLE")
+    TOKEN_CAPS=$("$AGENT_KIT_PYTHON" "$TOKEN_CAP_LIB" caps --scorecard "$PM_DIR/scorecard.jsonl" --model "$MODEL" --role "$ROLE")
     if [[ "$TOKEN_CAPS" =~ ^cap\ soft=([0-9]+)\ hard=([0-9]+)\ median=([0-9]+)\ runs=([0-9]+)$ ]]; then
-        TOKEN_HARD=$(cd "$CWD" && python3 "$CONFIG" caps.token_hard) || exit $?
+        TOKEN_HARD=$(cd "$CWD" && "$AGENT_KIT_PYTHON" "$CONFIG" caps.token_hard) || exit $?
     fi
 fi
 
 JAIL_PREFIX="[]"
 if [[ "$JAIL_ACTIVE" == true ]]; then
-    JAIL_PREFIX=$(python3 "$JAIL_LIB" argv --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID") || exit 2
+    JAIL_PREFIX=$("$AGENT_KIT_PYTHON" "$JAIL_LIB" argv --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID") || exit 2
 fi
 TOKEN_STARTED=$(date +%s)
-python3 - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" <<'PY' &
+"$AGENT_KIT_PYTHON" - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" <<'PY' &
 import json, os, stat, sys, time
 name, root, token, append, jail, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5]), sys.argv[6:]
 if jail:
@@ -717,7 +717,7 @@ PY
 PID=$!
 # Do not publish a registry entry whose log path is not present yet.
 log_is_regular() { [[ -f "$LOG" && ! -L "$LOG" ]] || return 1
-    python3 - "$ID.log" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ID.log" <<'PY'
 import os, stat, sys
 try:
     metadata = os.stat(sys.argv[1], dir_fd=9, follow_symlinks=False)
@@ -743,7 +743,7 @@ done
 STARTED="$(date +%Y-%m-%dT%H:%M:%S%z)"
 json_esc() { # bash fast path; python3 only when the value holds control characters
     if [[ "$1" != *[[:cntrl:]]* ]]; then local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; return; fi
-    python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$1"
+    "$AGENT_KIT_PYTHON" -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$1"
 }
 write_run() { # status [ended]  (atomic: tmp + mv)
     local tmp="$RUNFILE.tmp.$$" ended="" sub_status="" status="$1"
@@ -790,7 +790,7 @@ answer_request() { # sequence status message/output-file
     publish_file "$temporary" "$response"
 }
 run_net_check() { # snapshot-tree command timeout output-file; returns check status
-    python3 - "$1" "$2" "$3" "$4" "${PATH:-}" "$NET_HOME" "${LANG:-}" "${TERM:-}" "$CWD" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$1" "$2" "$3" "$4" "${PATH:-}" "$NET_HOME" "${LANG:-}" "${TERM:-}" "$CWD" <<'PY'
 import collections, os, shlex, signal, subprocess, sys, tempfile
 root, command, timeout, output, path, home, lang, term, repo = sys.argv[1:]
 env = {"PATH": path, "HOME": home, "LANG": lang, "TERM": term,
@@ -830,7 +830,7 @@ PY
 }
 handle_net_request() {
     local request="$LOGS/$ID.netreq" claimed="$PRIVATE/netreq" sequence name extra index=-1
-    python3 - "$ID.netreq" "$claimed" <<'PY' || return 0
+    "$AGENT_KIT_PYTHON" - "$ID.netreq" "$claimed" <<'PY' || return 0
 import os, stat, sys
 name, claimed = sys.argv[1:]
 try:
@@ -878,7 +878,7 @@ PY
         fi
         return 0
     fi
-    if python3 - "$CWD" "${PATH:-}" <<'PY'
+    if "$AGENT_KIT_PYTHON" - "$CWD" "${PATH:-}" <<'PY'
 import os, sys
 repo, path = os.path.realpath(sys.argv[1]), sys.argv[2]
 for entry in path.split(os.pathsep):
@@ -897,14 +897,14 @@ PY
         return 0
     fi
     local changed_path output status capped
-    changed_path=$(python3 "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "$CWD")
+    changed_path=$("$AGENT_KIT_PYTHON" "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "$CWD")
     if [[ $? -ne 0 ]]; then
         changed_path=${changed_path:-${CHECK_PATHS[$index]%% *}}
         pm_note "netcheck verdict $sequence: refused $changed_path changed since approval"
         answer_request "$sequence" 126 "refused: $changed_path changed since approval"
         return 0
     fi
-    if ! python3 "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "${CHECK_TREES[$index]}" >/dev/null; then
+    if ! "$AGENT_KIT_PYTHON" "$CONFIG_COPY" --verify-approval "$APPROVAL_COPY" "$name" "${CHECK_TREES[$index]}" >/dev/null; then
         pm_note "netcheck verdict $sequence: refused approval snapshot changed"
         answer_request "$sequence" 126 "refused: approval snapshot changed"
         return 0
@@ -971,7 +971,7 @@ disown "$NETWATCH" 2>/dev/null
                 soft_text="about ${left_minutes} min of your ${cap_minutes} min cap"
             fi
             note="PM (automatic): ${soft_text} is left. Write or update your report and final verdict now, then continue."
-            printf '%s\n' "$note" | python3 "$SAFEFILE" --root "$CWD" append "$ID.inbox" >/dev/null 2>&1 || true
+            printf '%s\n' "$note" | "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" append "$ID.inbox" >/dev/null 2>&1 || true
             pm_note "soft cap note sent"
             soft_sent=1
         fi
@@ -983,11 +983,11 @@ disown "$NETWATCH" 2>/dev/null
         if [[ -n "$token_soft" ]] && (( now >= token_next )); then
             token_next=$((now + token_interval))
             if [[ -z "$token_thread" ]]; then
-                token_thread=$(python3 "$TOKEN_CAP_LIB" thread --log "/dev/fd/9/$ID.log")
+                token_thread=$("$AGENT_KIT_PYTHON" "$TOKEN_CAP_LIB" thread --log "/dev/fd/9/$ID.log")
             fi
             token_value=unknown
             if [[ -n "$token_thread" ]]; then
-                token_value=$(python3 "$TOKEN_CAP_LIB" codex-live --thread "$token_thread" --since "$TOKEN_STARTED")
+                token_value=$("$AGENT_KIT_PYTHON" "$TOKEN_CAP_LIB" codex-live --thread "$token_thread" --since "$TOKEN_STARTED")
             fi
             token_value=${token_value#uncached=}
             if [[ "$token_value" =~ ^[0-9]+$ ]]; then
@@ -1012,7 +1012,7 @@ disown "$NETWATCH" 2>/dev/null
             fi
         fi
         (( n % 20 == 0 )) || continue
-        repeats=$(python3 - "$ID.log" <<'PY'
+        repeats=$("$AGENT_KIT_PYTHON" - "$ID.log" <<'PY'
 import collections, os, stat, sys
 name = sys.argv[1]
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)

@@ -1,8 +1,9 @@
 # Task check functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 check_tracked_clean() {
     local repo_cwd=$1 untracked=${2:-no} ignore_paths
     ignore_paths=$(config repo.check_ignore_paths) || return 1
-    python3 - "$repo_cwd" "$ignore_paths" "$untracked" <<'PYCODE'
+    "$AGENT_KIT_PYTHON" - "$repo_cwd" "$ignore_paths" "$untracked" <<'PYCODE'
 import fnmatch, subprocess, sys
 cwd, ignore_raw, untracked = sys.argv[1:4]
 patterns = [line for line in ignore_raw.splitlines() if line]
@@ -40,10 +41,10 @@ run_check_log() {
     local check_cwd=$1 check_base=$2 check_cmd=$3 log_name=$4 repo_name=$5 output_id=$6
     local check_status=0 lines log_path
     log_path="$root/build/logs/$log_name"
-    python3 "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
+    "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
     exec 4>&1
     ( unset AGENT_KIT_HOME AGENT_KIT_SOURCE AGENT_KIT_RELEASE AGENT_KIT_BIN_DIR AGENT_KIT_PYTHON AGENT_KIT_LIB AGENT_KIT_LIB_DIR AGENT_KIT_SHARE AGENT_KIT_UV
-      run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" ) 2>&1 | python3 -B -c '
+      run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" ) 2>&1 | "$AGENT_KIT_PYTHON" -B -c '
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
 directory = safe.logs_fd(sys.argv[2])
@@ -62,7 +63,7 @@ os.close(directory)
         kr_file=$(config repo.known_reds 2>/dev/null) || kr_file=
         [[ -z $kr_file || $kr_file == /* ]] || kr_file="$check_cwd/$kr_file"
         if [[ -n $kr_file && -s $kr_file ]]; then
-            kr_out=$(python3 "$lib/pipeline.py" known-reds "$kr_file" "$log_path" "$check_status" 2>/dev/null) && {
+            kr_out=$("$AGENT_KIT_PYTHON" "$lib/pipeline.py" known-reds "$kr_file" "$log_path" "$check_status" 2>/dev/null) && {
                 printf '%s\n' "$kr_out"
                 printf 'CHECK PASS %s%s (known reds only, log: %s)\n' "$output_id" "${repo_name:+ $repo_name}" "$log_path"
                 return 0
@@ -89,7 +90,7 @@ check_record_path() { # $1 cwd $2 base $3 check_cmd; the key includes the merge-
     base_sha=${check_scope_sha:-}
     [[ -n $base_sha ]] || base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
     common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-    key=$(python3 "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" 2>/dev/null) || return 1
+    key=$("$AGENT_KIT_PYTHON" "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" 2>/dev/null) || return 1
     [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
     printf '%s/agent-kit-check/%s\n' "$common" "$key"
 }
@@ -124,7 +125,7 @@ check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $
     run_check_log "$1" "$2" "$3" "$4" "$5" "$6" || rc=$?
     check_record_store "$rec" "$1" "$2" "$3" "$rc"
     # A failed check also drops the chain's cached pass for this ID, so it cannot outlive the failure.
-    ((rc == 0)) || python3 "$lib/pipeline.py" check-cache-clear "$6" 2>/dev/null || true
+    ((rc == 0)) || "$AGENT_KIT_PYTHON" "$lib/pipeline.py" check-cache-clear "$6" 2>/dev/null || true
     return "$rc"
 }
 

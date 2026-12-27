@@ -1,4 +1,5 @@
 # Task start functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 workspace_start_task() {
     local repo_rel repo_abs worktrees_dir worktree state setup_state setup_cmd setup_log setup_log_rel fetch_status i j create_status state_check state_status
     local state_args=() expected_repos=() expected_worktrees=()
@@ -36,7 +37,7 @@ workspace_start_task() {
 
     if [[ -f $state ]]; then
         state_status=0
-        state_check=$(python3 - "$state" "$id" "$ws_base" "$ws_hotfix" "$ws_version" "$branch" "${expected_repos[@]}" -- "${expected_worktrees[@]}" <<'PY'
+        state_check=$("$AGENT_KIT_PYTHON" - "$state" "$id" "$ws_base" "$ws_hotfix" "$ws_version" "$branch" "${expected_repos[@]}" -- "${expected_worktrees[@]}" <<'PY'
 import json, sys
 path, task_id, base, hotfix, version, branch = sys.argv[1:7]
 separator = sys.argv.index("--")

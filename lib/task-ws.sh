@@ -1,6 +1,7 @@
 # Task ws functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 state_field() {
-    python3 - "$1" "$2" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$1" "$2" <<'PY'
 import json, sys
 try:
     value = json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]
@@ -19,14 +20,14 @@ workspace_repo_listed() {
     local wanted=$1 listed
     while IFS= read -r listed; do
         [[ $listed == "$wanted" ]] && return 0
-    done < <(python3 "$lib/config.py" --workspace-repos)
+    done < <("$AGENT_KIT_PYTHON" "$lib/config.py" --workspace-repos)
     return 1
 }
 
 workspace_state_write() {
     local state=$1 task_base=$2 task_hotfix=$3 task_version=$4 task_branch=$5
     shift 5
-    python3 - "$state" "$id" "$task_base" "$task_hotfix" "$task_version" "$task_branch" "$@" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$state" "$id" "$task_base" "$task_hotfix" "$task_version" "$task_branch" "$@" <<'PY'
 import datetime, json, os, sys
 path = sys.argv[1]
 os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -107,7 +108,7 @@ workspace_setup_repo() {
             # A capture that ends mid-line would glue the next repo's == header onto its last line.
             [[ $(tail -c 1 "$capture" | od -An -tx1 | tr -d ' \n') == 0a ]] || printf '\n'
         fi
-    } | python3 "$safe_file" --root "$root" append "$setup_log" || log_status=$?
+    } | "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" append "$setup_log" || log_status=$?
     if ((log_status != 0)); then
         rm -f "$capture"
         echo "agent-task: cannot write $setup_log_rel" >&2
@@ -119,7 +120,7 @@ workspace_setup_repo() {
         return 0
     fi
     echo "setup failed: $repo_rel (exit $setup_status)" >&2
-    python3 "$safe_file" --root "$root" read "$setup_log" 2>/dev/null | tail -n 20 >&2 || true
+    "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "$setup_log" 2>/dev/null | tail -n 20 >&2 || true
     rm -f "$capture"
     echo "agent-task: setup failed in $worktree (exit $setup_status); fix and rerun agent-task start $id" >&2
     return 1
@@ -127,7 +128,7 @@ workspace_setup_repo() {
 
 workspace_state_base() {
     local new_base=$1
-    python3 - "$ws_state" "$new_base" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ws_state" "$new_base" <<'PY'
 import json, os, sys
 path, new_base = sys.argv[1], sys.argv[2]
 try:
@@ -160,7 +161,7 @@ workspace_load_state() {
         workspace_state_base "$base_override" || { echo "invalid task state: $ws_state" >&2; return 1; }
     fi
     if [[ -n $base_override ]]; then ws_base=$base_override; fi
-    rows=$(python3 - "$ws_state" <<'PY'
+    rows=$("$AGENT_KIT_PYTHON" - "$ws_state" <<'PY'
 import json, sys
 try:
     value = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -243,12 +244,12 @@ workspace_body_write() {
             report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
             if [[ -n $report ]]; then
                 report_status=0
-                python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
+                "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
                 if ((report_status == 0)); then echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
                 elif ((report_status == 3)); then echo "Worker report: refused ($(tr '\n' ' ' <"$report_error"))"
                 else echo "(no report file)"; fi
             else echo "(no report file)"; fi
-            if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+            if "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
                 followups=$(chain_followups "$chain_file")
                 if [[ -n $followups ]]; then echo; echo "## Follow-ups (not blocking)"; echo; printf '%s\n' "$followups"; fi
             fi
@@ -267,11 +268,11 @@ workspace_body_write() {
         if [[ $(inside_repo "$brief_path") == yes ]]; then brief_display=${brief_path#"$root"/}; fi
         report_arg=""
         report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
-        if [[ -n $report ]] && python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
+        if [[ -n $report ]] && "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
             report_arg=$report_file
         fi
         chain_arg=""
-        if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+        if "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
             chain_arg=$chain_file
         fi
         if [[ $linked == yes ]]; then

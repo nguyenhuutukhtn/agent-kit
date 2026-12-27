@@ -1,7 +1,8 @@
 # agent-chain module: coder runs and fix-round routing. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
 # Fingerprint of the working tree (tracked diff plus untracked files, build/logs ignored): did a worker change anything?
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 tree_fingerprint() {
-    python3 - "$PRIVATE/repos.json" "${WORKTREE:-.}" <<'PYFP'
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "${WORKTREE:-.}" <<'PYFP'
 import hashlib, json, os, subprocess, sys
 try: repos = [r['worktree'] for r in json.load(open(sys.argv[1]))]
 except (OSError, ValueError, KeyError, TypeError): repos = []
@@ -26,22 +27,22 @@ cap_continue() {
 # One question-state call per poll; prints shell-safe assignments read by eval.
 poll_question_state() {
     local out
-    out=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID" --shell) || out="QS_UNANSWERED=0; QS_QUESTION=''; QS_ASK_MTIME=0; QS_ANSWER_MTIME=0; QS_INBOX_LINES=0"
+    out=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" question-state "$ROOT" "$ID" --shell) || out="QS_UNANSWERED=0; QS_QUESTION=''; QS_ASK_MTIME=0; QS_ANSWER_MTIME=0; QS_INBOX_LINES=0"
     eval "$out"
 }
 # Run a coder command JSON file with HELD question monitoring and post-exit answer resume.
 run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 = edge (optional), $4 = clear_stale_ask (1|0)
     local cmd_json=$1 phase_name=$2 stage_edge=${3:-__NULL__} clear_ask=${4:-0}
     if [[ $clear_ask == 1 ]]; then
-        python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
-        python3 "$SAFEFILE" --root "$ROOT" remove "$ID.answer" >/dev/null 2>&1 || true
+        "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
+        "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.answer" >/dev/null 2>&1 || true
     fi
     p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge "$stage_edge" --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
-    python3 "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
     local fp_before; fp_before=$(tree_fingerprint)
     CAP_CONTINUED=0
     while true; do
-        python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1])); os.execvp(argv[0], argv)' "$cmd_json" >>"$LOG" 2>&1 &
+        "$AGENT_KIT_PYTHON" -c 'import json,os,sys; argv=json.load(open(sys.argv[1])); os.execvp(argv[0], argv)' "$cmd_json" >>"$LOG" 2>&1 &
         CODER_PID=$!
         local is_held=0
         while kill -0 "$CODER_PID" 2>/dev/null; do
@@ -50,11 +51,11 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
                 if [[ $QS_UNANSWERED == 1 && $is_held == 0 ]]; then
                     is_held=1
                     p_stage code held --edge question --question "$QS_QUESTION" --state held
-                    python3 "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
+                    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
                 elif [[ $QS_UNANSWERED == 0 && $is_held == 1 ]]; then
                     is_held=0
                     p_stage code running --edge resumed-answer --question __NULL__ --state running
-                    python3 "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
+                    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
                 fi
             fi
             if [[ $is_held == 1 ]]; then sleep "$HELD_POLL_S"; else sleep "$POLL_S"; fi
@@ -68,7 +69,7 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
                 wait_ask_mtime=$QS_ASK_MTIME
                 if [[ $is_held == 0 ]]; then
                     p_stage code held --edge question --question "$QS_QUESTION" --state held
-                    python3 "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
+                    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
                 fi
                 while true; do
                     sleep "$HELD_POLL_S"
@@ -78,15 +79,15 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
                     fi
                 done
                 if [[ -e "$ROOT/build/logs/$ID.ask" ]]; then
-                    python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
+                    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
                 fi
                 local ans_text resume_prompt
-                ans_text=$(python3 "$LIB/pipeline.py" read-answer "$ROOT" "$ID" "$wait_inbox" 2>/dev/null) || ans_text=""
+                ans_text=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" read-answer "$ROOT" "$ID" "$wait_inbox" 2>/dev/null) || ans_text=""
                 resume_prompt="PM answered your question. Run agent-ask $ID --inbox to read the answer, then continue and finish the task."
                 if [[ -n $ans_text ]]; then
                     resume_prompt="$resume_prompt PM-ANSWER: $ans_text"
                 fi
-                python3 - "$LIB" "$ROOT" "$ID" "$resume_prompt" "$cmd_json" <<'PYRES'
+                "$AGENT_KIT_PYTHON" - "$LIB" "$ROOT" "$ID" "$resume_prompt" "$cmd_json" <<'PYRES'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import pipeline
@@ -96,7 +97,7 @@ with open(sys.argv[5], 'w', encoding='utf-8') as f:
     json.dump(resumed, f)
 PYRES
                 p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge resumed-answer --question __NULL__ --state running
-                python3 "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
+                "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
                 continue
             fi
         fi
@@ -111,7 +112,7 @@ PYRES
 # The route resumes the coder. A deepcode start/resume failure there gets exactly one retry, and a
 # final failure states the exit status and the reason instead of a bare "route failed".
 failed_marker() { # $1 = .out byte offset, $2 = .log byte offset, both recorded before the attempt
-    python3 - "$ROOT" "$ID" "$1" "$2" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" "$1" "$2" <<'PY'
 import os, sys
 root, ident = sys.argv[1], sys.argv[2]
 offsets = {'.out': int(sys.argv[3]), '.log': int(sys.argv[4])}
@@ -147,7 +148,7 @@ PY
 }
 
 route_last_line() {
-    python3 - "$1" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$1" <<'PY'
 import sys
 try:
     with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
@@ -159,7 +160,7 @@ PY
 }
 
 log_size() { # $1 = file name under build/logs; a missing file is size 0
-    python3 - "$ROOT" "$1" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ROOT" "$1" <<'PY'
 import os, sys
 try:
     print(os.stat(os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2])).st_size)
@@ -189,7 +190,7 @@ prepare_fix_snapshot() {
     FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
     FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
     rm -f "$FIX_INDEX" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-    python3 - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_INDEX" <<'PYFIX' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_INDEX" <<'PYFIX' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 import json,os,subprocess,sys
 repos=json.load(open(sys.argv[1])); repos=repos or [{'worktree':sys.argv[2]}]
 for i,r in enumerate(repos):
@@ -200,7 +201,7 @@ PYFIX
 }
 
 finish_fix_snapshot() {
-    python3 - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_STAT" "$FIX_INDEX" <<'PYSTAT' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_STAT" "$FIX_INDEX" <<'PYSTAT' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
 import json,os,subprocess,sys
 repos=json.load(open(sys.argv[1])); repos=repos or [{'worktree':sys.argv[2]}]
 with open(sys.argv[3],'w') as out:
@@ -212,7 +213,7 @@ PYSTAT
 }
 
 mark_entry_fix_started() {
-    python3 - "$ID" "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT" <<'PYFIXENTRY' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
+    "$AGENT_KIT_PYTHON" - "$ID" "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT" <<'PYFIXENTRY' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
 import json, os, sys, tempfile
 directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
 path = os.path.join(directory, sys.argv[1] + '.entry')

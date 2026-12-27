@@ -91,6 +91,7 @@ FAKE
 export ROUTE_CALLS="$T/route-calls" ROUTE_FINDINGS="$T/findings"
 chmod +x "$T/bin/git" "$T/bin/agent-route"
 chmod +x "$T/bin/gh" "$T/bin/glab" "$T/bin/python3"
+export AGENT_KIT_PYTHON="$T/bin/python3"
 fail=0
 run() { : >"$CI_CALLS"; status=0; python3 "$HERE/lib/ci.py" summary --forge "$1" --branch task/X --id X --logs-dir "$T/repo/build/logs" --head bbbbbbbbbbbbbbbb "${@:2}" >"$T/out" 2>"$T/err" || status=$?; }
 check() { local label=$1; shift; if "$@"; then echo "ok   $label"; else echo "FAIL $label"; fail=1; fi; }

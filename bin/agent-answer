@@ -9,6 +9,7 @@ ID="${1:?usage: agent-answer <ID> <msg...>}"; shift
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-answer: cannot resolve run root" >&2; exit 2; fi
+. "${RUN_ROOT%/*}/python.sh"
 ROOT="$(agent_run_root "$ID")"
 [[ -n "$ROOT" ]] || { echo "agent-answer: cannot resolve run root" >&2; exit 2; }
 waiting=0
@@ -17,15 +18,15 @@ status_line="$("$(dirname "${BASH_SOURCE[0]}")/agent-status" "$ID" 2>/dev/null)"
 read -r _ run_state _ <<< "$status_line"
 [[ "${run_state:-}" == running ]] && live=1
 if (( live )) && [[ -e "$ROOT/build/logs/$ID.ask" || -L "$ROOT/build/logs/$ID.ask" ]]; then waiting=1; fi
-printf "%s\n" "$*" | python3 "$SAFEFILE" --root "$ROOT" write "$ID.answer" || exit $?
+printf "%s\n" "$*" | "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" write "$ID.answer" || exit $?
 if (( ! waiting )); then
-    message=$(printf '%s' "$*" | python3 -c 'import sys; text = sys.stdin.buffer.read().decode("utf-8", "replace"); print(" ".join("".join(ch if ch.isprintable() else " " for ch in text).split()))')
-    printf 'PM-ANSWER to your earlier question: %s\n' "$message" | python3 "$SAFEFILE" --root "$ROOT" append "$ID.inbox" || echo "agent-answer: could not append to $ID.inbox" >&2
+    message=$(printf '%s' "$*" | "$AGENT_KIT_PYTHON" -c 'import sys; text = sys.stdin.buffer.read().decode("utf-8", "replace"); print(" ".join("".join(ch if ch.isprintable() else " " for ch in text).split()))')
+    printf 'PM-ANSWER to your earlier question: %s\n' "$message" | "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" append "$ID.inbox" || echo "agent-answer: could not append to $ID.inbox" >&2
 fi
 # The worker removes its own .ask once it sees the answer; a stopped worker cannot, and a stale ask would make
 # agent-asking report an already answered question. An absent ask (exit 1) is normal; an unsafe one is left alone
 # and reported, because the answer itself was delivered.
-python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null
+"$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.ask" 2>/dev/null
 status=$?
 [[ $status == 0 || $status == 1 ]] || echo "agent-answer: could not remove $ID.ask (exit $status)" >&2
 if (( waiting )); then

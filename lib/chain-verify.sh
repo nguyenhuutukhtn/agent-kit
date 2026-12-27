@@ -1,4 +1,5 @@
 # agent-chain module: Verify stage and acceptance gate. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 verify_setting() { # $1 = config key, $2 = default; a non-integer or missing value falls back
     local v; v=$(review_config "$1" 2>/dev/null) || v=
     [[ $v =~ ^[0-9]+$ ]] && { [[ $1 != verify.parallel || $v -ge 1 ]] || v=$2; } || v=$2
@@ -6,7 +7,7 @@ verify_setting() { # $1 = config key, $2 = default; a non-integer or missing val
 }
 verify() {
     if [[ $1 == verify ]]; then : | safe_write "$ID.verify.log" || return 1; fi; rm -f "$PRIVATE/verify-detail"
-    python3 "$LIB/verify.py" "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-$(( $(verify_setting verify.lock_wait_minutes 60) * 60 ))}" "$PRIVATE/verify-pass.json" "$ROOT/build/logs/$ID.verify.log" "build/logs/$ID.verify.log" "$(verify_setting verify.parallel 3)" "$(verify_setting verify.retry_max_minutes 3)" "$(grep -qiE '^Verify-serial:[[:space:]]*yes' "$BRIEF" 2>/dev/null && echo yes || echo no)" "$LIB/verify_run.py" "$PRIVATE/verify-detail" 
+    "$AGENT_KIT_PYTHON" "$LIB/verify.py" "$VERIFY_PAIRS" "$VERIFY_MIN" "$LOG" "${AGENT_CHAIN_VERIFY_SECONDS:-}" "$LIB/hostlock.py" "$ID" "$PRIVATE/flaky" "$1" "$LIB/chain_registry.py" "$LOCK_CLASS" "${AGENT_CHAIN_LOCK_WAIT_SECONDS:-$(( $(verify_setting verify.lock_wait_minutes 60) * 60 ))}" "$PRIVATE/verify-pass.json" "$ROOT/build/logs/$ID.verify.log" "build/logs/$ID.verify.log" "$(verify_setting verify.parallel 3)" "$(verify_setting verify.retry_max_minutes 3)" "$(grep -qiE '^Verify-serial:[[:space:]]*yes' "$BRIEF" 2>/dev/null && echo yes || echo no)" "$LIB/verify_run.py" "$PRIVATE/verify-detail" 
 }
 
 run_acceptance_gate() {
@@ -15,8 +16,8 @@ run_acceptance_gate() {
     fi
     local reason GATE_WORKTREE=$WORKTREE
     # Workspace Owns are workspace-relative; the outside-Owns check only applies to a single repo.
-    [[ $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -eq 0 ]] || GATE_WORKTREE=""
-    reason=$(python3 "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" "$GATE_WORKTREE" 2>>"$LOG")
+    [[ $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -eq 0 ]] || GATE_WORKTREE=""
+    reason=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" "$GATE_WORKTREE" 2>>"$LOG")
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."
@@ -30,8 +31,8 @@ run_acceptance_gate() {
 run_verify_stage() { # $1 = phase (verify|verify-fix), $2 = snapshot_path, $3 = save_checkpoint_mode (optional)
     local vphase=$1 snap_path=$2 cp_mode=${3:-}
     p_stage verify running --started now --ended __NULL__ --inc-attempt --edge "${VERIFY_EDGE:-__NULL__}" --state running
-    python3 "$LIB/chain_registry.py" phase "$ID" "$vphase" || true
-    if python3 "$SAFEFILE" --root "$ROOT" read "$ID.verify-fail.txt" > "$PRIVATE/verify-fail.prev" 2>/dev/null; then python3 "$SAFEFILE" --root "$ROOT" remove "$ID.verify-fail.txt" >/dev/null 2>&1 || true; else rm -f "$PRIVATE/verify-fail.prev"; fi
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$vphase" || true
+    if "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID.verify-fail.txt" > "$PRIVATE/verify-fail.prev" 2>/dev/null; then "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.verify-fail.txt" >/dev/null 2>&1 || true; else rm -f "$PRIVATE/verify-fail.prev"; fi
     FAILED=$(verify "$vphase"); VERIFY_STATUS=$?
     local vdetail="" vkind=failed
     [[ ! -s $PRIVATE/verify-detail ]] || vdetail=" ($(cat "$PRIVATE/verify-detail"))"
@@ -46,7 +47,7 @@ run_verify_stage() { # $1 = phase (verify|verify-fix), $2 = snapshot_path, $3 = 
     else
         tree "$snap_path" || { p_stage verify fail --ended now; STATE='NEEDS-PM: cannot save review state'; finish; }
     fi
-    CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$snap_path") || CURRENT_TREE_HASH=
+    CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$snap_path") || CURRENT_TREE_HASH=
     if [[ $VERIFY_STATUS != 0 ]]; then
         # The fix worker and the PM see the same failing test lines the report names.
         p_stage verify fail --ended now --edge verify-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
