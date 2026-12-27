@@ -81,7 +81,7 @@ Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/`
 worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`, `adapters/workers/`, `cli/worker.py`.
 Each slice creates its packages.
 
-## Worker core *(now for deepseek, glm, qwen, claude, opencode, codex; R2b agy)*
+## Worker core *(now for deepseek, glm, qwen, claude, opencode, codex, agy; R2 complete)*
 
 ```
 bin/agent-<name>   usage check (`: "${1:?usage}"`, keeps bash's contract message; opencode keeps its invalid-ID
@@ -97,6 +97,14 @@ agentkit/adapters/workers/opencode_state.py worktree fingerprint + JSONL log/tex
 agentkit/adapters/workers/codex.py   codex parser/jail probe/provider proxy/limits/cache flags/resume/finish
 agentkit/adapters/workers/codex_state.py safe Gradle wrapper seed, thread.started parser, build-dir checks
 agentkit/adapters/workers/codex_cache.py Gradle and Go/pnpm/Flutter/npm offline sandbox environment
+agentkit/adapters/workers/agy.py      agy flow: pre-ID dispatch, accounts/quota gates, run loop, auto-resume/switch
+agentkit/adapters/workers/agy_args.py agy flags/validation (valueless flags, model/effort/role/resume checks)
+agentkit/adapters/workers/agy_commands.py agy pre-ID commands (--quota, --models, --account-add, jail probe/checks)
+agentkit/adapters/workers/agy_accounts.py agy account dirs, per-account env, model/quota selection
+agentkit/adapters/workers/agy_quota.py agy quota/model parsing and caches
+agentkit/adapters/workers/agy_state.py agy stream-json parser, verdict/redaction markers, resume id, run records
+agentkit/adapters/workers/agy_prompt.py agy prompt preamble/footer, allow rules/settings, result notices
+agentkit/adapters/workers/agy_mcp.py  agy edit-only MCP setup (calls lib/agy_ask_mcp.py)
 agentkit/adapters/local.py            real ports: SubprocessRunner, SystemClock, SafeFileLogs (lib/safefile.py),
                                       FileRunStore (run.json)
 agentkit/ports/worker.py              ProcessRunner, Clock, StateStore, LogFiles protocols
@@ -156,11 +164,21 @@ Flow (`WorkerProvider.main`), steps in order; a hook in *italics* is the adapter
    private temp dir.
 10. exit with the worker's status.
 
+agy reuses `TypedWorker` but keeps its own entry flow: `agy_commands.py` runs the pre-ID commands before the ID/worker
+dispatch, `agy_args.py` parses the agy flags (valueless `--allow-claude`/`--edit-only`/`--pnpm`, account/quota/resume
+options), then `agy.py` resolves root/gate, carries resumed records, probes the jail, selects accounts/model/quota,
+creates the private temp dir and loops `agent-run` attempts with blocked/interrupted auto-resume and quota account
+switching. `agy_state.py` parses the stream-json log, redacts denials and writes verdict markers/out; `agy_record.py`
+updates the run record through the StateStore path; `agy_prompt.py` owns prompts/allow settings; `agy_mcp.py` wires
+the edit-only MCP; `lib/agy_ask_mcp.py`, `lib/usage.py`, `lib/ledger.py`, `lib/safefile.py`, `lib/redact.py`,
+`lib/models.py`, `lib/config.py` stay where they are.
+
 Adding a provider: one `adapters/workers/<name>.py` (subclass `WorkerProvider`, set the class flags, override the
 hooks that differ; add a small helper module for provider-only state) + one `Row` in `registry.py` + the 6-line
 `bin/agent-<name>` wrapper (+ its suite-map row and contract snapshot). A variant of an existing worker (glm) is a
 registry row only. R2a (codex) uses the same pattern (with codex-only helper modules for state/cache) and gets
-the allow gate for free from step 3; R2b (agy) follows. Unit tests:
+the allow gate for free from step 3; R2b (agy) uses the agy-specific modules above and a custom typed flow;
+R2 is complete (no standalone worker launchers remain). Unit tests:
 `agentkit/tests/test_worker_*.py` with the fakes in `agentkit/tests/worker_fakes.py` (FakeRunner answers by
 command key, FakeLogs/FakeStore/FakeClock in memory).
 
