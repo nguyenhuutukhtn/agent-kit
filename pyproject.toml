@@ -302,6 +302,7 @@ legacy-shell = [
     "test/chain-verify-output.sh",
     "test/chain-workspace.sh",
     "test/check-reuse.sh",
+    "test/check-reuse-2.sh",
     "test/check-scope.sh",
     "test/ci.sh",
     "test/claude.sh",

@@ -556,16 +556,21 @@ def write_check_cache(ident: str, repo: str, current_hash: str, exit_code: int, 
         )
 
 
-def check_content_key(cwd: str, check_cmd: str, ignore_patterns: list[str], base_sha: str = "") -> str:
+def check_content_key(
+    cwd: str, check_cmd: str, ignore_patterns: list[str], base_sha: str = "", commit: str = ""
+) -> str:
     """Key of a `repo.check` run: the check command, the base merge-base SHA, and every non-ignored file the
     worktree would commit (tracked edits, deletions and untracked files, as `git add -A`
     stages them into a throwaway index). A clean tree has the key of its HEAD tree, so a
-    pass recorded on the uncommitted chain tree is reused once exactly that tree is committed."""
+    pass recorded on the uncommitted chain tree is reused once exactly that tree is committed.
+    A non-empty `commit` keys that committed tree alone instead of HEAD plus the worktree."""
     import fnmatch
 
     with tempfile.TemporaryDirectory(prefix="agent-check-key.") as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
-        for args in (["read-tree", "HEAD"], ["add", "-A"]):
+        read_tree = ["read-tree", commit] if commit else ["read-tree", "HEAD"]
+        steps = [read_tree] if commit else [read_tree, ["add", "-A"]]
+        for args in steps:
             subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         listing = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=cwd, env=env, check=True,

@@ -88,12 +88,14 @@ os.close(directory)
 # non-ignored files the tree would commit; see `check-key` in lib/pipeline.py). It is reused only
 # on a clean tree, where the key is the committed HEAD tree; the chain check stage runs on the
 # uncommitted tree, so its pass is reused once exactly that tree is committed.
-check_record_path() { # $1 cwd $2 base $3 check_cmd; the key includes the merge-base with origin/<base> (AGENT_TASK_BASE)
-    local common key base_sha
-    base_sha=${check_scope_sha:-}
-    [[ -n $base_sha ]] || base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
+check_record_path() { # $1 cwd $2 base $3 check_cmd [$4 commit]; the key includes the merge-base with origin/<base> (AGENT_TASK_BASE)
+    local common key base_sha commit=${4:-}
+    if [[ -n ${check_scope_sha:-} ]]; then base_sha=$check_scope_sha
+    elif [[ -n $commit ]]; then base_sha=$(git -C "$1" merge-base "$commit" "origin/$2" 2>/dev/null) || base_sha=none
+    else base_sha=$(git -C "$1" merge-base HEAD "origin/$2" 2>/dev/null) || base_sha=none
+    fi
     common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-    key=$("$AGENT_KIT_PYTHON" "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" 2>/dev/null) || return 1
+    key=$("$AGENT_KIT_PYTHON" "$lib/pipeline.py" check-key "$1" "$3" "$(config repo.check_ignore_paths)" "$base_sha" "$commit" 2>/dev/null) || return 1
     [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
     printf '%s/agent-kit-check/%s\n' "$common" "$key"
 }
@@ -121,9 +123,116 @@ check_record_store() { # $1 record path taken before the run $2 cwd $3 base $4 c
     return 0
 }
 
+# Selects suites for both merge sides in throwaway detached worktrees; returns 0 when disjoint.
+# Prints the failed condition (c: ...) and returns 1 otherwise. Always removes both worktrees.
+check_merge_suites_disjoint() { # $1 cwd $2 merge-base $3 task commit $4 main commit
+    local cwd=$1 merge_base=$2 task_commit=$3 main_commit=$4 merge_directory task_worktree main_worktree
+    local task_output task_line main_output main_line task_names main_names shared
+    merge_directory=$(mktemp -d) || return 2
+    task_worktree=$merge_directory/task
+    main_worktree=$merge_directory/main
+    trap "git -C '$cwd' worktree remove --force '$task_worktree' 2>/dev/null || true; git -C '$cwd' worktree remove --force '$main_worktree' 2>/dev/null || true; rm -rf '$merge_directory' 2>/dev/null || true" EXIT
+    git -C "$cwd" worktree add --detach "$task_worktree" "$task_commit" >/dev/null 2>&1 || {
+        printf 'clean-merge reuse: no (c: cannot create task-side worktree)\n'
+        return 1
+    }
+    git -C "$cwd" worktree add --detach "$main_worktree" "$main_commit" >/dev/null 2>&1 || {
+        printf 'clean-merge reuse: no (c: cannot create main-side worktree)\n'
+        return 1
+    }
+    task_output=$(cd "$task_worktree" && unset AGENT_TEST_ALL AGENT_TEST_SUITES && AGENT_TEST_DRY=1 AGENT_TASK_BASE="$merge_base" bash test/all.sh 2>/dev/null) || {
+        printf 'clean-merge reuse: no (c: test/all.sh failed on the task side)\n'
+        return 1
+    }
+    main_output=$(cd "$main_worktree" && unset AGENT_TEST_ALL AGENT_TEST_SUITES && AGENT_TEST_DRY=1 AGENT_TASK_BASE="$merge_base" bash test/all.sh 2>/dev/null) || {
+        printf 'clean-merge reuse: no (c: test/all.sh failed on the main side)\n'
+        return 1
+    }
+    task_line=$(printf '%s\n' "$task_output" | grep '^SELECT ' | head -n 1)
+    main_line=$(printf '%s\n' "$main_output" | grep '^SELECT ' | head -n 1)
+    if [[ $task_line == 'SELECT all'* ]]; then
+        printf 'clean-merge reuse: no (c: SELECT all on the task side)\n'
+        return 1
+    fi
+    if [[ $main_line == 'SELECT all'* ]]; then
+        printf 'clean-merge reuse: no (c: SELECT all on the main side)\n'
+        return 1
+    fi
+    if [[ $task_line != 'SELECT '* || $task_line != *'): '* ]]; then
+        printf 'clean-merge reuse: no (c: no valid task-side SELECT line)\n'
+        return 1
+    fi
+    if [[ $main_line != 'SELECT '* || $main_line != *'): '* ]]; then
+        printf 'clean-merge reuse: no (c: no valid main-side SELECT line)\n'
+        return 1
+    fi
+    task_names=$(printf '%s\n' "${task_line#*): }" | tr ' ' '\n' | grep -v '^$' | grep -vE '^(none|static-full)$' | LC_ALL=C sort -u || true)
+    main_names=$(printf '%s\n' "${main_line#*): }" | tr ' ' '\n' | grep -v '^$' | grep -vE '^(none|static-full)$' | LC_ALL=C sort -u || true)
+    shared=$(comm -12 <(printf '%s\n' "$task_names" | grep -v '^$' || true) <(printf '%s\n' "$main_names" | grep -v '^$' || true))
+    if [[ -n $shared ]]; then
+        printf 'clean-merge reuse: no (c: suites selected on both sides: %s)\n' "$(printf '%s' "$shared" | tr '\n' ' ')"
+        return 1
+    fi
+    return 0
+}
+
+# Clean-merge reuse for `agent-task check`: HEAD merges P1 (task side, checked) with P2 on origin/<base>.
+# Reuses P1's pass only for a pure auto-merge (a), disjoint changed paths (b), and disjoint suites (c).
+check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or failed condition
+    local cwd=$1 base_branch=$2 check_cmd=$3 p1 p2 rec marker day head_record merge_out merge_status merge_tree head_tree side_base task_changed main_changed shared
+    [[ ${check_force:-} != yes && ${check_full:-} != yes ]] || return 1
+    check_tracked_clean "$cwd" all || return 1
+    p1=$(git -C "$cwd" rev-parse -q --verify 'HEAD^1') || return 1
+    p2=$(git -C "$cwd" rev-parse -q --verify 'HEAD^2') || return 1
+    git -C "$cwd" merge-base --is-ancestor "$p2" "origin/$base_branch" 2>/dev/null || return 1
+    rec=$(check_record_path "$cwd" "$base_branch" "$check_cmd" "$p1") || return 1
+    [[ -f $rec ]] || return 1
+    read -r marker day <"$rec" || true
+    [[ $marker == pass && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+    merge_status=0
+    merge_out=$(git -C "$cwd" merge-tree --write-tree "$p1" "$p2" 2>/dev/null) || merge_status=$?
+    if ((merge_status != 0)); then
+        printf 'clean-merge reuse: no (a: git merge-tree exited %s)\n' "$merge_status"
+        return 1
+    fi
+    merge_tree=${merge_out%%$'\n'*}
+    head_tree=$(git -C "$cwd" rev-parse 'HEAD^{tree}') || return 1
+    if [[ $merge_tree != "$head_tree" ]]; then
+        printf 'clean-merge reuse: no (a: merge-tree %s differs from HEAD tree %s)\n' "${merge_tree:0:12}" "${head_tree:0:12}"
+        return 1
+    fi
+    side_base=$(git -C "$cwd" merge-base "$p1" "$p2" 2>/dev/null) || {
+        printf 'clean-merge reuse: no (b: no merge-base)\n'
+        return 1
+    }
+    task_changed=$(git -C "$cwd" diff --name-only --no-renames "$side_base" "$p1" 2>/dev/null) || {
+        printf 'clean-merge reuse: no (b: task diff failed)\n'
+        return 1
+    }
+    main_changed=$(git -C "$cwd" diff --name-only --no-renames "$side_base" "$p2" 2>/dev/null) || {
+        printf 'clean-merge reuse: no (b: main diff failed)\n'
+        return 1
+    }
+    shared=$(comm -12 <(printf '%s\n' "$task_changed" | grep -v '^$' | LC_ALL=C sort -u || true) <(printf '%s\n' "$main_changed" | grep -v '^$' | LC_ALL=C sort -u || true))
+    if [[ -n $shared ]]; then
+        printf 'clean-merge reuse: no (b: paths changed on both sides: %s)\n' "$(printf '%s' "$shared" | tr '\n' ' ')"
+        return 1
+    fi
+    ( check_merge_suites_disjoint "$cwd" "$side_base" "$p1" "$p2" ) || return 1
+    head_record=$(check_record_path "$cwd" "$base_branch" "$check_cmd") || head_record=
+    check_record_store "$head_record" "$cwd" "$base_branch" "$check_cmd" 0
+    printf 'check reused after clean merge (%s, %s)\n' "$(git -C "$cwd" rev-parse --short "$p1")" "$day"
+    return 0
+}
+
 check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $6 id
     local rec rc=0
-    check_reuse_print "$1" "$2" "$3" "$5" && return 0
+    # An exact pass record for this HEAD wins first (cheap); only then try the clean-merge probe (two worktrees).
+    # `--full` on a merge HEAD skips the exact record too: it may come from an earlier clean-merge reuse.
+    if [[ ${check_full:-} != yes ]] || ! git -C "$1" rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+        check_reuse_print "$1" "$2" "$3" "$5" && return 0
+    fi
+    check_clean_merge_reuse "$1" "$2" "$3" && return 0
     rec=$(check_record_path "$1" "$2" "$3") || rec=
     run_check_log "$1" "$2" "$3" "$4" "$5" "$6" || rc=$?
     check_record_store "$rec" "$1" "$2" "$3" "$rc"
