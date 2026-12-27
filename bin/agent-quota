@@ -14,5 +14,6 @@ done
 HERE=$(cd -P "$(dirname "$src")/.." && pwd)
 LIB="$HERE/lib"
 [[ -f "$LIB/models.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+. "$LIB/python.sh"
 [[ -f "$LIB/quota.py" ]] || { echo 'agent-quota: quota reader missing; update agent-kit' >&2; exit 2; }
-exec python3 "$LIB/quota.py" "$@"
+exec "$AGENT_KIT_PYTHON" "$LIB/quota.py" "$@"

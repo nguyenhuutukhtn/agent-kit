@@ -9,8 +9,9 @@ if [[ ${1:-} == pick ]]; then
     SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
     LIB="$SCRIPT_ROOT/lib"
     [[ -f "$LIB/models.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+    . "$LIB/python.sh"
     [[ -f "$LIB/models.py" ]] || { echo 'agent-route: registry loader missing; update agent-kit' >&2; exit 2; }
-    exec python3 "$LIB/models.py" pick "$@"
+    exec "$AGENT_KIT_PYTHON" "$LIB/models.py" pick "$@"
 fi
 [[ $# -ge 2 && $# -le 4 ]] || usage
 ID=$1; FINDINGS=$2; shift 2
@@ -27,7 +28,8 @@ SIZE=$(wc -c <"$FINDINGS")
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/runstatus.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-META=$(python3 - "$ID" "$FINDINGS" "$LIB" <<'PY'
+. "$LIB/python.sh"
+META=$("$AGENT_KIT_PYTHON" - "$ID" "$FINDINGS" "$LIB" <<'PY'
 import re, sys
 sys.path.insert(0, sys.argv[3])
 from runstatus import derive, read_record
@@ -79,7 +81,7 @@ PROMPT="Review findings for $ID. Fix exactly these, nothing else: $TEXT
 Then rerun the brief's Verify, update the report, and never edit STATUS.md or token_log.md in any folder (the PM records them). Leave changes uncommitted. If a finding needs a decision, ask with agent-ask instead of guessing."
 mkdir -p "$ROOT/build/logs"
 EPOCH=$(date +%s)
-printf '%s' "$TEXT" | python3 "$LIB/safefile.py" --root "$ROOT" write "$ID.route.$EPOCH.md"
+printf '%s' "$TEXT" | "$AGENT_KIT_PYTHON" "$LIB/safefile.py" --root "$ROOT" write "$ID.route.$EPOCH.md"
 # The wrappers resolve the run root from the cwd: resume from the directory the run was recorded in.
 [[ -d "$ROOT" ]] || { echo "recorded run directory is gone: $ROOT" >&2; exit 2; }
 cd "$ROOT"

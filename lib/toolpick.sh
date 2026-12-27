@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Repository-pinned Node and pnpm selection for cache-aware commands.
 # Sourcing this file has no side effects.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 
 toolpick_node() {
     local toolpick_dir=$1 toolpick_root
     toolpick_root=${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs
-    python3 - "$toolpick_dir" "$toolpick_root" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$toolpick_dir" "$toolpick_root" <<'PY'
 import json
 import os
 import re
@@ -64,7 +65,7 @@ PY
 toolpick_pnpm() {
     local toolpick_dir=$1 toolpick_root
     toolpick_root=${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs
-    python3 - "$toolpick_dir" "$toolpick_root" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$toolpick_dir" "$toolpick_root" <<'PY'
 import json
 import os
 import re

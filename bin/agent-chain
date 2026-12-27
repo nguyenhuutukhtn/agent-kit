@@ -12,7 +12,8 @@ fi
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-if [[ $1 == --wait ]]; then shift; PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" python3 -m agentkit.cli.check_detach wait "$@"; exit $?; fi
+. "$LIB/python.sh"
+if [[ $1 == --wait ]]; then shift; PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" "$AGENT_KIT_PYTHON" -m agentkit.cli.check_detach wait "$@"; exit $?; fi
 for module in common verify tree fix rebase test review quality flow loop; do
     [[ -r "$LIB/chain-$module.sh" && -f "$LIB/chain-$module.sh" ]] || { echo "agent-chain: missing chain module: chain-$module.sh" >&2; exit 1; }
 done
@@ -65,20 +66,20 @@ while [[ $# -gt 0 && $1 != -- ]]; do
 done
 if [[ $SMOKE_ONLY == 1 ]]; then
     [[ $# == 0 && -n $BRIEF && $DETACH == 0 && $REVIEW_OPTIONS == 0 && $NO_REVIEW == 0 && $NO_TESTER == 0 ]] || usage
-    BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
+    BRIEF=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
     [[ -f $BRIEF ]] || usage
     ROOT=$(agent-kit root) || exit 2
     cd "$ROOT" || exit 2
     BASE_BRANCH=$(agent-kit config repo.base_branch 2>/dev/null || true)
     [[ -n $BASE_BRANCH ]] || BASE_BRANCH=main
-    python3 "$LIB/pipeline.py" tester-smoke "$BRIEF" "$ROOT" "$BASE_BRANCH" "$ROOT"
+    "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tester-smoke "$BRIEF" "$ROOT" "$BASE_BRANCH" "$ROOT"
     exit $?
 fi
 if [[ $RERUN == 1 ]]; then
     [[ $# == 0 && -z $BRIEF && -n $FROM_STAGE ]] || usage
     [[ $FROM_STAGE != rebase ]] || { FROM_STAGE=verify; REBASE_REQUESTED=1; }
     case $FROM_STAGE in code|verify|gate|test|review|quality|join|check) ;; *) echo "agent-chain: invalid --from stage: $FROM_STAGE (expected code|rebase|verify|gate|test|review|quality|join|check)" >&2; exit 2 ;; esac
-    RESTORE=$(python3 - "$LIB" "$ID" <<'PYRERUNRESTORE'
+    RESTORE=$("$AGENT_KIT_PYTHON" - "$LIB" "$ID" <<'PYRERUNRESTORE'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
 import chain_registry as registry
@@ -167,7 +168,7 @@ else
 fi
 if [[ $REPLACE == 1 ]]; then
     [[ $# == 0 && -z $BRIEF ]] || usage
-    RESTORE=$(python3 - "$LIB" "$ID" <<'PYRESTORE'
+    RESTORE=$("$AGENT_KIT_PYTHON" - "$LIB" "$ID" <<'PYRESTORE'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
 import chain_registry as registry
@@ -238,7 +239,7 @@ if [[ $AUTO_CODER == 0 ]]; then
         done
         [[ $CODER_ROLE == coding ]] || { echo "agent-chain: $1 coder requires --role coding" >&2; exit 2; }
     fi
-    CODER_HAS_PROMPT=$(python3 - "$@" <<'PYPROMPT'
+    CODER_HAS_PROMPT=$("$AGENT_KIT_PYTHON" - "$@" <<'PYPROMPT'
 import sys
 args = sys.argv[1:]
 tool, rest = args[0], args[2:]
@@ -254,12 +255,12 @@ PYPROMPT
     ) || CODER_HAS_PROMPT=0
     [[ $CODER_HAS_PROMPT == 1 ]] || { echo "agent-chain: coder command has no prompt; launch with --brief alone to auto-route, or pass a prompt" >&2; exit 2; }
 fi
-BRIEF=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
+BRIEF=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 BRIEF_OPTIONAL=0
 [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) ]] && BRIEF_OPTIONAL=1
 [[ -f $BRIEF || $BRIEF_OPTIONAL == 1 ]] || usage
 if [[ $NO_REVIEW == 1 && $BRIEF_OPTIONAL == 0 ]]; then
-    python3 - "$LIB" "$BRIEF" <<'PYLANE' || exit 2
+    "$AGENT_KIT_PYTHON" - "$LIB" "$BRIEF" <<'PYLANE' || exit 2
 import sys
 sys.path.insert(0, sys.argv[1])
 from brief_lint import header_segment
@@ -294,7 +295,7 @@ if [[ $AUTO_CODER == 0 && ${1:-} == agent-claude && $AUTO_REVIEWER == 0 ]]; then
     case $REVIEWER in
         claude:*) CLAUDE_REVIEW=1 ;;
         agy:*)
-            if python3 - "$LIB" "${REVIEWER#agy:}" <<'PYFAMILY'
+            if "$AGENT_KIT_PYTHON" - "$LIB" "${REVIEWER#agy:}" <<'PYFAMILY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from models import load_registry
@@ -319,7 +320,7 @@ elif [[ $NO_TESTER == 0 && $TESTER_GIVEN == 1 && $TESTER == deepseek && $ALLOW_P
 fi
 PLAN_BRIEF=$BRIEF
 if [[ ! -f $BRIEF ]]; then PLAN_BRIEF=$(mktemp) || exit 2; fi
-STAGE_PLAN_SH=$(python3 "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" $([[ $TESTER_GIVEN == 1 ]] && echo --force-test) --sh) || exit 2
+STAGE_PLAN_SH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" $([[ $TESTER_GIVEN == 1 ]] && echo --force-test) --sh) || exit 2
 [[ $PLAN_BRIEF == "$BRIEF" ]] || rm -f "$PLAN_BRIEF"
 eval "$STAGE_PLAN_SH"
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
@@ -341,7 +342,7 @@ for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[
 (( REVIEW_MIN >= 4 )) || usage
 (( REVIEW_TARGET < REVIEW_MIN )) || { echo 'agent-chain: review target must be below review cap' >&2; exit 2; }
 if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
-    python3 -c 'import math,sys; v=float(sys.argv[1]); sys.exit(not math.isfinite(v) or v <= 0)' "$AGENT_CHAIN_VERIFY_SECONDS" 2>/dev/null || usage
+    "$AGENT_KIT_PYTHON" -c 'import math,sys; v=float(sys.argv[1]); sys.exit(not math.isfinite(v) or v <= 0)' "$AGENT_CHAIN_VERIFY_SECONDS" 2>/dev/null || usage
 fi
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then ROOT=$RESTORED_ROOT; else ROOT=$(agent-kit root) || exit 2; fi
 cd "$ROOT" || exit 2
@@ -365,7 +366,7 @@ QUALITY_BLOCK_FILE=$PRIVATE/quality-block
 QUALITY_ENABLED=0
 TIER1_DONE=0
 if [[ -f $LIB/quality.py ]]; then
-    if ! QUALITY_ENABLED=$(python3 "$LIB/quality.py" enabled "$ROOT" 2>"$PRIVATE/quality.err"); then
+    if ! QUALITY_ENABLED=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" enabled "$ROOT" 2>"$PRIVATE/quality.err"); then
         cat "$PRIVATE/quality.err" >&2
         exit 2
     fi
@@ -379,14 +380,14 @@ if [[ $QUALITY_ENABLED == 1 ]]; then
 fi
 QUALITY_DIFF_LIMIT=0
 if [[ $QUALITY_ENABLED == 1 ]]; then
-    QUALITY_DIFF_LIMIT=$(python3 "$LIB/quality.py" threshold "$ROOT" 2>"$PRIVATE/quality.err") || { cat "$PRIVATE/quality.err" >&2; exit 2; }
+    QUALITY_DIFF_LIMIT=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" threshold "$ROOT" 2>"$PRIVATE/quality.err") || { cat "$PRIVATE/quality.err" >&2; exit 2; }
 fi
 VERIFY_PAIRS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.verify-pairs.XXXXXX") || exit 2
 DECISIONS=$(mktemp "${TMPDIR:-/tmp}/agent-chain.decisions.XXXXXX") || exit 2
 trap '[[ -z ${TIMER_PID:-} ]] || kill "$TIMER_PID" 2>/dev/null || true; [[ -z ${TEST_PID:-} ]] || kill "$TEST_PID" 2>/dev/null || true; [[ -z ${CODER_PID:-} ]] || kill "$CODER_PID" 2>/dev/null || true; [[ -z ${REPLACE_LOCK:-} ]] || rm -rf "$REPLACE_LOCK"; rm -f "$VERIFY_PAIRS" "$DECISIONS"; for f in "${FIX_STAT:-}" "${FIX_INDEX:-}"; do if [[ -n $f ]]; then rm -f "$f" "$f".[0-9]*; fi; done; rm -rf "$PRIVATE"' EXIT
 RESTORE_ENTRY=0
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then RESTORE_ENTRY=1; fi
-python3 - "$BRIEF" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" "$RESTORE_ENTRY" "$ID" <<'PYCODE'
+"$AGENT_KIT_PYTHON" - "$BRIEF" "$DECISIONS" "$ROOT/build/tasks/$ID.json" "$PRIVATE" "$ROOT" "$RESTORE_ENTRY" "$ID" <<'PYCODE'
 import json, os, re, sys
 brief, decisions, state_path, private, root, replace, ident = sys.argv[1:]
 try: s = open(brief, encoding='utf-8').read()
@@ -444,19 +445,19 @@ STATE_PATH="$ROOT/build/tasks/$ID.json"
 VERIFY_JSON=
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
     if [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) && -f $BRIEF ]]; then
-        if [[ -n $WORKSPACE_BASE ]]; then VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>/dev/null) || VERIFY_JSON=
-        else VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>/dev/null) || VERIFY_JSON=; fi
+        if [[ -n $WORKSPACE_BASE ]]; then VERIFY_JSON=$("$AGENT_KIT_PYTHON" "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>/dev/null) || VERIFY_JSON=
+        else VERIFY_JSON=$("$AGENT_KIT_PYTHON" "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>/dev/null) || VERIFY_JSON=; fi
     fi
     if [[ -z $VERIFY_JSON ]]; then
         [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) ]] && echo "agent-chain: warning: cannot re-read brief Verify; keeping stored commands" >&2
-        VERIFY_JSON=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["verify_pairs"]))' "$PRIVATE/entry.json") || exit 2
+        VERIFY_JSON=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["verify_pairs"]))' "$PRIVATE/entry.json") || exit 2
     fi
 elif [[ -n $WORKSPACE_BASE ]]; then
-    VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
+    VERIFY_JSON=$("$AGENT_KIT_PYTHON" "$LIB/brief.py" verify-json "$BRIEF" "$STATE_PATH" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
 else
-    VERIFY_JSON=$(python3 "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
+    VERIFY_JSON=$("$AGENT_KIT_PYTHON" "$LIB/brief.py" verify-json "$BRIEF" --root "$ROOT" 2>"$PRIVATE/verify.err") || { printf 'agent-chain: %s\n' "$(cat "$PRIVATE/verify.err")" >&2; exit 2; }
 fi
-python3 - "$VERIFY_JSON" "$VERIFY_PAIRS" "$PRIVATE" <<'PYCODE'
+"$AGENT_KIT_PYTHON" - "$VERIFY_JSON" "$VERIFY_PAIRS" "$PRIVATE" <<'PYCODE'
 import json, sys
 pairs = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
@@ -464,12 +465,12 @@ with open(sys.argv[2], 'w', encoding='utf-8') as f:
 PYCODE
 if [[ -n $WORKSPACE_BASE ]]; then
     REPO=$ROOT
-    ADMISSION_ROOTS=$(python3 -c 'import json,os,sys; print(json.dumps([os.path.realpath(r["worktree"]) for r in json.load(open(sys.argv[1]))]))' "$PRIVATE/repos.json") || exit 2
-    ADMISSION_ROOT=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[0])' "$ADMISSION_ROOTS") || exit 2
+    ADMISSION_ROOTS=$("$AGENT_KIT_PYTHON" -c 'import json,os,sys; print(json.dumps([os.path.realpath(r["worktree"]) for r in json.load(open(sys.argv[1]))]))' "$PRIVATE/repos.json") || exit 2
+    ADMISSION_ROOT=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1])[0])' "$ADMISSION_ROOTS") || exit 2
 else
     REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo 'agent-chain: cannot determine repository' >&2; exit 2; }
-    ADMISSION_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
-    ADMISSION_ROOTS=$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
+    ADMISSION_ROOT=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ROOT") || exit 2
+    ADMISSION_ROOTS=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$ADMISSION_ROOT") || exit 2
 fi
 MODEL= PROVIDER= RESUME= ACCOUNT=${RESTORED_ACCOUNT:-} ALLOW_CLAUDE=0 TOOL= CODER_ID=
 args=("$@")
@@ -505,7 +506,7 @@ if [[ $AUTO_CODER == 0 && $# -gt 0 ]]; then
 fi
 if [[ -n $RESUME ]]; then
     RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
-    CARRIED=$(python3 - "$RUNS/$CODER_ID.run.json" "$ROOT" "$CODER_ID" <<'PYCARRIED'
+    CARRIED=$("$AGENT_KIT_PYTHON" - "$RUNS/$CODER_ID.run.json" "$ROOT" "$CODER_ID" <<'PYCARRIED'
 import json, os, sys
 path, root, ident = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -566,7 +567,7 @@ fi
 if [[ $AUTO_CODER == 1 ]]; then
     POOL="auto-$ID"
 else
-    POOL=$(python3 "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
+    POOL=$("$AGENT_KIT_PYTHON" "$LIB/models.py" pool --tool "$TOOL" --model "$MODEL" --provider "$PROVIDER" 2>/dev/null) || POOL=
 fi
 MAX_WORKERS=$(agent-kit config pm.max_workers) || exit 2
 [[ $MAX_WORKERS =~ ^[0-9]+$ ]] || MAX_WORKERS=0
@@ -576,13 +577,13 @@ if [[ $AUTO_CODER == 1 ]]; then
     CUR_CODER_NAME=${RESTORED_CODER_NAME:-}
     CUR_CODER_FAMILY=${RESTORED_CODER_FAMILY:-}
 else
-    CODER_MODEL_DISPLAY=$(python3 "$LIB/pipeline.py" coder-model-info "$TOOL" "$MODEL" "$PROVIDER" 2>/dev/null) || CODER_MODEL_DISPLAY=$MODEL
+    CODER_MODEL_DISPLAY=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" coder-model-info "$TOOL" "$MODEL" "$PROVIDER" 2>/dev/null) || CODER_MODEL_DISPLAY=$MODEL
     CUR_CODER_TOOL=$TOOL
     CUR_CODER_MODEL=$CODER_MODEL_DISPLAY
     CUR_CODER_NAME=${RESTORED_CODER_NAME:-}
     CUR_CODER_FAMILY=${RESTORED_CODER_FAMILY:-}
     if [[ -z $CUR_CODER_FAMILY && $AUTO_REVIEWER == 1 ]]; then
-        CUR_CODER_FAMILY=$(python3 "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" 2>/dev/null) || CUR_CODER_FAMILY=""
+        CUR_CODER_FAMILY=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" 2>/dev/null) || CUR_CODER_FAMILY=""
     fi
 fi
 parse_spec_agent_model "$REVIEWER"; REVIEWER_AGENT=$SPEC_AGENT; REVIEWER_MODEL=$SPEC_MODEL; REVIEWER_ACCOUNT=

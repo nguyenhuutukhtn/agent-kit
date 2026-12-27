@@ -1,5 +1,6 @@
 # Task common functions.
-config() { python3 "$lib/config.py" "$1"; }
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+config() { "$AGENT_KIT_PYTHON" "$lib/config.py" "$1"; }
 
 main_root() {
     local common_dir
@@ -15,7 +16,7 @@ skills_linked_from_main() {
     for skill in "$HOME/.claude/skills/agent-orchestration" "$HOME/.claude/skills/pm-core" \
         "${CODEX_HOME:-$HOME/.codex}/skills/agent-orchestration" "${CODEX_HOME:-$HOME/.codex}/skills/pm-core"; do
         [[ -L $skill ]] || continue
-        target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$skill") || continue
+        target=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$skill") || continue
         case $target in "$checkout_root"/*) return 0 ;; esac
     done
     return 1
@@ -28,7 +29,7 @@ task_worktree_path() {
 }
 
 clear_review_notice() {
-    python3 - "$id" <<'PY' || true
+    "$AGENT_KIT_PYTHON" - "$id" <<'PY' || true
 import fcntl, json, os, sys, tempfile, time
 directory = os.environ.get("AGENT_RUNS_DIR", os.path.expanduser("~/.agent-runs"))
 path = os.path.join(directory, "user-turn.json")
@@ -77,20 +78,22 @@ require_done_record() {
 run_tracker_done() {
     local tracker_root=$1 tracker_base=$2 tracker_brief_file=${3:-} tracker_brief_text=${4:-}
     if [[ -n $tracker_brief_file && -f $tracker_brief_file ]]; then
-        python3 "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief "$tracker_brief_file" || true
+        "$AGENT_KIT_PYTHON" "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief "$tracker_brief_file" || true
     elif [[ -n $tracker_brief_text ]]; then
-        printf '%s\n' "$tracker_brief_text" | python3 "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief-stdin || true
+        printf '%s\n' "$tracker_brief_text" | "$AGENT_KIT_PYTHON" "$lib/tracker.py" done --id "$id" --root "$tracker_root" --base "$tracker_base" --brief-stdin || true
     fi
 }
 
 run_repo_check() {
     local check_cwd=$1 check_base=$2 check_cmd=$3 label=${4:-} task_base_sha
+    local kit_python=${AGENT_KIT_PYTHON:-}
+    [[ -n $kit_python ]] || kit_python=$(. "$(dirname "${BASH_SOURCE[0]}")/python.sh"; printf '%s' "$AGENT_KIT_PYTHON")
     local -a command=(bash -c "$check_cmd")
     local lock_class=other
-    if [[ -n $label && $(cd "$check_cwd" && config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
-    if [[ -n $label ]]; then command=(python3 "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
+    if [[ -n $label && $(cd "$check_cwd" && AGENT_KIT_PYTHON=$kit_python config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
+    if [[ -n $label ]]; then command=("$kit_python" "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
     local tc_reused=
-    if [[ -n $label ]] && python3 "$lib/pipeline.py" verify-reused "$check_cwd" "$(cd "$check_cwd" && config repo.typecheck 2>/dev/null)" 2>/dev/null; then
+    if [[ -n $label ]] && "$kit_python" "$lib/pipeline.py" verify-reused "$check_cwd" "$(cd "$check_cwd" && AGENT_KIT_PYTHON=$kit_python config repo.typecheck 2>/dev/null)" 2>/dev/null; then
         tc_reused=1
         # fd 4 is the caller's real stdout (run_check_log), so the line shows without --verbose.
         if { true >&4; } 2>/dev/null; then echo "typecheck ok (reused)" >&4; else echo "typecheck ok (reused)"; fi
@@ -124,9 +127,9 @@ merged_base_hint() {
     printf '%s' '; if the base MR was merged and deleted, rerun with --base <branch>'
 }
 
-brief_value() { python3 "$brief_parser" "$1" "$2"; }
+brief_value() { "$AGENT_KIT_PYTHON" "$brief_parser" "$1" "$2"; }
 
-repo_brief_value() { python3 "$brief_parser" "$1" --repo-mode "$2"; }
+repo_brief_value() { "$AGENT_KIT_PYTHON" "$brief_parser" "$1" --repo-mode "$2"; }
 
 # Lint the brief after its base ref is known. Advisory only: never changes start's exit status,
 # prints nothing for a clean brief, and stays silent when an older install lacks agent-brief.
@@ -150,7 +153,7 @@ brief_lint() {
 
 # Apply the same byte limits to both forge body builders.
 forge_body_cap() {
-    python3 - "$@" <<'PYCODE'
+    "$AGENT_KIT_PYTHON" - "$@" <<'PYCODE'
 import sys
 mode, path = sys.argv[1:3]
 def head_lines(data, limit):
@@ -188,7 +191,7 @@ chain_followups() { # $1 = chain.md; prints the reviewer follow-up bullets
 }
 
 pr_short_body() {
-    AK_LIB_DIR=${BASH_SOURCE[0]%/*} python3 - "$@" <<'PYCODE'
+    AK_LIB_DIR=${BASH_SOURCE[0]%/*} "$AGENT_KIT_PYTHON" - "$@" <<'PYCODE'
 import os, re, shlex, subprocess, sys
 
 sys.path.insert(0, os.environ["AK_LIB_DIR"])
@@ -556,7 +559,7 @@ PYCODE
 }
 
 inside_repo() {
-    python3 - "$root" "$1" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$root" "$1" <<'PY'
 import os, sys
 try:
     print("yes" if os.path.commonpath((os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]))) == os.path.realpath(sys.argv[1]) else "no")

@@ -1,4 +1,5 @@
 # Task close functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 close_task() {
     local close_root=$root close_pm_dir
     if [[ $mode == repo ]]; then
@@ -13,6 +14,6 @@ close_task() {
     [[ -z $close_runs ]] || close_args+=(--runs "$close_runs")
     [[ -z $close_force ]] || close_args+=(--force)
     [[ -z $close_pm_since ]] || close_args+=(--pm-since "$close_pm_since")
-    python3 "$lib/close.py" "${close_args[@]}"
+    "$AGENT_KIT_PYTHON" "$lib/close.py" "${close_args[@]}"
 }
 

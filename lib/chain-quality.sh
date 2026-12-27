@@ -1,10 +1,11 @@
 # agent-chain module: quality gate (tier 1 and quality stage). Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 run_tier1() { # tier 1 gate: findings -> QUALITY_FINDINGS, BLOCK lines -> $PRIVATE/tier1.block; sets QUALITY_DIFF_T1
     local t1_json
-    t1_json=$(python3 "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/tier1.err") || { cat "$PRIVATE/tier1.err" >> "$LOG"; QUALITY_T1_CAUSE=$(head -1 "$PRIVATE/tier1.err" | cut -c1-200); return 1; }
+    t1_json=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/tier1.err") || { cat "$PRIVATE/tier1.err" >> "$LOG"; QUALITY_T1_CAUSE=$(head -1 "$PRIVATE/tier1.err" | cut -c1-200); return 1; }
     printf '%s' "$t1_json" > "$PRIVATE/tier1.json"
     : > "$PRIVATE/tier1.block"
-    python3 - "$PRIVATE/tier1.json" "$QUALITY_FINDINGS" "$PRIVATE/tier1.block" <<'PYT1' || true
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/tier1.json" "$QUALITY_FINDINGS" "$PRIVATE/tier1.block" <<'PYT1' || true
 import json, sys
 with open(sys.argv[1], encoding='utf-8') as f:
     data = json.load(f)
@@ -17,7 +18,7 @@ with open(sys.argv[2], 'a', encoding='utf-8') as q, open(sys.argv[3], 'w', encod
         if item.get('level') == 'BLOCK':
             block.write(line + '\n')
 PYT1
-    QUALITY_DIFF_T1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changed_lines", 0))' "$PRIVATE/tier1.json" 2>/dev/null) || QUALITY_DIFF_T1=0
+    QUALITY_DIFF_T1=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changed_lines", 0))' "$PRIVATE/tier1.json" 2>/dev/null) || QUALITY_DIFF_T1=0
 }
 
 run_quality() { # $1 = measured changed lines
@@ -27,10 +28,10 @@ run_quality() { # $1 = measured changed lines
     QUALITY_VERDICT=none
     q_not_family=${CUR_CODER_FAMILY:-}
     if [[ -z $q_not_family && -n ${CUR_CODER_TOOL:-} ]]; then
-        q_not_family=$(python3 "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "${CUR_CODER_MODEL:-}" "${PROVIDER:-}" 2>/dev/null) || q_not_family=""
+        q_not_family=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" coder-family "$CUR_CODER_TOOL" "${CUR_CODER_MODEL:-}" "${PROVIDER:-}" 2>/dev/null) || q_not_family=""
     fi
     local -a q_pick_cmd
-    q_pick_cmd=(python3 "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-quality")
+    q_pick_cmd=("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-quality")
     if [[ -n $q_not_family ]]; then q_pick_cmd+=(--not-family "$q_not_family"); fi
     q_pick_json=$("${q_pick_cmd[@]}" 2>>"$LOG") || q_pick_json=""
     if [[ -z $q_pick_json ]]; then
@@ -38,7 +39,7 @@ run_quality() { # $1 = measured changed lines
         p_stage quality fail --ended now --edge no-route --diff-lines "$q_diff"
         return 1
     fi
-    eval "$(python3 - "$q_pick_json" "$PRIVATE/quality.argv.json" <<'PYPICKQ'
+    eval "$("$AGENT_KIT_PYTHON" - "$q_pick_json" "$PRIVATE/quality.argv.json" <<'PYPICKQ'
 import json, shlex, sys
 pick = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
@@ -60,19 +61,19 @@ PYPICKQ
         fi
     fi
     if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
-        q_base_branch=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || q_base_branch=""
+        q_base_branch=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || q_base_branch=""
         [[ -n $q_base_branch ]] || q_base_branch=$(resolve_base_branch)
     elif [[ -n $WORKSPACE_BASE ]]; then q_base_branch=$WORKSPACE_BASE
     else q_base_branch=$ENTRY_BASE; fi
     [[ -n $q_base_branch ]] || q_base_branch=$(resolve_base_branch)
     q_checklist=$(mktemp "${TMPDIR:-/tmp}/agent-chain.qcheck.XXXXXX") || { QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'; p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"; return 1; }
-    if ! python3 "$LIB/quality.py" checklist "$ROOT" > "$q_checklist" 2>>"$LOG"; then
+    if ! "$AGENT_KIT_PYTHON" "$LIB/quality.py" checklist "$ROOT" > "$q_checklist" 2>>"$LOG"; then
         rm -f "$q_checklist"
         QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'
         p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"
         return 1
     fi
-    python3 - "$ID" "$BRIEF" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
+    "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
 import json, sys
 with open(sys.argv[5], encoding='utf-8') as f:
     checklist = f.read()
@@ -88,11 +89,11 @@ PYQCTX
         return 1
     fi
     if [[ -e $ROOT/$QUALITY_OUT || -L $ROOT/$QUALITY_OUT ]]; then
-        python3 "$SAFEFILE" --root "$ROOT" remove "$ID-quality.out" >/dev/null 2>&1 || true
+        "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-quality.out" >/dev/null 2>&1 || true
     fi
     p_stage quality running --agent "${Q_TOOL:-__NULL__}" --model "${Q_MODEL:-__NULL__}" --account "${Q_ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
     local -a QUALITY_ARGS
-    QUALITY_ARGS=(python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/quality.argv.json" "$PRIVATE/quality.prompt")
+    QUALITY_ARGS=("$AGENT_KIT_PYTHON" -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/quality.argv.json" "$PRIVATE/quality.prompt")
     "${QUALITY_ARGS[@]}" >>"$LOG" 2>&1 || true
     if ! check_tree; then
         QUALITY_ERROR='NEEDS-PM: quality reviewer changed the tree'
@@ -104,7 +105,7 @@ PYQCTX
         p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
         return 1
     fi
-    python3 - "$LIB" "$ROOT" "$ID" "$PRIVATE/quality.parsed.json" "$QUALITY_BLOCK_FILE" "$PRIVATE/quality-lines" <<'PYQPARSE' || { QUALITY_ERROR='NEEDS-PM: cannot read quality output'; p_stage quality fail --ended now --edge no-verdict --diff-lines "$q_diff"; return 1; }
+    "$AGENT_KIT_PYTHON" - "$LIB" "$ROOT" "$ID" "$PRIVATE/quality.parsed.json" "$QUALITY_BLOCK_FILE" "$PRIVATE/quality-lines" <<'PYQPARSE' || { QUALITY_ERROR='NEEDS-PM: cannot read quality output'; p_stage quality fail --ended now --edge no-verdict --diff-lines "$q_diff"; return 1; }
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
 import quality
@@ -122,7 +123,7 @@ with open(sys.argv[5], 'w', encoding='utf-8') as block, open(sys.argv[6], 'w', e
 PYQPARSE
     if [[ -s $PRIVATE/quality-lines ]]; then cat "$PRIVATE/quality-lines" >> "$QUALITY_FINDINGS"; fi
     local q_verdict
-    q_verdict=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict") or "")' "$PRIVATE/quality.parsed.json" 2>/dev/null) || q_verdict=""
+    q_verdict=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict") or "")' "$PRIVATE/quality.parsed.json" 2>/dev/null) || q_verdict=""
     if [[ -z $q_verdict || $q_verdict == MISSING ]]; then
         QUALITY_ERROR='NEEDS-PM: no quality verdict (VERDICT line and Impact section required)'
         p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"

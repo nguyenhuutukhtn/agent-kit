@@ -3,8 +3,9 @@ set -uo pipefail
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/runstatus.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+. "$LIB/python.sh"
 CHAIN="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agent-chain"
-exec python3 - "$LIB" "$CHAIN" "$@" <<'PY'
+exec "$AGENT_KIT_PYTHON" - "$LIB" "$CHAIN" "$@" <<'PY'
 import json, math, os, re, subprocess, sys, time
 
 lib, chain, *args = sys.argv[1:]

@@ -1,4 +1,5 @@
 # Task done functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 workspace_done_task() {
     local tip merged forge_head other i repo_rel repo_abs worktree branch_exists worktree_exists issue=false
     local tips=() cleaned=()
@@ -69,7 +70,7 @@ workspace_report_task() {
             echo "refusing: $id is not done; run agent-task done $id" >&2
             return 1
         fi
-    done < <(python3 "$lib/config.py" --workspace-repos)
+    done < <("$AGENT_KIT_PYTHON" "$lib/config.py" --workspace-repos)
     require_done_record "$root" || return 1
     if [[ ! -f $brief_path ]]; then
         echo "agent-task: tracker: brief not found: $brief_path" >&2
@@ -91,7 +92,7 @@ done_task() {
         archive_dir=$(cd "$main_checkout" && config pm.pm_dir) || { echo "warning: status archive failed" >&2; return 0; }
         [[ -f $archive_dir/STATUS.md ]] || return 0
         archive_days=$(cd "$main_checkout" && config pm.status_keep_days) || { echo "warning: status archive failed" >&2; return 0; }
-        python3 "$lib/status_archive.py" --pm-dir "$archive_dir" --keep-days "$archive_days" || echo "warning: status archive failed" >&2
+        "$AGENT_KIT_PYTHON" "$lib/status_archive.py" --pm-dir "$archive_dir" --keep-days "$archive_days" || echo "warning: status archive failed" >&2
         return 0
     }
     # Fail on an unsupported forge before switching or pulling the shared checkout.

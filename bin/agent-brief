@@ -52,6 +52,7 @@ SCRIPT_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
 LIB="$SCRIPT_ROOT/lib"
 [[ -f "$LIB/brief_lint.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
 [[ -f "$LIB/brief_lint.py" ]] || die "cannot find lib/brief_lint.py (looked in $SCRIPT_ROOT/lib and ${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib})"
+. "$LIB/python.sh"
 
 ROOT=$(agent-kit root) || exit $?
 MODE=$(agent-kit root --mode) || exit $?
@@ -67,7 +68,7 @@ fi
 if [[ $ACTION == verify ]]; then
     args=(verify --root "$ROOT" --id "$ID" --brief "$BRIEF")
     [[ -n $INDEX ]] && args+=(--index "$INDEX")
-    exec python3 "$LIB/brief_lint.py" "${args[@]}"
+    exec "$AGENT_KIT_PYTHON" "$LIB/brief_lint.py" "${args[@]}"
 fi
 
 BASE_BRANCH=$(agent-kit config repo.base_branch) || exit 2
@@ -97,9 +98,9 @@ if [[ $MODE == repo && -n $wid ]]; then
 fi
 if [[ $MODE == workspace ]]; then
     # A brief without a usable Repo header is a lint finding, so its parser error is not fatal here.
-    repo_out=$(python3 "$LIB/brief.py" "$BRIEF" Repo 2>/dev/null) || repo_out=""
+    repo_out=$("$AGENT_KIT_PYTHON" "$LIB/brief.py" "$BRIEF" Repo 2>/dev/null) || repo_out=""
     while IFS= read -r repo; do
         [[ -n $repo ]] && args+=(--repo "$repo")
     done <<<"$repo_out"
 fi
-exec python3 "$LIB/brief_lint.py" "${args[@]}"
+exec "$AGENT_KIT_PYTHON" "$LIB/brief_lint.py" "${args[@]}"

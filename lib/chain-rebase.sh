@@ -1,4 +1,5 @@
 # agent-chain module: rebase stage. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 rebase_undo() {
     [[ -n $REBASE_ORIG && -n $REBASE_UNDO ]] || return 0
     local wd=${WORKTREE:-$ROOT} target=${REBASE_WIP:-$REBASE_ORIG}
@@ -46,17 +47,17 @@ rebase_resolve() { # $1 = worktree, $2 = base ref, $3... = conflicted files; one
         "$ID" "$ID" "$ref" "$files" "$BRIEF" "${REBASE_OTHERS:-none}" "$REBASE_OTHERS_TEXT" "$ID" >"$PRIVATE/rebase.prompt"
     if [[ $AUTO_CODER == 1 ]]; then
         if [[ ! -s $PRIVATE/coder.base.json ]]; then
-            local pj; pj=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || pj=""
+            local pj; pj=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || pj=""
             [[ -n $pj ]] || rebase_fail 'no coding route available'
-            python3 -c 'import json,sys; json.dump(json.loads(sys.argv[1])["argv"], open(sys.argv[2],"w"))' "$pj" "$PRIVATE/coder.base.json"
+            "$AGENT_KIT_PYTHON" -c 'import json,sys; json.dump(json.loads(sys.argv[1])["argv"], open(sys.argv[2],"w"))' "$pj" "$PRIVATE/coder.base.json"
         fi
-        python3 - "$PRIVATE/coder.base.json" "$PRIVATE/rebase.prompt" "$PRIVATE/rebase.cmd.json" <<'PYRB'
+        "$AGENT_KIT_PYTHON" - "$PRIVATE/coder.base.json" "$PRIVATE/rebase.prompt" "$PRIVATE/rebase.cmd.json" <<'PYRB'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
 json.dump(argv, open(sys.argv[3], 'w', encoding='utf-8'))
 PYRB
     else
-        python3 - "$LIB" "$ROOT" "$ID" "$PRIVATE/rebase.prompt" "$PRIVATE/coder.cmd.json" "$PRIVATE/rebase.cmd.json" <<'PYRB' || rebase_fail 'cannot build coder command'
+        "$AGENT_KIT_PYTHON" - "$LIB" "$ROOT" "$ID" "$PRIVATE/rebase.prompt" "$PRIVATE/coder.cmd.json" "$PRIVATE/rebase.cmd.json" <<'PYRB' || rebase_fail 'cannot build coder command'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import pipeline
@@ -145,7 +146,7 @@ precode_catch_up() {
     CATCHUP_NOTE=$'\nCatch-up merge of '"$ref"$' is in progress in the worktree with conflicts in: '"${unmerged[*]-}"$'\nResolve every conflict marker keeping both sides'"'"' intent, then do the task; run no git merge/commit/add yourself, the chain commits the merge after Verify passes.\n'
     REBASE_NOTE="merged: resolved ${unmerged[*]-}"
     if [[ $AUTO_CODER != 1 ]]; then # explicit coder command: the prompt is its last argument
-        python3 -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { STATE='NEEDS-PM: cannot add the catch-up note to the coder prompt'; finish; }
+        "$AGENT_KIT_PYTHON" -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { STATE='NEEDS-PM: cannot add the catch-up note to the coder prompt'; finish; }
     fi
 }
 

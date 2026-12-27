@@ -3,6 +3,7 @@ set -uo pipefail
 SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
 [[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+. "$RUNSTATUS_LIB/python.sh"
 ID="${1:-}"
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 shift || true
@@ -13,7 +14,7 @@ while [[ $# -gt 0 ]]; do
         --ignore-ask) IGNORE_ASK=1; shift ;;
         --minutes)
             MINUTES="${2:-}"
-            python3 - "$MINUTES" <<'PY'
+            "$AGENT_KIT_PYTHON" - "$MINUTES" <<'PY'
 import math, sys
 try:
     value = float(sys.argv[1])
@@ -27,13 +28,13 @@ PY
     esac
 done
 if [[ -z "$WAIT" ]]; then
-    python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes
+    "$AGENT_KIT_PYTHON" "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes
     exit $?
 fi
-deadline=$(python3 -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
+deadline=$("$AGENT_KIT_PYTHON" -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
 RUNFILE="${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID.run.json"
 question_text() { # The pending question as one safe line, read through safefile's no-follow rules.
-    python3 - "$RUNSTATUS_LIB" "$ID" "$RUNFILE" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$RUNSTATUS_LIB" "$ID" "$RUNFILE" <<'PY'
 import contextlib, json, os, sys
 libdir, run_id, record_path = sys.argv[1:4]
 try:
@@ -71,14 +72,14 @@ print(text[:300] if text else "(empty ask file)")
 PY
 }
 while :; do
-    line="$(python3 "$RUNSTATUS_LIB/runstatus.py" "$ID")" || exit 2
+    line="$("$AGENT_KIT_PYTHON" "$RUNSTATUS_LIB/runstatus.py" "$ID")" || exit 2
     status="${line#"$ID "}"
     asking=""
     [[ "$status" == *" asking" ]] && asking=1
     state="${status% asking}"
     if [[ "$state" != running ]]; then
         echo "$line"
-        python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
+        "$AGENT_KIT_PYTHON" "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
         # An ended run can still leave a question behind; the PM should see it without losing the exit code.
         [[ -n "$asking" && -z "$IGNORE_ASK" ]] && echo "question: $(question_text)"
         [[ "$state" == "exit 0" || "$state" == done ]] && exit 0
@@ -86,12 +87,12 @@ while :; do
     fi
     if [[ -n "$asking" && -z "$IGNORE_ASK" ]]; then
         echo "$line"
-        python3 "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
+        "$AGENT_KIT_PYTHON" "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes-only || :
         echo "question: $(question_text)"
         exit 4
     fi
-    now=$(python3 -c 'import time; print(time.monotonic())')
-    python3 - "$now" "$deadline" <<'PY'
+    now=$("$AGENT_KIT_PYTHON" -c 'import time; print(time.monotonic())')
+    "$AGENT_KIT_PYTHON" - "$now" "$deadline" <<'PY'
 import sys
 raise SystemExit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)
 PY

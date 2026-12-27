@@ -6,6 +6,7 @@
 #   forge_pr_edit HEAD TITLE BODY_FILE
 #   forge_pr_merged_head HEAD              # prints "STATE HEAD_OID"
 #   forge_post_review MODE PR FILE          # MODE is inline (JSON) or summary (text)
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 
 forge_pr_state() {
     gh pr view "$1" --json state --jq .state 2>/dev/null
@@ -36,5 +37,5 @@ forge_post_review() {
     fi
     owner_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
     gh api "repos/$owner_repo/pulls/$pr/reviews" --method POST --input - <"$file" |
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
+        "$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
 }

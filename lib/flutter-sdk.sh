@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Shared private Flutter SDK preparation for agent-codex and agent-kit warm.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 
 flutter_sdk_prepare() { # ROOT HOST_FLUTTER ERROR_PREFIX; sets FLUTTER_SDK_COPY
     local flutter_root flutter_version flutter_parent flutter_tmp copy_status cp_reflink
     local sdk_root=$1 host_flutter=$2 error_prefix=$3
 
-    host_flutter=$(python3 - "$host_flutter" <<'PY'
+    host_flutter=$("$AGENT_KIT_PYTHON" - "$host_flutter" <<'PY'
 import os, sys
 print(os.path.realpath(sys.argv[1]))
 PY
@@ -21,7 +22,7 @@ PY
         echo "$error_prefix: invalid Flutter SDK (bin/flutter is missing)" >&2
         return 2
     }
-    flutter_version=$(python3 - "$flutter_root" <<'PY'
+    flutter_version=$("$AGENT_KIT_PYTHON" - "$flutter_root" <<'PY'
 import json, os, sys
 root = sys.argv[1]
 value = ""
@@ -48,7 +49,7 @@ PY
         return 2
     }
 
-    python3 - "$sdk_root" "$error_prefix" <<'PY' || return 2
+    "$AGENT_KIT_PYTHON" - "$sdk_root" "$error_prefix" <<'PY' || return 2
 import os, sys
 root, prefix = sys.argv[1:]
 for path in (os.path.join(root, "build"), os.path.join(root, "build", "flutter-sdk")):
