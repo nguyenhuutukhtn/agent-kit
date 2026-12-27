@@ -21,10 +21,12 @@ invoked=${BASH_SOURCE[0]}
 if [[ $invoked != */* ]]; then invoked=$(command -v -- "$invoked"); fi
 SNAPSHOT_BIN_DIR=$(cd -P "$(dirname "$invoked")" && pwd)
 HERE=$(cd -P "$(dirname "$src")/.." && pwd)
+KIT="${AGENT_KIT_HOME:-$HOME/.local/share/agent-kit}"
 LIB="$HERE/lib"
-[[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+[[ -f "$LIB/config.py" ]] || LIB="${AGENT_KIT_LIB:-$KIT/lib}"
 SHARE="$HERE"
-[[ -d "$SHARE/hooks" ]] || SHARE="${AGENT_KIT_SHARE:-$HOME/.local/share/agent-kit}"
+INSTALLED=0
+[[ -d "$SHARE/hooks" ]] || { SHARE="${AGENT_KIT_SHARE:-$KIT}"; INSTALLED=1; }
 agent_kit_block() {
     cat <<'B'
 <!-- agent-kit -->
@@ -195,6 +197,12 @@ fi
 if [[ "${1:-}" == "static" ]]; then
     shift
     PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" AGENT_KIT_LIB="$LIB" exec python3 -m agentkit.cli.static_check "$@"
+fi
+if [[ "${1:-}" == "rollback" ]]; then
+    shift
+    K="$(dirname "$LIB")"
+    [[ -d "$K/agentkit" ]] || K="${AGENT_KIT_HOME:-$HOME/.local/share/agent-kit}"
+    PYTHONPATH="$K${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.cli rollback "$@"
 fi
 if [[ "${1:-}" == "pm-usage" ]]; then
     shift
@@ -370,7 +378,9 @@ if [[ "${1:-}" == "doctor" ]]; then
     fi
     case ":$PATH:" in *":$HOME/.local/bin:"*) check ok '~/.local/bin on PATH' present;; *) check MISSING '~/.local/bin on PATH' 'add it to PATH';; esac
     src=${AGENT_KIT_SOURCE:-$(cat "$SHARE/source" 2>/dev/null || echo "$HERE")}
-    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -m agentkit.drift doctor --source "$src" 2>/dev/null || true
+    drift_args=(--source "$src")
+    if ((INSTALLED)); then drift_args+=(--bin "$SNAPSHOT_BIN_DIR" --share "$SHARE"); fi
+    PYTHONPATH="$HERE:$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -m agentkit.drift doctor "${drift_args[@]}" 2>/dev/null || true
     if [[ ! -d $src ]]; then
         check info 'agent-kit source' "$src (source missing; re-run install.sh)"
     elif ! git -C "$src" rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then

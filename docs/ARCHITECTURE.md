@@ -25,7 +25,7 @@ Enforced by `agentkit/tests/test_architecture.py` (AK-arch-guard): a rule marked
 7. **Coding standards are tool-enforced.** Python >= 3.11 (`pyproject.toml`); runtime deps psutil, pathspec,
    filelock, pydantic and tomlkit (pinned by `uv.lock`); ruff, basedpyright, import-linter, shellcheck and shfmt
    are configured in `pyproject.toml`, `.shellcheckrc` and `.editorconfig` (see `docs/install.md` "Coding
-   standards"); the release venv that uses them is V1b. Legacy findings are ratcheted without editing legacy
+   standards"); installed releases carry a runtime venv. Legacy findings are ratcheted without editing legacy
    files: ruff per-file-ignores plus a `ruff format` exclude, a basedpyright baseline, and legacy-shell exclusions in `pyproject.toml`. The custom
    arch guard keeps only file/function size, heredoc, `lib/` freeze and noqa ratchet checks. Bash entry points
    stay bash 3.2-safe (macOS). *(now)*
@@ -50,6 +50,27 @@ test/            bash e2e/smoke suites, contract snapshots (test/contract/), sui
 share/           shipped data (models.toml defaults)
 skill/           agent skills (PM, orchestration)
 ```
+
+Installed layout (see `docs/install.md`):
+```
+~/.local/share/agent-kit/
+  releases/<git-sha>[-dirty-<hash>]/  immutable release: bin/, lib/, agentkit/, share/, hooks/, venv/, .complete
+  current -> releases/<sha>           atomic symlink switch; previous/rollback target
+  lib/                                real compat copy refreshed per file from current
+~/.local/bin/agent-*                  plain copies of bin/agent-* refreshed from current
+```
+
+## Install, current and rollback
+
+`install.sh` is a bash 3.2 bootstrap that finds `uv` (`AGENT_KIT_UV`, `PATH`, `~/.local/bin/uv`) and runs
+`python -m agentkit.cli.install`. It builds an immutable release (`uv sync --frozen --no-dev --no-editable`),
+smokes it, writes `.complete` last, then switches `current` atomically (symlink + rename) and refreshes the
+installed command copies and compat files from `current`. A release without `.complete` is never selected; a failed
+smoke leaves `current` and installed commands unchanged. `--venv-from .venv` (auto-used when present) and
+`--offline` reuse the warm uv cache offline. `agent-kit rollback [sha]` switches `current` to the named complete
+release or the previous one by install time and refreshes the installed commands and compat files from it.
+Skill links and extension copies stay as before; a pre-V1b `install.sh` over the new layout still works because
+the compat `lib/` and `agentkit/` directories are real directories.
 
 Now: `agentkit/chain/`, `agentkit/cli/`, `agentkit/routing/`, `agentkit/shared/` and `agentkit/tests/` exist (R0, R3), plus the
 worker core (R1a): `ports/worker.py`, `shared/run_record.py`, `adapters/local.py`, `adapters/workers/`, `cli/worker.py`.
