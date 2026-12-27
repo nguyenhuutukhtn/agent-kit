@@ -65,6 +65,14 @@ name='detached launch without brief refuses before spawning'; check test "$code"
 "$SOURCE/bin/agent-chain" --wait task --detach >"$T/detach-invalid" 2>&1; code=$?
 name='wait rejects detach'; check test "$code" -eq 2
 fi
+if case_wanted 'wait rejects unknown flag | wait rejects missing minutes | wait rejects non-numeric minutes'; then
+reset_case
+for spec in 'unknown flag|--wait task --bogus' 'missing minutes|--wait --all --minutes' 'non-numeric minutes|--wait task --minutes abc'; do
+    name=${spec%%|*}; args=${spec#*|}
+    "$SOURCE/bin/agent-chain" $args >"$T/wait-bad" 2>&1; code=$?
+    name="wait rejects $name"; check test "$code" -eq 2; check contains "$T/wait-bad" 'usage:'
+done
+fi
 if case_wanted 'detached coder command without prompt refuses before spawning'; then
 reset_case; rm -f "$AGENT_RUNS_DIR/chains/task.json"
 "$SOURCE/bin/agent-chain" task --detach --brief brief.md --reviewer deepseek -- agent-agy task >"$T/detach-no-prompt" 2>&1; code=$?

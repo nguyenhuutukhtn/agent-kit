@@ -17,6 +17,11 @@ reset_case; seq_set 'a:1 — LEVEL: SHOULD: tidy helper\n**VERDICT: FIX**\n'; ru
 name='severity LEVEL: SHOULD: with bold VERDICT: FIX passes without a fix round'; check test "$code" -eq 0; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'
 check contains build/logs/task.chain.md '- a:1 — SHOULD: tidy helper'
 fi
+if case_wanted 'severity em dash note level'; then
+reset_case; seq_set 'a:1 — LEVEL: NOTE — reword helper\nb:2 — LEVEL: SHOULD - clarify name\n**VERDICT: FIX**\n'; run_chain
+name='severity em dash and hyphen level separators stay follow-ups, not BLOCK'; check test "$code" -eq 0; check count_is agent-route 0; check contains build/logs/task.chain.md 'State: READY'
+check contains build/logs/task.chain.md '- a:1 — NOTE: reword helper'; check contains build/logs/task.chain.md '- b:2 — SHOULD: clarify name'
+fi
 if case_wanted 'severity bold block backtick'; then
 reset_case; seq_set '`a:1` — **BLOCK**: wrong result\n`VERDICT: FIX`\n' '`VERDICT: PASS`\n'; run_chain
 name='severity bold BLOCK and backticked VERDICT: FIX start a fix round; backticked PASS ends it'; check test "$code" -eq 0; check count_is agent-route 1; check contains "$T/routed" 'a:1 — wrong result'; check contains build/logs/task.chain.md 'State: READY (1 fix round)'

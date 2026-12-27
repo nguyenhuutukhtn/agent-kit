@@ -214,7 +214,22 @@ def _wait_minutes(args: list[str]) -> str:
         index = args.index("--minutes")
         if index + 1 < len(args):
             return args[index + 1]
+        return ""
     return "240"
+
+
+def _bad_wait_args(args: list[str]) -> bool:
+    if args.count("--minutes") > 1:
+        return True
+    for i, arg in enumerate(args):
+        if arg == "--minutes":
+            if i + 1 >= len(args) or not args[i + 1].isdigit() or int(args[i + 1]) < 1:
+                return True
+        elif arg in ("--all", "--new"):
+            continue
+        elif arg.startswith("-"):
+            return True
+    return False
 
 
 def _watched(every: bool, ids: list[str], known: dict[str, Record], recent: datetime.datetime) -> set[str]:
@@ -315,6 +330,9 @@ def wait(args: list[str]) -> int:
         or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib"),
         "chain_registry.py",
     )
+    if _bad_wait_args(args):
+        print("usage: agent-chain --wait ID [ID...] | --all [--minutes N] [--new]", file=sys.stderr)
+        return 2
     every = "--all" in args
     minutes = _wait_minutes(args)
     ids = [a for a in args if not a.startswith("--") and a != minutes]

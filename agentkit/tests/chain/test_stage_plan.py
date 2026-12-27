@@ -46,6 +46,24 @@ class StagePlanTest(unittest.TestCase):
         self.assertTrue(stage_plan.should_run_test("Size: S · Stages: code, test, review\n"))
         self.assertTrue(stage_plan.should_run_test("Size: M · Stages: code, review\n", force_test=True))
 
+    def test_tester_none_header_skips_test_unless_stages_name_it(self):
+        for brief in (
+            "Size: M · Tester: none\n",
+            "Size: L · Risk: high · Tester: none\n",
+            "Size: S · Risk: low · Tester: `none`\n",
+        ):
+            self.assertTrue(stage_plan.brief_tester_none(brief), brief)
+            self.assertFalse(stage_plan.should_run_test(brief), brief)
+            p = stage_plan.stage_plan(brief)
+            self.assertFalse(p["run_test"], brief)
+            self.assertEqual(p["test_skip_edge"], "Tester: none", brief)
+        self.assertTrue(stage_plan.should_run_test("Size: M · Tester: none · Stages: code, test, review\n"))
+        self.assertTrue(stage_plan.stage_plan("Size: M · Tester: none · Stages: code, test, review\n")["run_test"])
+        self.assertTrue(stage_plan.should_run_test("Size: M · Tester: none\n", force_test=True))
+        self.assertTrue(stage_plan.stage_plan("Size: M · Tester: none\n", force_test=True)["run_test"])
+        self.assertTrue(stage_plan.should_run_test("Size: M\n"))
+        self.assertTrue(stage_plan.should_run_test("Size: M · Tester: TST-T1\n"))
+
     def test_stage_plan_matrix(self):
         p = stage_plan.stage_plan("Size: S · Owns: `a`\n")
         self.assertEqual((p["size"], p["risk"], p["stages"], p["run_code"], p["run_test"], p["test_skip_edge"]), ("S", "low", None, True, False, "size-S"))

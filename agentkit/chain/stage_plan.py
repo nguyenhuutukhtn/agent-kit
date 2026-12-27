@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from agentkit.shared import deps
 
@@ -63,6 +64,12 @@ def brief_stages(brief_text: str, brief_path: str = "<brief>") -> list[str] | No
     return stages
 
 
+def brief_tester_none(brief_text: str) -> bool:
+    brief: Any = deps.brief
+    value = str(brief.header_segment(brief_text, "Tester") or "")
+    return str(brief.unwrap_backticks(value)).strip().lower() == "none"
+
+
 def _default_should_run_test(brief_text: str) -> bool:
     if brief_size(brief_text) in ("M", "L"):
         return True
@@ -79,6 +86,8 @@ def should_run_test(brief_text: str, no_review: bool = False, no_tester: bool = 
     stages = brief_stages(brief_text)
     if stages is not None:
         return "test" in stages
+    if brief_tester_none(brief_text):
+        return False
     return _default_should_run_test(brief_text)
 
 
@@ -88,7 +97,7 @@ def stage_plan(
     no_review: bool = False,
     no_tester: bool = False,
     force_test: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     stages = brief_stages(brief_text, brief_path=brief_path)
     size = brief_size(brief_text)
     risk = brief_risk(brief_text)
@@ -113,8 +122,14 @@ def stage_plan(
         if no_tester:
             run_test = False
             test_skip_edge = "no-tester"
+        elif force_test:
+            run_test = True
+            test_skip_edge = "size-S"
+        elif brief_tester_none(brief_text):
+            run_test = False
+            test_skip_edge = "Tester: none"
         else:
-            run_test = force_test or _default_should_run_test(brief_text)
+            run_test = _default_should_run_test(brief_text)
             test_skip_edge = "size-S"
         run_review = True
         review_skip_edge = "not-in-stages"
@@ -188,6 +203,7 @@ __all__ = [
     'brief_size',
     'brief_risk',
     'brief_stages',
+    'brief_tester_none',
     '_default_should_run_test',
     'should_run_test',
     'stage_plan',
