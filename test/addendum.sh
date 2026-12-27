@@ -74,8 +74,8 @@ ok 'qwen footer 2' "$(has 'Reading code: locate with grep -n (or rg -n) first, t
 ok 'qwen footer 3' "$(has 'Before writing new code, reuse what the repo, the standard library or the platform already provides; write the minimum the brief needs, never cutting validation, error handling or tests.'; echo $?)" 0
 # Installed launcher layout can contain an unrelated sibling lib directory; registry lookup must
 # still use the configured agent-kit library so the default agy addendum is included.
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$T/inst-home"
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
 rm -f "$ARGV_FILE"
 run_case env AGENT_KIT_LIB="$INST_LIB" AGENT_KIT_SHARE="$HERE" AGENT_KIT_MODELS="$HERE/share/models.toml" "$INST_BIN/agent-agy" agy --auto-resume 0 'PROMPT'
 ok 'agy installed layout addendum' "$(grep -o 'Stay focused:' "$ARGV_FILE" | wc -l | tr -d ' ')" 1

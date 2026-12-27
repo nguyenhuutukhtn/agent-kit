@@ -900,8 +900,8 @@ ws_start=0
 ok "start workspace prints lint findings" "$(grep -c '^lint: warn: Owns: ghost/never.ts' "$T/ws1.err")|$(grep -c '^lint: 0 errors, 2 warnings$' "$T/ws1.err")|$ws_start" "1|1|0"
 
 # ---- installed layout: bin dir without a sibling lib/ ----
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$T/installed-home"
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
 installed_status=0
 installed_out=$(cd "$R" && AGENT_KIT_LIB="$INST_LIB" "$INST_BIN/agent-brief" lint --brief "$R/docs/tasks/CLEAN.md" 2>&1 | hide_owns_hint) || installed_status=$?
 ok "installed layout finds lib" "$(printf '%s\n' "$installed_out")|$installed_status" "lint: 0 errors, 0 warnings|0"

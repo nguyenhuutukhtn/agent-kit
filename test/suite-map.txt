@@ -12,7 +12,7 @@
 # --- Test harness, fixtures, and test files ---
 test/all.sh                         all
 test/fake_agent.sh                  all
-test/installed-layout.sh            all
+test/lib-installed.sh              all
 test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
 test/jail.sh                        jail-wrappers

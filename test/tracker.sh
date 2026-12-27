@@ -678,7 +678,7 @@ PY
 ok "workspace done posts once per task across two repos" "$st_ws|$ws_counts" "0|1|1"
 
 # ---- 12. Installed-style layout: copied bin/ without sibling lib/, AGENT_KIT_LIB set ----
-. "$HERE/test/installed-layout.sh"; fake_installed_layout "$T/inst-home"
+. "$HERE/test/lib-installed.sh"; installed_layout_copy "$T/inst-home"
 RINST=$(new_repo inst)
 cat >"$RINST/.agent-kit.toml" <<'TOML'
 [repo]

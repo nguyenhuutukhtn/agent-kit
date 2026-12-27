@@ -255,9 +255,9 @@ result "close scorecard refuses symlink" sh -c 'test "$1" = 1 && test "$2" = "ca
     "$T/planted-scorecard.jsonl"
 
 # -- installed layout -------------------------------------------------------
+. "$HERE/test/lib-installed.sh"
+installed_layout_copy "$T/installed"
 INST="$T/installed"
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$INST"
 installed_status=$(status_of bash -c 'cd "$1" && HOME="$2" AGENT_KIT_LIB= PATH="$2/.local/bin:$PATH" agent-task close T2 --size S --result fix' sh "$REPO" "$INST")
 result "installed layout finds close and ledger" bash -c 'test "$1" = 0 && python3 - "$2" <<"PY"
 import json, sys

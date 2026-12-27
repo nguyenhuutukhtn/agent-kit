@@ -206,9 +206,9 @@ coding=[]
 review=[]
 EOF
 expect_bad "duplicate table refused" "duplicate section [routing]" env AGENT_KIT_MODELS="$T/duplicate-section.toml" python3 "$HERE/lib/models.py"
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$T/installed-home"
-if HOME="$T/installed-home" AGENT_KIT_MODELS="$T/no-file" python3 "$T/installed-home/.local/share/agent-kit/lib/models.py" --all >/dev/null 2>&1; then echo 'ok installed layout'; else echo 'FAIL installed layout: installed registry did not load'; FAIL=1; fi
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
+if HOME="$T/installed-home" AGENT_KIT_MODELS="$T/no-file" python3 "$INST_KIT/lib/models.py" --all >/dev/null 2>&1; then echo 'ok installed layout'; else echo 'FAIL installed layout: installed registry did not load'; FAIL=1; fi
 mkdir -p "$T/fallback-lib/lib" "$T/fallback-lib/share" "$T/fallback-run/lib"
 cp "$HERE/lib/config.py" "$T/fallback-lib/lib/config.py"
 cp "$HERE/share/models.toml" "$T/fallback-lib/share/models.toml"
@@ -483,7 +483,7 @@ for args in '--role coding --size XL' '--size M' '--role coding --size M --min-q
     if [[ $status -ne 2 || "$output" != usage:* ]]; then pick_bad=1; echo "bad input case '$args': got '$status $output'"; fi
 done
 if [[ $pick_bad -eq 0 ]]; then echo 'ok pick bad input exits 2'; else echo 'FAIL pick bad input exits 2'; FAIL=1; fi
-fake_installed_layout "$T/inst-layout"
+installed_layout_use
 inst=$(AGENT_KIT_LIB="$INST_LIB" HOME="$T/inst-home" "$INST_BIN/agent-route" pick --role coding --size M --no-quota 2>&1)
 if [[ "$(printf '%s\n' "$inst" | names_of | head -1)" == "luna-relay" ]]; then echo 'ok pick installed layout'; else echo "FAIL pick installed layout: $inst"; FAIL=1; fi
 route_plain=$("$HERE/bin/agent-route" 2>&1); route_status=$?

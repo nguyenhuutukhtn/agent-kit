@@ -205,10 +205,9 @@ agent-opencode BASEMB --base main --role review "check merge base" >/dev/null
 grep -q '+committed_change' build/logs/BASEMB.diff
 grep -qF "$MB_SHA" "$T/prompt"
 printf 'ok base-diff\n'
-mkdir -p "$T/installed/bin"
-cp "$HERE/bin/"* "$T/installed/bin/"
-chmod +x "$T/installed/bin/"*
-PATH="$T/bin:$T/installed/bin:$ORIG_PATH" AGENT_KIT_LIB="$HERE/lib" "$T/installed/bin/agent-opencode" BASEINST --base main --role review "installed check" >/dev/null
+. "$HERE/test/lib-installed.sh"
+installed_layout_use
+PATH="$T/bin:$INST_BIN:$ORIG_PATH" "$INST_BIN/agent-opencode" BASEINST --base main --role review "installed check" >/dev/null
 grep -q '+committed_change' "$T/repo-base/build/logs/BASEINST.diff"
 printf 'ok base-installed\n'
 # Review shell guard: own edit ends as NO VERDICT; status 75 with an edit still writes NO VERDICT.
@@ -256,8 +255,8 @@ printf 'ok workspace-base\n'
 cd "$T/repo-base"
 # Built-in model (opencode/<id>) never calls provider.py, including on resume.
 mkdir -p "$T/empty-providers"
-. "$HERE/test/installed-layout.sh"
-fake_installed_layout "$HOME"
+. "$HERE/test/lib-installed.sh"
+installed_layout_copy "$HOME"
 T_SPY_BIN=$INST_BIN T_SPY_LIB=$INST_LIB
 cat > "$INST_LIB/provider.py" <<'PY'
 import os, sys
