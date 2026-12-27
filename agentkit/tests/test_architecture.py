@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from typing import Any, cast
 from unittest import mock
 
 from agentkit.tests import arch_guard as ag
@@ -199,6 +200,37 @@ class TestFixtures(unittest.TestCase):
         fails, _ = _run(self.root, _base())
         self.assertEqual(len(fails), 1)
         self.assertIn("heredocs: bin/agent-x = 1, limit 0, baseline none (new offender)", fails[0])
+
+    def test_multiline_python_c_counts_as_heredoc(self):
+        program = "#!/bin/bash\npython3 -c '\na = 1\nb = 2\nc = 3\nd = 4\n'\n"
+        _write(self.root, "bin/agent-x", program)
+        fails = cast("tuple[list[str], list[str]]", _run(self.root, cast("dict[str, Any]", _base())))[0]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("heredocs: bin/agent-x = 1, limit 0, baseline none", fails[0])
+        _write(self.root, "bin/agent-x", "#!/bin/bash\npython3 -c '\na = 1\nb = 2\nc = 3\n'\n")
+        self.assertEqual(cast("tuple[list[str], list[str]]", _run(self.root, cast("dict[str, Any]", _base())))[0], [])
+
+    def test_proc_path_banned_in_agentkit_and_lib_py(self):
+        proc_path = "/" + "proc/"
+        _write(self.root, "agentkit/m.py", f'path = "{proc_path}1/stat"\n')
+        fails = cast("tuple[list[str], list[str]]", _run(self.root, cast("dict[str, Any]", _base())))[0]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("proc: agentkit/m.py = 1", fails[0])
+        os.unlink(os.path.join(self.root, "agentkit/m.py"))
+        _write(self.root, "lib/m.py", f'path = "{proc_path}1/stat"\n')
+        base = cast("dict[str, Any]", _base())
+        base["lib_files"] = ["lib/m.py"]
+        fails = cast("tuple[list[str], list[str]]", _run(self.root, base))[0]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("proc: lib/m.py = 1", fails[0])
+
+    def test_bash_case_conversion_banned(self):
+        _write(self.root, "bin/agent-x", "#!/bin/bash\nvalue=${name,,}\n")
+        _write(self.root, "hooks/hook.sh", "#!/bin/bash\nvalue=${name^^}\n")
+        fails = cast("tuple[list[str], list[str]]", _run(self.root, cast("dict[str, Any]", _base())))[0]
+        self.assertEqual(len(fails), 2, fails)
+        self.assertIn("bash_case: bin/agent-x = 1, limit 0, baseline none", fails[0])
+        self.assertIn("bash_case: hooks/hook.sh = 1, limit 0, baseline none", fails[1])
 
     def test_new_lib_file_fails(self):
         _write(self.root, "lib/old.py", "")

@@ -379,7 +379,7 @@ include_external_packages = false
 
 [tool.pytest.ini_options]
 testpaths = ["agentkit/tests"]
-addopts = "-p no:cacheprovider"
+addopts = "-p no:cacheprovider --dist worksteal"
 timeout = 300
 timeout_method = "signal"
 
