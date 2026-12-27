@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +16,7 @@ from unittest import mock
 
 from agentkit.chain import state
 from agentkit.gate import core, report, worker
+from agentkit.shared import procs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -737,6 +739,26 @@ class GateTest(GateBase):
         self.assertIn("tests/test_x.py::test_one", fail_rec["failing"])
         self.assertFalse(os.path.exists(core.reuse_path(common, full_key)))
         self.assertFalse(core.has_reuse(common, check_key))
+
+    def test_liveness_alive_dead_and_zombie(self) -> None:
+        def reap(child: subprocess.Popen[bytes]) -> None:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)
+
+        live = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(reap, live)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.addCleanup(reap, zombie)
+        deadline = time.time() + 10
+        while not procs.is_zombie(zombie.pid) and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(procs.is_zombie(zombie.pid))
+        self.assertTrue(core.alive(live.pid))
+        self.assertFalse(core.alive(dead.pid))
+        self.assertFalse(core.alive(zombie.pid))
 
     def test_died_record_detection(self) -> None:
         script = self.write_script("died", "exit 0\n")

@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from agentkit.chain.state import check_content_key
 from agentkit.gate import report
+from agentkit.shared import procs
 from agentkit.shared.lock import locked
 
 Record = dict[str, Any]
@@ -74,17 +75,7 @@ def alive(pid: Any) -> bool:
         number = int(pid)
     except (TypeError, ValueError):
         return False
-    try:
-        os.kill(number, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    try:
-        with open(f"/proc/{number}/stat", encoding="utf-8") as handle:
-            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return True
+    return procs.is_alive(number)
 
 
 def short(key: str) -> str:
