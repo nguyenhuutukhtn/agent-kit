@@ -1,0 +1,5 @@
+# Identifier word tokens rejected in newly added code (one list per line).
+# Sources: Google Python and Shell style guides, PEP 257 (full-word names).
+deny = cfg ctx msg res tmp idx cnt val buf mgr svc fn arg str num obj err req resp info src dst ptr len
+# Standard short names always allowed even if a repo adds them to the denylist.
+allow = i j k n id ok io os fd db pr mr url api cli env

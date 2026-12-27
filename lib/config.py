@@ -39,7 +39,7 @@ DEFAULTS = {
     "repo.known_reds": "docs/known-reds.md",
     "repo.code_delta": "",
     "repo.regen_paths": [], "repo.check_ignore_paths": [],
-    "repo.static": "", "static.require": False,
+    "repo.static": "", "static.require": False, "static.readability": False,
     "pm.pm_dir": "docs",
     "pm.status_keep_days": 5,
     "pm.max_workers": 0,
@@ -99,7 +99,7 @@ DEFAULTS = {
 # Cache-flag modes of agent-codex (--go, --pnpm, --npm, --flutter, --gradle); sandbox.loopback_modes names a subset.
 CACHE_MODES = ("go", "pnpm", "npm", "flutter", "gradle")
 ARRAY_KEYS = {"sandbox.loopback_modes", "sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell", "static.require"}
+BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell", "static.require", "static.readability"}
 QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count", "chain.diverge_growth_pct", "chain.mass_edit_limit"}
 QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites", "verify.parallel", "verify.retry_max_minutes", "verify.lock_wait_minutes"}
 QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct", "chain.mass_edit_limit", "verify.retry_max_minutes"}
