@@ -121,7 +121,21 @@ printf '[pm]\nmax_workers = "x"\n' >"$REPO/.agent-kit.toml"
 check_all_commands "repo max_workers=x" "$REPO" "$REPO_REAL/.agent-kit.toml" "$REPO_REAL/.agent-kit.toml:2: pm.max_workers: expected an integer >= 0"
 
 printf '[pm]\nbogus_key = "nope"\n' >"$REPO/.agent-kit.toml"
-check_all_commands "repo unknown key" "$REPO" "$REPO_REAL/.agent-kit.toml" "$REPO_REAL/.agent-kit.toml:2: unknown key pm.bogus_key"
+(cd "$REPO" && agent-kit config pm.max_workers >"$T/unk.out" 2>"$T/unk.err"); unk_rc=$?
+ok "repo unknown key ignored on plain lookup" "$unk_rc|$(cat "$T/unk.out")" "0|0"
+ok "repo unknown key warns once with path line key" "$(cat "$T/unk.err")" "config: $REPO_REAL/.agent-kit.toml:2: unknown key pm.bogus_key (ignored; newer agent-kit?)"
+(cd "$REPO" && python3 "$HERE/lib/config.py" --check >"$T/ck.out" 2>"$T/ck.err"); ck_rc=$?
+check_contains "config.py --check rejects unknown key" "$ck_rc" "$T/ck.err" "$REPO_REAL/.agent-kit.toml:2: unknown key pm.bogus_key"
+ok "config.py --check has empty stdout" "$(cat "$T/ck.out")" ""
+(cd "$REPO" && agent-kit static --full >"$T/st.out" 2>"$T/st.err"); st_rc=$?
+check_contains "agent-kit static --full rejects unknown key" "$st_rc" "$T/st.err" "$REPO_REAL/.agent-kit.toml:2: unknown key pm.bogus_key"
+
+printf '[future]\nthing = "x"\n[pm]\nmax_workers = 2\n' >"$REPO/.agent-kit.toml"
+(cd "$REPO" && agent-kit config pm.max_workers >"$T/us.out" 2>"$T/us.err"); us_rc=$?
+ok "unknown section ignored on plain lookup" "$us_rc|$(cat "$T/us.out")" "0|2"
+ok "unknown section warns once for header only" "$(wc -l <"$T/us.err" | tr -d ' ')|$(cat "$T/us.err")" "1|config: $REPO_REAL/.agent-kit.toml:1: unknown section future (ignored; newer agent-kit?)"
+(cd "$REPO" && python3 "$HERE/lib/config.py" --check >"$T/ck2.out" 2>"$T/ck2.err"); ck2_rc=$?
+check_contains "config.py --check rejects unknown section" "$ck2_rc" "$T/ck2.err" "$REPO_REAL/.agent-kit.toml:1: unknown section future"
 
 # Workspace mode (non-git workspace root + claimed sub-repo + unclaimed sub-repo)
 WS="$T/ws"
@@ -144,7 +158,9 @@ printf '[workspace]\nrepos = ["apps/*"]\n[pm]\nmax_workers = "x"\n' >"$WS/.agent
 check_all_commands "workspace max_workers=x" "$WS" "$WS_REAL/.agent-kit.toml" "$WS_REAL/.agent-kit.toml:4: pm.max_workers: expected an integer >= 0"
 
 printf '[workspace]\nrepos = ["apps/*"]\n[pm]\nbogus_key = "nope"\n' >"$WS/.agent-kit.toml"
-check_all_commands "workspace unknown key" "$WS" "$WS_REAL/.agent-kit.toml" "$WS_REAL/.agent-kit.toml:4: unknown key pm.bogus_key"
+(cd "$WS" && agent-kit config pm.max_workers >"$T/wsunk.out" 2>"$T/wsunk.err"); wsunk_rc=$?
+ok "workspace unknown key ignored on plain lookup" "$wsunk_rc|$(cat "$T/wsunk.out")" "0|0"
+ok "workspace unknown key warns once" "$(cat "$T/wsunk.err")" "config: $WS_REAL/.agent-kit.toml:4: unknown key pm.bogus_key (ignored; newer agent-kit?)"
 
 # ---- 4. chain.max_fix_rounds defaults, valid values (1..2), and rejections ----
 RCHAIN=$(new_repo chain-cfg)

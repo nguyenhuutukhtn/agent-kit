@@ -40,7 +40,7 @@ for value in ('-1','"x"'):
         r=run(cmd); diag=str(config)+':2: pm.max_workers: expected an integer >= 0'
         check('max_workers '+value+' '+cmd[0],r,r.returncode!=0 and diag in r.stdout+r.stderr,'nonzero and '+diag)
 config.write_text('[pm]\nmax_workers = 10\n'); r=run(commands[0]); check('max_workers 10',r,r.returncode==0 and r.stdout.strip()=='10','exit 0 and value 10')
-config.write_text('[pm]\nmax_workers = 0\ninvalid_key = 1\n'); r=run(commands[0]); check('other invalid config key',r,r.returncode!=0 and 'invalid_key' in r.stdout+r.stderr and 'not inside a git repository' not in r.stdout+r.stderr,'nonzero, name invalid_key and no repository error')
+config.write_text('[pm]\nmax_workers = 0\ninvalid_key = 1\n'); r=run(commands[0]); check('other invalid config key',r,r.returncode==0 and r.stdout.strip()=='0' and 'unknown key pm.invalid_key (ignored' in r.stderr and 'not inside a git repository' not in r.stdout+r.stderr,'exit 0, value 0, warning names invalid_key, no repository error (AK-config-schema: unknown keys warn)')
 config.unlink()
 
 # Exercise the real, host-locked chain admission with live process records, as in test/chain.sh.

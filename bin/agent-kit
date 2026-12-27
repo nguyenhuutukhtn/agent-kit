@@ -213,6 +213,10 @@ fi
 if [[ "${1:-}" == "config" ]]; then
     shift
     [[ $# -eq 1 ]] || { echo "usage: agent-kit config <section.key> | --dump" >&2; exit 2; }
+    if [[ "$1" == routing.* ]]; then
+        [[ -f "$LIB/models.py" ]] || { echo "agent-kit config: registry loader missing; run install.sh to update agent-kit" >&2; exit 2; }
+        exec "$AGENT_KIT_PYTHON" "$LIB/models.py" config "$1"
+    fi
     exec "$AGENT_KIT_PYTHON" "$LIB/config.py" "$1"
 fi
 if [[ "${1:-}" == "root" ]]; then

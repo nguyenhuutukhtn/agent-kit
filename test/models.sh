@@ -746,11 +746,17 @@ cat >"$T/repo/.agent-kit.toml" <<'EOF'
 [routing]
 bad_key = ["codex-terra"]
 EOF
-bad_key_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>&1); bad_key_rc=$?
-if [[ $bad_key_rc -eq 2 && "$bad_key_out" == *"$repo_real/.agent-kit.toml:2: unknown key routing.bad_key"* ]]; then
-    echo 'ok repo routing unknown key refused'
+bad_key_out=$(cd "$T/repo" && pick --role coding --size S --no-quota 2>"$T/bad-key.err"); bad_key_rc=$?
+if [[ $bad_key_rc -eq 0 && "$(cat "$T/bad-key.err")" == "config: $repo_real/.agent-kit.toml:2: unknown key routing.bad_key (ignored; newer agent-kit?)" ]]; then
+    echo 'ok repo routing unknown key ignored with warning'
 else
-    echo "FAIL repo routing unknown key refused: got '$bad_key_rc $bad_key_out'"; FAIL=1
+    echo "FAIL repo routing unknown key ignored: got '$bad_key_rc $(cat "$T/bad-key.err")'"; FAIL=1
+fi
+(cd "$T/repo" && python3 "$HERE/lib/config.py" --check >"$T/bad-key-chk.out" 2>"$T/bad-key-chk.err"); bad_key_chk_rc=$?
+if [[ $bad_key_chk_rc -eq 2 && "$(cat "$T/bad-key-chk.err")" == *"$repo_real/.agent-kit.toml:2: unknown key routing.bad_key"* ]]; then
+    echo 'ok repo routing unknown key refused by --check'
+else
+    echo "FAIL repo routing unknown key --check: got '$bad_key_chk_rc $(cat "$T/bad-key-chk.err")'"; FAIL=1
 fi
 
 cat >"$T/repo/.agent-kit.toml" <<'EOF'
