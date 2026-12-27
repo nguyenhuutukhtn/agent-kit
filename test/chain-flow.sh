@@ -62,6 +62,12 @@ done
 unset DOWN_ON_RESUME FRESH_RETRY_VERDICT
 rm -f "$AGENT_KIT_CACHE/provider-health.json"
 fi
+if case_wanted 'chain skips tester for Tester none header | chain runs tester when Stages names test despite Tester none'; then
+reset_case; { printf '# t\nSize: M · Tester: none\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
+name='chain skips tester for Tester none header'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'test: skipped (Tester: none)'; check not_contains build/logs/task.chain.md 'Test verdict'; check not_contains "$T/calls" 'task-test'
+reset_case; { printf '# t\nSize: M · Risk: high · Tester: none · Stages: code, test, review, check, pr\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
+name='chain runs tester when Stages names test despite Tester none'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'Test verdict: PASS'; check not_contains build/logs/task.chain.md 'test: skipped'
+fi
 if case_wanted 'chain skips tester for S low brief | chain runs tester for S high brief | chain tester flag forces S low'; then
 reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
 name='chain skips tester for S low brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tester: skipped (Size S, Risk low)'; check not_contains build/logs/task.chain.md 'Test verdict'

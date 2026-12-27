@@ -191,10 +191,41 @@ def _mapping_table_bounds(lines: list[str]) -> tuple[int, int] | None:
     return None
 
 
+def _heading_end(lines: list[str], start: int, level: int) -> int:
+    for j in range(start + 1, len(lines)):
+        nxt = _report_heading(lines[j])
+        if not nxt:
+            continue
+        nlevel, ntext = nxt
+        if nlevel <= level or _OTHER_SECTION_RE.match(ntext):
+            return j
+    return len(lines)
+
+
+def _section_has_mapping(lines: list[str]) -> bool:
+    if _mapping_table_bounds(lines):
+        return True
+    for raw in lines:
+        s = raw.strip()
+        m = re.match(r"^(?:[-*]\s+|\d+[.)]\s+)(?:\[[xX ~-]\]\s+)?(.*)$", s)
+        if m:
+            body = m.group(1).strip()
+        else:
+            eid, enum, _, _ = _parse_entry_id(s)
+            if not eid and enum is None:
+                continue
+            body = s
+        if re.search(r"(?:—|--|->|=>|\|)", body) and _has_concrete_ref(body):
+            return True
+    return False
+
+
 def _select_report_output_text(report_text: str) -> str:
     """Scope to the report's Output mapping section or mapping table."""
-    cleaned = deps.brief.unfenced(report_text)
+    brief: Any = deps.brief
+    cleaned = str(brief.unfenced(report_text))
     lines = cleaned.splitlines()
+    first: list[str] | None = None
     for i, line in enumerate(lines):
         head = _report_heading(line)
         if not head:
@@ -202,16 +233,13 @@ def _select_report_output_text(report_text: str) -> str:
         level, text = head
         if _OTHER_SECTION_RE.match(text) or not re.search(r"\boutputs?\b", text, re.I):
             continue
-        end = len(lines)
-        for j in range(i + 1, len(lines)):
-            nxt = _report_heading(lines[j])
-            if not nxt:
-                continue
-            nlevel, ntext = nxt
-            if nlevel <= level or _OTHER_SECTION_RE.match(ntext):
-                end = j
-                break
-        return "\n".join(lines[i + 1 : end])
+        body = lines[i + 1 : _heading_end(lines, i, level)]
+        if first is None:
+            first = body
+        if _section_has_mapping(body):
+            return "\n".join(body)
+    if first is not None:
+        return "\n".join(first)
     bounds = _mapping_table_bounds(lines)
     if bounds:
         start, end = bounds

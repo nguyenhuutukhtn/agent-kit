@@ -88,6 +88,27 @@ class VerdictParseTest(unittest.TestCase):
         block, other, unlevelled = review_levels.split_findings("a:1 — BLOCK: bad\nb:2 — SHOULD: tidy\n")
         self.assertEqual((block, other, unlevelled), (["a:1 — bad"], ["b:2 — SHOULD: tidy"], False))
 
+    def test_dash_and_hyphen_level_separators(self):
+        cases = (
+            ("a:1 — LEVEL: NOTE — text\n", "NOTE", "NOTE", "text"),
+            ("a:1 — LEVEL: SHOULD - text\n", "SHOULD", "SHOULD", "text"),
+            ("a:1 — LEVEL: BLOCK — text\n", "BLOCK", "BLOCK", "text"),
+            ("a:1 — **NOTE** — text\n", "NOTE", "NOTE", "text"),
+            ("a:1 — LEVEL: **SHOULD** - text\n", "SHOULD", "SHOULD", "text"),
+            ("a:1 — **LEVEL: NOTE** — text\n", "NOTE", "NOTE", "text"),
+        )
+        for text, level, expected_level, message in cases:
+            block, other, unlevelled = review_levels.split_findings(text)
+            self.assertFalse(unlevelled, text)
+            if expected_level == "BLOCK":
+                self.assertEqual((block, other), ([f"a:1 — {message}"], []), text)
+            else:
+                self.assertEqual((block, other), ([], [f"a:1 — {expected_level}: {message}"]), text)
+            parsed = quality.parse_quality_output("Impact: none\n" + text + "VERDICT: FIX\n")
+            self.assertEqual(parsed[level], [f"a:1 — {level}: {message}"], text)
+        block, other, unlevelled = review_levels.split_findings("a:1 — fix - one\n")
+        self.assertEqual((block, other, unlevelled), (["a:1 — fix - one"], [], True))
+
 
 if __name__ == "__main__":
     unittest.main()

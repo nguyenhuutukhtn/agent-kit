@@ -138,6 +138,28 @@ class AcceptanceTest(unittest.TestCase):
         long_refusal = acc.format_acceptance_refusal([f"m{i}" for i in range(8)])
         self.assertIn("(+3 more)", long_refusal)
 
+    def test_output_mapping_heading_without_table_is_skipped(self):
+        brief = "# T\n## Output\n- First item\n- Second item\n"
+        report = (
+            "# Report\n\n"
+            "## Investigation (Output 1)\n"
+            "Looked at `lib/quota.py` and `docs/config.md`; see the endpoint notes below.\n\n"
+            "```sh\ncurl --fail-with-body https://example.test/usage\n```\n\n"
+            "## Output to evidence\n"
+            "| Output | Evidence |\n|---|---|\n"
+            "| 1. First item | `lib/quota.py`, `docs/config.md` |\n"
+            "| 2. Second item | `test/quota.sh` |\n"
+        )
+        self.assertEqual(acc.check_acceptance_gate(brief, report), (True, []))
+        list_report = (
+            "## Investigation (Output 1)\n"
+            "- Investigated the source in `lib/quota.py`.\n\n"
+            "## Output mapping\n"
+            "1. Reworded first — lib/quota.py:1\n"
+            "2. Reworded second — test/quota.sh:2\n"
+        )
+        self.assertEqual(acc.check_acceptance_gate(brief, list_report), (True, []))
+
     def test_no_output_bullets_and_count_mismatch(self):
         self.assertEqual(acc.check_acceptance_gate("# T\n## Acceptance\n- ok\n", ""), (True, []))
         brief = "# T\n## Output\n- First\n- Second\n"

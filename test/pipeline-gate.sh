@@ -138,6 +138,13 @@ PY
 ok "--from verify after gate failure reruns the gate first" "$([[ $gate3_rc -eq 6 && $gate3_bad_rc -eq 6 && $gate3_rc2 -eq 0 && $gate3_ok -eq 1 ]] && echo 1 || echo 0)"
 
 reset_repo
+export FAKE_CODER_REPORT='## Investigation (Output 1)\nLooked at `lib/quota.py` and `docs/config.md`.\n\n## Output to evidence\n| Output | Evidence |\n|---|---|\n| 1. Add greeting output | `app.txt:1` |\n| 2. Pass verification check | `app.txt:2` |\n'
+"$SOURCE/bin/agent-chain" OUTHEAD --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy OUTHEAD prompt >"$T/outhead.out" 2>"$T/outhead.err"
+outhead_rc=$?
+outhead_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/OUTHEAD.pipeline.json")
+ok "acceptance gate skips an earlier Output-named heading without a table and uses the later mapping table" "$([[ $outhead_rc -eq 0 && $outhead_state == READY ]] && echo 1 || echo 0)"
+
+reset_repo
 # ==============================================================================
 # 35b. Acceptance gate: Output mapping markdown table, Output-section scoping, arrow prose, formats
 # ==============================================================================

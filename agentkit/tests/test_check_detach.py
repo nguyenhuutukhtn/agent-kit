@@ -130,6 +130,20 @@ class DetachTest(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
             self.assertIn("usage:", p.stderr)
 
+    def test_wait_rejects_unknown_flags_and_bad_minutes(self):
+        for args in (
+            ["T", "--bogus"],
+            ["--all", "--bogus"],
+            ["T", "--minutes"],
+            ["--all", "--minutes"],
+            ["T", "--minutes", "abc"],
+            ["--all", "--minutes", "0"],
+            ["T", "--minutes", "-5"],
+        ):
+            p = self.wait(*args, timeout=5)
+            self.assertEqual(p.returncode, 2, (args, p.stderr))
+            self.assertIn("usage:", p.stderr, args)
+
     def test_explicit_id_reports_old_finished_check(self):
         self.start(["sh", "-c", "exit 0"], pr=False)
         self.until("pass")

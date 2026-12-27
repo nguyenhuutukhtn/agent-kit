@@ -16,7 +16,7 @@ import config as kit_config
 LEVELS = ("BLOCK", "SHOULD", "NOTE")
 FINDING_RE = re.compile(
     r"^(.*?):([0-9]+) — (?:\*\*|`)?(?:LEVEL:\s*)?(?:\*\*|`)?"
-    r"(BLOCK|SHOULD|NOTE)(?::(?:\*\*|`)?|(?:\*\*|`)?:)\s*(.*)$"
+    r"(BLOCK|SHOULD|NOTE)(?:(?:\*\*|`)?(?::|[ \t]+(?:—|-)(?:[ \t]+|$))(?:\*\*|`)?)\s*(.*)$"
 )
 VERDICT_RE = re.compile(r"^(?:\*\*|`)?VERDICT:\s*(?:\*\*|`)?(PASS|FAIL|FIX)(?:\*\*|`)?$")
 PY_DEF_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(")
