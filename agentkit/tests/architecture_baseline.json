@@ -2,7 +2,7 @@
  "bash_case": {},
  "file_lines": {
   "bin/agent-run": 1067,
-  "lib/brief_lint.py": 1505,
+  "lib/brief_lint.py": 1498,
   "lib/config.py": 907,
   "lib/models.py": 923,
   "lib/snapshot.py": 896

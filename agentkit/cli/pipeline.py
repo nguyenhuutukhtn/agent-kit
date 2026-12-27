@@ -51,6 +51,7 @@ from agentkit.chain.tester_smoke import tester_smoke
 from agentkit.routing.select import coder_family, pick_stage_route
 from agentkit.shared.deps import resolve_coder_model_key
 from agentkit.shared import deps
+from agentkit.shared.paths import covers
 
 
 def _cmd_init(argv: list[str]) -> int:
@@ -476,6 +477,35 @@ def _cmd_coder_model_info(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_path_covers(argv: list[str]) -> int:
+    uncovered = False
+    require_all = False
+    legacy = False
+    paths: list[str] = []
+    parsing = True
+    for argument in argv[1:]:
+        if parsing and argument == "--":
+            parsing = False
+        elif parsing and argument == "--uncovered":
+            uncovered = True
+        elif parsing and argument == "--all":
+            require_all = True
+        elif parsing and argument == "--legacy":
+            legacy = True
+        elif parsing and argument.startswith("-"):
+            return 2
+        else:
+            paths.append(argument)
+    patterns = [line for line in sys.stdin.read().splitlines() if line]
+    results = [(path, covers(patterns, path, legacy=legacy)) for path in paths]
+    if require_all:
+        return 0 if all(matched for _path, matched in results) else 1
+    chosen = [path for path, matched in results if matched != uncovered]
+    for path in chosen:
+        print(path)
+    return 0
+
+
 _HANDLERS = {
     "init": _cmd_init,
     "stage": _cmd_stage,
@@ -506,6 +536,7 @@ _HANDLERS = {
     "escalate": _cmd_escalate,
     "resume-cmd": _cmd_resume_cmd,
     "coder-model-info": _cmd_coder_model_info,
+    "path-covers": _cmd_path_covers,
 }
 
 

@@ -10,8 +10,12 @@ record=chain_registry.read(os.path.join(sys.argv[6], 'chains', ident+'.json'),ch
 if not record or not isinstance(record.get('owns'),list): sys.exit(2)
 repos=json.load(open(sys.argv[1])) or [{'worktree':sys.argv[2]}]
 owns=record['owns'] if len(repos)==1 else []
-def owned(path): return any(not o or path==o or path.startswith(o+'/') for o in owns)
 def generated(path): return path=='build' or path.startswith('build/')
+def uncovered(paths):
+ if not owns or not paths or any(not o for o in owns): return []
+ proc=subprocess.run([sys.executable,os.path.join(sys.argv[5],'pipeline.py'),'path-covers','--uncovered','--',*paths],input='\n'.join(owns)+'\n',capture_output=True,text=True)
+ if proc.returncode!=0: sys.exit(2)
+ return proc.stdout.splitlines()
 result={}; outside=[]; outside_files={}
 for entry in repos:
  wt=entry['worktree']
@@ -21,14 +25,15 @@ for entry in repos:
  wt_outside=[]
  if owns:
   status=subprocess.check_output(['git','status','--porcelain=v1','-z','--untracked-files=all'],cwd=wt).split(b'\0')
-  i=0
+  candidates=[]; i=0
   while i<len(status) and status[i]:
    item=status[i]; i+=1; path=os.fsdecode(item[3:])
-   if not owned(path) and not generated(path): wt_outside.append(path)
+   if not generated(path): candidates.append(path)
    if item[:2].find(b'R')>=0 or item[:2].find(b'C')>=0:
     if i<len(status):
      path=os.fsdecode(status[i]); i+=1
-     if not owned(path) and not generated(path): wt_outside.append(path)
+     if not generated(path): candidates.append(path)
+  wt_outside=uncovered(candidates)
  outside+=wt_outside
  outside_raw={os.fsencode(p) for p in wt_outside}
  paths=set(paths)|outside_raw

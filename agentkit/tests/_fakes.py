@@ -1,10 +1,11 @@
 """Fake services and small pure helpers for agentkit unit tests."""
 from __future__ import annotations
 
-import fnmatch
 import os
 import re
 from types import SimpleNamespace
+
+from agentkit.shared.paths import covers
 
 
 def unfenced(text: str) -> str:
@@ -111,12 +112,7 @@ def owns_paths(value: str) -> list[str]:
 
 
 def owns_covers_path(owns: list[str], path: str) -> bool:
-    for own in owns:
-        if path == own or path.startswith(own.rstrip("/") + "/"):
-            return True
-        if fnmatch.fnmatchcase(path, own):
-            return True
-    return False
+    return covers(owns, path)
 
 
 BRIEF = SimpleNamespace(

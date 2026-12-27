@@ -7,6 +7,7 @@ import subprocess
 from typing import Any
 
 from agentkit.shared import deps
+from agentkit.shared.paths import covers
 from agentkit.chain.stage_plan import resolve_pm_dir
 
 
@@ -616,7 +617,7 @@ def outside_owns_files(brief_text: str, worktree: str, ident: str, brief_path: s
     for path in sorted(set(paths)):
         if path.startswith(skip) or path == brief_rel or path in report_rels:
             continue
-        if not deps.brief.owns_covers_path(owns, path):
+        if not covers(owns, path):
             result.append(path)
     return result
 

@@ -17,7 +17,8 @@ import tempfile
 import time
 from typing import Any
 
-from brief_lint import header_segment, owns_overlap, owns_paths
+from brief_lint import header_segment, owns_paths
+from agentkit.shared.paths import overlap
 import models
 import pipeline
 import quality
@@ -239,7 +240,7 @@ def admit(args):
         if {os.path.realpath(path) for path in other.get('roots', [other['root']])} & set(roots):
             return refuse(name + ' needs its own worktree: agent-task start ' + ident + ' --worktree')
         # Owns is a planning hint: overlap warns and never blocks the launch.
-        shared = sorted({a if len(a) >= len(b) else b for a in raw_owns for b in other.get('owns_raw', other.get('owns', [])) if owns_overlap(a, b)})
+        shared = sorted({a if len(a) >= len(b) else b for a in raw_owns for b in other.get('owns_raw', other.get('owns', [])) if overlap(a, b)})
         if shared:
             print('agent-chain: warning: %s Owns overlap with %s: %s' % (ident, name, ', '.join(shared)), file=sys.stderr)
     if all_live:
