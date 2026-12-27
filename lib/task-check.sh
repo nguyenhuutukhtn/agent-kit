@@ -3,9 +3,9 @@
 check_tracked_clean() {
     local repo_cwd=$1 untracked=${2:-no} ignore_paths
     ignore_paths=$(config repo.check_ignore_paths) || return 1
-    "$AGENT_KIT_PYTHON" - "$repo_cwd" "$ignore_paths" "$untracked" <<'PYCODE'
-import fnmatch, subprocess, sys
-cwd, ignore_raw, untracked = sys.argv[1:4]
+    "$AGENT_KIT_PYTHON" - "$repo_cwd" "$ignore_paths" "$untracked" "$lib/pipeline.py" <<'PYCODE'
+import subprocess, sys
+cwd, ignore_raw, untracked, cli = sys.argv[1:5]
 patterns = [line for line in ignore_raw.splitlines() if line]
 res = subprocess.run(
     ["git", "-C", cwd, "status", "--porcelain", "-z", "--untracked-files=" + untracked],
@@ -30,10 +30,13 @@ while i < len(parts):
         i += 1
         if orig:
             paths.append(orig)
-for path in paths:
-    if not any(fnmatch.fnmatchcase(path, pat) for pat in patterns):
-        sys.exit(1)
-sys.exit(0)
+if not paths:
+    sys.exit(0)
+proc = subprocess.run(
+    [sys.executable, cli, "path-covers", "--all", "--legacy", "--", *paths],
+    input="\n".join(patterns) + ("\n" if patterns else ""), text=True,
+)
+sys.exit(proc.returncode)
 PYCODE
 }
 
