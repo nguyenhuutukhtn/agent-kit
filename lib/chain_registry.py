@@ -268,6 +268,8 @@ def admit(args):
         return refuse('cannot determine chain process start time')
     old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] in ('replace', 'rerun') else None
     record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, owns_raw=raw_owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    if os.environ.get('AGENT_KIT_RELEASE'):
+        record['release'] = os.environ['AGENT_KIT_RELEASE']
     if account:
         record['account'] = account
     if len(args) > 10 and args[10] == 'none':

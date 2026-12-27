@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -20,9 +21,11 @@ from pathlib import Path
 from typing import cast
 
 from agentkit.cli.registry import missing_commands, render_wrappers
+from agentkit.shared import release_pins
 
 PAYLOAD_DIRS = ("agentkit", "bin", "lib", "share", "hooks")
 PAYLOAD_FILES = ("test/fake_agent.sh", "USER.md", "pyproject.toml", "uv.lock")
+PRUNE_MIN_AGE_SECONDS = 600.0
 
 
 class InstallError(RuntimeError):
@@ -485,6 +488,39 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def prune_releases(
+    root: Path,
+    *,
+    runs_dir: str | Path | None = None,
+    now: float | None = None,
+) -> list[str]:
+    """Delete unpinned releases; keep current, .previous, live pins and releases younger than 10 minutes."""
+    releases = root / "releases"
+    if not releases.is_dir():
+        return []
+    keep = set(release_pins.live_releases(runs_dir))
+    current = current_release(root)
+    if current:
+        keep.add(current)
+    previous = read_previous(root)
+    if previous:
+        keep.add(previous)
+    moment = time.time() if now is None else now
+    pruned: list[str] = []
+    for path in sorted(releases.iterdir()):
+        if path.name in keep or not path.is_dir():
+            continue
+        try:
+            if moment - path.stat().st_mtime < PRUNE_MIN_AGE_SECONDS:
+                continue
+            _remove_path(path)
+        except OSError:
+            continue
+        pruned.append(path.name)
+        print(f"pruned release {path.name}")
+    return pruned
+
+
 def _link_skill(source: Path, link: Path, name: str) -> None:
     target = source / "skill" / name
     link.parent.mkdir(parents=True, exist_ok=True)
@@ -576,6 +612,7 @@ def install(options: InstallOptions) -> str:
     install_commands(options.bin_dir, release)
     (options.root / "source").write_text(str(options.source) + "\n", encoding="utf-8")
     install_extension_and_skills(options.source, options.home)
+    prune_releases(options.root)
     print(f"installed {release_name} at {release}")
     print(f"current -> releases/{release_name}")
     print(f"commands in {options.bin_dir}")

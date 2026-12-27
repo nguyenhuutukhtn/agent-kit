@@ -53,12 +53,20 @@ def _shell_double_quote(value: str) -> str:
 def render_wrapper(command: Command, root: str) -> str:
     return (
         "#!/usr/bin/env bash\n"
-        f'root="{_shell_double_quote(root)}"\n'
-        '[ -f "$root/current/.complete" ] || { echo "agent-kit: release incomplete: $root/current" >&2; exit 1; }\n'
-        'if [ -f "$root/source" ]; then '
-        'IFS= read -r AGENT_KIT_SOURCE < "$root/source"; export AGENT_KIT_SOURCE; fi\n'
-        f'export AGENT_KIT_HOME="$root" AGENT_KIT_PYTHON="$root/current/venv/bin/python" '
-        f'PATH="$root/current/venv/bin:$PATH"; exec "$root/current/bin/{command.name}" "$@"\n'
+        f'root="{_shell_double_quote(root)}"; if [ -n "${{AGENT_KIT_RELEASE:-}}" ]; then '
+        'release="$AGENT_KIT_RELEASE"; '
+        'else [ -f "$root/current/.complete" ] || { '
+        'echo "agent-kit: release incomplete: $root/current" >&2; exit 1; }; '
+        'release="$(basename "$(cd -P "$root/current" && pwd)")"; fi; '
+        'case "$release" in ""|.|..|*[!A-Za-z0-9._-]*) '
+        'echo "agent-kit: release $release not installed" >&2; exit 1 ;; esac; '
+        '[ -f "$root/releases/$release/.complete" ] || { '
+        'echo "agent-kit: release $release not installed" >&2; exit 1; }\n'
+        'if [ -f "$root/source" ]; then IFS= read -r AGENT_KIT_SOURCE < "$root/source"; export AGENT_KIT_SOURCE; fi\n'
+        'export AGENT_KIT_HOME="$root" AGENT_KIT_RELEASE="$release" '
+        'AGENT_KIT_PYTHON="$root/releases/$release/venv/bin/python" '
+        f'PATH="$root/releases/$release/venv/bin:$PATH"  # exec "$root/current/bin/{command.name}" "$@"\n'
+        f'exec "$root/releases/$release/bin/{command.name}" "$@"\n'
     )
 
 

@@ -761,14 +761,14 @@ write_run() { # status [ended]  (atomic: tmp + mv)
     local sandbox=""; [[ -n "$SANDBOX" ]] && sandbox=",\"sandbox\":\"$(json_esc "$SANDBOX")\""
     local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
     local provider=""; [[ -n "$PROVIDER" ]] && provider=",\"provider\":\"$(json_esc "$PROVIDER")\""
-    local launcher=""; [[ -n "$LAUNCHER" ]] && launcher=",\"launcher\":\"$(json_esc "$LAUNCHER")\""
+    local launcher=""; [[ -n "$LAUNCHER" ]] && launcher=",\"launcher\":\"$(json_esc "$LAUNCHER")\""; local release=""; [[ -n "${AGENT_KIT_RELEASE:-}" ]] && release=",\"release\":\"$(json_esc "$AGENT_KIT_RELEASE")\""
     local holder=""; [[ -n "$HOLDER" ]] && holder=",\"holder\":$((10#$HOLDER))"
     local jail=""
     if [[ -n "$JAIL_REQUEST" ]]; then jail=",\"jail\":$JAIL_ACTIVE,\"jailReason\":\"$(json_esc "$JAIL_REASON")\""; fi
     local capMinutes=""
     if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$capMinutes" "$holder" "$sub_status" "$RECORD_EXTRA$jail" >"$tmp" \
+    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
+        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$release" "$capMinutes" "$holder" "$sub_status" "$RECORD_EXTRA$jail" >"$tmp" \
         && mv "$tmp" "$RUNFILE"
 }
 write_run running
