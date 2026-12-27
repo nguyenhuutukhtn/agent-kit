@@ -145,4 +145,44 @@ run_chain
 check test -z "$(ls "$T/logsdir" | grep verify)"; check test ! -e "$T/sym-ran"
 rm -f build/logs; mv "$T/reallogs" build/logs
 fi
+if case_wanted 'verify uses worktree agent-kit and installed agent-kit keeps one tree'; then
+reset_case
+mkdir -p bin lib agentkit/cli
+cp "$SOURCE/bin/agent-kit" bin/agent-kit
+cp "$SOURCE/lib/python.sh" lib/python.sh
+cp "$SOURCE/agentkit/__init__.py" agentkit/__init__.py
+cp "$SOURCE/agentkit/cli/__init__.py" agentkit/cli/__init__.py
+chmod +x bin/agent-kit
+python3 - "$SOURCE" <<'PYWORKTREE'
+import pathlib, sys
+source = pathlib.Path(sys.argv[1])
+config = (source / "lib" / "config.py").read_text()
+for name in ("load_full", "load"):
+    old = f"def {name}(root: str, mode: str, strict: bool = False)"
+    new = f"def {name}(root: str, mode: str, strict: bool = False, probe: bool = False)"
+    assert old in config, old
+    config = config.replace(old, new, 1)
+pathlib.Path("lib/config.py").write_text(config)
+static = (source / "agentkit" / "cli" / "static_check.py").read_text()
+old = 'values = cfg.load(root, mode, strict=opts["full"])'
+new = 'values = cfg.load(root, mode, strict=opts["full"], probe=True)'
+assert old in static, old
+pathlib.Path("agentkit/cli/static_check.py").write_text(static.replace(old, new, 1))
+PYWORKTREE
+printf '[repo]\nstatic = "none"\n' > .agent-kit.toml
+"$OLD_BIN/agent-kit" static --full >"$T/installed-kit.out" 2>&1; installed_status=$?
+name='installed agent-kit imports agentkit and lib from its own release, not the worktree in cwd'
+check test "$installed_status" -eq 0
+check grep -q '^static: disabled' "$T/installed-kit.out"
+vbrief <<'B'
+test "$(command -v agent-kit)" = "$T/repo/bin/agent-kit"
+agent-kit static --full
+B
+run_chain
+name='Verify puts the agent-kit checkout worktree bin first on PATH and uses its lib and agentkit together'
+check test "$code" -eq 0
+check grep -q '^Verify PASS: test "$(command -v agent-kit)" =' build/logs/task.chain.md
+check grep -q '^Verify PASS: agent-kit static --full' build/logs/task.chain.md
+rm -rf bin lib agentkit .agent-kit.toml
+fi
 suite_done
