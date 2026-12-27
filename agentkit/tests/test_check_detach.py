@@ -10,6 +10,7 @@ import unittest
 from typing import Any
 
 from agentkit.cli import check_detach as cd
+from agentkit.shared import procs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -77,6 +78,45 @@ class DetachTest(unittest.TestCase):
         self.start(["sh", "-c", "exit 3"])
         self.assertEqual(self.until("fail")["pr_url"], None)
         self.assertFalse(os.path.exists(self.marker))
+
+    def _reap(self, child: subprocess.Popen[bytes]) -> None:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+
+    def test_liveness_alive_dead_and_zombie(self):
+        live = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self._reap, live)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.addCleanup(self._reap, zombie)
+        deadline = time.time() + 10
+        while not procs.is_zombie(zombie.pid) and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(procs.is_zombie(zombie.pid))
+        directory = os.path.join(self.dir, "runs", "checks")
+        os.makedirs(directory, exist_ok=True)
+
+        def state_for(pid: int) -> str:
+            with open(os.path.join(directory, "T.json"), "w") as f:
+                json.dump(
+                    {
+                        "id": "T",
+                        "state": "running",
+                        "pid": pid,
+                        "repo": cd.repo_key(self.dir),
+                        "started": datetime.datetime.now(datetime.UTC).isoformat(),
+                    },
+                    f,
+                )
+            rec = self.read()
+            assert rec is not None
+            return str(rec["state"])
+
+        self.assertEqual(state_for(live.pid), "running")
+        self.assertEqual(state_for(dead.pid), "died")
+        self.assertEqual(state_for(zombie.pid), "died")
 
     def test_killed_check_is_died(self):
         rec = self.start(["sh", "-c", "sleep 30"])

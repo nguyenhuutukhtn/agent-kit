@@ -114,8 +114,5 @@
   "lib/tracker.py": 2,
   "lib/usage.py": 3
  },
- "proc": {
-  "agentkit/cli/check_detach.py": 1,
-  "agentkit/gate/core.py": 1
- }
+ "proc": {}
 }

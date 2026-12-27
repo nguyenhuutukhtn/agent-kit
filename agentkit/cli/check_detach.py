@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 from agentkit.gate import core as gate_core
+from agentkit.shared import procs
 
 Record = dict[str, Any]
 
@@ -40,16 +41,10 @@ def _now() -> str:
 
 def _alive(pid: Any) -> bool:
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, ValueError, TypeError):
+        number = int(pid)
+    except (TypeError, ValueError):
         return True
-    try:  # a zombie child counts as dead
-        with open(f"/proc/{int(pid)}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return True
+    return procs.is_alive(number)
 
 
 def repo_key(path: str = ".") -> str:
