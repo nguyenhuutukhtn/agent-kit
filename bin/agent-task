@@ -105,6 +105,7 @@ done
 script_root=$(cd -P "$(dirname "$src")/.." && pwd)
 lib="$script_root/lib"
 [[ -f "$lib/config.py" ]] || lib="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+. "$lib/python.sh"
 safe_file="$lib/safefile.py"
 brief_parser="$lib/brief.py"
 cd "$root"
@@ -132,17 +133,17 @@ fi
 if [[ $detach == yes ]]; then
     [[ $mode == workspace || $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     base_args=(); [[ -z $base_override ]] || base_args=(--base "$base_override")
-    json() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"; }
+    json() { "$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"; }
     check_json=$(json "$src" check "$id" ${base_args[@]+"${base_args[@]}"} ${check_full:+--full} ${check_force:+--force} $([[ $verbose == no ]] || echo --verbose))
     detach_args=(start "$id" "$root/build/logs/$id.detach.txt" "$check_json")
     [[ $detach_pr == no ]] || detach_args+=(--pr-cmd "$(json "$src" pr "$id" ${base_args[@]+"${base_args[@]}"})")
-    PYTHONPATH="$(dirname "$lib")${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.cli.check_detach "${detach_args[@]}"
+    PYTHONPATH="$(dirname "$lib")${PYTHONPATH:+:$PYTHONPATH}" exec "$AGENT_KIT_PYTHON" -m agentkit.cli.check_detach "${detach_args[@]}"
 fi
 
 if [[ -n $bug_url ]]; then
     bug_args=(--id "$id" --url "$bug_url" --root "$root" --brief "$brief_path")
     [[ $dry_run == no ]] || bug_args+=(--dry-run)
-    python3 "$lib/bugbrief.py" "${bug_args[@]}"
+    "$AGENT_KIT_PYTHON" "$lib/bugbrief.py" "${bug_args[@]}"
     exit $?
 fi
 
@@ -154,9 +155,9 @@ pr_recorded() { # pr_recorded <function> [first|last]: which printed line is the
     cat "$out"; cat "$err" >&2
     if ((rc == 0)); then
         if [[ $pick == first ]]; then url=$(head -n 1 "$out"); else url=$(tail -n 1 "$out"); fi
-        python3 "$lib/pipeline.py" pr-result "$id" pass "$url" 2>/dev/null || true
+        "$AGENT_KIT_PYTHON" "$lib/pipeline.py" pr-result "$id" pass "$url" 2>/dev/null || true
     else
-        python3 "$lib/pipeline.py" pr-result "$id" fail "$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300)" 2>/dev/null || true
+        "$AGENT_KIT_PYTHON" "$lib/pipeline.py" pr-result "$id" fail "$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300)" 2>/dev/null || true
     fi
     rm -f "$out" "$err"
     return "$rc"
@@ -185,14 +186,14 @@ case $action in
     gate)
         gate_args=(gate "$id")
         [[ -z $gate_force ]] || gate_args+=(--force)
-        PYTHONPATH="$script_root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agentkit.gate.cli "${gate_args[@]}" ;;
+        PYTHONPATH="$script_root${PYTHONPATH:+:$PYTHONPATH}" exec "$AGENT_KIT_PYTHON" -m agentkit.gate.cli "${gate_args[@]}" ;;
     ci) run_ci "$root" ;;
     comments)
         forge=$(config repo.forge); label=$(config review.label)
         args=("$comments_action" --forge "$forge" --branch "$branch" --id "$id" --logs-dir "$root/build/logs" --label "$label")
         [[ -z $comments_run ]] || args+=(--run "$comments_run")
         [[ $verbose == no ]] || args+=(--verbose)
-        python3 "$lib/prcomments.py" "${args[@]}" ;;
+        "$AGENT_KIT_PYTHON" "$lib/prcomments.py" "${args[@]}" ;;
     pr) pr_recorded pr_task ;;
     done) done_task ;;
     report) report_task ;;

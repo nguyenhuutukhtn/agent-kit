@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # GitLab forge adapter. Keep these signatures in sync with forge-github.sh.
 # Descriptions go through stdin: a snap-installed glab has a private /tmp and cannot open mktemp files.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 
 _forge_gitlab_view_field() {
     local ref=$1 field=$2 json
     json=$(glab mr view "$ref" -F json 2>/dev/null) || return $?
-    python3 -c 'import json,sys; value=json.load(sys.stdin).get(sys.argv[1]); print(value) if value is not None else sys.exit(1)' "$field" <<<"$json"
+    "$AGENT_KIT_PYTHON" -c 'import json,sys; value=json.load(sys.stdin).get(sys.argv[1]); print(value) if value is not None else sys.exit(1)' "$field" <<<"$json"
 }
 
 forge_pr_state() {
@@ -66,8 +67,8 @@ forge_pr_edit() {
 forge_pr_merged_head() {
     local json state sha
     json=$(glab mr view "$1" -F json 2>/dev/null) || return $?
-    state=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' <<<"$json")
-    sha=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha", ""))' <<<"$json")
+    state=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' <<<"$json")
+    sha=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(sys.stdin).get("sha", ""))' <<<"$json")
     [[ $state == merged && -n $sha ]] || return 1
     printf 'MERGED %s\n' "$sha"
 }

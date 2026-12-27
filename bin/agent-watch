@@ -8,7 +8,8 @@ ID="${1:?usage: agent-watch <ID>}"
 RUN_ROOT="$SCRIPT_ROOT/lib/run-root.sh"
 [[ -f "$RUN_ROOT" ]] || RUN_ROOT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/run-root.sh"
 if [[ ! -f "$RUN_ROOT" ]] || ! source "$RUN_ROOT"; then echo "agent-watch: cannot resolve run root" >&2; exit 2; fi
+. "${RUN_ROOT%/*}/python.sh"
 ROOT="$(agent_run_root "$ID")"
 [[ -n "$ROOT" ]] || { echo "agent-watch: cannot resolve run root" >&2; exit 2; }
 # After exec, python's parent is agent-watch's parent, which is $PPID.
-exec python3 "$SAFEFILE" --root "$ROOT" --launcher "$PPID" tail "$ID.log"
+exec "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" --launcher "$PPID" tail "$ID.log"

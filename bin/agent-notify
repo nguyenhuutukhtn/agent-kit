@@ -12,8 +12,11 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $level == ok || $level == warn ]] || level=ok
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
+src=${BASH_SOURCE[0]}; case $src in /*) ;; *) src=$PWD/$src ;; esac
+root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd) || exit 0
+. "$root/lib/python.sh"
 cwd=$(agent-kit root 2>/dev/null || pwd -P)
-python3 - "$RUNS" "$title" "$body" "$url" "$level" "$cwd" <<'PY' >/dev/null 2>&1 || true
+"$AGENT_KIT_PYTHON" - "$RUNS" "$title" "$body" "$url" "$level" "$cwd" <<'PY' >/dev/null 2>&1 || true
 import fcntl, json, os, sys, tempfile, time
 directory, title, body, url, level, cwd = sys.argv[1:]
 try:
@@ -55,13 +58,11 @@ if [[ -f "$_notify_file" ]]; then
     _notify_word="${_notify_word%"${_notify_word##*[![:space:]]}"}"
     [[ "$_notify_word" == "off" ]] && exit 0
 fi
-src=${BASH_SOURCE[0]}; case $src in /*) ;; *) src=$PWD/$src ;; esac
-root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd) || exit 0
-os_enabled=$(python3 "$root/lib/config.py" notify.os 2>/dev/null || printf 'true')
-sound_enabled=$(python3 "$root/lib/config.py" notify.sound 2>/dev/null || printf 'true')
+os_enabled=$("$AGENT_KIT_PYTHON" "$root/lib/config.py" notify.os 2>/dev/null || printf 'true')
+sound_enabled=$("$AGENT_KIT_PYTHON" "$root/lib/config.py" notify.sound 2>/dev/null || printf 'true')
 [[ $os_enabled == true ]] || exit 0
 
-( python3 - "$title" "$body" "$url" "$sound_enabled" "$level" <<'PY'
+( "$AGENT_KIT_PYTHON" - "$title" "$body" "$url" "$sound_enabled" "$level" <<'PY'
 import os, shutil, subprocess, sys, time
 title, body, url, sound, level = sys.argv[1:]
 if url: body += "\n" + url

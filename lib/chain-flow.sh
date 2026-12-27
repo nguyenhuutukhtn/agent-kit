@@ -1,4 +1,5 @@
 # agent-chain module: stage sequencing up to the fork/join loop. Sourced by bin/agent-chain; defines chain_flow_start() only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 chain_flow_start() {
 
 # Admission follows the tree helpers so a replacement or rerun can check the saved checkpoint first.
@@ -8,8 +9,8 @@ RERUN_VERIFY_FIRST=0
 RERUN_GATE_FIRST=0
 if [[ $RERUN == 1 ]]; then
     tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
-    CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/current.json") || exit 2
-    RERUN_ALSO_RESET=$(python3 "$LIB/pipeline.py" validate-rerun "$ID" "$FROM_STAGE" "$CURRENT_TREE_HASH" "$PRIVATE/entry.json" "${WORKTREE:-$ROOT}") || exit 2
+    CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$PRIVATE/current.json") || exit 2
+    RERUN_ALSO_RESET=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" validate-rerun "$ID" "$FROM_STAGE" "$CURRENT_TREE_HASH" "$PRIVATE/entry.json" "${WORKTREE:-$ROOT}") || exit 2
     case ",$RERUN_ALSO_RESET," in *,verify,*) RERUN_VERIFY_FIRST=1 ;; esac
     if [[ $FROM_STAGE == gate ]]; then RERUN_GATE_FIRST=1; fi
     case ",$RERUN_ALSO_RESET," in *,gate,*) RERUN_GATE_FIRST=1 ;; esac
@@ -30,7 +31,7 @@ if [[ $REPLACE == 1 ]]; then
         unset AGENT_CHAIN_TREE_MODE AGENT_CHAIN_POST_FIX AGENT_CHAIN_PM_FIX_STATE
         tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
     else
-    python3 - "$$" "$REPLACE_LOCK" "$LIB" "$ID" <<'PYLOCK' || { REPLACE_LOCK=; exit 2; }
+    "$AGENT_KIT_PYTHON" - "$$" "$REPLACE_LOCK" "$LIB" "$ID" <<'PYLOCK' || { REPLACE_LOCK=; exit 2; }
 import json, os, shutil, subprocess, sys
 sys.path.insert(0, sys.argv[3]); import chain_registry
 pid, path, ident = int(sys.argv[1]), sys.argv[2], sys.argv[4]
@@ -69,7 +70,7 @@ with chain_registry.record_lock(ident):
     with open(os.path.join(path, 'owner'), 'w', encoding='utf-8') as f: json.dump([pid, started], f)
 PYLOCK
     tree "$PRIVATE/current.json" || { echo 'agent-chain: cannot read tree' >&2; exit 2; }
-    PM_FIX_STATE=$(python3 - "$LIB" "$ID" <<'PYPMSTATE'
+    PM_FIX_STATE=$("$AGENT_KIT_PYTHON" - "$LIB" "$ID" <<'PYPMSTATE'
 import os, sys
 sys.path.insert(0, sys.argv[1]); import chain_registry as r
 state = r.read(os.path.join(r.DIRECTORY, sys.argv[2] + '.json')).get('state', '')
@@ -77,7 +78,7 @@ if r.review_verdict_state(state) or state.startswith(('NEEDS-PM: verify failed: 
     print(state)
 PYPMSTATE
     ) || exit 2
-    TREE_MODE=$(python3 - "$PRIVATE/entry.json" "$PRIVATE/current.json" "$PM_FIX_STATE" <<'PYCHECK'
+    TREE_MODE=$("$AGENT_KIT_PYTHON" - "$PRIVATE/entry.json" "$PRIVATE/current.json" "$PM_FIX_STATE" <<'PYCHECK'
 import json,sys
 entry=json.load(open(sys.argv[1])); current=json.load(open(sys.argv[2]))
 # A hand fix after a Verify failure counts as a PM fix; an unchanged tree keeps the plain rerun (and its fix round).
@@ -86,7 +87,7 @@ pm_fix = sys.argv[3] and not (sys.argv[3].startswith(('NEEDS-PM: verify failed: 
 print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
-    if [[ $TREE_MODE == coder-failed ]] && ! python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); sys.exit(0 if str(e.get("coder_exit")) != "124" or e.get("coder_changed_tree") is True or e["tree"] != c else 1)' "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
+    if [[ $TREE_MODE == coder-failed ]] && ! "$AGENT_KIT_PYTHON" -c 'import json,sys; e=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); sys.exit(0 if str(e.get("coder_exit")) != "124" or e.get("coder_changed_tree") is True or e["tree"] != c else 1)' "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
         echo 'agent-chain: coder hit its cap and left the tree unchanged; nothing to verify' >&2; exit 2
     fi
     case $TREE_MODE in
@@ -95,7 +96,7 @@ PYCHECK
     esac
     POST_FIX=0
     [[ $TREE_MODE != post-fix ]] || POST_FIX=1
-    REPLACE_REASON=$(python3 - "$LIB" "$ID" <<'PYREASON'
+    REPLACE_REASON=$("$AGENT_KIT_PYTHON" - "$LIB" "$ID" <<'PYREASON'
 import os, sys
 sys.path.insert(0, sys.argv[1]); import chain_registry as r
 d=r.read(os.path.join(r.DIRECTORY, sys.argv[2]+'.json'))
@@ -103,9 +104,9 @@ state=d.get('state','')
 print('replaced' if state == 'running' else 'stopped' if 'stopped by agent-stop' in state else 'cap')
 PYREASON
     ) || exit 2
-    python3 "$LIB/chain_registry.py" stop-review "$ID" || exit 2
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" stop-review "$ID" || exit 2
     agent-stop "$ID-review" >>"$PRIVATE/stop.log" 2>&1 || true
-    python3 - "$LIB" "$ID-review" <<'PYWAITSTOP' || { echo 'agent-chain: review run did not stop' >&2; exit 2; }
+    "$AGENT_KIT_PYTHON" - "$LIB" "$ID-review" <<'PYWAITSTOP' || { echo 'agent-chain: review run did not stop' >&2; exit 2; }
 import sys, time
 sys.path.insert(0, sys.argv[1]); import runstatus
 deadline = time.monotonic() + 10
@@ -115,11 +116,11 @@ while True:
     if time.monotonic() >= deadline: sys.exit(1)
     time.sleep(.1)
 PYWAITSTOP
-    python3 "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" archive "$ID" "$REPLACE_REASON" || { echo 'agent-chain: cannot archive review attempt' >&2; exit 2; }
     fi
     ADMIT_MODE=replace
 fi
-if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID python3 "$LIB/hostlock.py" run chains -- python3 "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" "$ACCOUNT" 2>"$PRIVATE/admission.err"; then
+if [[ ${AGENT_CHAIN_DETACHED:-0} != 1 ]] && ! AGENT_HOSTLOCK_LABEL=$ID "$AGENT_KIT_PYTHON" "$LIB/hostlock.py" run chains -- "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" admit "$ID" "$REPO" "$ADMISSION_ROOT" "$$" "$POOL" "$BRIEF" "$MAX_WORKERS" "$ROOT" "$ADMISSION_ROOTS" "$ADMIT_MODE" "$REVIEWER" "$ACCOUNT" 2>"$PRIVATE/admission.err"; then
     admission_first=$(sed '/^hostlock: waiting /d' "$PRIVATE/admission.err" | sed -n '1p')
     if [[ $admission_first == agent-chain:* ]]; then printf '%s\n' "$admission_first" >&2
     else cat "$PRIVATE/admission.err" >&2; fi
@@ -132,7 +133,7 @@ if [[ $DETACH == 1 ]]; then
     # Forward admission warnings (Owns overlap) before the launcher exits; the detached child must not repeat them.
     if [[ -f $PRIVATE/admission.err ]]; then grep '^agent-chain: warning' "$PRIVATE/admission.err" >&2 || true; rm -f "$PRIVATE/admission.err"; fi
     AGENT_CHAIN_TREE_MODE=${TREE_MODE:-} AGENT_CHAIN_POST_FIX=${POST_FIX:-0} AGENT_CHAIN_PM_FIX_STATE=${PM_FIX_STATE:-} \
-    python3 - "$LIB" "$ID" "$ROOT/build/logs/$ID.detach.log" "$ORIGINAL_DIR" "$CHAIN_SCRIPT" "${ORIGINAL_ARGS[@]}" <<'PYDETACH'
+    "$AGENT_KIT_PYTHON" - "$LIB" "$ID" "$ROOT/build/logs/$ID.detach.log" "$ORIGINAL_DIR" "$CHAIN_SCRIPT" "${ORIGINAL_ARGS[@]}" <<'PYDETACH'
 import os, signal, subprocess, sys, time
 lib, ident, log, cwd, script, *args = sys.argv[1:]
 sys.path.insert(0, lib)
@@ -186,7 +187,7 @@ PYDETACH
     exit $?
 fi
 if [[ ${AGENT_CHAIN_DETACHED:-0} == 1 ]]; then
-    python3 - "$LIB" "$ID" "$$" <<'PYDETACHED' || exit 2
+    "$AGENT_KIT_PYTHON" - "$LIB" "$ID" "$$" <<'PYDETACHED' || exit 2
 import os, sys, time
 sys.path.insert(0, sys.argv[1])
 import chain_registry as registry
@@ -206,10 +207,10 @@ fi
 if [[ -n ${REPLACE_LOCK:-} ]]; then rm -rf "$REPLACE_LOCK"; REPLACE_LOCK=; fi
 [[ ! -f $PRIVATE/admission.err ]] || cat "$PRIVATE/admission.err" >&2
 export AGENT_CHAIN_OWNER="$ID"
-MULTI=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
+MULTI=$("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
 : > "$LOG"; : > "$FINDINGS"
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
-    python3 "$SAFEFILE" --root "$ROOT" read "$ID.chain.log" > "$LOG" 2>/dev/null || : > "$LOG"
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID.chain.log" > "$LOG" 2>/dev/null || : > "$LOG"
 else
     rm -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.entry"
     safe_write "$ID.chain.log" < "$LOG" || exit 6
@@ -226,14 +227,14 @@ if [[ $# -gt 0 ]]; then
 else
     CODER_CMD=auto
 fi
-python3 - "$PRIVATE/coder.cmd.json" "$@" <<'PYCMD'
+"$AGENT_KIT_PYTHON" - "$PRIVATE/coder.cmd.json" "$@" <<'PYCMD'
 import json, sys
 with open(sys.argv[1], 'w', encoding='utf-8') as f:
     json.dump(sys.argv[2:], f)
 PYCMD
 
 if [[ $RERUN == 1 ]]; then
-    python3 "$LIB/pipeline.py" reset-from "$ID" "$FROM_STAGE" "$RERUN_ALSO_RESET" || true
+    "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" reset-from "$ID" "$FROM_STAGE" "$RERUN_ALSO_RESET" || true
     CODER_EXIT=$RESTORED_EXIT
 elif [[ $REPLACE == 1 ]]; then
     if [[ ! -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.pipeline.json" ]]; then
@@ -241,7 +242,7 @@ elif [[ $REPLACE == 1 ]]; then
         p_stage code pass --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --inc-attempt
         p_stage verify pass --inc-attempt
     else
-        python3 "$LIB/pipeline.py" reset-from "$ID" review || true
+        "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" reset-from "$ID" review || true
     fi
 fi
 
@@ -298,18 +299,18 @@ if [[ $RUN_CODE_STAGE == 1 ]]; then
         RUN_VERIFY_STAGE=0
         p_stage verify skipped --edge not-in-stages
         tree "$PRIVATE/verified.json" checkpoint || true
-        CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json" 2>/dev/null || true)
+        CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json" 2>/dev/null || true)
     else
         CODE_EDGE=__NULL__
         [[ $RERUN == 1 ]] && CODE_EDGE=rerun; precode_catch_up
         if [[ $AUTO_CODER == 1 ]]; then
-            PICK_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || PICK_JSON=""
+            PICK_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || PICK_JSON=""
             if [[ -z $PICK_JSON ]]; then
                 p_stage code fail --ended now --edge no-route
                 STATE='NEEDS-PM: no coding route available'
                 finish
             fi
-            eval "$(python3 - "$PICK_JSON" "$PRIVATE/coder.base.json" <<'PYPICKCODE'
+            eval "$("$AGENT_KIT_PYTHON" - "$PICK_JSON" "$PRIVATE/coder.base.json" <<'PYPICKCODE'
 import json, shlex, sys
 pick = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
@@ -332,7 +333,7 @@ PYPICKCODE
                 fi
             fi
             CODE_BASE=$(resolve_base_branch)
-            python3 - "$ID" "$BRIEF" "$CODE_BASE" "$WORKTREE" "$PRIVATE/code.ctx.json" <<'PYCODECTX'
+            "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$CODE_BASE" "$WORKTREE" "$PRIVATE/code.ctx.json" <<'PYCODECTX'
 import json, sys
 ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4]}
 with open(sys.argv[5], 'w', encoding='utf-8') as f:
@@ -343,14 +344,14 @@ PYCODECTX
                 STATE="NEEDS-PM: $TPL_ERR"
                 finish
             fi
-            python3 - "$PRIVATE/coder.base.json" "$PRIVATE/code.prompt" "$PRIVATE/coder.cmd.json" <<'PYCODECMD'
+            "$AGENT_KIT_PYTHON" - "$PRIVATE/coder.base.json" "$PRIVATE/code.prompt" "$PRIVATE/coder.cmd.json" <<'PYCODECMD'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding='utf-8'))
 prompt = open(sys.argv[2], encoding='utf-8').read()
 with open(sys.argv[3], 'w', encoding='utf-8') as f:
     json.dump(argv + [prompt], f)
 PYCODECMD
-            CODER_CMD=$(python3 -c 'import json,shlex,sys; print(" ".join(shlex.quote(x) for x in json.load(open(sys.argv[1]))))' "$PRIVATE/coder.cmd.json")
+            CODER_CMD=$("$AGENT_KIT_PYTHON" -c 'import json,shlex,sys; print(" ".join(shlex.quote(x) for x in json.load(open(sys.argv[1]))))' "$PRIVATE/coder.cmd.json")
         fi
         run_coder_with_held "$PRIVATE/coder.cmd.json" coding "$CODE_EDGE" 1
         if [[ $CODER_EXIT -ne 0 ]]; then
@@ -407,7 +408,7 @@ if [[ $REPLACE == 1 ]]; then
         echo "Replacement: rerunning Verify after PM fix ($PM_FIX_STATE)" >> "$LOG"
         FIX_ROUNDS=$(( FIX_ROUNDS > 0 ? FIX_ROUNDS : 1 ))
         refresh_checkpoint "$PRIVATE/current.json" pm-fix "" "$FIX_ROUNDS" || { STATE='NEEDS-PM: cannot save fix state'; finish; }
-        python3 - "$PRIVATE/entry.json" <<'PYPMFIX' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
+        "$AGENT_KIT_PYTHON" - "$PRIVATE/entry.json" <<'PYPMFIX' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
 import json, os, sys, tempfile
 path = sys.argv[1]
 with open(path) as f: entry = json.load(f)
@@ -422,7 +423,7 @@ PYPMFIX
     fi
     NEED_REVERIFY=0
     if [[ $TREE_MODE == changed ]]; then NEED_REVERIFY=1; fi
-    if python3 -c 'import json,sys; sys.exit(not (json.load(open(sys.argv[1])).get("verify_passed", True) is False))' "$PRIVATE/entry.json"; then
+    if "$AGENT_KIT_PYTHON" -c 'import json,sys; sys.exit(not (json.load(open(sys.argv[1])).get("verify_passed", True) is False))' "$PRIVATE/entry.json"; then
         NEED_REVERIFY=1
     fi
     if [[ $NEED_REVERIFY == 1 ]]; then
@@ -445,7 +446,7 @@ PYPMFIX
         cp "$PRIVATE/postfix.json" "$PRIVATE/current.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
     fi
     cp "$PRIVATE/current.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
-    CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json") || CURRENT_TREE_HASH=
+    CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json") || CURRENT_TREE_HASH=
 fi
 
 

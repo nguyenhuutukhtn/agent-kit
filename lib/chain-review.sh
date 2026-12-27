@@ -1,4 +1,5 @@
 # agent-chain module: review stage. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 run_review() {
 REVIEW_ERROR=
 REVIEW_TREE_ERR=
@@ -6,7 +7,7 @@ VERDICT=none
 local r_use_pick=0 r_pick_json="" r_pick_ask=0 r_pick_name="" r_pick_note="" r_pick_min=""
 if [[ $AUTO_REVIEWER == 1 ]]; then
     local -a r_pick_cmd
-    r_pick_cmd=(python3 "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-review")
+    r_pick_cmd=("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-review")
     if [[ $BRIEF_RISK == high && -n ${CUR_CODER_FAMILY:-} ]]; then
         r_pick_cmd+=(--not-family "$CUR_CODER_FAMILY")
     fi
@@ -16,7 +17,7 @@ if [[ $AUTO_REVIEWER == 1 ]]; then
         p_stage review fail --ended now --edge no-route
         return 1
     fi
-    eval "$(python3 - "$r_pick_json" "$PRIVATE/review.argv.json" <<'PYPICKREV'
+    eval "$("$AGENT_KIT_PYTHON" - "$r_pick_json" "$PRIVATE/review.argv.json" <<'PYPICKREV'
 import json, shlex, sys
 pick = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
@@ -43,7 +44,7 @@ PYPICKREV
         fi
     fi
 fi
-if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
+if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
 BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) || {
     if [[ -n ${REBASE_REF:-} && $REBASE_REF != origin/* ]] && ! git -C "$WORKTREE" rev-parse -q --verify "refs/remotes/origin/$BASE_BRANCH" >/dev/null 2>&1; then
         BASE=$(cd "$WORKTREE" && git merge-base HEAD "$REBASE_REF" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; } # no tracking ref: the rebase stage fetched the base by URL
@@ -56,7 +57,7 @@ BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) 
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
 if [[ $MULTI == True ]]; then
-    MULTI_SOURCE=$(python3 - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYREV'
+    MULTI_SOURCE=$("$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYREV'
 import json,subprocess,sys
 for r in json.load(open(sys.argv[1])):
  wt=r['worktree']; base=subprocess.check_output(['git','merge-base','HEAD','origin/'+sys.argv[2]],cwd=wt,text=True).strip()
@@ -67,7 +68,7 @@ PYREV
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
 if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
     if [[ $MULTI == True ]]; then
-        python3 - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
+        "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
 import json,subprocess,sys
 for r in json.load(open(sys.argv[1])):
  wt=r['worktree']; base=subprocess.check_output(['git','merge-base','HEAD','origin/'+sys.argv[2]],cwd=wt,text=True).strip()
@@ -98,9 +99,9 @@ if [[ -s $DECISIONS ]]; then
     DECISIONS_TEXT=$(printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS")
 fi
 OUTSIDE_TEXT=""
-[[ $MULTI == True || $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$(python3 "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
+[[ $MULTI == True || $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
 [[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
-python3 - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" <<'PYREVCTX'
+"$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" <<'PYREVCTX'
 import json, sys
 ctx = {
     'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
@@ -118,17 +119,17 @@ PROMPT=$(cat "$PRIVATE/review.prompt")
 p_stage review running --agent "${REVIEWER_AGENT:-__NULL__}" --model "${REVIEWER_MODEL:-__NULL__}" --account "${REVIEWER_ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "${CURRENT_TREE_HASH:-__NULL__}"
 REVIEW_PROVIDER_FLAGS=""
 if [[ $r_use_pick == 1 ]]; then
-    REVIEW_CMD=$(python3 - "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt" <<'PYRCMDSTR'
+    REVIEW_CMD=$("$AGENT_KIT_PYTHON" - "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt" <<'PYRCMDSTR'
 import json, shlex, sys
 argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
 print(' '.join(shlex.quote(a) for a in argv))
 PYRCMDSTR
 )
-    REVIEW_ARGS=(python3 -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt")
+    REVIEW_ARGS=("$AGENT_KIT_PYTHON" -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/review.argv.json" "$PRIVATE/review.prompt")
 else
     case $REVIEWER in
-     deepseek) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
-     codex:*) REVIEW_PROVIDER_FLAGS=$(python3 "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
+     deepseek) REVIEW_PROVIDER_FLAGS=$("$AGENT_KIT_PYTHON" "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
+     codex:*) REVIEW_PROVIDER_FLAGS=$("$AGENT_KIT_PYTHON" "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
     esac
     case $REVIEWER in
      deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
@@ -144,7 +145,7 @@ fi
 # A review run only counts sessions it recorded itself: the log survives earlier chain runs for
 # the same ID, and an old session ID must never be resumed (issue #114).
 review_log_offset() {
-    python3 - "$ROOT" "$ID" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" <<'PY'
 import os, stat, sys
 path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
 try:
@@ -156,7 +157,7 @@ else:
 PY
 }
 review_session() { # byte offset recorded before the review run
-    python3 - "$ROOT" "$ID" "$1" "$REVIEWER" <<'PY'
+    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" "$1" "$REVIEWER" <<'PY'
 import json, os, sys
 path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
 offset = int(sys.argv[3])
@@ -187,21 +188,21 @@ print(found)
 PY
 }
 if [[ -e $OUT || -L $OUT ]]; then
-    python3 "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
 fi
 REVIEW_LOG_OFFSET=$(review_log_offset) || REVIEW_LOG_OFFSET=0
-REVIEW_STARTED=$(python3 "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { REVIEW_ERROR='NEEDS-PM: cannot record review'; p_stage review fail --ended now --edge review-error; return 1; }
+REVIEW_STARTED=$("$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { REVIEW_ERROR='NEEDS-PM: cannot record review'; p_stage review fail --ended now --edge review-error; return 1; }
 REVIEW_ACTIVE=1
 TIMER_DELAY=${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-$((REVIEW_TARGET * 60))}
 if [[ -n ${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-} ]]; then
-    python3 -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { REVIEW_ERROR='NEEDS-PM: invalid review target timer'; p_stage review fail --ended now --edge review-error; return 1; }
+    "$AGENT_KIT_PYTHON" -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { REVIEW_ERROR='NEEDS-PM: invalid review target timer'; p_stage review fail --ended now --edge review-error; return 1; }
 fi
-python3 "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
-verdict() { [[ -f $OUT ]] && python3 "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
+"$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
+verdict() { [[ -f $OUT ]] && "$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
 close_review_if_verdict() {
     VERDICT=$(verdict); VERDICT=${VERDICT:-none}
     if [[ $VERDICT != none && ${REVIEW_ACTIVE:-0} == 1 ]]; then
-        python3 "$LIB/chain_registry.py" review-end "$ID" verdict "$VERDICT" || true
+        "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" verdict "$VERDICT" || true
         REVIEW_ACTIVE=0
         if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
     fi
@@ -212,10 +213,20 @@ review_check_tree() {
     if [[ $ts -ne 0 ]]; then REVIEW_TREE_ERR='NEEDS-PM: reviewer changed the tree'; return 1; fi
     return 0
 }
+review_provider_status() {
+    REVIEW_PROVIDER=$("$AGENT_KIT_PYTHON" - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
+import json, sys
+try:
+    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
+except (OSError, ValueError, AttributeError): print("default")
+PYPROVIDER
+)
+    if "$AGENT_KIT_PYTHON" "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+}
 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
 close_review_if_verdict
 if ! review_check_tree; then
-    if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then python3 "$LIB/chain_registry.py" review-end "$ID" cap "$VERDICT" || true; REVIEW_ACTIVE=0; fi
+    if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" cap "$VERDICT" || true; REVIEW_ACTIVE=0; fi
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
     p_stage review fail --ended now --edge tree-changed
     return 1
@@ -225,14 +236,7 @@ if [[ $VERDICT == none ]]; then
     RESUME=last
     REVIEW_FRESH_RETRY=0
     if [[ $REVIEWER == deepseek || $REVIEWER == codex:* ]]; then
-        REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
-import json, sys
-try:
-    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
-except (OSError, ValueError, AttributeError): print("default")
-PYPROVIDER
-)
-        if python3 "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+        review_provider_status
         if [[ $REVIEW_DOWN == 3 ]]; then
             REVIEW_FRESH_RETRY=1
             printf 'Reviewer provider %s down; retrying fresh\n' "$REVIEW_PROVIDER" >>"$LOG"
@@ -280,14 +284,7 @@ PYPROVIDER
         if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
         VERDICT=$(verdict); VERDICT=${VERDICT:-none}
         if [[ ( $REVIEWER == deepseek || $REVIEWER == codex:* ) && $VERDICT == none && $REVIEW_FRESH_RETRY == 0 ]]; then
-            REVIEW_PROVIDER=$(python3 - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
-import json, sys
-try:
-    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
-except (OSError, ValueError, AttributeError): print("default")
-PYPROVIDER
-)
-            if python3 "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+            review_provider_status
             if [[ $REVIEW_DOWN == 3 ]]; then
                 printf 'Reviewer provider %s down after resume; retrying fresh\n' "$REVIEW_PROVIDER" >>"$LOG"
                 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
@@ -300,7 +297,7 @@ PYPROVIDER
     fi
 fi
 if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then
-    python3 "$LIB/chain_registry.py" review-end "$ID" "$(if [[ $VERDICT == none ]]; then echo cap; else echo verdict; fi)" "$VERDICT" || true
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" "$(if [[ $VERDICT == none ]]; then echo cap; else echo verdict; fi)" "$VERDICT" || true
     REVIEW_ACTIVE=0
 fi
 if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi

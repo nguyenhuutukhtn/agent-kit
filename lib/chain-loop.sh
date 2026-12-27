@@ -1,4 +1,5 @@
 # agent-chain module: fork/join and fix-round loop, check, final rebase and finish. Sourced by bin/agent-chain; defines chain_flow_loop() only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 chain_flow_loop() {
     collect_test_result() {
         if [[ -f $PRIVATE/test.result ]]; then
@@ -41,7 +42,7 @@ else
                 SKIP_REVIEW_RERUN=0
                 if [[ $PLAN_RUN_REVIEW == 1 ]]; then
                     VERDICT=none
-                    [[ -f $OUT ]] && VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FIX "$OUT")
+                    [[ -f $OUT ]] && VERDICT=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT")
                     VERDICT=${VERDICT:-none}
                 else
                     VERDICT=skipped
@@ -64,7 +65,7 @@ else
             if [[ $RUN_TEST == 1 && $SMOKE_DONE == 0 ]]; then
                 SMOKE_DONE=1
                 SMOKE_BASE=$(resolve_base_branch)
-                SMOKE_OUT=$(python3 "$LIB/pipeline.py" tester-smoke "$BRIEF" "$WORKTREE" "$SMOKE_BASE" "$ROOT" "$PRIVATE/repos.json" 2>&1); SMOKE_RC=$?
+                SMOKE_OUT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tester-smoke "$BRIEF" "$WORKTREE" "$SMOKE_BASE" "$ROOT" "$PRIVATE/repos.json" 2>&1); SMOKE_RC=$?
                 if [[ $SMOKE_RC -ne 0 ]]; then
                     TEST_HELD_HARNESS=1
                     TEST_HARNESS_REASON=$SMOKE_OUT
@@ -106,7 +107,7 @@ else
             : > "$QUALITY_BLOCK_FILE"
             : > "$QUALITY_FINDINGS"
             if [[ $QUALITY_MODE != off ]]; then
-                QUALITY_DIFF=$(python3 "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/diff-lines.err") || {
+                QUALITY_DIFF=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/diff-lines.err") || {
                     QUALITY_DIFF=
                     cat "$PRIVATE/diff-lines.err" >> "$LOG"
                     QUALITY_ERROR="NEEDS-PM: cannot measure quality diff: $(head -1 "$PRIVATE/diff-lines.err" | cut -c1-200)"
@@ -135,14 +136,14 @@ else
             if [[ $RUN_JOIN_STAGE == 1 ]]; then
                 if [[ $PLAN_RUN_REVIEW == 1 ]]; then
                     VERDICT=none
-                    [[ -f $OUT ]] && VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FIX "$OUT")
+                    [[ -f $OUT ]] && VERDICT=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT")
                     VERDICT=${VERDICT:-none}
                 else
                     VERDICT=skipped
                 fi
                 if [[ $SHOULD_TEST == 1 ]]; then
                     TEST_VERDICT=none
-                    [[ -f $TEST_OUT ]] && TEST_VERDICT=$(python3 "$LIB/quality.py" verdict PASS,FAIL "$TEST_OUT")
+                    [[ -f $TEST_OUT ]] && TEST_VERDICT=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FAIL "$TEST_OUT")
                     TEST_VERDICT=${TEST_VERDICT:-none}
                 else
                     TEST_VERDICT=skipped
@@ -152,11 +153,11 @@ else
                 QUALITY_ERROR=
                 QUALITY_VERDICT=skipped
                 if [[ $QUALITY_MODE != off ]]; then
-                    q_prior=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline; r = pipeline.read_pipeline(sys.argv[2]) or {}; print(next((s.get("status") or "" for s in r.get("stages", []) if isinstance(s, dict) and s.get("name") == "quality"), ""))' "$LIB" "$ID" 2>/dev/null) || q_prior=
+                    q_prior=$("$AGENT_KIT_PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline; r = pipeline.read_pipeline(sys.argv[2]) or {}; print(next((s.get("status") or "" for s in r.get("stages", []) if isinstance(s, dict) and s.get("name") == "quality"), ""))' "$LIB" "$ID" 2>/dev/null) || q_prior=
                     if [[ $q_prior != skipped ]]; then
                         QUALITY_VERDICT=none
                         if [[ ( $q_prior == pass || $q_prior == fail ) && -f $ROOT/$QUALITY_OUT ]]; then
-                            QUALITY_VERDICT=$(python3 - "$LIB" "$ROOT/$QUALITY_OUT" <<'PYQRESTORE'
+                            QUALITY_VERDICT=$("$AGENT_KIT_PYTHON" - "$LIB" "$ROOT/$QUALITY_OUT" <<'PYQRESTORE'
 import sys
 sys.path.insert(0, sys.argv[1])
 import quality
@@ -211,7 +212,7 @@ PYQRESTORE
         if [[ $VERDICT == PASS || $VERDICT == FIX ]]; then
             # Severity decides: only BLOCK findings (and unlevelled lines, the safe default) make FIX.
             RL_OTHER=0 RL_UNLEV=0
-            read -r RL_BLOCKS RL_OTHER RL_UNLEV < <(python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | python3 "$LIB/review_levels.py" classify "$RLDIR" "$FIX_ROUNDS" "$ROOT" "$PRIVATE/repos.json" "$WORKTREE" "$(resolve_base_branch)")
+            read -r RL_BLOCKS RL_OTHER RL_UNLEV < <("$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID-review.out" | "$AGENT_KIT_PYTHON" "$LIB/review_levels.py" classify "$RLDIR" "$FIX_ROUNDS" "$ROOT" "$PRIVATE/repos.json" "$WORKTREE" "$(resolve_base_branch)")
             RL_BLOCKS=${RL_BLOCKS:-0} RL_OTHER=${RL_OTHER:-0}
             if (( RL_BLOCKS > 0 )); then VERDICT=FIX
             elif grep -qE '^([-*] )?DESIGN:|^MISSING:' "$OUT"; then VERDICT=FIX
@@ -228,7 +229,7 @@ PYQRESTORE
             fi
             if [[ -s $FINDINGS ]]; then VERDICT=FIX; fi
             safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { p_stage join fail --ended now --edge route-error; STATE='NEEDS-PM: route failed'; finish; }
-            if grep -q '^MISSING:' "$OUT" || python3 - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
+            if grep -q '^MISSING:' "$OUT" || "$AGENT_KIT_PYTHON" - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
 import re, sys
 for line in open(sys.argv[1], encoding='utf-8'):
     match = re.match(r'^(.*):[0-9]+ — ', line)
@@ -288,7 +289,7 @@ PYMISSING
             finish
         fi
 
-        if DIVERGE_WHY=$(python3 "$LIB/review_levels.py" diverge "$RLDIR" "$DIVERGE_PCT"); then
+        if DIVERGE_WHY=$("$AGENT_KIT_PYTHON" "$LIB/review_levels.py" diverge "$RLDIR" "$DIVERGE_PCT"); then
             echo "Fix rounds diverging: $DIVERGE_WHY" >> "$LOG"
             STATE='NEEDS-PM: fix rounds diverging'; finish
         fi
@@ -312,8 +313,8 @@ PYMISSING
         if [[ -s $PRIVATE/verify-fail.prev ]]; then
             FIX_INSTRUCTIONS="$FIX_INSTRUCTIONS Failing Verify tests (full output build/logs/$ID.verify.log): $(tr '\n' ';' < "$PRIVATE/verify-fail.prev")"
         fi
-        FIX_VERIFY_LINES=$(python3 -c 'import json,sys; print("\n".join(l for l,_ in json.load(open(sys.argv[1])) if l.strip() and not l.lstrip().startswith("#")))' "$VERIFY_PAIRS" 2>/dev/null) || FIX_VERIFY_LINES=
-        python3 - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" "$FIX_VERIFY_LINES" <<'PYFIXCTX'
+        FIX_VERIFY_LINES=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print("\n".join(l for l,_ in json.load(open(sys.argv[1])) if l.strip() and not l.lstrip().startswith("#")))' "$VERIFY_PAIRS" 2>/dev/null) || FIX_VERIFY_LINES=
+        "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$FIX_BASE" "$WORKTREE" "$FIX_FINDINGS_FILE" "$FIX_RESULT_FILE" "$FIX_INSTRUCTIONS" "$PRIVATE/fix.ctx.json" "$FIX_VERIFY_LINES" <<'PYFIXCTX'
 import json, sys
 ctx = {
     'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
@@ -333,13 +334,13 @@ PYFIXCTX
         if (( FIX_ROUNDS == 0 )); then
             # Fix round 1
             if [[ $AUTO_CODER == 1 ]]; then
-                FIX1_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || FIX1_JSON=""
+                FIX1_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || FIX1_JSON=""
                 if [[ -z $FIX1_JSON ]]; then
                     p_stage code fail --ended now --edge no-route
                     STATE='NEEDS-PM: no coding route available'
                     finish
                 fi
-                eval "$(python3 - "$FIX1_JSON" "$PRIVATE/coder.base.json" <<'PYPICKFIX1'
+                eval "$("$AGENT_KIT_PYTHON" - "$FIX1_JSON" "$PRIVATE/coder.base.json" <<'PYPICKFIX1'
 import json, shlex, sys
 pick = json.loads(sys.argv[1])
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
@@ -376,7 +377,7 @@ PYPICKFIX1
                     FORCE_RETEST=1
                     FIX1_EDGE=tester-fail
                 fi
-                python3 - "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$PRIVATE/fix1.cmd.json" <<'PYATFIX'
+                "$AGENT_KIT_PYTHON" - "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$PRIVATE/fix1.cmd.json" <<'PYATFIX'
 import json, sys
 argv = json.load(open(sys.argv[1], encoding='utf-8')) + [open(sys.argv[2], encoding='utf-8').read()]
 with open(sys.argv[3], 'w', encoding='utf-8') as f:
@@ -396,7 +397,7 @@ PYATFIX
                 mark_entry_fix_started
                 if [[ $TEST_VERDICT == FAIL ]]; then
                     FORCE_RETEST=1
-                    python3 - "$LIB" "$ROOT" "$ID" "$FIX_PROMPT" "$PRIVATE/coder.cmd.json" "$PRIVATE/fix1.cmd.json" <<'PYTFIX'
+                    "$AGENT_KIT_PYTHON" - "$LIB" "$ROOT" "$ID" "$FIX_PROMPT" "$PRIVATE/coder.cmd.json" "$PRIVATE/fix1.cmd.json" <<'PYTFIX'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import pipeline
@@ -414,7 +415,7 @@ PYTFIX
                     p_stage code pass --ended now --edge tester-fail
                 else
                     p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --started now --ended __NULL__ --inc-attempt --edge fix-round-1 --question __NULL__ --state running --fix-rounds "$FIX_ROUNDS"
-                    python3 "$LIB/chain_registry.py" phase "$ID" fix || true
+                    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" fix || true
                     FIX_FP=$(tree_fingerprint); CAP_CONTINUED=0
                     route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
                     if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
@@ -466,15 +467,15 @@ PYTFIX
             ESC_ERR="$PRIVATE/esc.err"
             ESC_ASK=0 ESC_NOTE="" ESC_ACCOUNT="" ESC_FAMILY=""
             if [[ $AUTO_CODER == 1 ]]; then
-                ESC_JSON=$(python3 "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$ESC_ERR"); ESC_RC=$?
+                ESC_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$ESC_ERR"); ESC_RC=$?
             else
-                ESC_JSON=$(python3 "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$ESC_ERR"); ESC_RC=$?
+                ESC_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$ESC_ERR"); ESC_RC=$?
             fi
             if [[ $ESC_RC -ne 0 || -z $ESC_JSON ]]; then
                 STATE='NEEDS-PM: no higher coder available for round 2'
                 finish
             fi
-            eval "$(python3 - "$ESC_JSON" <<'PYESCINFO'
+            eval "$("$AGENT_KIT_PYTHON" - "$ESC_JSON" <<'PYESCINFO'
 import json, shlex, sys
 d = json.loads(sys.argv[1])
 print('ESC_TOOL=' + shlex.quote(d.get('tool') or ''))
@@ -504,7 +505,7 @@ PYESCINFO
             prepare_fix_snapshot
             mark_entry_fix_started
             if [[ $TEST_VERDICT == FAIL ]]; then FORCE_RETEST=1; fi
-            python3 - "$ESC_JSON" "$PRIVATE/fix.prompt" "$PRIVATE/fix2.cmd.json" <<'PYESCCMD'
+            "$AGENT_KIT_PYTHON" - "$ESC_JSON" "$PRIVATE/fix.prompt" "$PRIVATE/fix2.cmd.json" <<'PYESCCMD'
 import json, sys
 data = json.loads(sys.argv[1])
 prompt = open(sys.argv[2], encoding='utf-8').read()
@@ -535,7 +536,7 @@ if [[ $PLAN_RUN_CHECK == 0 ]]; then
     p_stage check skipped --edge "$PLAN_CHECK_SKIP_EDGE"
 else
     tree "$PRIVATE/check-tree.json" || { p_stage check fail --started now --ended now --edge tree-error; STATE='NEEDS-PM: cannot read tree'; finish; }
-    CURRENT_TREE_HASH=$(python3 "$LIB/pipeline.py" tree-hash "$PRIVATE/check-tree.json") || CURRENT_TREE_HASH=
+    CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$PRIVATE/check-tree.json") || CURRENT_TREE_HASH=
     if [[ $QUALITY_ENABLED == 1 ]]; then
         # Normally tier 1 already ran before join (BLOCK takes the fix round); a rerun from check runs it here.
         if [[ ${TIER1_DONE:-0} != 1 ]]; then
@@ -555,21 +556,21 @@ else
     # The chain cache only covers a rerun on the same uncommitted tree and HEAD; any other case asks
     # `agent-task check`, which reuses the repo record for a clean HEAD and records its own pass.
     CHECK_HEADS= CHECK_SHORT=
-    read -r CHECK_HEADS CHECK_SHORT < <(python3 -c 'import json,subprocess,sys
+    read -r CHECK_HEADS CHECK_SHORT < <("$AGENT_KIT_PYTHON" -c 'import json,subprocess,sys
 r=json.load(open(sys.argv[1])) or [{"worktree":sys.argv[2]}]
 h=lambda e,*a: subprocess.check_output(["git","-C",e["worktree"],"rev-parse",*a,"HEAD"],text=True).strip()
 print(",".join(h(e) for e in r), ",".join(h(e,"--short") for e in r))' "$PRIVATE/repos.json" "$WORKTREE" 2>/dev/null) || true
     CACHE_DAY=
-    [[ -z $CHECK_HEADS ]] || CACHE_DAY=$(python3 "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_HEADS" 2>/dev/null) || CACHE_DAY=
+    [[ -z $CHECK_HEADS ]] || CACHE_DAY=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" check-cache-get "$ID" "$REPO" "$CURRENT_TREE_HASH" "$CHECK_HEADS" 2>/dev/null) || CACHE_DAY=
     if [[ -n $CACHE_DAY ]]; then
         p_stage check pass --started now --ended now --inc-attempt --edge check-reuse --tree "$CURRENT_TREE_HASH"
         echo "check reused ($CHECK_SHORT, $CACHE_DAY)" >> "$LOG"
     else
         p_stage check running --started now --ended __NULL__ --inc-attempt --edge __NULL__ --tree "$CURRENT_TREE_HASH"
-        python3 "$LIB/chain_registry.py" phase "$ID" check || true
+        "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" check || true
         agent-task check "$ID" >"$PRIVATE/check.out" 2>&1; CHECK_RC=$?
         cat "$PRIVATE/check.out" >> "$LOG"
-        [[ $CHECK_RC -ne 0 || -z $CHECK_HEADS ]] || python3 "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" 0 "$CHECK_HEADS" || true
+        [[ $CHECK_RC -ne 0 || -z $CHECK_HEADS ]] || "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" 0 "$CHECK_HEADS" || true
         if [[ $CHECK_RC -ne 0 ]]; then
             p_stage check fail --ended now --edge check-fail --tree "$CURRENT_TREE_HASH"
             STATE="NEEDS-PM: check failed (exit $CHECK_RC)"

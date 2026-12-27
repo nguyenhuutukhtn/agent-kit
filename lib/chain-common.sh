@@ -1,4 +1,5 @@
 # agent-chain module: shared helpers. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 validate_spec() {
     local flag_name=$1 spec=$2
     case $spec in
@@ -10,7 +11,7 @@ validate_spec() {
     case $spec in
         opencode)
             [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; return 2; }
-            python3 - "$LIB" "$flag_name" <<'PYOPENCODE' || return 2
+            "$AGENT_KIT_PYTHON" - "$LIB" "$flag_name" <<'PYOPENCODE' || return 2
 import sys
 sys.path.insert(0, sys.argv[1])
 from models import load_registry, RegistryError
@@ -30,7 +31,7 @@ PYOPENCODE
             [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; return 2; }
             local resolve_err resolved resolve_msg
             resolve_err=$(mktemp "${TMPDIR:-/tmp}/agent-chain.resolve.XXXXXX") || return 2
-            if ! resolved=$(python3 "$LIB/models.py" resolve --tool "${spec%%:*}" --name "${spec#*:}" 2>"$resolve_err"); then
+            if ! resolved=$("$AGENT_KIT_PYTHON" "$LIB/models.py" resolve --tool "${spec%%:*}" --name "${spec#*:}" 2>"$resolve_err"); then
                 resolve_msg=$(head -n 1 "$resolve_err")
                 rm -f "$resolve_err"
                 echo "agent-chain: $flag_name $spec: $resolve_msg" >&2
@@ -50,7 +51,7 @@ check_deepseek_peak() {
     [[ -f "$LIB/models.py" ]] || { echo "agent-chain: registry loader missing; run install.sh to update agent-kit" >&2; return 2; }
     local peak_err peak_out peak_rc peak_name peak_msg
     peak_err=$(mktemp "${TMPDIR:-/tmp}/agent-chain.peak.XXXXXX") || return 2
-    peak_out=$(python3 "$LIB/models.py" peak --tool deepseek 2>"$peak_err"); peak_rc=$?
+    peak_out=$("$AGENT_KIT_PYTHON" "$LIB/models.py" peak --tool deepseek 2>"$peak_err"); peak_rc=$?
     if [[ $peak_rc -eq 0 ]]; then
         rm -f "$peak_err"
         peak_name=${peak_out#peak }
@@ -68,8 +69,8 @@ check_deepseek_peak() {
 
 review_config() { if [[ $REPLACE == 1 || $RERUN == 1 ]]; then (cd "$RESTORED_ROOT" && agent-kit config "$1"); else agent-kit config "$1"; fi; }
 
-safe_write() { python3 "$SAFEFILE" --root "$ROOT" write "$1"; }
-safe_append() { python3 "$SAFEFILE" --root "$ROOT" append "$1"; }
+safe_write() { "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" write "$1"; }
+safe_append() { "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" append "$1"; }
 
 parse_spec_agent_model() {
     local spec=$1
@@ -83,17 +84,17 @@ parse_spec_agent_model() {
     esac
 }
 
-p_stage() { python3 "$LIB/pipeline.py" stage "$ID" "$@" || true; }
-p_top() { python3 "$LIB/pipeline.py" top "$ID" "$@" || true; }
+p_stage() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" stage "$ID" "$@" || true; }
+p_top() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" top "$ID" "$@" || true; }
 p_init() {
-    if [[ $QUALITY_ENABLED == 1 ]]; then python3 "$LIB/pipeline.py" init "$ID" --quality || true
-    else python3 "$LIB/pipeline.py" init "$ID" || true; fi
+    if [[ $QUALITY_ENABLED == 1 ]]; then "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" init "$ID" --quality || true
+    else "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" init "$ID" || true; fi
 }
 
 resolve_base_branch() {
     local b=$WORKSPACE_BASE
     if [[ -z $b && ( $REPLACE == 1 || $RERUN == 1 ) && -f $PRIVATE/entry.json ]]; then
-        b=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || b=""
+        b=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_branch") or "")' "$PRIVATE/entry.json" 2>/dev/null) || b=""
     fi
     [[ -n $b ]] || b=${ENTRY_BASE:-}
     [[ -n $b ]] || b=$(agent-kit config repo.base_branch 2>/dev/null || true)
@@ -104,7 +105,7 @@ resolve_base_branch() {
 render_and_save_prompt() { # $1 = stage (code|fix|test|review), $2 = out_file, $3 = ctx_json
     local pstage=$1 pout=$2 pctx=$3
     TPL_ERR=""
-    if ! python3 "$LIB/pipeline.py" render-prompt "$pstage" "$ROOT" "$pout" "$pctx" 2>"$PRIVATE/tpl.$pstage.err"; then
+    if ! "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" render-prompt "$pstage" "$ROOT" "$pout" "$pctx" 2>"$PRIVATE/tpl.$pstage.err"; then
         TPL_ERR=$(head -n 1 "$PRIVATE/tpl.$pstage.err")
         [[ -n $TPL_ERR ]] || TPL_ERR="failed to render prompt template for $pstage"
         printf '%s\n' "$TPL_ERR" >&2
@@ -121,27 +122,27 @@ wait_for_ask_approval() { # $1 = stage, $2 = agent, $3 = model, $4 = account, $5
     q_text="Approve ask=yes pick for $astage: $aname ($aagent/${amodel:-default})?"
     if [[ -n $anote ]]; then q_text="$q_text $anote"; fi
     q_text="$q_text Answer with agent-answer $ID to launch."
-    qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"inbox_lines":0}'
-    wait_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$qinfo")
+    qinfo=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"inbox_lines":0}'
+    wait_inbox=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$qinfo")
     printf '%s\n' "$q_text" | safe_write "$ID.ask" || true
-    qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"ask_mtime":0}'
-    wait_ask_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("ask_mtime") or 0)' "$qinfo")
+    qinfo=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"ask_mtime":0}'
+    wait_ask_mtime=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("ask_mtime") or 0)' "$qinfo")
     p_stage "$astage" held --agent "${aagent:-__NULL__}" --model "${amodel:-__NULL__}" --account "${aacct:-__NULL__}" --started now --ended __NULL__ --edge ask-route --question "$q_text" --state held
-    python3 "$LIB/chain_registry.py" phase "$ID" held "$q_text" || true
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" held "$q_text" || true
     while true; do
         sleep "$POLL_S"
-        cur_q=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || cur_q='{"unanswered":false}'
-        cur_unans=$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$cur_q")
-        cur_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$cur_q")
-        cur_ans_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("answer_mtime") or 0)' "$cur_q")
+        cur_q=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" question-state "$ROOT" "$ID") || cur_q='{"unanswered":false}'
+        cur_unans=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$cur_q")
+        cur_inbox=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$cur_q")
+        cur_ans_mtime=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("answer_mtime") or 0)' "$cur_q")
         if [[ $cur_unans == 0 || $cur_inbox -gt $wait_inbox ]] || [[ $cur_ans_mtime -ge $wait_ask_mtime && $cur_ans_mtime -gt 0 ]]; then
             break
         fi
     done
     if [[ -e "$ROOT/build/logs/$ID.ask" ]]; then
-        python3 "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
+        "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.ask" >/dev/null 2>&1 || true
     fi
-    ans_text=$(python3 "$LIB/pipeline.py" read-answer "$ROOT" "$ID" "$wait_inbox" 2>/dev/null) || ans_text=""
+    ans_text=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" read-answer "$ROOT" "$ID" "$wait_inbox" 2>/dev/null) || ans_text=""
     ans_word=$(printf '%s' "$ans_text" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')
     case "$ans_word" in
         no|deny|reject|cancel|abort)
@@ -153,12 +154,12 @@ wait_for_ask_approval() { # $1 = stage, $2 = agent, $3 = model, $4 = account, $5
 }
 
 finish() {
-    if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then python3 "$LIB/chain_registry.py" review-end "$ID" cap "${VERDICT:-none}" || true; REVIEW_ACTIVE=0; fi
+    if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" cap "${VERDICT:-none}" || true; REVIEW_ACTIVE=0; fi
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
     if [[ -n ${TEST_PID:-} ]]; then kill "$TEST_PID" 2>/dev/null || true; wait "$TEST_PID" 2>/dev/null || true; TEST_PID=; fi
     if [[ -n ${CODER_PID:-} ]]; then kill "$CODER_PID" 2>/dev/null || true; wait "$CODER_PID" 2>/dev/null || true; CODER_PID=; fi
     if [[ $STATE == READY* && -e "$ROOT/build/logs/$ID.ask" ]]; then
-        if python3 - "$LIB" "$ROOT" "$ID" <<'PYUNANS'
+        if "$AGENT_KIT_PYTHON" - "$LIB" "$ROOT" "$ID" <<'PYUNANS'
 import sys
 sys.path.insert(0, sys.argv[1])
 import pipeline
@@ -176,12 +177,12 @@ PYUNANS
     p_top --state "$STATE" --reason "$state_reason" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}" --head "$(git -C "${WORKTREE:-$ROOT}" rev-parse HEAD 2>/dev/null || echo __NULL__)"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then if [[ ${PLAN_TEST_SKIP_EDGE:-} == size-S ]]; then printf 'tester: skipped (Size S, Risk low)\n'; else printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; fi; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; python3 "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; python3 "$LIB/review_levels.py" summary "$RLDIR" "$STATE"; printf '\nReviewer output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; python3 "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
+    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then if [[ ${PLAN_TEST_SKIP_EDGE:-} == size-S ]]; then printf 'tester: skipped (Size S, Risk low)\n'; else printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; fi; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$TEST_VERDICT"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; "$AGENT_KIT_PYTHON" "$LIB/review_levels.py" summary "$RLDIR" "$STATE"; printf '\nReviewer output:\n'; "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; } | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $STATE == READY* ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
     safe_write "$ID.chain.log" < "$LOG" || true
-    python3 "$LIB/chain_registry.py" finish "$ID" "$STATE"
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" finish "$ID" "$STATE"
     [[ $STATE == READY* ]] && exit 0
     exit 6
 }

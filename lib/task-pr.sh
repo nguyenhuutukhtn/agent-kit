@@ -1,4 +1,5 @@
 # Task pr functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 workspace_pr_task() {
     local body_file pr_state title_text title url i
     local push_output participant_count=0
@@ -135,7 +136,7 @@ pr_task() {
             report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
             if [[ -n $report ]]; then
                 report_status=0
-                python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
+                "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>"$report_error" || report_status=$?
                 if ((report_status == 0)); then
                     echo "From \`$report\` (latest run):"; echo; forge_body_cap report "$report_file" "$report"; echo
                 elif ((report_status == 3)); then
@@ -153,8 +154,8 @@ pr_task() {
                 if [[ -n $delta_out ]]; then printf '%s\n' "$delta_out"; fi
                 if ((delta_status != 0)); then echo; echo "(code_delta failed: exit $delta_status)"; fi
             fi
-            if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
-                quality_should=$(sed '/^Findings:$/,$d' "$chain_file" | python3 "${safe_file%/*}/quality.py" findings SHOULD 2>/dev/null || true)
+            if "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+                quality_should=$(sed '/^Findings:$/,$d' "$chain_file" | "$AGENT_KIT_PYTHON" "${safe_file%/*}/quality.py" findings SHOULD 2>/dev/null || true)
                 if [[ -n $quality_should ]]; then echo; echo "## Quality findings (SHOULD)"; echo; printf '%s\n' "$quality_should"; fi
                 followups=$(chain_followups "$chain_file")
                 if [[ -n $followups ]]; then echo; echo "## Follow-ups (not blocking)"; echo; printf '%s\n' "$followups"; fi
@@ -167,11 +168,11 @@ pr_task() {
         if [[ $in_repo == yes ]]; then brief_display=$rel; fi
         report_arg=""
         report=$(ls -t "build/logs/$id.out" "build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)
-        if [[ -n $report ]] && python3 "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
+        if [[ -n $report ]] && "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "${report##*/}" >"$report_file" 2>/dev/null; then
             report_arg=$report_file
         fi
         chain_arg=""
-        if python3 "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
+        if "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" read "$id.chain.md" >"$chain_file" 2>/dev/null; then
             chain_arg=$chain_file
         fi
         pr_short_body "$brief_tmp" "$brief_display" "$id" "$root" "$base" repo \
@@ -180,7 +181,7 @@ pr_task() {
     forge_body_cap body "$body_file"
     # Keep the historical, inspectable PR body in build/logs when it is safe;
     # the private file remains the forge input if a worker planted a link.
-    python3 "$safe_file" --root "$root" write "$id.pr.md" <"$body_file" >/dev/null 2>&1 || true
+    "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" write "$id.pr.md" <"$body_file" >/dev/null 2>&1 || true
 
     if [[ $in_repo == yes ]]; then
         removed=()

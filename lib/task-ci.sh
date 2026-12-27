@@ -1,4 +1,5 @@
 # Task ci functions.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 run_ci() {
     local ci_cwd=$1 slug=${2:-} forge head
     forge=$(cd "$ci_cwd" && config repo.forge) || return $?
@@ -9,7 +10,7 @@ run_ci() {
     [[ $verbose == no ]] || args+=(--verbose)
     [[ $ci_route == no ]] || args+=(--route)
     [[ -z $comments_run ]] || args+=(--run "$comments_run")
-    (cd "$ci_cwd" && python3 "$lib/ci.py" "${args[@]}")
+    (cd "$ci_cwd" && "$AGENT_KIT_PYTHON" "$lib/ci.py" "${args[@]}")
 }
 
 workspace_ci_task() {

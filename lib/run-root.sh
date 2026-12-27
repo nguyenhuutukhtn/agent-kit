@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Resolve per-run callback files to the root recorded by agent-run.
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 agent_run_root() { # ID
     local id=$1 runs root
     runs=${AGENT_RUNS_DIR:-$HOME/.agent-runs}
-    if [[ -f "$runs/$id.run.json" ]] && root=$(python3 - "$runs/$id.run.json" <<'PY'
+    if [[ -f "$runs/$id.run.json" ]] && root=$("$AGENT_KIT_PYTHON" - "$runs/$id.run.json" <<'PY'
 import json, os, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
