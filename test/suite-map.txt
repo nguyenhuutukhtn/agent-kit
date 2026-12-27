@@ -47,6 +47,7 @@ test/pipeline-lib.sh pipeline pipeline-auto pipeline-escalate pipeline-fix-budge
 test/quiet.sh                       all
 test/qc-refactor-r3-consumer.sh     qc-refactor-r3-consumer
 test/qc-pkg-uv-consumer.sh          qc-pkg-uv-consumer
+test/install-consumer.sh            install-consumer
 test/*.sh                           @self
 
 # --- Binaries (bin/) ---
