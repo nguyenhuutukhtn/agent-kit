@@ -68,6 +68,37 @@ name='chain skips tester for Tester none header'; check test "$code" -eq 0; chec
 reset_case; { printf '# t\nSize: M · Risk: high · Tester: none · Stages: code, test, review, check, pr\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
 name='chain runs tester when Stages names test despite Tester none'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'Test verdict: PASS'; check not_contains build/logs/task.chain.md 'test: skipped'
 fi
+if case_wanted 'held question ticks slowly with one python each'; then
+reset_case; makebrief 'true'
+real_python3=$(command -v python3)
+cat > "$T/bin/python3" <<SH
+#!/usr/bin/env bash
+if [[ \${1:-} == */pipeline.py && \${2:-} == question-state ]]; then printf 'tick\n' >> "$T/qtick"; else printf 'other\n' >> "$T/qtick"; fi
+exec "$real_python3" "\$@"
+SH
+chmod +x "$T/bin/python3"
+cat > "$T/ask-hook" <<'HOOK'
+#!/usr/bin/env bash
+if [[ ! -e "$T/asked-once" ]]; then
+    : > "$T/asked-once"
+    "$SOURCE/bin/agent-ask" task --no-wait "Which storage backend?" >/dev/null
+fi
+HOOK
+export CODER_HOOK="$T/ask-hook"
+"$SOURCE/bin/agent-chain" task --brief brief.md --reviewer deepseek -- agent-agy task prompt >"$T/held.out" 2>&1 &
+hpid=$!
+wait_for 60 chain_phase_is held
+: > "$T/qtick"
+sleep 5
+ticks=$(grep -c '^tick$' "$T/qtick" || true)
+starts=$(wc -l < "$T/qtick" | tr -d ' ')
+"$SOURCE/bin/agent-answer" task "Use sqlite" >/dev/null 2>&1
+wait "$hpid"; held_rc=$?
+rm -f "$T/bin/python3"
+unset CODER_HOOK
+name='held question: ticks at most every 2s, one python start per tick'
+check test "$held_rc" -eq 0; check test "$ticks" -ge 1; check test "$ticks" -le 4; check test "$starts" -eq "$ticks"; check contains build/logs/task.chain.md 'State: READY'
+fi
 if case_wanted 'chain skips tester for S low brief | chain runs tester for S high brief | chain tester flag forces S low'; then
 reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
 name='chain skips tester for S low brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tester: skipped (Size S, Risk low)'; check not_contains build/logs/task.chain.md 'Test verdict'
