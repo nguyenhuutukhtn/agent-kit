@@ -2,7 +2,6 @@
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
 import contextlib
-import fcntl
 import glob
 import hashlib
 import io
@@ -32,13 +31,10 @@ DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser(
 
 @contextlib.contextmanager
 def record_lock(ident):
+    from agentkit.shared.lock import locked
     os.makedirs(DIRECTORY, exist_ok=True)
-    with open(os.path.join(DIRECTORY, '.' + ident + '.lock'), 'a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with locked(os.path.join(DIRECTORY, '.' + ident + '.lock')):
+        yield
 
 
 def process_start(pid):
