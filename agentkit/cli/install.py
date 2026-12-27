@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from agentkit.cli.registry import missing_commands, render_wrappers
+
 PAYLOAD_DIRS = ("agentkit", "bin", "lib", "share", "hooks")
 PAYLOAD_FILES = ("test/fake_agent.sh", "USER.md", "pyproject.toml", "uv.lock")
 
@@ -430,11 +432,36 @@ def refresh_compat(root: Path, release: Path) -> None:
     _replace_tree(release / "agentkit", root / "agentkit")
 
 
+def _write_wrapper(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_symlink() and path.is_file() and os.access(path, os.X_OK):
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                return
+        except OSError:
+            pass
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(temporary, 0o755)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def write_wrappers(bin_dir: Path, root: Path) -> None:
+    for name, content in render_wrappers(str(root)).items():
+        _write_wrapper(bin_dir / name, content)
+
+
 def install_commands(bin_dir: Path, release: Path) -> None:
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    for command in sorted((release / "bin").glob("agent-*")):
-        if command.is_file():
-            _copy_file(command, bin_dir / command.name, executable=True)
+    root = release.parent.parent if release.parent.name == "releases" else release
+    missing = missing_commands(release / "bin")
+    if missing:
+        raise InstallError(f"commands missing from registry: {', '.join(missing)}")
+    write_wrappers(bin_dir, root)
 
 
 def _as_dict(value: object) -> dict[str, object] | None:
