@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +13,7 @@ import tempfile
 from typing import Any
 
 from agentkit.shared import deps
+from agentkit.shared.lock import locked
 
 
 STAGES = ("code", "verify", "test", "review", "join", "check", "pr")
@@ -47,12 +47,8 @@ def check_cache_path(ident: str, directory: str | None = None) -> str:
 def record_lock(ident: str, directory: str | None = None):
     target_dir = directory or chains_dir()
     os.makedirs(target_dir, exist_ok=True)
-    with open(os.path.join(target_dir, "." + ident + ".pipeline.lock"), "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with locked(os.path.join(target_dir, "." + ident + ".pipeline.lock")):
+        yield
 
 
 def now_iso() -> str:

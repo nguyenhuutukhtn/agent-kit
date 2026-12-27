@@ -2,7 +2,6 @@
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
 import contextlib
-import fcntl
 import glob
 import hashlib
 import io
@@ -16,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any
 
 from brief_lint import header_segment, owns_overlap, owns_paths
 import models
@@ -28,17 +28,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agentkit import chain_watch  # noqa: E402
 
 DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
+_pipeline: Any = pipeline
 
 
 @contextlib.contextmanager
 def record_lock(ident):
+    from agentkit.shared.lock import locked
     os.makedirs(DIRECTORY, exist_ok=True)
-    with open(os.path.join(DIRECTORY, '.' + ident + '.lock'), 'a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with locked(os.path.join(DIRECTORY, '.' + ident + '.lock')):
+        yield
 
 
 def process_start(pid):
@@ -65,34 +63,70 @@ def is_chain_record_file(name):
     return name.endswith('.json') and not name.endswith(('.pipeline.json', '.check.json'))
 
 
-def read(path, check_live=True, persist_dead=False):
+def probe(pid, started):
+    if not started:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    try:
+        current = process_start(pid)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if current is None else current == started
+
+
+def dead_state(record, path):
+    rec_dir = os.path.dirname(path) or DIRECTORY
+    stage = _pipeline.running_stage(record['id'], directory=rec_dir) if isinstance(record.get('id'), str) else None
+    return ('NEEDS-PM: chain died in ' + stage) if stage else 'NEEDS-PM: chain died'
+
+
+def persist_dead(ident, path):
+    """Persist a definite dead probe under the record lock after re-reading and re-probing."""
+    with record_lock(ident):
+        try:
+            with open(path, encoding='utf-8') as f:
+                record = json.load(f)
+            if record.get('state') != 'running' or probe(record['pid'], record.get('pid_start')) is not False:
+                return False
+            state = dead_state(record, path)
+            record['state'] = state
+            try:
+                write(record)
+            except OSError:
+                pass
+            try:
+                _pipeline.mark_dead(ident, state, directory=os.path.dirname(path) or DIRECTORY)
+            except OSError:
+                pass
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+
+def _read_persist(path: str) -> Any:
+    record = read(path)
+    if record and record.get('state', '').startswith('NEEDS-PM: chain died'):
+        persist_dead(record['id'], path)
+    return record
+
+
+def read(path: str, check_live: bool = True, persist_dead: bool = False) -> Any:
+    return _read(path, check_live, persist_dead)
+
+
+def _read(path: str, check_live: bool = True, persist: bool = False) -> Any:
     try:
         with open(path, encoding='utf-8') as f:
             record = json.load(f)
-        if check_live and record['state'] == 'running':
-            dead = False
-            try:
-                os.kill(int(record['pid']), 0)
-            except ProcessLookupError:
-                dead = True
-            except PermissionError:
-                pass
-            if not record.get('pid_start') or process_start(record['pid']) != record['pid_start']:
-                dead = True
-            if dead:
-                rec_dir = os.path.dirname(path) or DIRECTORY
-                stage = pipeline.running_stage(record['id'], directory=rec_dir) if isinstance(record.get('id'), str) else None
-                dead_state = ('NEEDS-PM: chain died in ' + stage) if stage else 'NEEDS-PM: chain died'
-                record['state'] = dead_state
-                if persist_dead:
-                    try:
-                        write(record)
-                    except OSError:
-                        pass
-                    try:
-                        pipeline.mark_dead(record['id'], dead_state, directory=rec_dir)
-                    except OSError:
-                        pass
+        if check_live and record['state'] == 'running' and probe(record['pid'], record.get('pid_start')) is False:
+            record['state'] = dead_state(record, path)
+            if persist:
+                persist_dead(record['id'], path)
         return record
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -485,7 +519,7 @@ def wait(args):
                     return 2
                 time.sleep(poll_seconds)
                 continue
-        records = [read(os.path.join(DIRECTORY, x + '.json'), persist_dead=True) for x in args]
+        records = [_read_persist(os.path.join(DIRECTORY, x + '.json')) for x in args]
         missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
         if missing:
             if time.monotonic() >= register_deadline:
@@ -568,7 +602,7 @@ def repo_chains(persist_dead=False):
         names = sorted(os.listdir(DIRECTORY))
     except FileNotFoundError:
         return []
-    recs = [read(os.path.join(DIRECTORY, n), persist_dead=persist_dead) for n in names if is_chain_record_file(n)]
+    recs = [_read_persist(os.path.join(DIRECTORY, n)) if persist_dead else read(os.path.join(DIRECTORY, n)) for n in names if is_chain_record_file(n)]
     return [r for r in recs if chain_watch.in_repo(r, here, common)]
 
 
