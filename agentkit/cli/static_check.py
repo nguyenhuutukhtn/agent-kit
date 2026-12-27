@@ -25,7 +25,7 @@ class _ConfigModule(Protocol):
     ConfigError: type[Exception]
 
     def resolve_root(self) -> tuple[str, str]: ...
-    def load(self, root: str, mode: str) -> dict[str, object]: ...
+    def load(self, root: str, mode: str, strict: bool = False) -> dict[str, object]: ...
     def shipped_share_file(self, name: str) -> str | None: ...
 
 
@@ -758,7 +758,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         root, mode = cfg.resolve_root()
-        values = cfg.load(root, mode)
+        values = cfg.load(root, mode, strict=opts["full"])
     except cfg.ConfigError as exc:
         print(f"static: {exc}", file=sys.stderr)
         return 2

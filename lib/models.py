@@ -12,8 +12,6 @@ import shlex
 import sys
 from pathlib import Path
 
-from config import ConfigError, load_full, parse_string, resolve_root, split_array, strip_comment
-
 MODEL_KEYS = {
     "tool", "id", "family", "roles", "cost_class", "quota_pool", "effort",
     "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
@@ -37,12 +35,11 @@ ENUMS = {
 class RegistryError(Exception):
     pass
 
-
 def fail(path: str, line: int, message: str) -> None:
     raise RegistryError(f"{path}:{line}: {message}")
 
-
 def parse_file(path: Path):
+    from config import parse_string, split_array, strip_comment
     data = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
     lines = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
     section = None
@@ -105,7 +102,6 @@ def parse_file(path: Path):
         lines[section][key] = number
     return data, lines
 
-
 def shipped_path() -> Path:
     here = Path(__file__).resolve().parent
     candidates = [here.parent / "share/models.toml"]
@@ -120,7 +116,6 @@ def shipped_path() -> Path:
         if candidate.is_file():
             return candidate
     raise RegistryError("models.toml: shipped registry not found")
-
 
 def validate(data, lines, origins, section_origins):
     tool_defaults = {}
@@ -235,8 +230,8 @@ def validate(data, lines, origins, section_origins):
         if values["launch"] and "{ID}" not in values["launch"]:
             fail(*origins[section].get("launch", (path, line)), "launch must be empty or contain {ID}")
 
-
 def load_registry():
+    from config import ConfigError, load_full, resolve_root
     base_path = shipped_path()
     base, base_lines = parse_file(base_path)
     override_name = os.environ.get("AGENT_KIT_MODELS") or str(Path.home() / ".config/agent-kit/models.toml")
@@ -361,7 +356,6 @@ PICK_USAGE = (
     "[--not-family F]... [--min-quota PCT] [--id ID] [--include-ask] [--no-quota] [--json]"
 )
 
-
 def routing_key(data, role, size, risk):
     """Select high-risk, size-specific, then base routing order."""
     high = role + "_high"
@@ -369,7 +363,6 @@ def routing_key(data, role, size, risk):
     if risk == "high" and high in data["routing"]:
         return high
     return sized if sized in data["routing"] else role
-
 
 def skip_reason(model, excluded, include_ask, allowed_tools=None):
     """A filter reason for a role member, or None when no filter removes it."""
@@ -387,7 +380,6 @@ def skip_reason(model, excluded, include_ask, allowed_tools=None):
         return "ask-first(peak)"
     return None
 
-
 def provider_flags(model):
     providers = model.get("providers", [])
     if len(providers) >= 2:
@@ -396,13 +388,11 @@ def provider_flags(model):
         return "--provider " + providers[0]
     return ""
 
-
 def deepseek_review_row(data):
     rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row.get("tool") == "deepseek"]
     ordered = data["routing"].get("review", [])
     rows.sort(key=lambda pair: ordered.index(pair[0]) if pair[0] in ordered else len(ordered))
     return rows[0] if rows else None
-
 
 def provider_flags_main(argv):
     parser = argparse.ArgumentParser(prog="models provider-flags")
@@ -424,7 +414,6 @@ def provider_flags_main(argv):
         print(provider_flags(rows[0][1]) if rows else "")
     return 0
 
-
 def peak_main(argv):
     parser = argparse.ArgumentParser(prog="models peak")
     parser.add_argument("--tool", required=True, choices=("deepseek",))
@@ -439,7 +428,6 @@ def peak_main(argv):
         print(f"peak {pair[0]}")
         return 0
     return 1
-
 
 def normalize_opencode_launch(launch, role, model_id):
     """Give an opencode launch the picked role and its built-in model when the row omitted them."""
@@ -458,7 +446,6 @@ def normalize_opencode_launch(launch, role, model_id):
         argv.extend(["--model", model_id])
     return " ".join(arg if arg == "<ID>" else shlex.quote(arg) for arg in argv)
 
-
 def reviewer_spec(name, model):
     """The agent-chain --reviewer value for a row, or "" when agent-chain would reject the row."""
     if name == "minimax":
@@ -470,7 +457,6 @@ def reviewer_spec(name, model):
     if model["tool"] in ("opencode", "codex", "agy", "claude") and "--provider" not in model["launch"]:
         return f"{model['tool']}:{name}"
     return ""
-
 
 def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
     """Pure ranking: candidates in routing order plus skipped rows; quota is the caller's job."""
@@ -539,14 +525,12 @@ def rank(data, role, size, risk, not_families, include_ask, allowed_tools=None):
         candidates.append(cand)
     return candidates, skipped
 
-
 def load_quota_module():
     here = Path(__file__).resolve().parent
     spec = importlib.util.spec_from_file_location("agentkit_quota", here / "quota.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 def apply_quota(quota, candidates, min_quota, floors):
     """Drop candidates below the gate, label the rest, return quota skips (candidate order)."""
@@ -599,7 +583,6 @@ def apply_quota(quota, candidates, min_quota, floors):
     # Source errors rank after every candidate whose quota passed; the sort is stable.
     kept.sort(key=lambda c: 1 if c["quota"] == "error" else 0)
     return kept, skipped
-
 
 def pick_main(argv):
     role = None
@@ -870,6 +853,23 @@ def resolve_main(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["config"]:
+        requested = argv[1] if len(argv) == 2 else ""
+        if not requested.startswith("routing."):
+            print("usage: agent-kit config <section.key> | --dump", file=sys.stderr)
+            return 2
+        subkey = requested[len("routing."):]
+        if subkey not in set(ROLES) | HIGH_ROLES | SIZE_ROLES:
+            print(f"agent-kit config: unknown key {requested}", file=sys.stderr)
+            return 2
+        try:
+            registry = load_registry()
+        except RegistryError as exc:
+            print(f"agent-kit config: {exc}", file=sys.stderr)
+            return 2
+        for item in registry["routing"].get(subkey, []):
+            print(item)
+        return 0
     if argv[:1] == ["provider-flags"]:
         return provider_flags_main(argv[1:])
     if argv[:1] == ["peak"]:

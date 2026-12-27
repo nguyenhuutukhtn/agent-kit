@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import cast
 
 
 
@@ -29,89 +30,83 @@ def shipped_share_file(relative: str) -> "str | None":
         candidates.append(os.path.join(os.path.dirname(os.path.realpath(os.path.expanduser(env_lib))), "share", relative))
     return next((c for c in candidates if os.path.isfile(c)), None)
 
-DEFAULTS = {
-    "repo.forge": "github",
-    "repo.forge_host": "",
-    "repo.base_branch": "main",
-    "repo.branch_prefix": "task/",
-    "repo.check": "",
-    "repo.typecheck": "",
-    "repo.known_reds": "docs/known-reds.md",
-    "repo.code_delta": "",
-    "repo.regen_paths": [], "repo.check_ignore_paths": [],
-    "repo.static": "", "static.require": False, "static.readability": False,
-    "pm.pm_dir": "docs",
-    "pm.status_keep_days": 5,
-    "pm.max_workers": 0,
-    "pm.briefs_dir": "",
-    "pm.attribution": "default",
-    "pr.body": "short",
-    "agents.allowed": ["codex", "deepseek", "qwen", "claude"],
-    "sandbox.net_checks": [],
-    "sandbox.loopback_modes": [],
-    "sandbox.mise_dir": ".",
-    "sandbox.jail": "auto",
-    "sandbox.jail_rw": [],
-    "sandbox.jail_hide": [],
-    "review.post": "inline",
-    "review.label": "AI review",
-    "review.target_minutes": 10,
-    "review.cap_minutes": 0,
-    "review.shell": True,
-    "chain.max_fix_rounds": 1,
-    "chain.catch_up": "auto",
-    "verify.max_suites": 4,
-    "verify.parallel": 3,
-    "verify.retry_max_minutes": 3,
-    "verify.lock_wait_minutes": 60,
-    "chain.diverge_growth_pct": 30, "chain.mass_edit_limit": 5,
-    "quality.enabled": False,
-    "quality.diff_lines": 1000,
-    "quality.max_file_lines": 800,
-    "quality.max_function_lines": 120,
-    "quality.max_growth_lines": 100,
-    "quality.max_growth_percent": 5,
-    "quality.duplicate_lines": 8,
-    "quality.literal_count": 5,
-    "quality.exclude_paths": [
+KEYS = {
+    "repo.forge": ("enum", "github", ("github", "gitlab")),
+    "repo.forge_host": ("str", ""),
+    "repo.base_branch": ("str", "main"),
+    "repo.branch_prefix": ("str", "task/"),
+    "repo.check": ("str", ""),
+    "repo.typecheck": ("str", ""),
+    "repo.known_reds": ("str", "docs/known-reds.md"),
+    "repo.code_delta": ("str", ""),
+    "repo.regen_paths": ("array", []),
+    "repo.check_ignore_paths": ("array", []),
+    "repo.static": ("str", ""),
+    "static.require": ("bool", False),
+    "static.readability": ("bool", False),
+    "pm.pm_dir": ("str", "docs"),
+    "pm.status_keep_days": ("int", 5, 0, None, "expected a nonnegative integer"),
+    "pm.max_workers": ("int", 0, 0, None, "expected an integer >= 0"),
+    "pm.briefs_dir": ("str", ""),
+    "pm.attribution": ("enum", "default", ("default", "none")),
+    "pr.body": ("enum", "short", ("short", "full")),
+    "agents.allowed": ("array", ["codex", "deepseek", "qwen", "claude"]),
+    "sandbox.net_checks": ("array", []),
+    "sandbox.loopback_modes": ("array", []),
+    "sandbox.mise_dir": ("str", "."),
+    "sandbox.jail": ("enum", "auto", ("auto", "require", "off")),
+    "sandbox.jail_rw": ("array", []),
+    "sandbox.jail_hide": ("array", []),
+    "review.post": ("enum", "inline", ("inline", "summary", "none")),
+    "review.label": ("str", "AI review"),
+    "review.target_minutes": ("int", 10, 1, None, "expected positive integer"),
+    "review.cap_minutes": ("int", 0, 0, None, "expected nonnegative integer"),
+    "review.shell": ("bool", True),
+    "chain.max_fix_rounds": ("int", 1, 1, 2, "expected 1..2"),
+    "chain.catch_up": ("enum", "auto", ("auto", "merge", "rebase", "off")),
+    "verify.max_suites": ("int", 4, 1, None, "expected positive integer"),
+    "verify.parallel": ("int", 3, 1, None, "expected positive integer"),
+    "verify.retry_max_minutes": ("int", 3, 0, None, "expected nonnegative integer"),
+    "verify.lock_wait_minutes": ("int", 60, 1, None, "expected positive integer"),
+    "chain.diverge_growth_pct": ("int", 30, 0, None, "expected nonnegative integer"),
+    "chain.mass_edit_limit": ("int", 5, 0, None, "expected nonnegative integer"),
+    "quality.enabled": ("bool", False),
+    "quality.diff_lines": ("int", 1000, 1, None, "expected positive integer"),
+    "quality.max_file_lines": ("int", 800, 1, None, "expected positive integer"),
+    "quality.max_function_lines": ("int", 120, 1, None, "expected positive integer"),
+    "quality.max_growth_lines": ("int", 100, 0, None, "expected nonnegative integer"),
+    "quality.max_growth_percent": ("int", 5, 0, None, "expected nonnegative integer"),
+    "quality.duplicate_lines": ("int", 8, 1, None, "expected positive integer"),
+    "quality.literal_count": ("int", 5, 1, None, "expected positive integer"),
+    "quality.exclude_paths": ("array", [
         "build/*", "docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jsonl",
         "docs/HISTORY.md", "docs/tasks/*", "docs/reports/*", "test/fixtures/*",
         "**/fixtures/*", "**/__snapshots__/*", "**/package-lock.json",
         "**/pnpm-lock.yaml", "**/yarn.lock", "*.min.js", "*.min.css", "*.snap", "*.lock",
-    ],
-    "quality.checklist": "",
-    "caps.token_hard": False,
-    "hostlock.selftest": False,
-    "notify.os": True,
-    "notify.sound": True,
-    "workspace.repos": [],
-    "workspace.worktrees_dir": "wt",
-    "workspace.setup": "",
-    "agy.allow": [],
-    "providers.allowed": [],
-    "providers.down_minutes": 15,
-    "tracker.kind": "",
-    "tracker.post": False,
-    "tracker.retest_transition": "",
-    "tracker.deploy_check": "",
-    "tracker.deploy_env": "",
+    ]),
+    "quality.checklist": ("str", ""),
+    "caps.token_hard": ("bool", False),
+    "hostlock.selftest": ("bool", False),
+    "notify.os": ("bool", True),
+    "notify.sound": ("bool", True),
+    "workspace.repos": ("array", []),
+    "workspace.worktrees_dir": ("str", "wt"),
+    "workspace.setup": ("str", ""),
+    "agy.allow": ("array", []),
+    "providers.allowed": ("array", []),
+    "providers.down_minutes": ("int", 15, 1, None, "expected positive integer"),
+    "tracker.kind": ("enum", "", ("", "meegle")),
+    "tracker.post": ("bool", False),
+    "tracker.retest_transition": ("str", ""),
+    "tracker.deploy_check": ("str", ""),
+    "tracker.deploy_env": ("str", ""),
 }
+DEFAULTS = {key: spec[1][:] if isinstance(spec[1], list) else spec[1] for key, spec in KEYS.items()}
 # Cache-flag modes of agent-codex (--go, --pnpm, --npm, --flutter, --gradle); sandbox.loopback_modes names a subset.
 CACHE_MODES = ("go", "pnpm", "npm", "flutter", "gradle")
-ARRAY_KEYS = {"sandbox.loopback_modes", "sandbox.jail_rw", "sandbox.jail_hide", "repo.regen_paths", "repo.check_ignore_paths", "agents.allowed", "sandbox.net_checks", "workspace.repos", "agy.allow", "providers.allowed", "quality.exclude_paths"}
-BOOL_KEYS = {"notify.os", "notify.sound", "caps.token_hard", "tracker.post", "quality.enabled", "hostlock.selftest", "review.shell", "static.require", "static.readability"}
-QUALITY_INT_KEYS = {"quality.diff_lines", "quality.max_file_lines", "quality.max_function_lines", "quality.max_growth_lines", "quality.max_growth_percent", "quality.duplicate_lines", "quality.literal_count", "chain.diverge_growth_pct", "chain.mass_edit_limit"}
-QUALITY_INT_KEYS = QUALITY_INT_KEYS | {"verify.max_suites", "verify.parallel", "verify.retry_max_minutes", "verify.lock_wait_minutes"}
-QUALITY_ZERO_OK_KEYS = {"quality.max_growth_lines", "quality.max_growth_percent", "chain.diverge_growth_pct", "chain.mass_edit_limit", "verify.retry_max_minutes"}
-ENUMS = {
-    "sandbox.jail": {"auto", "require", "off"},
-    "repo.forge": {"github", "gitlab"},
-    "pm.attribution": {"default", "none"},
-    "pr.body": {"short", "full"},
-    "review.post": {"inline", "summary", "none"},
-    "tracker.kind": {"", "meegle"},
-    "chain.catch_up": {"auto", "merge", "rebase", "off"},
-}
+ARRAY_KEYS = {key for key, spec in KEYS.items() if spec[0] == "array"}
+BOOL_KEYS = {key for key, spec in KEYS.items() if spec[0] == "bool"}
+ENUMS = {key: set(spec[2]) for key, spec in KEYS.items() if spec[0] == "enum"}
 ROUTING_ROLES = ("coding", "review", "research", "qc")
 ROUTING_KEYS = {
     role + suffix
@@ -343,7 +338,78 @@ def validate_net_check(entry: str) -> None:
             raise ConfigError(f"bad sandbox.net_checks entry {label!r}: timeout must be 1..3600")
 
 
-def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[str, int], str]:
+WARNED: set[tuple[str, int, str, str]] = set()
+
+
+def _unknown_file_line(path: str, number: int, kind: str, name: str, strict: bool) -> None:
+    if strict:
+        raise ConfigError(f"{path}:{number}: unknown {kind} {name}")
+    token = (path, number, kind, name)
+    if token in WARNED:
+        return
+    WARNED.add(token)
+    print(f"config: {path}:{number}: unknown {kind} {name} (ignored; newer agent-kit?)", file=sys.stderr)
+
+
+def _parse_key(spec: tuple, raw: str):
+    kind = spec[0]
+    if kind == "int":
+        if not re.fullmatch(r"-?[0-9]+", raw):
+            raise ConfigError(spec[4])
+        return int(raw)
+    return parse_value(raw)
+
+
+def _validate_key(key: str, spec: tuple, value: object, raw: str, where: str) -> None:
+    kind = spec[0]
+    if kind == "int":
+        low, high, message = spec[2], spec[3], spec[4]
+        if type(value) is not int or value < low or (high is not None and value > high):
+            raise ConfigError(f"{where}: {key}: {message} (got {raw})")
+    elif kind == "bool":
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where}: {key}: expected a boolean (got {raw})")
+    elif kind == "array":
+        if not isinstance(value, list):
+            raise ConfigError(f"{where}: {key}: expected an array of strings (got {raw})")
+    elif kind == "str":
+        if not isinstance(value, str):
+            raise ConfigError(f"{where}: {key}: expected a string (got {raw})")
+    elif kind == "enum":
+        choices = spec[2]
+        if not isinstance(value, str) or value not in choices:
+            rendered = ", ".join(choice or '""' for choice in sorted(choices))
+            raise ConfigError(f"{where}: {key}: expected one of {rendered} (got {raw})")
+    if key == "sandbox.mise_dir" and isinstance(value, str):
+        if os.path.isabs(value) or ".." in value.split(os.sep):
+            raise ConfigError(f"{where}: sandbox.mise_dir: expected a relative path inside ROOT (got {raw})")
+    if not isinstance(value, list):
+        return
+    entries = cast("list[str]", value)
+    if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in entries):
+        raise ConfigError(f"{where}: agy.allow: expected non-empty rules without control characters (got {entries!r})")
+    if key in ("sandbox.jail_rw", "sandbox.jail_hide"):
+        if any(not (os.path.isabs(item) or item.startswith("~/")) or ".." in item.split("/") or any(c in item for c in "\n\r\t") or not os.path.exists(os.path.expanduser(item)) for item in entries):
+            raise ConfigError(f"{where}: {key}: expected existing absolute or ~/ paths without .. components (got {raw})")
+    if key == "sandbox.loopback_modes":
+        unknown = [item for item in entries if item not in CACHE_MODES]
+        if unknown:
+            raise ConfigError(f"{where}: sandbox.loopback_modes: unknown mode {unknown[0]!r}; expected any of {', '.join(CACHE_MODES)} (got {raw})")
+    if key == "sandbox.net_checks":
+        names = set()
+        for entry in entries:
+            try:
+                validate_net_check(entry)
+            except ConfigError as exc:
+                raise ConfigError(f"{where}: {exc}") from exc
+            name = entry.split("|", 1)[0]
+            if name in names:
+                raise ConfigError(f"{where}: bad sandbox.net_checks entry {entry!r}: duplicate name {name}")
+            names.add(name)
+
+
+def load_full(root: str, mode: str, strict: bool = False) -> tuple[dict, dict[str, list[str]], dict[str, int], str]:
+    """Load values, routing overrides and line numbers from .agent-kit.toml."""
     values = {key: value[:] if isinstance(value, list) else value for key, value in DEFAULTS.items()}
     routing: dict[str, list[str]] = {}
     routing_lines: dict[str, int] = {}
@@ -352,9 +418,9 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
         descriptor = open_regular_path(path, ".agent-kit.toml")
     except FileNotFoundError:
         return effective_paths(values, root), routing, routing_lines, path
-    section = ""
+    section: str | None = ""
     seen = set()
-    allowed_sections = {key.split(".", 1)[0] for key in DEFAULTS} | {"routing"}
+    allowed_sections = {key.split(".", 1)[0] for key in KEYS} | {"routing"}
     with os.fdopen(descriptor, encoding="utf-8") as handle:
         for number, original in enumerate(handle, 1):
             try:
@@ -365,23 +431,28 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                 continue
             match = SECTION.match(line)
             if match:
-                section = match.group(1)
-                if section not in allowed_sections:
-                    raise ConfigError(f"{path}:{number}: unknown section {section}")
-                if section == "routing":
+                header = match.group(1)
+                section = header
+                if header not in allowed_sections:
+                    _unknown_file_line(path, number, "section", header, strict)
+                    section = None
+                elif header == "routing":
                     routing_lines.setdefault("__section__", number)
+                continue
+            if section is None:
                 continue
             match = ASSIGN.match(line)
             if not match or not section:
                 raise ConfigError(f"{path}:{number}: invalid syntax")
             raw_key = match.group(1)
             key = f"{section}.{raw_key}"
+            raw_value = match.group(2)
             if section == "routing":
                 if raw_key not in ROUTING_KEYS:
-                    raise ConfigError(f"{path}:{number}: unknown key {key}")
+                    _unknown_file_line(path, number, "key", key, strict)
+                    continue
                 if key in seen:
                     raise ConfigError(f"{path}:{number}: duplicate key {key}")
-                raw_value = match.group(2)
                 if not (raw_value.startswith("[") and raw_value.endswith("]")):
                     raise ConfigError(f"{path}:{number}: {key}: expected an array of strings (got {raw_value})")
                 try:
@@ -392,88 +463,19 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
                 routing_lines[raw_key] = number
                 seen.add(key)
                 continue
-            if key not in DEFAULTS:
-                raise ConfigError(f"{path}:{number}: unknown key {key}")
+            if key not in KEYS:
+                _unknown_file_line(path, number, "key", key, strict)
+                continue
             if key in seen:
                 raise ConfigError(f"{path}:{number}: duplicate key {key}")
+            spec = KEYS[key]
             try:
-                raw_value = match.group(2)
-                if key == "pm.max_workers":
-                    if not re.fullmatch(r"-?[0-9]+", raw_value):
-                        raise ConfigError("expected an integer >= 0")
-                    value = int(raw_value)
-                elif key == "chain.max_fix_rounds":
-                    if not re.fullmatch(r"-?[0-9]+", raw_value):
-                        raise ConfigError("expected 1..2")
-                    value = int(raw_value)
-                elif key in QUALITY_INT_KEYS:
-                    if not re.fullmatch(r"-?[0-9]+", raw_value):
-                        raise ConfigError("expected a positive integer")
-                    value = int(raw_value)
-                elif key in ("pm.status_keep_days", "review.target_minutes", "review.cap_minutes", "providers.down_minutes") and re.fullmatch(r"-?[0-9]+", raw_value):
-                    try:
-                        value = int(raw_value)
-                    except ValueError as exc:
-                        raise ConfigError("expected a quoted string") from exc
-                else:
-                    value = parse_value(raw_value)
+                value = _parse_key(spec, raw_value)
             except ConfigError as exc:
                 raise ConfigError(f"{path}:{number}: {key}: {exc} (got {raw_value})") from exc
             if mode == "repo" and key.startswith("workspace."):
                 raise ConfigError(f"{path}:{number}: {key}: not allowed in repo mode")
-            if key in BOOL_KEYS:
-                if not isinstance(value, bool):
-                    raise ConfigError(f"{path}:{number}: {key}: expected a boolean (got {raw_value})")
-            elif key == "pm.status_keep_days":
-                if type(value) is not int or value < 0:
-                    raise ConfigError(f"{path}:{number}: {key}: expected a nonnegative integer (got {raw_value})")
-            elif key == "pm.max_workers":
-                if type(value) is not int or value < 0:
-                    raise ConfigError(f"{path}:{number}: pm.max_workers: expected an integer >= 0 (got {raw_value})")
-            elif key == "chain.max_fix_rounds":
-                if type(value) is not int or not 1 <= value <= 2:
-                    raise ConfigError(f"{path}:{number}: chain.max_fix_rounds: expected 1..2 (got {raw_value})")
-            elif key == "providers.down_minutes":
-                if type(value) is not int or value < 1:
-                    raise ConfigError(f"{path}:{number}: {key}: expected positive integer (got {raw_value})")
-            elif key in QUALITY_INT_KEYS:
-                low = 0 if key in QUALITY_ZERO_OK_KEYS else 1
-                if type(value) is not int or value < low:
-                    raise ConfigError(f"{path}:{number}: {key}: expected {'nonnegative' if low == 0 else 'positive'} integer (got {raw_value})")
-            elif key in ("review.target_minutes", "review.cap_minutes"):
-                if not isinstance(value, int) or isinstance(value, bool) or value < (1 if key.endswith('target_minutes') else 0):
-                    raise ConfigError(f"{path}:{number}: {key}: expected {'positive' if key.endswith('target_minutes') else 'nonnegative'} integer (got {raw_value})")
-            elif (key in ARRAY_KEYS) != isinstance(value, list) or isinstance(value, bool):
-                expected = "an array of strings" if key in ARRAY_KEYS else "a string"
-                raise ConfigError(f"{path}:{number}: {key}: expected {expected} (got {raw_value})")
-            if key in ENUMS and value not in ENUMS[key]:
-                choices = ", ".join(choice or '""' for choice in sorted(ENUMS[key]))
-                raise ConfigError(f"{path}:{number}: {key}: expected one of {choices} (got {raw_value})")
-            if key == "agy.allow" and any(not item.strip() or any(c in item for c in "\n\r\t") for item in value):
-                raise ConfigError(f"{path}:{number}: agy.allow: expected non-empty rules without control characters (got {value!r})")
-            if key in ("sandbox.jail_rw", "sandbox.jail_hide"):
-                if any(not (os.path.isabs(item) or item.startswith("~/")) or ".." in item.split("/") or any(c in item for c in "\n\r\t") or not os.path.exists(os.path.expanduser(item)) for item in value):
-                    raise ConfigError(f"{path}:{number}: {key}: expected existing absolute or ~/ paths without .. components (got {raw_value})")
-            if key == "sandbox.loopback_modes":
-                unknown = [item for item in value if item not in CACHE_MODES]
-                if unknown:
-                    raise ConfigError(f"{path}:{number}: sandbox.loopback_modes: unknown mode {unknown[0]!r}; expected any of {', '.join(CACHE_MODES)} (got {raw_value})")
-            if key == "sandbox.mise_dir":
-                if os.path.isabs(value) or ".." in value.split(os.sep):
-                    raise ConfigError(f"{path}:{number}: sandbox.mise_dir: expected a relative path inside ROOT (got {raw_value})")
-            if key == "sandbox.net_checks":
-                names = set()
-                for entry in value:
-                    try:
-                        validate_net_check(entry)
-                    except ConfigError as exc:
-                        raise ConfigError(f"{path}:{number}: {exc}") from exc
-                    name = entry.split("|", 1)[0]
-                    if name in names:
-                        raise ConfigError(
-                            f"{path}:{number}: bad sandbox.net_checks entry {entry!r}: duplicate name {name}"
-                        )
-                    names.add(name)
+            _validate_key(key, spec, value, raw_value, f"{path}:{number}")
             values[key] = value
             seen.add(key)
     if values['review.cap_minutes'] and values['review.target_minutes'] >= values['review.cap_minutes']:
@@ -481,8 +483,9 @@ def load_full(root: str, mode: str) -> tuple[dict, dict[str, list[str]], dict[st
     return effective_paths(values, root), routing, routing_lines, path
 
 
-def load(root: str, mode: str) -> dict:
-    return load_full(root, mode)[0]
+def load(root: str, mode: str, strict: bool = False) -> dict:
+    """Return the effective config values for root and mode."""
+    return load_full(root, mode, strict)[0]
 
 
 def workspace_repos(root: str, values: dict) -> list[str]:
@@ -837,7 +840,7 @@ def main() -> int:
     if len(sys.argv) == 5 and sys.argv[1] == "--verify-approval":
         return verify_approval(sys.argv[2], sys.argv[3], sys.argv[4])
     if len(sys.argv) not in (2, 3):
-        print("usage: config.py <section.key> | --dump | --approve-check NAME | --net-snapshot", file=sys.stderr)
+        print("usage: config.py <section.key> | --dump | --check | --approve-check NAME | --net-snapshot", file=sys.stderr)
         return 2
     requested = sys.argv[1]
     try:
@@ -868,6 +871,9 @@ def main() -> int:
             return 0
         if len(sys.argv) != 2:
             raise ConfigError("invalid arguments")
+        if requested == "--check":
+            load(root, mode, strict=True)
+            return 0
         if requested == "--net-snapshot":
             net_snapshot(root, mode)
             return 0
@@ -882,16 +888,6 @@ def main() -> int:
                     print(f"{key} = {rendered}")
                 else:
                     print(f"{key} = {value}")
-        elif requested.startswith("routing."):
-            subkey = requested[len("routing."):]
-            if subkey not in ROUTING_KEYS:
-                raise ConfigError(f"unknown key {requested}")
-            import models
-            try:
-                registry = models.load_registry()
-            except models.RegistryError as exc:
-                raise ConfigError(str(exc)) from exc
-            emit(registry["routing"].get(subkey, []))
         elif requested not in values:
             raise ConfigError(f"unknown key {requested}")
         else:
