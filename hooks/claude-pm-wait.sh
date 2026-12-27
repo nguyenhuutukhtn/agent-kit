@@ -3,7 +3,7 @@
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 LIB="$SCRIPT_DIR/../lib"
 [[ -f "$LIB/chain_registry.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-{ AGENT_KIT_LIB_DIR="$LIB" python3 -c '
+. "$LIB/python.sh"; { AGENT_KIT_LIB_DIR="$LIB" "$AGENT_KIT_PYTHON" -c '
 import json, os, sys
 sys.path[:0] = [os.environ["AGENT_KIT_LIB_DIR"], os.path.dirname(os.environ["AGENT_KIT_LIB_DIR"].rstrip("/"))]
 from agentkit.shared.hook_stdin import read_stdin

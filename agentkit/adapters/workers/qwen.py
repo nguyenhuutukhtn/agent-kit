@@ -3,6 +3,9 @@
 Headless Qwen hides shell/write tools unless --yolo (`auto` still hides them: AM-T6). The macOS seatbelt sandbox
 keeps writes inside the project + tmp, like codex workspace-write.
 """
+
+from __future__ import annotations
+
 from agentkit.adapters.workers.base import ROLES, Exit, Options, WorkerProvider
 
 USAGE = 'usage: agent-qwen <ID> [--role coding|review|qc|research] [--model M] [--minutes N] "<prompt>"'

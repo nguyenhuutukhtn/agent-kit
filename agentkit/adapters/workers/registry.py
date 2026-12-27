@@ -1,5 +1,7 @@
 """Worker registry: one row per launcher name. Adding a provider = one adapter module + one row here."""
 
+from __future__ import annotations
+
 from agentkit.adapters.workers.agy import AgyProvider
 from agentkit.adapters.workers.base import Row
 from agentkit.adapters.workers.claude import ClaudeProvider

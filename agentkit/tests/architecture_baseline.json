@@ -76,6 +76,7 @@
   "lib/pipeline.py",
   "lib/prcomments.py",
   "lib/provider.py",
+  "lib/python.sh",
   "lib/quality.py",
   "lib/quota.py",
   "lib/redact.py",

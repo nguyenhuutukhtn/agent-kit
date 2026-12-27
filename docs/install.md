@@ -35,12 +35,28 @@ The installer copies the payload to the release's final path, builds `venv/` wit
 last, switches `current`, refreshes the compat `lib/`, `share/`, `hooks/`, `test/fake_agent.sh`, `USER.md` and the
 compat `agentkit/` copy from `current`, and writes `~/.local/bin/agent-*` as generated wrappers from the command
 registry in `agentkit/cli/registry.py`. The registry lists every `bin/agent-*` command; every target is the
-release's own `bin/<cmd>` (no command runs from the release venv yet). Each bash 3.2-safe wrapper resolves the
-install root baked in at install time, refuses a release without `.complete` with a one-line error, and directly
+release's own `bin/<cmd>`. Each bash 3.2-safe wrapper resolves the
+install root baked in at install time, refuses a release without `.complete` with a one-line error, exports
+`AGENT_KIT_PYTHON=$root/current/venv/bin/python` and prepends `$root/current/venv/bin` to `PATH`, and directly
 execs `$root/current/bin/<cmd> "$@"` so arguments pass verbatim and process parents are preserved. A release
 without `.complete` is never selected; a failed smoke leaves `current` and installed commands unchanged, and the
 next install rebuilds that release. Skill links keep pointing at the checkout; the VS Code/Cursor extension copy
 is installed with the old `0.1.0` copy removed, as before.
+
+## Python interpreter
+
+Scripts and hooks resolve Python through `lib/python.sh` (bash 3.2). The order is:
+
+1. `AGENT_KIT_PYTHON` when set (installed wrappers export the release `venv/bin/python`).
+2. The venv of the kit checkout the calling script lives in, resolved from the script path and never from cwd:
+   release `venv/bin/python`, repository `.venv/bin/python`, or an installed compat root's `current/venv/bin/python`.
+3. `python3` on `PATH` when no kit venv exists (so tests with a fake `python3` keep working).
+
+Hooks never see a wrapper export, so each hook sources the resolver from its own lib directory and runs it with
+`$AGENT_KIT_PYTHON`. Worker wrappers (`bin/agent-<worker>`) source the resolver and exec `worker.py` with that
+interpreter. Worker adapter modules defer annotations with `from __future__ import annotations`, so they also
+import on Python 3.9 (macOS system Python); basedpyright checks `agentkit/adapters/workers` at Python 3.9 in the
+unit tests.
 
 ## Rollback
 
