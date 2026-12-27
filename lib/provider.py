@@ -29,12 +29,13 @@ import shlex
 import stat
 import sys
 import datetime as dt
-import fcntl
 import tempfile
 import urllib.request
 import urllib.error
 import socket
 import config
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 RESERVED_NAMES = ("openai", "ollama", "lmstudio")
@@ -173,8 +174,8 @@ def health_cache(update=None, strike=None, strike_reason="http 5xx"):
     directory = os.environ.get("AGENT_KIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-kit")
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, "provider-health.json")
-    with open(path + ".lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    from agentkit.shared.lock import locked
+    with locked(path + ".lock"):
         try:
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
