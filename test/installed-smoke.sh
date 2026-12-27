@@ -94,9 +94,9 @@ cp "$T/status-wrapper" "$HOME/.local/bin/agent-status"
 # The pre-release installer must be able to replace wrappers and the real compat lib directory.
 OLD_SOURCE="$T/old-source"; OLD_CONTRACT="$T/old-contract"
 mkdir -p "$OLD_SOURCE" "$OLD_CONTRACT/test" "$T/artifacts"
-for item in lib share hooks extension skill test USER.md pyproject.toml uv.lock .venv; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
+for item in share hooks extension skill test USER.md pyproject.toml uv.lock .venv; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
 git -C "$HERE" show main:install.sh >"$OLD_SOURCE/install.sh" 2>/dev/null || git -C "$HERE" show origin/main:install.sh >"$OLD_SOURCE/install.sh" || fail "read pre-release installer"
-git -C "$HERE" archive main agentkit bin 2>/dev/null | tar -x -C "$OLD_SOURCE" || fail "read pre-release agentkit package"
+git -C "$HERE" archive main agentkit bin lib 2>/dev/null | tar -x -C "$OLD_SOURCE" || fail "read pre-release agentkit package"
 (cd "$OLD_SOURCE" && bash "$OLD_SOURCE/install.sh") >"$T/old-install.out" 2>&1 || fail "pre-release installer over release layout"
 ln -s "$HOME/.local/bin" "$OLD_CONTRACT/bin"
 ln -s "$KIT/lib" "$OLD_CONTRACT/lib"
