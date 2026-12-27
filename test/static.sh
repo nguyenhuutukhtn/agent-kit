@@ -223,4 +223,78 @@ has py310-tomllib-runs "$OUT" "static: shellcheck PASS"
 mkdir -p "$R/.venv/bin"; sed 's/^echo "ruff /echo "venv-ruff /' "$T/fake/ruff" > "$R/.venv/bin/ruff"; chmod +x "$R/.venv/bin/ruff"
 : > "$T/calls"; run "$FP"
 has venv-preferred "$(cat "$T/calls")" "venv-ruff check"
+
+# Readability gate fixture repository with untouched legacy violations in main.
+RDIR=$T/readability
+mkdir -p "$RDIR/lib"
+git -C "$RDIR" init -q -b main
+git -C "$RDIR" config user.email t@t; git -C "$RDIR" config user.name t
+printf 'def legacy_function():\n    tmp = 1\n    return tmp\n' > "$RDIR/legacy.py"
+printf '#!/usr/bin/env bash\nlegacy_function() {\n    cfg=1\n    echo "$cfg"\n}\n' > "$RDIR/lib/legacy.sh"
+git -C "$RDIR" add -A; git -C "$RDIR" commit -qm base
+git -C "$RDIR" checkout -qb work
+ok readability-default-key "$(cd "$RDIR" && "$HERE/bin/agent-kit" config static.readability)" "false"
+printf '[static]\nreadability = true\n' > "$RDIR/.agent-kit.toml"
+
+# Run static inside the readability fixture repository; sets OUT and RC.
+run_read() {
+    OUT=$(cd "$RDIR" && PATH="$FP" AGENT_KIT_MODELS="$T/none" PYTHONPATH="$HERE" python3 -m agentkit.cli.static_check "$@" 2>&1); RC=$?
+}
+
+# 2a: new public Python function without a docstring fails; adding one passes.
+printf '"""Fixture module."""\n\ndef added_function():\n    return 1\n' > "$RDIR/added.py"
+run_read
+ok readability-docstring-rc "$RC" 1
+has readability-docstring-finding "$OUT" "added.py:3 D103"
+printf '"""Fixture module."""\n\ndef added_function():\n    """Return one."""\n    return 1\n' > "$RDIR/added.py"
+run_read
+ok readability-docstring-fixed-rc "$RC" 0
+has readability-docstring-fixed "$OUT" "static: readability PASS"
+
+# 2b: new shell function without a comment line directly above fails; adding it passes.
+printf '#!/usr/bin/env bash\nadded_function() {\n    echo hi\n}\n' > "$RDIR/lib/comments.sh"
+run_read
+ok readability-comment-rc "$RC" 1
+has readability-comment-finding "$OUT" "lib/comments.sh:2 missing-function-comment"
+printf '#!/usr/bin/env bash\n# Print greeting.\nadded_function() {\n    echo hi\n}\n' > "$RDIR/lib/comments.sh"
+run_read
+ok readability-comment-fixed-rc "$RC" 0
+has readability-comment-fixed "$OUT" "static: readability PASS"
+
+# 2c: abbreviated new identifiers fail in Python and shell; full words pass.
+printf '"""Fixture module."""\n\ndef compute_value():\n    """Compute."""\n    cfg = 1\n    return cfg\n' > "$RDIR/abbreviated.py"
+run_read
+ok readability-abbrev-python-rc "$RC" 1
+has readability-abbrev-python-finding "$OUT" "abbreviated.py:5 abbreviation"
+printf '"""Fixture module."""\n\ndef compute_value():\n    """Compute."""\n    config_value = 1\n    return config_value\n' > "$RDIR/abbreviated.py"
+run_read
+ok readability-abbrev-python-fixed-rc "$RC" 0
+has readability-abbrev-python-fixed "$OUT" "static: readability PASS"
+printf '#!/usr/bin/env bash\n# Show message.\nshow_value() {\n    msg=hello\n    echo "$msg"\n}\n' > "$RDIR/lib/abbreviated.sh"
+run_read
+ok readability-abbrev-shell-rc "$RC" 1
+has readability-abbrev-shell-finding "$OUT" "lib/abbreviated.sh:4 abbreviation"
+printf '#!/usr/bin/env bash\n# Show message.\nshow_value() {\n    message=hello\n    echo "$message"\n}\n' > "$RDIR/lib/abbreviated.sh"
+run_read
+ok readability-abbrev-shell-fixed-rc "$RC" 0
+has readability-abbrev-shell-fixed "$OUT" "static: readability PASS"
+
+# Untouched legacy violations in a changed file stay ignored; only added lines are checked.
+printf '\ndef new_documented_function():\n    """Return two."""\n    return 2\n' >> "$RDIR/legacy.py"
+printf '\n# Print two.\nnew_function() {\n    local number=2\n    echo "$number"\n}\n' >> "$RDIR/lib/legacy.sh"
+run_read
+ok readability-legacy-rc "$RC" 0
+has readability-legacy-pass "$OUT" "static: readability PASS"
+run_read --full
+ok readability-full-rc "$RC" 0
+has readability-full-pass "$OUT" "static: readability PASS"
+
+# Key false keeps old output and exit codes with no new findings.
+printf '[static]\nreadability = false\n' > "$RDIR/.agent-kit.toml"
+printf 'def undocumented():\n    return 1\n' > "$RDIR/off.py"
+run_read
+ok readability-off-rc "$RC" 0
+hasnt readability-off-no-finding "$OUT" "off.py:"
+hasnt readability-off-no-tool "$OUT" "static: readability"
+rm -f "$RDIR/off.py" "$RDIR/.agent-kit.toml"
 exit $FAIL

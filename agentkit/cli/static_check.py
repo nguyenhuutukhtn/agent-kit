@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import importlib
 import json
@@ -67,6 +68,18 @@ TOOLS = {
 TS_EXT = (".ts", ".tsx", ".js", ".jsx")
 CAP_LINES = 40
 SHEBANG = re.compile(rb"^#!\s*(?:/usr/bin/env\s+(?:-S\s+)?)?\S*\b(?:ba)?sh\b")
+READABILITY_SHELL_PATHS = ("bin/*", "lib/*.sh", "test/*.sh")
+_HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_SHELL_FUNCTION = re.compile(
+    r"^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?\s*\{?|"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*\{?)"
+)
+_SHELL_DECLARATION = re.compile(r"^\s*(?:export|local|readonly|declare|typeset)\s+(.*)$")
+_SHELL_ASSIGNMENT = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_SHELL_FOR = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b")
+_SHELL_READ = re.compile(r"^\s*read\s+(?:-[A-Za-z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)")
+_SHELL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SHELL_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 ESLINT_CONFIGS = (
     "eslint.config.js",
     "eslint.config.mjs",
@@ -86,15 +99,21 @@ def git(root: str, *args: str) -> list[str]:
     return [line for line in out.stdout.split("\n") if line] if out.returncode == 0 else []
 
 
+def _merge_base(root: str, base: str) -> str | None:
+    """Resolve base to its merge-base with HEAD, or None when it cannot be resolved."""
+    found = git(root, "merge-base", base, "HEAD") or git(root, "merge-base", "origin/" + base, "HEAD")
+    return found[0] if found else None
+
+
 def changed_files(root: str, base: str, full: bool) -> list[str] | None:
     """Changed file names, or None when base cannot be resolved to a merge-base."""
     if full:
         names = git(root, "ls-files") + git(root, "ls-files", "--others", "--exclude-standard")
     else:
-        mb = git(root, "merge-base", base, "HEAD") or git(root, "merge-base", "origin/" + base, "HEAD")
-        if not mb:
+        merge_commit = _merge_base(root, base)
+        if merge_commit is None:
             return None
-        names = git(root, "diff", "--name-only", "--diff-filter=d", mb[0]) + git(
+        names = git(root, "diff", "--name-only", "--diff-filter=d", merge_commit) + git(
             root, "ls-files", "--others", "--exclude-standard"
         )
     return sorted({n for n in names if os.path.isfile(os.path.join(root, n))})
@@ -386,6 +405,266 @@ def non_legacy_shell(root: str, names: list[str]) -> list[str]:
     return [name for name in names if not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)]
 
 
+Finding = tuple[str, int, str, str]
+
+
+def _load_abbreviations() -> tuple[set[str], set[str]]:
+    denied: set[str] = set()
+    allowed: set[str] = set()
+    path = cfg.shipped_share_file("static/abbreviations.txt")
+    if path is None:
+        return denied, allowed
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, separator, rest = line.partition("=")
+                if not separator:
+                    key, rest = "deny", line
+                tokens = {token.lower() for token in rest.split()}
+                if key.strip() == "deny":
+                    denied.update(tokens)
+                elif key.strip() == "allow":
+                    allowed.update(tokens)
+    except OSError:
+        return set(), set()
+    return denied, allowed
+
+
+def _identifier_tokens(identifier: str) -> list[str]:
+    tokens: list[str] = []
+    for part in identifier.split("_"):
+        if not part:
+            continue
+        part = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", part)
+        part = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", part)
+        tokens.extend(token.lower() for token in part.split("_") if token)
+    return tokens
+
+
+def _abbreviation_token(identifier: str, denied: set[str], allowed: set[str]) -> str | None:
+    for token in _identifier_tokens(identifier):
+        if token in denied and token not in allowed:
+            return token
+    return None
+
+
+def _collect_docstring_findings(nodes: list[ast.stmt], in_class: bool, findings: list[tuple[int, str, str]]) -> None:
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            if node.name.startswith("_"):
+                continue
+            if ast.get_docstring(node) is None:
+                findings.append((node.lineno, "D101", "missing docstring in public class"))
+            _collect_docstring_findings(node.body, True, findings)
+        elif (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not node.name.startswith("_")
+            and ast.get_docstring(node) is None
+        ):
+            rule, kind = ("D102", "method") if in_class else ("D103", "function")
+            findings.append((node.lineno, rule, f"missing docstring in public {kind}"))
+
+
+def _python_docstring_findings(tree: ast.Module) -> list[tuple[int, str, str]]:
+    findings: list[tuple[int, str, str]] = []
+    if ast.get_docstring(tree) is None:
+        findings.append((1, "D100", "missing docstring in public module"))
+    _collect_docstring_findings(tree.body, False, findings)
+    return findings
+
+
+def _python_identifier_candidates(tree: ast.AST) -> list[tuple[int, str, str]]:
+    candidates: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            candidates.append((node.lineno, "function", node.name))
+        elif isinstance(node, ast.arg):
+            candidates.append((node.lineno, "parameter", node.arg))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            candidates.append((node.lineno, "variable", node.id))
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            candidates.append((node.lineno, "variable", node.name))
+    return candidates
+
+
+def _check_python(name: str, text: str, added: set[int], denied: set[str], allowed: set[str]) -> list[Finding]:
+    try:
+        tree = ast.parse(text, filename=name)
+    except SyntaxError:
+        return []
+    findings: list[Finding] = []
+    for line, rule, message in _python_docstring_findings(tree):
+        if line in added:
+            findings.append((name, line, rule, message))
+    seen: set[tuple[int, str]] = set()
+    for line, kind, identifier in _python_identifier_candidates(tree):
+        if line not in added or (line, identifier) in seen:
+            continue
+        token = _abbreviation_token(identifier, denied, allowed)
+        if token is not None:
+            seen.add((line, identifier))
+            findings.append((name, line, "abbreviation", f"{kind} '{identifier}' uses abbreviation '{token}'"))
+    return findings
+
+
+def _shell_code_lines(lines: list[str]) -> list[tuple[int, str]]:
+    code: list[tuple[int, str]] = []
+    delimiter: str | None = None
+    for number, line in enumerate(lines, 1):
+        if delimiter is not None:
+            if line.strip() == delimiter:
+                delimiter = None
+            continue
+        if not line.lstrip().startswith("#"):
+            code.append((number, line))
+            match = _SHELL_HEREDOC.search(line)
+            if match:
+                delimiter = match.group(2)
+    return code
+
+
+def _shell_function_name(line: str) -> str | None:
+    match = _SHELL_FUNCTION.match(line)
+    if match is None:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _shell_variable_names(line: str) -> list[str]:
+    names: list[str] = []
+    match = _SHELL_ASSIGNMENT.match(line)
+    if match:
+        names.append(match.group(1))
+    declaration = _SHELL_DECLARATION.match(line)
+    if declaration:
+        for word in declaration.group(1).split():
+            candidate = word.split("=", 1)[0].strip(";")
+            if _SHELL_IDENTIFIER.match(candidate) and candidate not in names:
+                names.append(candidate)
+    for pattern in (_SHELL_FOR, _SHELL_READ):
+        match = pattern.match(line)
+        if match and match.group(1) not in names:
+            names.append(match.group(1))
+    return names
+
+
+def _scan_shell(name: str, lines: list[str], added: set[int], denied: set[str], allowed: set[str]) -> list[Finding]:
+    findings: list[Finding] = []
+    seen: set[tuple[int, str]] = set()
+    for number, line in _shell_code_lines(lines):
+        function_name = _shell_function_name(line)
+        if function_name and number in added:
+            previous = lines[number - 2].lstrip() if number >= 2 else ""
+            if not previous.startswith("#") or previous.startswith("#!"):
+                message = f"function '{function_name}' lacks a comment line directly above its definition"
+                findings.append((name, number, "missing-function-comment", message))
+        if number not in added:
+            continue
+        identifiers = _shell_variable_names(line)
+        if function_name:
+            identifiers.insert(0, function_name)
+        for identifier in identifiers:
+            if (number, identifier) in seen:
+                continue
+            token = _abbreviation_token(identifier, denied, allowed)
+            if token is not None:
+                seen.add((number, identifier))
+                findings.append((name, number, "abbreviation", f"abbreviation '{token}' in identifier '{identifier}'"))
+    return findings
+
+
+def _file_lines(root: str, name: str) -> set[int]:
+    try:
+        with open(os.path.join(root, name), encoding="utf-8", errors="replace") as handle:
+            return set(range(1, len(handle.read().splitlines()) + 1))
+    except OSError:
+        return set()
+
+
+def _diff_added_lines(root: str, base_commit: str, name: str) -> set[int]:
+    added: set[int] = set()
+    for line in git(root, "diff", "--unified=0", "--no-color", base_commit, "--", name):
+        match = _HUNK_HEADER.match(line)
+        if match is None:
+            continue
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        added.update(range(start, start + count))
+    return added
+
+
+def _is_readability_shell(name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in READABILITY_SHELL_PATHS)
+
+
+def readability_targets(groups: dict[str, list[str]]) -> list[str]:
+    """Files readability inspects: every Python file and shell files under bin/, lib/ and test/."""
+    names = list(groups["python"])
+    names.extend(name for name in groups["shell"] if _is_readability_shell(name))
+    return sorted(set(names))
+
+
+def readability_added_lines(root: str, opts: StaticOptions, base: str, names: list[str]) -> dict[str, set[int]]:
+    """Map selected files to the line numbers the diff adds, or all lines for --files."""
+    if opts["files"] is not None:
+        return {name: _file_lines(root, name) for name in names}
+    merge_commit = _merge_base(root, base)
+    if merge_commit is None:
+        print(f"static: readability skipped: cannot resolve base {base}", file=sys.stderr)
+        return {}
+    changed = set(git(root, "diff", "--name-only", "--diff-filter=d", merge_commit))
+    tracked = set(git(root, "ls-files"))
+    added: dict[str, set[int]] = {}
+    for name in names:
+        if name in changed:
+            added[name] = _diff_added_lines(root, merge_commit, name)
+        elif name not in tracked:
+            added[name] = _file_lines(root, name)
+    return added
+
+
+def run_readability(root: str, names: list[str], added: dict[str, set[int]]) -> ToolResult:
+    """Check docstrings, shell function comments and abbreviations on added lines only."""
+    start = time.time()
+    denied, allowed = _load_abbreviations()
+    findings: list[Finding] = []
+    for name in names:
+        lines_added = added.get(name)
+        if not lines_added:
+            continue
+        try:
+            with open(os.path.join(root, name), encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        kind = file_type(root, name)
+        if kind == "python":
+            findings.extend(_check_python(name, text, lines_added, denied, allowed))
+        elif kind == "shell":
+            findings.extend(_scan_shell(name, text.splitlines(), lines_added, denied, allowed))
+    findings.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    output = "".join(f"{path}:{line} {rule} {message}\n" for path, line, rule, message in findings)
+    status = "FAIL" if findings else "PASS"
+    log_path = None
+    if status == "FAIL":
+        logdir = os.path.join(root, "build", "logs")
+        os.makedirs(logdir, exist_ok=True)
+        log_path = os.path.join(logdir, f"static-readability-{int(time.time())}-{os.getpid()}.log")
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write(output)
+    return {
+        "tool": "readability",
+        "status": status,
+        "files": len(names),
+        "seconds": round(time.time() - start, 1),
+        "findings_path": log_path,
+        "output": output,
+    }
+
+
 def run_selected_tools(
     root: str, tools: dict[str, list[str]], groups: dict[str, list[str]]
 ) -> tuple[list[ToolResult], list[str]]:
@@ -464,8 +743,6 @@ def select_groups(root: str, opts: StaticOptions, values: dict[str, object]) -> 
         kind = file_type(root, name)
         if kind:
             groups[kind].append(name)
-    if opts["full"]:
-        groups["shell"] = non_legacy_shell(root, groups["shell"])
     return groups
 
 
@@ -500,7 +777,15 @@ def main(argv: list[str]) -> int:
     groups = select_groups(root, opts, values)
     if isinstance(groups, int):
         return groups
-    results, missing = run_selected_tools(root, tools, groups)
+    tool_groups = groups
+    if opts["full"]:
+        tool_groups = {**groups, "shell": non_legacy_shell(root, groups["shell"])}
+    results, missing = run_selected_tools(root, tools, tool_groups)
+    if bool(values.get("static.readability", False)):
+        targets = readability_targets(groups)
+        base = opts["base"] or str(values["repo.base_branch"])
+        added = readability_added_lines(root, opts, base, targets)
+        results.append(run_readability(root, targets, added))
     print_results(results, opts["json"])
     if missing and _is_required(opts, values):
         print(f"static: required tools not installed: {', '.join(sorted(set(missing)))}", file=sys.stderr)

@@ -21,3 +21,6 @@ selftest = true
 
 [chain]
 max_fix_rounds = 2 # trial (user 2026-12-26); recheck after ~5 chains reach round 2
+
+[static]
+readability = true
