@@ -272,8 +272,8 @@ class Resolver(unittest.TestCase):
                 [
                     str(root),
                     "/inner/source",
-                    str(root / "current" / "venv" / "bin" / "python"),
-                    str(root / "current" / "venv" / "bin"),
+                    str(root / "releases" / "r1" / "venv" / "bin" / "python"),
+                    str(root / "releases" / "r1" / "venv" / "bin"),
                 ],
             )
 
