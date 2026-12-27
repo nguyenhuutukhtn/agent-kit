@@ -1,6 +1,5 @@
 {
  "file_lines": {
-  "bin/agent-agy": 1484,
   "bin/agent-run": 1067,
   "lib/brief_lint.py": 1505,
   "lib/config.py": 907,
@@ -21,7 +20,6 @@
   "lib/task-pr.sh::pr_task": 151
  },
  "heredocs": {
-  "bin/agent-agy": 14,
   "bin/agent-chain": 8,
   "bin/agent-kit": 4,
   "bin/agent-notify": 2,
