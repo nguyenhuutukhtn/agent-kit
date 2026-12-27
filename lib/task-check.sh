@@ -42,7 +42,8 @@ run_check_log() {
     log_path="$root/build/logs/$log_name"
     python3 "$safe_file" --root "$root" write "$log_name" </dev/null || return 1
     exec 4>&1
-    run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" 2>&1 | python3 -B -c '
+    ( unset AGENT_KIT_HOME AGENT_KIT_SOURCE AGENT_KIT_RELEASE AGENT_KIT_BIN_DIR AGENT_KIT_PYTHON AGENT_KIT_LIB AGENT_KIT_LIB_DIR AGENT_KIT_SHARE AGENT_KIT_UV
+      run_repo_check "$check_cwd" "$check_base" "$check_cmd" "$output_id" ) 2>&1 | python3 -B -c '
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("safefile", sys.argv[1]); safe = importlib.util.module_from_spec(spec); spec.loader.exec_module(safe)
 directory = safe.logs_fd(sys.argv[2])

@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from agentkit.gate import core as gate_core
+
 Record = dict[str, Any]
 
 CHECK_EXIT = {"pass": 0, "fail": 8, "died": 9}
@@ -243,9 +245,16 @@ def _chain_args(
     args: list[str], ids: list[str], minutes: str, known: dict[str, Record], recent: datetime.datetime
 ) -> list[str] | None:
     every = "--all" in args
-    if not every and not any(_to_chain(i, known, recent) for i in ids):
+    gate_ids = {str(r.get("id")) for r in gate_core.all_records()}
+
+    def wanted(ident: str) -> bool:
+        if ident not in known and ident in gate_ids and not os.path.exists(_chain_path(ident)):
+            return False
+        return _to_chain(ident, known, recent)
+
+    if not every and not any(wanted(i) for i in ids):
         return None
-    return [a for a in args if a == minutes or a.startswith("--") or every or _to_chain(a, known, recent)]
+    return [a for a in args if a == minutes or a.startswith("--") or every or wanted(a)]
 
 
 def _add_new_checks(watched: set[str], began: float) -> None:
@@ -262,6 +271,46 @@ def _terminal_check(watched: set[str]) -> Record | None:
     return None
 
 
+def _gate_recent(rec: Record, since: datetime.datetime) -> bool:
+    when = _when(rec.get("ended")) or _when(rec.get("enqueued")) or _iso(0)
+    return when >= since
+
+
+def _gate_fresh(rec: Record, recent: datetime.datetime) -> bool:
+    return rec.get("state") in gate_core.ACTIVE_STATES or _gate_recent(rec, recent)
+
+
+def _initial_gates(every: bool, ids: list[str], records: list[Record], recent: datetime.datetime) -> set[str]:
+    if every:
+        return {str(r.get("key")) for r in records if _gate_fresh(r, recent)}
+    keys: set[str] = set()
+    for ident in ids:
+        matches = [r for r in records if r.get("id") == ident]
+        if matches:
+            keys.add(str(max(matches, key=gate_core.order_key).get("key")))
+    return keys
+
+
+def _add_new_gates(state: _WaitState, records: list[Record]) -> None:
+    began = _iso(state.began)
+    for rec in records:
+        key = str(rec.get("key") or "")
+        if not key or key in state.gates:
+            continue
+        if not state.every and str(rec.get("id")) not in state.ids:
+            continue
+        if rec.get("state") in gate_core.ACTIVE_STATES or _gate_recent(rec, began):
+            state.gates.add(key)
+
+
+def _terminal_gate(gates: set[str]) -> Record | None:
+    for key in sorted(gates):
+        rec = gate_core.read_record(key)
+        if rec and rec.get("state") in gate_core.GATE_EXIT:
+            return rec
+    return None
+
+
 @dataclass
 class _WaitState:
     chain: subprocess.Popen[str] | None
@@ -269,6 +318,8 @@ class _WaitState:
     errf: Any
     every: bool
     watched: set[str]
+    gates: set[str]
+    ids: frozenset[str]
     began: float
     deadline: float
     poll: float
@@ -280,7 +331,7 @@ def _report_chain(state: _WaitState) -> int | None:
     state.tmp.seek(0)
     state.errf.seek(0)
     out, err = state.tmp.read(), state.errf.read()
-    if state.every and chain.returncode == 2 and "no chains to watch" in err and state.watched:
+    if state.every and chain.returncode == 2 and "no chains to watch" in err and (state.watched or state.gates):
         state.chain = None
         return None
     sys.stdout.write(out)
@@ -291,18 +342,30 @@ def _report_chain(state: _WaitState) -> int | None:
     return chain.returncode
 
 
+def _stop_chain(state: _WaitState) -> None:
+    chain = state.chain
+    if chain and chain.poll() is None:
+        chain.terminate()
+        chain.wait()
+
+
 def _wait_loop(state: _WaitState) -> int:
     while True:
         chain = state.chain
         if state.every:
             _add_new_checks(state.watched, state.began)
+        _add_new_gates(state, gate_core.all_records())
         rec = _terminal_check(state.watched)
         if rec:
-            if chain and chain.poll() is None:
-                chain.terminate()
-                chain.wait()
+            _stop_chain(state)
             print(describe(rec))
             return CHECK_EXIT[rec["state"]]
+        gate_rec = _terminal_gate(state.gates)
+        if gate_rec:
+            _stop_chain(state)
+            print(gate_core.describe_gate(gate_rec))
+            state_state = str(gate_rec.get("state"))
+            return gate_core.GATE_EXIT[state_state]
         if chain and chain.poll() is not None:
             code = _report_chain(state)
             if code is not None:
@@ -312,7 +375,7 @@ def _wait_loop(state: _WaitState) -> int:
             for i in sorted(state.watched):
                 print(f"{i} check running")
             return 3
-        if not chain and not state.watched:
+        if not chain and not state.watched and not state.gates:
             print("no chains to watch", file=sys.stderr)
             return 2
         time.sleep(state.poll)
@@ -343,6 +406,7 @@ def wait(args: list[str]) -> int:
     known: dict[str, Record] = {r["id"]: r for r in repo_checks()}
     recent = _iso(began - 30)
     watched = _watched(every, ids, known, recent)
+    gates = _initial_gates(every, ids, gate_core.all_records(), recent)
     chain_args = _chain_args(args, ids, minutes, known, recent)
     deadline = began + float(minutes) * 60
     with tempfile.TemporaryFile("w+") as tmp, tempfile.TemporaryFile("w+") as errf:
@@ -351,7 +415,7 @@ def wait(args: list[str]) -> int:
             if chain_args is not None
             else None
         )
-        state = _WaitState(chain, tmp, errf, every, watched, began, deadline, poll)
+        state = _WaitState(chain, tmp, errf, every, watched, gates, frozenset(ids), began, deadline, poll)
         try:
             return _wait_loop(state)
         finally:

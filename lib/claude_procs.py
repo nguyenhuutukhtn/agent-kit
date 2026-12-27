@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Dependency-free Claude process discovery and safe session-shell reaping."""
+"""Claude process discovery and safe session-shell reaping."""
 
 import argparse
-import errno
 import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runstatus  # noqa: E402  (lib/ may not be on sys.path when loaded by file location)
 
 WORKER_NAMES = {
@@ -22,32 +21,12 @@ WORKER_NAMES = {
 }
 
 
-def _linux_start(pid):
-    try:
-        with open("/proc/%d/stat" % pid) as stream:
-            line = stream.read()
-        tail = line.rsplit(")", 1)[1].split()
-        fingerprint = tail[19]
-        with open("/proc/stat") as stream:
-            boot = next((float(x.split()[1]) for x in stream if x.startswith("btime ")), None)
-        clk = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
-        epoch = None if boot is None else boot + float(fingerprint) / clk
-        return fingerprint, epoch
-    except (OSError, StopIteration, IndexError, KeyError, ValueError, TypeError):
-        return None
-
-
 def _start_info(pid):
-    if sys.platform.startswith("linux"):
-        return _linux_start(pid)
-    try:
-        out = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, LC_ALL="C", LC_TIME="C")).strip()
-        if not out:
-            return None
-        stamp = time.strptime(out)
-        return out, float(time.mktime(stamp))
-    except (OSError, subprocess.SubprocessError, ValueError):
+    from agentkit.shared import procs
+    ident = procs.identity(pid)
+    if ident is None:
         return None
+    return ident[1], ident[1]
 
 
 def _processes():
@@ -101,20 +80,8 @@ def _is_worker(proc):
 
 
 def _cwd(pid):
-    if sys.platform.startswith("linux"):
-        try:
-            return os.path.realpath(os.readlink("/proc/%d/cwd" % pid))
-        except OSError:
-            return None
-    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
-    try:
-        out = subprocess.check_output([lsof, "-a", "-d", "cwd", "-Fn", "-p", str(pid)], stderr=subprocess.DEVNULL, text=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in out.splitlines():
-        if line.startswith("n"):
-            return os.path.realpath(line[1:])
-    return None
+    from agentkit.shared import procs
+    return procs.cwd(pid)
 
 
 def _inside(path, root):
@@ -213,19 +180,8 @@ def _same_start(pid, expected):
 
 
 def _still_alive(pid):
-    if sys.platform.startswith("linux"):
-        try:
-            with open("/proc/%d/stat" % pid) as stream:
-                state = stream.read().rsplit(")", 1)[1].split()[0]
-            if state == "Z":
-                return False
-        except OSError as exc:
-            return exc.errno not in (errno.ENOENT, errno.ESRCH)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+    from agentkit.shared import procs
+    return procs.is_alive(pid)
 
 
 def _signal_if_same(target, signum, fingerprints):

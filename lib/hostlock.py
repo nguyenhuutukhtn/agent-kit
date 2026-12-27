@@ -6,13 +6,14 @@ waiter older than AGENT_HOSTLOCK_STARVE_SECONDS (default 1800) takes its normal 
 AGENT_HOSTLOCK_MAX_WAIT seconds set, a longer wait exits 75. AGENT_HOSTLOCK_STATUS names a file that gets
 "<waited seconds, decimal> <previous holder label>" once the lock is held.
 """
-import fcntl
 import os
 import re
 import subprocess
 import sys
 import time
 from urllib.parse import quote
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 POLL = 0.1
 WAIT_CAP_EXIT = 75
@@ -71,6 +72,7 @@ def run_child(command, env):
 
 
 def main(args):
+    from agentkit.shared.lock import acquire, open_lock, release, try_acquire
     if len(args) < 4 or args[0] != 'run' or not re.fullmatch(r'[A-Za-z0-9._-]+', args[1]) or args[2] != '--':
         print('usage: hostlock.py run NAME -- COMMAND...', file=sys.stderr)
         return 2
@@ -99,14 +101,14 @@ def main(args):
     starve_ns = int(number('AGENT_HOSTLOCK_STARVE_SECONDS', 1800) * 1e9)
     max_wait = number('AGENT_HOSTLOCK_MAX_WAIT', 0)
     path = os.path.join(directory, name + '.lock')
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-    gate = os.open(os.path.join(directory, name + '.gate'), os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = open_lock(path, mode=0o600, readwrite=True)
+    gate = open_lock(os.path.join(directory, name + '.gate'), mode=0o600, readwrite=True)
     # The gate makes "enqueue" and "check my turn + take the lock" atomic against other waiters.
-    fcntl.flock(gate, fcntl.LOCK_EX)
+    acquire(gate)
     ticket = f'{time.time_ns():020d}-{os.getpid()}-{kind}'
     ticket_path = os.path.join(queue, ticket)
     open(ticket_path, 'w').close()
-    fcntl.flock(gate, fcntl.LOCK_UN)
+    release(gate)
     start = time.monotonic()
     announced = False
     try:
@@ -129,16 +131,12 @@ def main(args):
                 if os.getppid() != parent:
                     print(f'hostlock: parent exited while waiting for {name}', file=sys.stderr, flush=True)
                     return 143
-                fcntl.flock(gate, fcntl.LOCK_EX)
+                acquire(gate)
                 try:
-                    if my_turn(queue, ticket, starve_ns):
-                        try:
-                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            pass
+                    if my_turn(queue, ticket, starve_ns) and try_acquire(fd):
+                        break
                 finally:
-                    fcntl.flock(gate, fcntl.LOCK_UN)
+                    release(gate)
                 if not announced:
                     print(f'hostlock: waiting for {name} (held by {label} pid {pid})', file=sys.stderr, flush=True)
                     announced = True

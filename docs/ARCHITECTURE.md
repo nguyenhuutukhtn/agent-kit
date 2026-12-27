@@ -44,6 +44,8 @@ agentkit/
   adapters/      workers/ (claude, codex, agy, opencode, deepseek, qwen, glm), forge/ (github, gitlab),
                  sandbox/ (bwrap), store/ (file JSON), notify/ (desktop)
   shared/        config schema, safe files, redact, logging
+    lock.py      the only lock primitive: flock with O_NOFOLLOW, no truncate, timeout/probe, fd for holder labels
+    procs.py     the only liveness primitive: psutil identity (pid + create_time), zombie state and cwd
   tests/         unit tests, mirroring the package tree
 lib/             legacy (now): bash libraries and Python modules; shrinks slice by slice, nothing new goes here
 test/            bash e2e/smoke suites, contract snapshots (test/contract/), suite-map.txt
