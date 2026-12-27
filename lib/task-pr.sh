@@ -97,7 +97,7 @@ pr_task() {
     local pr_parent_tmp pr_parent=
     pr_parent_tmp=$(mktemp); printf '%s\n' "$brief" >"$pr_parent_tmp"
     pr_parent=$(brief_value "$pr_parent_tmp" Parent 2>/dev/null) || pr_parent=
-    [[ ${pr_parent,,} != none ]] || pr_parent=
+    case $pr_parent in [Nn][Oo][Nn][Ee]) pr_parent= ;; esac
     rm -f "$pr_parent_tmp"
     if [[ -n $pr_parent && -n $pr_check_cmd ]]; then
         (check_force=; check_scope_sha=; check_reuse_print "$root" "$base" "$pr_check_cmd" >/dev/null) \

@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from typing import Any
+from typing import Any, cast
 
 MAX_FILE = 800
 MAX_FUNC = 120
@@ -21,6 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCAN = ("bin", "lib", "agentkit")
 _BASH_FUNC = re.compile(r"^(\s*)(?:function\s+)?([A-Za-z_][\w:-]*)\s*\(\)\s*(.*)$")
 _PY_HEREDOC = re.compile(r"\bpython3?\b[^\n]*<<-?\s*[\"']?\w+")
+_PY_C = re.compile(r"\bpython3?\b[^\n]*?(?<!\S)-c\s+(['\"])(.*?)(?<!\\)\1", re.DOTALL)
+_BASH_CASE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?:,,|\^\^)[^}]*\}")
+_PROC = "/" + "proc/"
 
 
 def _files(root):
@@ -31,6 +34,31 @@ def _files(root):
                 p = os.path.join(dp, fn)
                 if os.path.isfile(p) and not os.path.islink(p):
                     yield os.path.relpath(p, root).replace(os.sep, "/"), p
+
+
+def _hook_files(root: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for dp, dns, fns in os.walk(os.path.join(root, "hooks")):
+        dns[:] = sorted(d for d in dns if d not in ("__pycache__", ".git"))
+        for fn in sorted(fns):
+            p = os.path.join(dp, fn)
+            if os.path.isfile(p) and not os.path.islink(p):
+                out.append((os.path.relpath(p, root).replace(os.sep, "/"), p))
+    return out
+
+
+def _heredoc_count(text: str) -> int:
+    n = len(_PY_HEREDOC.findall(text))
+    for match in _PY_C.finditer(text):
+        if len(match.group(2).strip().splitlines()) > 3:
+            n += 1
+    return n
+
+
+def _proc_count(rel: str, text: str) -> int:
+    if rel.startswith("agentkit/") or (rel.startswith("lib/") and rel.endswith(".py")):
+        return text.count(_PROC)
+    return 0
 
 
 def _kind(rel, path):
@@ -95,23 +123,52 @@ def _measure_one(rel, path, m):
     for name, ln in funcs.items():
         if ln > MAX_FUNC:
             m["func_lines"][f"{rel}::{name}"] = ln
+    _record_extras(cast(Any, rel), cast(Any, kind), cast(Any, text), cast(Any, m))
+
+
+def _record_extras(rel: Any, kind: Any, text: Any, m: Any) -> None:
+    n = _proc_count(rel, text)
+    if n:
+        m["proc"][rel] = n
     if kind == "bash":
-        n = len(_PY_HEREDOC.findall(text))
+        n = _heredoc_count(text)
         if n:
             m["heredocs"][rel] = n
+        n = len(_BASH_CASE.findall(text))
+        if n:
+            m["bash_case"][rel] = n
     elif kind == "py":
         n = len(re.findall(r"#\s*noqa\b", text))
         if n:
             m["noqa"][rel] = n
 
 
+def _measure_hooks(root: Any, m: Any) -> None:
+    for rel, path in _hook_files(root):
+        if _kind(rel, path) != "bash":
+            continue
+        with open(path, encoding="utf-8", errors="replace") as f:
+            n = len(_BASH_CASE.findall(f.read()))
+        if n:
+            m["bash_case"][rel] = n
+
+
 def measure(root=ROOT):
     """Return current numbers; offenders only (over a limit / any heredoc)."""
-    m = {"file_lines": {}, "func_lines": {}, "heredocs": {}, "noqa": {}, "lib_files": []}
+    m = {
+        "file_lines": {},
+        "func_lines": {},
+        "heredocs": {},
+        "noqa": {},
+        "proc": {},
+        "bash_case": {},
+        "lib_files": [],
+    }
     for rel, path in _files(root):
         if rel.startswith("lib/"):
             m["lib_files"].append(rel)
         _measure_one(rel, path, m)
+    _measure_hooks(cast(Any, root), cast(Any, m))
     m["lib_files"].sort()
     return m
 
@@ -242,7 +299,14 @@ def _lib_failures(cur, base):
 def compare(cur, base, root=ROOT):
     """Return (failures, hints)."""
     fails, hints = [], []
-    limits = {"file_lines": MAX_FILE, "func_lines": MAX_FUNC, "heredocs": 0, "noqa": 0}
+    limits = {
+        "file_lines": MAX_FILE,
+        "func_lines": MAX_FUNC,
+        "heredocs": 0,
+        "noqa": 0,
+        "proc": 0,
+        "bash_case": 0,
+    }
     for sec, limit in limits.items():
         if sec == "noqa" and sec not in base:
             continue
@@ -388,7 +452,7 @@ def rewrite(root=ROOT, path=BASELINE, init=False):
     fails = [f for f in fails if not f.startswith("import cycle")]
     if fails:
         return None, fails
-    sections = ("file_lines", "func_lines", "heredocs", "noqa")
+    sections = ("file_lines", "func_lines", "heredocs", "noqa", "proc", "bash_case")
     new = {sec: {k: min(v, base.get(sec, {}).get(k, v)) for k, v in cur[sec].items()} for sec in sections}
     new["lib_files"] = cur["lib_files"]
     return new, []

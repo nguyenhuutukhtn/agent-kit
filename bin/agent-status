@@ -7,22 +7,24 @@ RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
 ID="${1:-}"
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad ID: $ID" >&2; exit 2; }
 shift || true
-WAIT=""; IGNORE_ASK=""; MINUTES=60
+WAIT=""; IGNORE_ASK=""; MINUTES=60; timeout_secs=3600
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --wait) WAIT=1; shift ;;
         --ignore-ask) IGNORE_ASK=1; shift ;;
         --minutes)
             MINUTES="${2:-}"
-            "$AGENT_KIT_PYTHON" - "$MINUTES" <<'PY'
+            timeout_secs=$("$AGENT_KIT_PYTHON" - "$MINUTES" <<'PY'
 import math, sys
 try:
     value = float(sys.argv[1])
 except (ValueError, IndexError):
     raise SystemExit(1)
-raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)
+if not (math.isfinite(value) and value > 0):
+    raise SystemExit(1)
+print(max(1, math.ceil(value * 60)))
 PY
-            [[ $? -eq 0 ]] || { echo "bad minutes: $MINUTES" >&2; exit 2; }
+) || { echo "bad minutes: $MINUTES" >&2; exit 2; }
             shift 2 ;;
         *) echo "usage: agent-status <ID> [--wait [--ignore-ask] [--minutes N]]" >&2; exit 2 ;;
     esac
@@ -31,7 +33,7 @@ if [[ -z "$WAIT" ]]; then
     "$AGENT_KIT_PYTHON" "$RUNSTATUS_LIB/runstatus.py" "$ID" --notes
     exit $?
 fi
-deadline=$("$AGENT_KIT_PYTHON" -c 'import time,sys; print(time.monotonic()+float(sys.argv[1])*60)' "$MINUTES") || exit 2
+started=$SECONDS
 RUNFILE="${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID.run.json"
 question_text() { # The pending question as one safe line, read through safefile's no-follow rules.
     "$AGENT_KIT_PYTHON" - "$RUNSTATUS_LIB" "$ID" "$RUNFILE" <<'PY'
@@ -91,11 +93,6 @@ while :; do
         echo "question: $(question_text)"
         exit 4
     fi
-    now=$("$AGENT_KIT_PYTHON" -c 'import time; print(time.monotonic())')
-    "$AGENT_KIT_PYTHON" - "$now" "$deadline" <<'PY'
-import sys
-raise SystemExit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)
-PY
-    [[ $? -eq 0 ]] && exit 3
+    (( SECONDS - started >= timeout_secs )) && exit 3
     sleep 2
 done

@@ -79,6 +79,10 @@ if [[ $1 == pr && $2 == view ]]; then
     elif [[ "$*" == *"url"* ]]; then
         [[ -n ${GH_URL:-} ]] || exit 1
         echo "$GH_URL"
+    elif [[ "$*" == *"--json body"* ]]; then
+        if [[ -n ${GH_BODY_ERR:-} ]]; then echo "$GH_BODY_ERR" >&2; exit 1; fi
+        [[ -n ${GH_BODY+x} ]] || { echo "no pull requests found for branch" >&2; exit 1; }
+        python3 -c 'import json,os; print(json.dumps({"body": os.environ["GH_BODY"]}))'
     fi
 elif [[ $1 == pr && $2 == create ]]; then
     echo "https://example.test/pr/1"
@@ -1025,6 +1029,24 @@ PYLEN
 }
 result "short PR body skips check on update and trims long worker values" short_fail_exit_ok
 unset GH_STATE GH_URL
+
+# forge_pr_body reads the PR body for the branch.
+body_out="$T/forge-body.out"
+GH_BODY="body line 1
+body line 2" bash -c 'source "$1/lib/forge-github.sh"; forge_pr_body task/T1' _ "$HERE" >"$body_out" 2>"$T/forge-body.err"
+body_rc=$?
+printf 'body line 1\nbody line 2' >"$T/forge-body.want"
+forge_body_ok() { [[ $body_rc == 0 ]] && cmp -s "$body_out" "$T/forge-body.want"; }
+result "forge_pr_body prints the PR body" forge_body_ok
+GH_BODY="x" GH_BODY_ERR="HTTP 401: Bad credentials" bash -c 'source "$1/lib/forge-github.sh"; forge_pr_body task/T1' _ "$HERE" >"$T/forge-body-err.out" 2>"$T/forge-body-err.err"
+body_err_rc=$?
+forge_body_err_ok() { [[ $body_err_rc != 0 && $(cat "$T/forge-body-err.err") == "HTTP 401: Bad credentials" ]]; }
+result "forge_pr_body propagates forge errors" forge_body_err_ok
+unset GH_BODY GH_BODY_ERR
+bash -c 'source "$1/lib/forge-github.sh"; forge_pr_body task/T1' _ "$HERE" >"$T/forge-body-none.out" 2>"$T/forge-body-none.err"
+body_none_rc=$?
+forge_body_none_ok() { [[ $body_none_rc != 0 && $(cat "$T/forge-body-none.err") == "no pull requests found for branch" ]]; }
+result "forge_pr_body reports a missing PR" forge_body_none_ok
 
 result "forge suite does not leak temp user turns" test "$(real_user_turn_temp_leaks)" = "0"
 
