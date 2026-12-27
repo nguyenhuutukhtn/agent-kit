@@ -1,5 +1,7 @@
 """Prompt text, allow rules and settings JSON for the agy adapter."""
 
+from __future__ import annotations
+
 import json
 
 PREAMBLE_BASE = (

@@ -1,5 +1,7 @@
 """OpenCode review worktree guard: a fingerprint of status, file contents and Git metadata before/after a run."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os

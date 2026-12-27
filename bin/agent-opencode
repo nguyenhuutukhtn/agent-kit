@@ -3,4 +3,4 @@
 [[ $# -gt 0 ]] || { echo 'agent-opencode: invalid ID' >&2; exit 2; }
 BIN_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 K="$BIN_DIR/.."; [[ -f "$K/agentkit/cli/worker.py" ]] || K="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
-exec python3 -I "$K/agentkit/cli/worker.py" opencode "$BIN_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
+. "$K/lib/python.sh"; exec "$AGENT_KIT_PYTHON" -I "$K/agentkit/cli/worker.py" opencode "$BIN_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"

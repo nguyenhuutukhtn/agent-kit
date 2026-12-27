@@ -3,6 +3,9 @@
 Deepseek-only (adapter-declared). Each attempt is the ordinary launcher with `--provider <name>`; attempts after the
 first append to <ID>.out (AGENT_KIT_FAILOVER_APPEND=1). Exit 75 when no provider is usable.
 """
+
+from __future__ import annotations
+
 import json
 import os
 import re

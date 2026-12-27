@@ -1,5 +1,7 @@
 """Antigravity stream-json log parser: verdict markers, redaction, usage and resume conversation id."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import os

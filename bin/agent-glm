@@ -3,4 +3,4 @@
 : "${1:?usage: agent-glm <ID> [flags] \"<prompt>\"}"
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 K="$HERE/.."; [[ -f "$K/agentkit/cli/worker.py" ]] || K="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
-exec python3 -I "$K/agentkit/cli/worker.py" glm "$HERE/$(basename "${BASH_SOURCE[0]}")" "$@"
+. "$K/lib/python.sh"; exec "$AGENT_KIT_PYTHON" -I "$K/agentkit/cli/worker.py" glm "$HERE/$(basename "${BASH_SOURCE[0]}")" "$@"

@@ -2,7 +2,7 @@
 # Claude statusline: cache rate limits without interrupting the session.
 {
 root=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)
-python3 -c '
+. "$root/lib/python.sh"; "$AGENT_KIT_PYTHON" -c '
 import hashlib, json, math, os, sys, tempfile, time
 try:
     try:
