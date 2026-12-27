@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, Optional, cast
 
 from agentkit.ports.worker import CAPTURE, DEVNULL
 from agentkit.shared.run_record import RunRecord
@@ -89,6 +89,7 @@ class Options:
     minutes: str = "20"
     provider: str = ""
     providers: str = ""
+    base: str = ""
     effort_set: bool = False
     model_set: bool = False
     minutes_set: bool = False
@@ -176,6 +177,8 @@ class WorkerProvider:
             return self._main(list(args))
         except Exit as stop:
             return stop.code
+        finally:
+            self.finished()
 
     def _main(self, args):
         self.env.update(dict(self.row.env))
@@ -200,7 +203,7 @@ class WorkerProvider:
         if not self.post_run:
             return self.ctx.runner.exec(argv, env=self.env)
         status = self.run(argv).code
-        if status == 75:  # agent-run refused (run still alive, unsafe log): nothing ran, .log/.out untouched
+        if self.run_refused(o, cast(int, status)):  # agent-run refused: nothing written yet, .log/.out untouched
             self.drop_before()
             return 75
         return self.finish(o, status)
@@ -402,6 +405,13 @@ class WorkerProvider:
             self.ctx.runner.spawn([notifier, o.id, note, "--level", "warn"], env=self.env)
 
     # ---- hooks (adapters override what differs) ----
+    def run_refused(self, o: Options, status: int) -> bool:
+        """True when a refused run (75) ends here without publishing anything."""
+        return status == 75
+
+    def finished(self) -> None:
+        """Cleanup after every exit of main (adapter temporary state)."""
+
     def before_gate(self):
         """Runs after the root is known, before the agents.allowed gate."""
 

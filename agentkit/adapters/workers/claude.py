@@ -17,11 +17,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol, TextIO, cast
+from typing import Any, Protocol, cast
 
 from agentkit.adapters.workers import base
-from agentkit.adapters.workers.base import Context, Exit, Options, Row, WorkerProvider
-from agentkit.ports.worker import CAPTURE, DEVNULL, STDOUT, Clock, LogFiles, ProcessResult, StateStore
+from agentkit.adapters.workers.base import Context, Exit, Options, Row
+from agentkit.adapters.workers.typed import TypedWorker
+from agentkit.ports.worker import CAPTURE, DEVNULL, STDOUT, ProcessResult
 
 LABEL = "agent-claude"
 ROLES = ("review", "coding")
@@ -40,32 +41,6 @@ REVIEW_RULES = (
     "Do not read PM state files: STATUS.md, HISTORY.md, token_log.md, scorecard.jsonl."
 )
 _FOOTER = cast("Callable[[str], str]", base.__dict__["footer"])
-
-
-class Runner(Protocol):
-    def run(
-        self,
-        argv: Sequence[str],
-        *,
-        env: dict[str, str],
-        stdin: bytes | None = None,
-        stdout: str = "inherit",
-        stderr: str = "inherit",
-    ) -> ProcessResult: ...
-
-
-class WorkContext(Protocol):
-    runner: object
-    clock: Clock
-    env: dict[str, str]
-    script_root: str
-    self_path: str
-    store_factory: Callable[[str], StateStore]
-    logs_factory: Callable[[str, str], LogFiles]
-    out: object
-    err: object
-    chdir: Callable[[str], None]
-    pid: int
 
 
 class UsageModule(Protocol):
@@ -280,7 +255,7 @@ def apply_rate_limit(env: dict[str, str], last: dict[str, Any] | None, now: floa
             quota.write_claude_cache(Path(cache), tag, is_default, snapshot)
 
 
-class ClaudeProvider(WorkerProvider):
+class ClaudeProvider(TypedWorker):
     label = LABEL
     flags = ("--role", "--resume", "--effort", "--model", "--minutes")
     supports_resume = True
@@ -288,19 +263,8 @@ class ClaudeProvider(WorkerProvider):
     tokencap = False
 
     def __init__(self, ctx: Context, row: Row) -> None:
-        context = cast(WorkContext, ctx)
-        self.row: Row = row
-        self.agent: str = row.agent
-        self.env: dict[str, str] = context.env
-        self._context = context
-        self._runner = cast(Runner, context.runner)
-        self._out: TextIO = cast("TextIO", context.out) if context.out is not None else sys.stdout
-        self._err: TextIO = cast("TextIO", context.err) if context.err is not None else sys.stderr
-        self.root: str | None = None
-        self.logs: LogFiles | None = None
-        self.store: StateStore | None = None
+        super().__init__(ctx, row)
         self.before_json = ""
-        self.gated = False
         self.runs = self.runs_dir()
         self.run_id = ""
         self.role_set = False

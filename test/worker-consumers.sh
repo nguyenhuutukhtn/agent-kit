@@ -28,7 +28,7 @@ pm_dir = "docs"
 briefs_dir = "docs/tasks"
 attribution = "none"
 [agents]
-allowed = ["deepseek", "glm", "qwen", "claude"]
+allowed = ["deepseek", "glm", "qwen", "claude", "opencode"]
 TOML
 printf '# Token log\n\n| Date | Task | Agent/model (effort) | Quota delta | Notes |\n| --- | --- | --- | --- | --- |\n' >"$REPO/docs/token_log.md"
 printf '{"env":{"BASE_URL":"https://api.example.test/v1","API_KEY":"sk-secret"}}' >"$HOME/.deepcode/settings.json"
@@ -55,6 +55,12 @@ cat >"$BIN/claude" <<'EOF'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"claude consumer regression","session_id":"qc-claude-session","num_turns":1,"usage":{"input_tokens":12,"cache_read_input_tokens":4,"output_tokens":3},"modelUsage":{"claude-test":{"requests":1}}}'
 EOF
 chmod +x "$BIN/claude"
+cat >"$BIN/opencode" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"text","sessionID":"qc-opencode-session","part":{"text":"opencode consumer regression"}}'
+printf '%s\n' '{"type":"step_finish","sessionID":"qc-opencode-session","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
+EOF
+chmod +x "$BIN/opencode"
 export PATH="$BIN:$HERE/bin:/usr/bin:/bin"
 FAIL=0
 result() {
@@ -163,6 +169,39 @@ assert status == "0", (status, out)
 entries = [json.loads(line) for line in open(score_path) if line.strip()]
 entry = next(row for row in entries if row["task"] == "QC-CLAUDE")
 assert entry["task"] == "QC-CLAUDE" and entry["totals"]["prompt"] == 16 and entry["totals"]["output"] == 3, entry
+record = json.load(open(record_path))
+assert record.get("closed"), record
+assert "1 runs" in out, out
+PY
+
+(cd "$REPO" && /bin/bash "$HERE/bin/agent-opencode" QC-OPENCODE --model opencode/deepseek-v4.1-flash-free --minutes 5 "opencode consumer prompt" >/dev/null 2>&1)
+oc_status=$?
+result "opencode run.json, ledger and .out remain readable by outside consumers" python3 - "$AGENT_RUNS_DIR/QC-OPENCODE.run.json" "$REPO/build/logs/QC-OPENCODE.usage.jsonl" "$REPO/build/logs/QC-OPENCODE.out" "$oc_status" <<'PY'
+import json, sys
+record_path, ledger_path, out_path, status = sys.argv[1:]
+assert status == "0", status
+record = json.load(open(record_path))
+assert record["id"] == "QC-OPENCODE" and record["agent"] == "env", record
+assert record["launcher"] == "agent-opencode" and record["status"] == "exit 0", record
+assert record["model"] == "opencode/deepseek-v4.1-flash-free", record
+assert record["usage"]["prompt"] == 13 and record["usage"]["output"] == 5, record["usage"]
+lines = [json.loads(line) for line in open(ledger_path) if line.strip()]
+assert len(lines) == 1 and lines[0]["usage"]["prompt"] == 13, lines
+assert "opencode consumer regression" in open(out_path).read()
+assert "usage: model=opencode/deepseek-v4.1-flash-free provider=opencode requests=1" in open(out_path).read()
+PY
+result "agent-status renders the opencode run.json record" sh -c 'test "$(AGENT_RUNS_DIR="$1" "$2/bin/agent-status" QC-OPENCODE 2>&1)" = "QC-OPENCODE exit 0"' sh "$AGENT_RUNS_DIR" "$HERE"
+
+# PM close must aggregate the opencode adapter's ledger and mark its run record closed.
+opencode_close_out=$(cd "$REPO" && agent-task close QC-OPENCODE --size S --result pass --note "opencode consumer regression" 2>&1)
+opencode_close_status=$?
+result "agent-task close consumes opencode usage and closes its run record" python3 - "$REPO/docs/scorecard.jsonl" "$AGENT_RUNS_DIR/QC-OPENCODE.run.json" "$opencode_close_status" "$opencode_close_out" <<'PY'
+import json, sys
+score_path, record_path, status, out = sys.argv[1:]
+assert status == "0", (status, out)
+entries = [json.loads(line) for line in open(score_path) if line.strip()]
+entry = next(row for row in entries if row["task"] == "QC-OPENCODE")
+assert entry["totals"]["prompt"] == 13 and entry["totals"]["output"] == 5, entry
 record = json.load(open(record_path))
 assert record.get("closed"), record
 assert "1 runs" in out, out

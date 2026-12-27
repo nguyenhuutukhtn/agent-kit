@@ -26,7 +26,6 @@
   "bin/agent-codex": 4,
   "bin/agent-kit": 4,
   "bin/agent-notify": 2,
-  "bin/agent-opencode": 5,
   "bin/agent-route": 1,
   "bin/agent-run": 19,
   "bin/agent-status": 3,
