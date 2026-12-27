@@ -417,6 +417,20 @@ workspace_notice_ok() {
 }
 result "workspace done T1 clears its review notice but keeps T10 and other" workspace_notice_ok
 
+# Read-only installed-fixture caches inside workspace worktrees do not block removal.
+write_brief C8 'apps/a, old/appconfigs' ''; C8A="$WS/wt/apps.a@task-C8"; C8B="$WS/wt/old.appconfigs@task-C8"
+(cd "$WS" && agent-task start C8 >/dev/null 2>"$T/C8.start.err"); c8start=$?
+for c8wt in "$C8A" "$C8B"; do
+    printf 'build/\n' >"$c8wt/.gitignore"
+    mkdir -p "$c8wt/build/test-cache/installed/ro"; printf 'ro\n' >"$c8wt/build/test-cache/installed/ro/release.txt"
+    chmod a-w "$c8wt/build/test-cache/installed/ro/release.txt" "$c8wt/build/test-cache/installed/ro" "$c8wt/build/test-cache/installed" "$c8wt/build/test-cache"
+    printf 'change\n' >"$c8wt/task-change"; git -C "$c8wt" add .gitignore task-change; git -C "$c8wt" commit -qm change
+    git -C "$c8wt" push -q origin task/C8:dev
+done
+(cd "$WS" && agent-task done C8 >"$T/C8.done.out" 2>"$T/C8.done.err"); c8done=$?
+c8_ok() { [[ $c8start == 0 && $c8done == 0 && ! -e $C8A && ! -e $C8B && ! -e $WS/build/tasks/C8.json ]] && ! git -C "$WS/apps/a" show-ref --verify --quiet refs/heads/task/C8 && ! git -C "$WS/old/appconfigs" show-ref --verify --quiet refs/heads/task/C8; }
+result "workspace done removes worktrees with read-only test-cache" c8_ok
+
 # Readers retain compatibility with the pre-AK-multi one-repository state shape.
 write_brief L1 apps/a ' · Version: Legacy state'
 (cd "$WS" && agent-task start L1 >/dev/null 2>"$T/l1-start.err")

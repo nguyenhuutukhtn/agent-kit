@@ -1,5 +1,13 @@
 # Task done functions.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+make_task_worktree_writable() {
+    local worktree=$1 cache
+    [[ -d $worktree && ! -L $worktree && ! -L $worktree/build ]] || return 0
+    cache="$worktree/build/test-cache"
+    [[ -d $cache && ! -L $cache ]] || return 0
+    chmod -R u+w "$cache" 2>/dev/null || true
+}
+
 workspace_done_task() {
     local tip merged forge_head other i repo_rel repo_abs worktree branch_exists worktree_exists issue=false
     local tips=() cleaned=()
@@ -43,6 +51,7 @@ workspace_done_task() {
         repo_rel=${ws_repos[i]}; repo_abs=${ws_repo_abss[i]}; worktree=${ws_worktrees[i]}; tip=${tips[i]}
         if [[ -e $worktree || -L $worktree ]]; then
             [[ $(git -C "$worktree" rev-parse HEAD 2>/dev/null || true) == "$tip" ]] || { echo "refusing: $repo_rel worktree HEAD changed after preflight" >&2; return 1; }
+            make_task_worktree_writable "$worktree"
             git -C "$repo_abs" worktree remove "$worktree" || { echo "refusing: failed to remove worktree for $repo_rel" >&2; return 1; }
         fi
         if git -C "$repo_abs" show-ref --verify --quiet "refs/heads/$ws_branch"; then
@@ -157,6 +166,7 @@ done_task() {
             target_dir="$main_checkout/build/logs/$(basename "$source_file")"
             cp "$source_file" "$target_dir"
         done
+        make_task_worktree_writable "$worktree_path"
         git -C "$main_checkout" worktree remove "$worktree_path" || { echo "refusing: failed to remove worktree" >&2; exit 1; }
         git -C "$main_checkout" branch -D "$branch" || { echo "refusing: failed to remove branch $branch after worktree removal" >&2; exit 1; }
         clear_review_notice
