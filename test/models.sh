@@ -15,7 +15,7 @@ expect_bad() {
     output=$("$@" 2>&1); status=$?
     if [[ $status -eq 2 && "$output" == *"$expected"* ]]; then echo "ok $name"; else echo "FAIL $name: got '$status $output' want 'exit 2 containing $expected'"; FAIL=1; fi
 }
-count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "19"
+count=$(run --all | wc -l | tr -d ' '); ok "shipped registry validates" "$count" "20"
 addendum=$(run addendum --tool codex --model gpt-6-luna --provider luna-relay 2>"$T/addendum.err"); status=$?
 ok "addendum helper match" "$addendum|$status|$(cat "$T/addendum.err")" "$(grep -A0 '^prompt_addendum =' "$HERE/share/models.toml" | head -1 | sed 's/^[^=]*= "//; s/"$//')|0|addendum: luna-relay"
 addendum=$(run addendum --tool codex --model minimax/minimax-m3.1-flash --provider vercel --role review 2>/dev/null)
@@ -73,7 +73,7 @@ AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding >"$T/coding"
 first=$(head -1 "$T/coding"); ok "routing order for coding first" "${first%% *}" "luna-relay"
 if ! grep -q '^agy-argon ' "$T/coding" && ! grep -q '^muse ' "$T/coding"; then echo 'ok routing order for coding excludes unavailable'; else echo "FAIL routing order for coding excludes unavailable: got $(cat "$T/coding")"; FAIL=1; fi
 AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role review >"$T/review"
-ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "claude-sonnet claude-opus deepseek-flash agy-sonnet-55 codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-hydrogen-high"
+ok "role filter" "$(cut -d' ' -f1 "$T/review" | paste -sd' ')" "claude-sonnet claude-opus deepseek-flash agy-sonnet-55 codex-luna minimax codex-terra luna-relay codex-sol codex-astra glm-flash agy-hydrogen-high opencode-go"
 ok "role filter excludes models without the role" "$(AGENT_KIT_NOW=2026-11-12T00:00:00+07:00 run --role coding | grep -cE '^(minimax|glm-flash|agy-sonnet-55|codex-luna) ')" "0"
 printf '[model.luna-relay]\nuntil = "2026-11-13T11:50:00+07:00"\n' >"$T/until.toml"
 AGENT_KIT_NOW=2026-11-13T04:49:00Z AGENT_KIT_MODELS="$T/until.toml" run --role coding >"$T/utc-active"
@@ -826,6 +826,36 @@ assert row["status"] == "active" and row["minutes_S"] == 45 and row["minutes_M"]
 assert row["roles"] == ["coding", "research", "qc"], row
 PY
 if [[ $? -eq 0 ]]; then echo 'ok opencode-free not in shipped routing'; else echo 'FAIL opencode-free not in shipped routing'; FAIL=1; fi
+
+# ---- AK-quota-opencode-go: opencode-go quota and the most constrained window ----
+printf '%s\n' '{"opencode-go":{"type":"api","key":"SECRET_GO_KEY"}}' > "$T/go-auth.json"
+mkdir -p "$T/go-cache"
+cat > "$T/go-cache/opencode-go-usage.json" <<'EOF'
+{"updated":1794441600,"windows":{"5h":{"remaining":90,"resets_at":1794710400},"weekly":{"remaining":40,"resets_at":1795194000},"monthly":{"remaining":70,"resets_at":1796000000}}}
+EOF
+cat > "$T/opencode-go-pick.toml" <<'EOF'
+[routing]
+coding_S = ["opencode-go", "agy-hydrogen-high"]
+[model.opencode-go]
+quota_pool = "opencode-go"
+EOF
+go_pick() { AGENT_KIT_MODELS="$T/opencode-go-pick.toml" AGENT_KIT_CACHE="$T/go-cache" AGENT_KIT_OPENCODE_AUTH="$T/go-auth.json" pick "$@"; }
+go_pick --role coding --size S >"$T/pick-go"
+go_pick --role coding --size S --min-quota 41 >"$T/pick-go-41"
+go_pick --role coding --size S --min-quota 40 >"$T/pick-go-40"
+if grep -qE '^1 opencode-go .* quota=40% ' "$T/pick-go" &&
+   grep -q '^skip opencode-go quota opencode-go 40% < 41%$' "$T/pick-go-41" &&
+   grep -qE '^1 opencode-go .* quota=40% ' "$T/pick-go-40"; then
+    echo 'ok pick opencode-go uses the most constrained window'
+else
+    echo "FAIL pick opencode-go uses the most constrained window: $(cat "$T/pick-go")"; FAIL=1
+fi
+AGENT_KIT_MODELS="$T/opencode-go-pick.toml" AGENT_KIT_CACHE="$T/go-empty-cache" AGENT_KIT_OPENCODE_AUTH="$T/go-no-auth.json" pick --role coding --size S >"$T/pick-go-na"
+if grep -q '^1 opencode-go .* quota=n/a ' "$T/pick-go-na"; then
+    echo 'ok pick opencode-go missing credentials is n/a'
+else
+    echo "FAIL pick opencode-go missing credentials is n/a: $(cat "$T/pick-go-na")"; FAIL=1
+fi
 
 # ---- AK-chain-opencode-reviewer: resolve and pick opencode-* rows ----
 cat >"$T/opencode-reviewer-pick.toml" <<'EOF'

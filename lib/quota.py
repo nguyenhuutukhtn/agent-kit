@@ -11,7 +11,6 @@ import json
 import math
 import re
 import time
-import tempfile
 import contextlib
 import io
 import urllib.request
@@ -254,6 +253,24 @@ def cache_dir():
     return Path(os.environ.get("AGENT_KIT_CACHE") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-kit")
 
 
+def write_json_atomic(path, data):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError: pass
+
+
+def fetch_json(url, headers):
+    request = urllib.request.Request(url, headers=headers)
+    if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost"):
+        response = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5)
+    else:
+        response = urllib.request.urlopen(request, timeout=5)
+    with response: return json.loads(response.read().decode("utf-8"))
+
+
 def resolve_claude_account(cfg_dir):
     """Normalize Claude config directory to (account, hash_key, is_default)."""
     if not cfg_dir:
@@ -302,34 +319,9 @@ def claude_account_dirs() -> list[str]:
 
 
 def write_claude_cache(root: Path, tag: str, is_default: bool, snapshot: dict) -> None:
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        target_name = f"claude-rate.{tag}.json"
-        fd, path = tempfile.mkstemp(prefix=".claude-rate-", dir=str(root))
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(snapshot, f)
-            os.replace(path, root / target_name)
-        finally:
-            if os.path.exists(path):
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-        if is_default:
-            fd, path = tempfile.mkstemp(prefix=".claude-rate-", dir=str(root))
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(snapshot, f)
-                os.replace(path, root / "claude-rate.json")
-            finally:
-                if os.path.exists(path):
-                    try:
-                        os.unlink(path)
-                    except OSError:
-                        pass
-    except OSError:
-        pass
+    write_json_atomic(root / f"claude-rate.{tag}.json", snapshot)
+    if is_default:
+        write_json_atomic(root / "claude-rate.json", snapshot)
 
 
 def claude_account_newest_cache(cfg_dir: str, root: Path) -> float | None:
@@ -396,23 +388,11 @@ def refresh_claude_account(cfg_dir: str, root: Path, now_ts: int) -> None:
     if (expires_at / 1000.0) <= now_ts:
         return
 
-    url = os.environ.get("AGENT_KIT_CLAUDE_USAGE_URL", "https://api.anthropic.com/api/oauth/usage")
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-            "anthropic-beta": "oauth-2025-04-20",
-        },
-    )
     try:
-        if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost"):
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            resp = opener.open(req, timeout=5)
-        else:
-            resp = urllib.request.urlopen(req, timeout=5)
-        with resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = fetch_json(
+            os.environ.get("AGENT_KIT_CLAUDE_USAGE_URL", "https://api.anthropic.com/api/oauth/usage"),
+            {"Authorization": f"Bearer {token}", "Accept": "application/json", "anthropic-beta": "oauth-2025-04-20"},
+        )
     except Exception:
         return
 
@@ -602,17 +582,61 @@ def vercel_rows():
             raise RuntimeError(reason) from None
         except (OSError, ValueError):
             raise RuntimeError("unreachable") from None
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, temp = tempfile.mkstemp(prefix=".vercel-credits-", dir=str(path.parent))
-            try:
-                with os.fdopen(fd, "w") as f: json.dump({"read": time.time(), "balance": balance}, f)
-                os.replace(temp, path)
-            finally:
-                if os.path.exists(temp): os.unlink(temp)
-        except OSError:
-            pass
+        write_json_atomic(path, {"read": time.time(), "balance": balance})
     return [{"pool": "vercel", "account": "-", "window": "balance", "remaining": "balance", "balance_usd": balance, "reset": "-"}]
+
+
+def opencode_go_rows():
+    try:
+        key = (json.loads(Path(os.environ.get("AGENT_KIT_OPENCODE_AUTH") or Path.home() / ".local/share/opencode/auth.json").read_text(encoding="utf-8")).get("opencode-go") or {}).get("key")
+    except (OSError, ValueError, TypeError, AttributeError):
+        key = None
+    if not isinstance(key, str) or not key: return [na_row("opencode-go")]
+    path = cache_dir() / "opencode-go-usage.json"
+    now_ts = int(now_utc().timestamp())
+    snapshot = None
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        updated = cached.get("updated") if isinstance(cached, dict) else None
+        if not isinstance(updated, bool) and isinstance(updated, (int, float)) and math.isfinite(updated) and isinstance(cached.get("windows"), dict):
+            snapshot = cached
+    except (OSError, ValueError, TypeError, AttributeError): pass
+    if snapshot is None or (now_ts - snapshot["updated"]) >= 600:
+        try:
+            url = os.environ.get("AGENT_KIT_OPENCODE_GO_USAGE_URL", "https://opencode.ai/inference/go/v1/usage")
+            payload = fetch_json(url, {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "agent-kit"})
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            windows = {}
+            for name, label in (("rolling", "5h"), ("weekly", "weekly"), ("monthly", "monthly")):
+                win = usage.get(name) if isinstance(usage, dict) else None
+                if not isinstance(win, dict): continue
+                pct = win.get("percent")
+                if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct):
+                    continue
+                reset_at = win.get("resetsAt")
+                reset_epoch = None
+                if isinstance(reset_at, str):
+                    try:
+                        parsed = dt.datetime.fromisoformat(reset_at.replace("Z", "+00:00"))
+                        reset_epoch = int((parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed).timestamp())
+                    except ValueError: pass
+                windows[label] = {"remaining": max(0, min(100, 100 - math.ceil(pct))), "resets_at": reset_epoch}
+            if windows:
+                snapshot = {"updated": now_ts, "windows": windows}
+                write_json_atomic(path, snapshot)
+        except Exception: pass
+    if snapshot is None: return [na_row("opencode-go")]
+    age = max(0, now_ts - snapshot["updated"])
+    rows = []
+    for label in ("5h", "weekly", "monthly"):
+        win = snapshot["windows"].get(label)
+        if not isinstance(win, dict) or not isinstance(win.get("remaining"), int): continue
+        remaining, reset_at = win["remaining"], win.get("resets_at")
+        if isinstance(reset_at, bool) or not isinstance(reset_at, int): reset = "-"
+        elif reset_at <= now_ts: remaining, reset = 100, "-"
+        else: reset = iso_reset(reset_at)
+        rows.append({"pool": "opencode-go", "account": "-", "window": label, "remaining": remaining, "reset": reset, "age": age})
+    return rows or [na_row("opencode-go")]
 
 AGY_POOLS = ("agy-gemini", "agy-claude")
 
@@ -656,6 +680,8 @@ def collect_rows_uncached(pools):
             rows.append({"pool":pool,"account":"-","window":"-","remaining":"n/a","reset":"-"})
         elif pool == "claude":
             rows.extend(claude_rows())
+        elif pool == "opencode-go":
+            rows.extend(opencode_go_rows())
         elif pool == "vercel":
             try:
                 rows.extend(vercel_rows())
@@ -715,7 +741,7 @@ def display(row):
     if row["remaining"] == "error":
         return f"{row['pool']} - - error {row['reset']}"
     age_suffix = ""
-    if row["pool"] == "claude" and isinstance(row.get("age"), (int, float)) and row["age"] >= 600:
+    if row["pool"] in ("claude", "opencode-go") and isinstance(row.get("age"), (int, float)) and row["age"] >= 600:
         age_sec = int(row["age"])
         if age_sec < 3600:
             age_str = f"{age_sec // 60}m"
