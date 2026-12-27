@@ -23,7 +23,6 @@ from typing import Any, NoReturn, Protocol, cast
 from agentkit.adapters.workers import base
 from agentkit.adapters.workers.base import Context, Exit, Options, Row
 from agentkit.adapters.workers.opencode_state import (
-    VERDICTS,
     capture_state,
     changed_paths,
     denied_reason,
@@ -34,6 +33,7 @@ from agentkit.adapters.workers.opencode_state import (
 )
 from agentkit.adapters.workers.typed import TypedWorker
 from agentkit.ports.worker import CAPTURE, DEVNULL, INHERIT, ProcessResult
+from agentkit.shared.verdict import parse as parse_verdict
 
 LABEL = "agent-opencode"
 ROLES = ("research", "review", "coding", "qc")
@@ -687,10 +687,10 @@ class OpenCodeProvider(TypedWorker):
                 raise Exit(3)
 
     def has_verdict(self, o: Options) -> bool:
+        """True when the review output contains an accepted verdict line."""
         logs = self.logs
         data = logs.read(o.id + ".out") if logs is not None else None
-        lines = {line.rstrip("\r\n") for line in _text(data or b"").split("\n")}
-        return bool(lines & VERDICTS)
+        return parse_verdict(_text(data or b""), ("PASS", "FIX")) is not None
 
     def append_killed(self, o: Options) -> None:
         logs = self.logs

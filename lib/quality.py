@@ -13,13 +13,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config as kit_config
 from agentkit.shared.paths import covers
+from agentkit.shared.verdict import parse as parse_verdict
 
 LEVELS = ("BLOCK", "SHOULD", "NOTE")
 FINDING_RE = re.compile(
     r"^(.*?):([0-9]+) — (?:\*\*|`)?(?:LEVEL:\s*)?(?:\*\*|`)?"
     r"(BLOCK|SHOULD|NOTE)(?:(?:\*\*|`)?(?::|[ \t]+(?:—|-)(?:[ \t]+|$))(?:\*\*|`)?)\s*(.*)$"
 )
-VERDICT_RE = re.compile(r"^(?:\*\*|`)?VERDICT:\s*(?:\*\*|`)?(PASS|FAIL|FIX)(?:\*\*|`)?$")
 PY_DEF_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(")
 JS_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\("
@@ -423,26 +423,14 @@ def finding_lines(text: str, level: str | None = None) -> list[str]:
 
 
 def extract_verdict(text: str, allowed: tuple[str, ...] = ("PASS", "FIX", "FAIL"), require_last: bool = False) -> str | None:
-    """Last `VERDICT: X` line (plain, bold or backticked), skipping blank and trailing `usage: model=` lines.
-
-    With require_last, only the last non-blank, non-usage line counts, so trailing prose yields None.
-    """
-    for raw in reversed(text.splitlines()):
-        line = raw.strip()
-        if not line or line.startswith("usage: model="):
-            continue
-        match = VERDICT_RE.fullmatch(line)
-        if match and match.group(1) in allowed:
-            return match.group(1)
-        if require_last:
-            return None
-    return None
+    """Compatibility wrapper around the shared verdict parser."""
+    return parse_verdict(text, allowed, require_last=require_last)
 
 
 def parse_quality_output(text: str) -> dict:
     level_findings = {level: finding_lines(text, level) for level in LEVELS}
     impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:.*|##\s+Impact\b.*)$", text, re.M))
-    final = extract_verdict(text, ("PASS", "FIX"), require_last=True)
+    final = parse_verdict(text, ("PASS", "FIX"), require_last=True)
     if not final or not impact:
         verdict = "MISSING"
     elif level_findings["BLOCK"]:
@@ -497,7 +485,7 @@ def main(argv: list[str]) -> int:
                     text = sys.stdin.read()
             except OSError:
                 text = ""
-            print(extract_verdict(text, allowed) or "")
+            print(parse_verdict(text, allowed) or "")
             return 0
     except (OSError, ValueError, kit_config.ConfigError) as exc:
         print(f"agent-chain quality: {exc}", file=sys.stderr)

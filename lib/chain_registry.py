@@ -19,6 +19,7 @@ from typing import Any
 
 from brief_lint import header_segment, owns_paths
 from agentkit.shared.paths import overlap
+from agentkit.shared.verdict import parse as parse_verdict
 import models
 import pipeline
 import quality
@@ -427,7 +428,7 @@ def archive(args):
             except FileNotFoundError:
                 data = b''
             if suffix == 'out':
-                archived_verdict = quality.extract_verdict(data.decode('utf-8', 'replace'), ('PASS', 'FIX'))
+                archived_verdict = parse_verdict(data.decode('utf-8', 'replace'), ('PASS', 'FIX'))
             if suffix == 'log':
                 data = b''.join(data.splitlines(keepends=True)[-200:])
             safefile.atomic_write(directory, '%s-review.attempt-%d.%s' % (ident, n, suffix), io.BytesIO(data).read)

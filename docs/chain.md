@@ -79,6 +79,15 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 - Tester input contains only the brief's Acceptance / Output criteria—never the git diff—and writes `build/logs/<ID>-test.out` ending with `VERDICT: PASS` or `VERDICT: FAIL`.
 - `join` waits for both `test` and `review` to finish before deciding. If they disagree (one `PASS`, one `FAIL`/`FIX`), the failure wins.
 
+## Verdict Line
+
+Review, quality and tester outputs end with one verdict line parsed by the single rule in
+`agentkit/shared/verdict.py`: `VERDICT: PASS|FIX` for review and quality, `VERDICT: PASS|FAIL` for the tester.
+The line is case-sensitive and may be plain, wrapped in `**` or backticks around the whole line or just the word
+(`VERDICT: **PASS**`), with surrounding whitespace ignored. Blank lines and trailing `usage: model=` lines are
+skipped and the last meaningful verdict wins. Quality still requires the verdict to be its last non-blank,
+non-usage line, and a verdict word outside the stage's set counts as none.
+
 ## Fix Budget & Round-2 Escalation
 
 - Configured in `.agent-kit.toml` under `[chain]`:

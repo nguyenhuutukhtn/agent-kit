@@ -100,6 +100,16 @@ class PostRun(Case):
         self.assertEqual(self.h.logs.text("ID1.out"), "NO VERDICT: reviewer did not start (agent-run exit 4)\n")
         self.assertEqual(self.h.runner.called(("usage.py",)), [])
 
+    def test_review_wrapped_verdict_is_recognized(self) -> None:
+        """A bold verdict line is kept and does not trigger NO VERDICT."""
+        self.run_writes(
+            text_event("a:1 — fix one") + "\n" + text_event("**VERDICT: PASS**") + "\n" + step_finish() + "\n"
+        )
+        self.assertEqual(self.h.launch("opencode", "ID1", "--role", "review", "p"), 0)
+        output = self.h.logs.text("ID1.out")
+        self.assertIn("**VERDICT: PASS**\n", output)
+        self.assertNotIn("NO VERDICT:", output)
+
     def test_nonzero_status_with_new_verdict_keeps_verdict_and_status(self) -> None:
         self.run_writes(text_event("VERDICT: FIX") + "\n", code=4)
         self.assertEqual(self.h.launch("opencode", "ID1", "--role", "review", "p"), 4)
@@ -139,6 +149,10 @@ class PureHelpers(unittest.TestCase):
         self.assertEqual(opencode_state.last_session(""), "")
         self.assertEqual(opencode_state.report_text(log), "one\ntwo\n")
         self.assertEqual(opencode_state.filter_verdicts("VERDICT: PASS\na\nVERDICT: FIX\nb\n"), "a\nb\n")
+        self.assertEqual(
+            opencode_state.filter_verdicts("**VERDICT: PASS**\na\nVERDICT: **FIX**\n`VERDICT: FAIL`\nb\n"),
+            "a\nb\n",
+        )
         denied = "\033[93mpermission requested: external_directory (/usr/bin/*); auto-rejecting\n"
         self.assertEqual(
             opencode_state.denied_reason(denied),
