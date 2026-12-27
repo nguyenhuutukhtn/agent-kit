@@ -91,13 +91,26 @@ printf '# changed\n' >>"$HOME/.local/bin/agent-status"
 grep -q '^WARN installed bin copies (1 files) differ' "$DOCTOR_OUT" || fail "doctor detects modified wrapper"
 grep -q 'install drift: 1 files (bin)' "$ORIENT_OUT" || fail "orient detects modified wrapper"
 cp "$T/status-wrapper" "$HOME/.local/bin/agent-status"
-# The pre-release installer must be able to replace wrappers and the real compat lib directory.
-OLD_SOURCE="$T/old-source"; OLD_CONTRACT="$T/old-contract"
-mkdir -p "$OLD_SOURCE" "$OLD_CONTRACT/test" "$T/artifacts"
-for item in bin lib share hooks extension skill test USER.md pyproject.toml uv.lock .venv; do ln -s "$HERE/$item" "$OLD_SOURCE/$item"; done
-git -C "$HERE" show main:install.sh >"$OLD_SOURCE/install.sh" 2>/dev/null || git -C "$HERE" show origin/main:install.sh >"$OLD_SOURCE/install.sh" || fail "read pre-release installer"
-git -C "$HERE" archive main agentkit 2>/dev/null | tar -x -C "$OLD_SOURCE" || fail "read pre-release agentkit package"
-(cd "$OLD_SOURCE" && bash "$OLD_SOURCE/install.sh") >"$T/old-install.out" 2>&1 || fail "pre-release installer over release layout"
+# Proves the released installer code from origin/<base> installs a payload taken wholly from HEAD,
+# switches current to it, and can replace the wrappers and real compat lib directory. Base installer
+# code and HEAD payload live in separate trees, so no directory mixes base and HEAD files.
+BASE_BRANCH=$(cd "$HERE" && "$HERE/bin/agent-kit" config repo.base_branch 2>/dev/null || true)
+[[ -n "$BASE_BRANCH" ]] || BASE_BRANCH=main
+BASE_REF="refs/remotes/origin/$BASE_BRANCH"
+BASE_SHA=$(git -C "$HERE" rev-parse -q --verify "$BASE_REF^{commit}" 2>/dev/null || true)
+[[ -n "$BASE_SHA" ]] || fail "missing base ref origin/$BASE_BRANCH"
+BASE_INSTALLER="$T/base-installer"; HEAD_SOURCE="$T/head-source"; OLD_CONTRACT="$T/old-contract"
+mkdir -p "$BASE_INSTALLER" "$HEAD_SOURCE" "$OLD_CONTRACT/test" "$T/artifacts"
+git -C "$HERE" archive "$BASE_SHA" install.sh agentkit | tar -x -C "$BASE_INSTALLER" || fail "read pre-release installer"
+for item in agentkit bin lib share hooks extension skill test USER.md pyproject.toml uv.lock; do cp -R "$HERE/$item" "$HEAD_SOURCE/$item"; done
+# Leave stale compat files and a broken wrapper behind so the base installer must replace them.
+printf '\nraise RuntimeError("stale compat")\n' >>"$KIT/agentkit/__init__.py"
+printf '\nraise RuntimeError("stale compat")\n' >>"$KIT/lib/runstatus.py"
+printf '#!/bin/sh\nexit 9\n' >"$HOME/.local/bin/agent-wait"; chmod +x "$HOME/.local/bin/agent-wait"
+OLD_CURRENT=$(readlink "$KIT/current")
+( cd "$T" && PYTHONPATH="$BASE_INSTALLER" python3 -m agentkit.cli.install --source "$HEAD_SOURCE" --uv "$HOST_UV" --venv-from "$HERE/.venv" ) >"$T/old-install.out" 2>&1 || fail "pre-release installer over HEAD payload"
+NEW_CURRENT=$(readlink "$KIT/current")
+[[ -n "$NEW_CURRENT" && "$NEW_CURRENT" != "$OLD_CURRENT" ]] || fail "pre-release installer did not switch release"
 ln -s "$HOME/.local/bin" "$OLD_CONTRACT/bin"
 ln -s "$KIT/lib" "$OLD_CONTRACT/lib"
 ln -s "$KIT/agentkit" "$OLD_CONTRACT/agentkit"

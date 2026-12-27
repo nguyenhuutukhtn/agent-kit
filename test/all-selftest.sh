@@ -96,20 +96,32 @@ finally:
     p.wait(timeout=20)
 PY
 
-# Suites get the old runner environment, not pytest/xdist variables; caller COLUMNS/LINES are preserved.
+# Suites get the old runner environment, not pytest/xdist or installed-wrapper variables; caller COLUMNS/LINES are preserved.
 python3 - "$t" <<'PY' || fail 'suite environment'
 import os, subprocess, sys
 root = sys.argv[1]
 script = os.path.join(root, "env-check.sh")
+leak_pat = "AGENT_KIT_(HOME|SOURCE|RELEASE|BIN_DIR|PYTHON|LIB|LIB_DIR|SHARE|UV)"
 with open(script, "w", encoding="utf-8") as fh:
     fh.write("#!/usr/bin/env bash\n")
-    fh.write("if env | grep -qE '^(PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_(ENV_FILE|SUITE_FILE|RUNDIR|RESULTS_DIR|GUARD_DIR)=)'; then env | grep -E '^(PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_)' >&2; exit 9; fi\n")
+    fh.write("if env | grep -qE '^(%s|PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_(ENV_FILE|SUITE_FILE|RUNDIR|RESULTS_DIR|GUARD_DIR)=)' ; then env | grep -E '^(%s|PYTEST_|PYTHONDONTWRITEBYTECODE=|AGENT_TEST_)' >&2; exit 9; fi\n" % (leak_pat, leak_pat))
     fh.write("printf '%s:%s' \"${COLUMNS-unset}\" \"${LINES-unset}\" > \"$OUT\"\n")
 base = dict(os.environ)
 for key in list(base):
     if key.startswith(("PYTEST_", "AGENT_TEST_")) or key in ("COLUMNS", "LINES", "PYTHONDONTWRITEBYTECODE"):
         base.pop(key, None)
-for label, extra, expected in [("clean", {}, "unset:unset"), ("sized", {"COLUMNS": "123", "LINES": "45"}, "123:45")]:
+leak = {
+    "AGENT_KIT_HOME": "/nonexistent/agent-kit",
+    "AGENT_KIT_SOURCE": "/nonexistent/source",
+    "AGENT_KIT_RELEASE": "/nonexistent/release",
+    "AGENT_KIT_BIN_DIR": "/nonexistent/bin",
+    "AGENT_KIT_PYTHON": "/nonexistent/python",
+    "AGENT_KIT_LIB": "/nonexistent/lib",
+    "AGENT_KIT_LIB_DIR": "/nonexistent/lib-dir",
+    "AGENT_KIT_SHARE": "/nonexistent/share",
+    "AGENT_KIT_UV": "/nonexistent/uv",
+}
+for label, extra, expected in [("clean", {}, "unset:unset"), ("sized", {"COLUMNS": "123", "LINES": "45"}, "123:45"), ("leak", leak, "unset:unset")]:
     out = os.path.join(root, "env-" + label)
     env = dict(base, AGENT_TEST_SUITES="envcheck\tOUT='%s' bash '%s'" % (out, script), TMPDIR=root, **extra)
     subprocess.check_call(["bash", "test/all.sh", "envcheck"], env=env, stdout=subprocess.DEVNULL)
@@ -213,14 +225,21 @@ PY
 ur="$t/unitrepo"
 mkdir -p "$ur/test" "$ur/agentkit/tests"
 cp test/unit.sh "$ur/test/unit.sh"
+cp test/quiet.sh "$ur/test/quiet.sh"
 : >"$ur/agentkit/__init__.py"; : >"$ur/agentkit/tests/__init__.py"
 printf 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n' >"$ur/agentkit/tests/test_ok.py"
+printf 'import os, unittest\nNAMES = "AGENT_KIT_HOME AGENT_KIT_SOURCE AGENT_KIT_RELEASE AGENT_KIT_BIN_DIR AGENT_KIT_PYTHON AGENT_KIT_LIB AGENT_KIT_LIB_DIR AGENT_KIT_SHARE AGENT_KIT_UV".split()\nclass E(unittest.TestCase):\n    def test_scrubbed(self):\n        self.assertEqual([k for k in NAMES if k in os.environ], [])\n' >"$ur/agentkit/tests/test_env.py"
 AGENT_TEST_SUITES="unit${tab}bash '$ur/test/unit.sh'" bash test/all.sh >"$t/unit-ok" || fail 'unit runner green case'
+env AGENT_KIT_HOME="$t/leak/agent-kit" AGENT_KIT_SOURCE=/nonexistent AGENT_KIT_RELEASE="$t/leak/release" AGENT_KIT_BIN_DIR="$t/leak/bin" AGENT_KIT_PYTHON=/nonexistent/python AGENT_KIT_LIB="$t/leak/lib" AGENT_KIT_SHARE="$t/leak/share" AGENT_KIT_UV=/nonexistent/uv bash "$ur/test/unit.sh" >"$t/unit-leak" 2>&1 || { cat "$t/unit-leak"; fail 'install env leaked into unit runner'; }
 printf 'import unittest\nclass F(unittest.TestCase):\n    def test_bad(self): self.fail("deliberate-unit-failure")\n' >"$ur/agentkit/tests/test_bad.py"
 status=0
 AGENT_TEST_SUITES="unit${tab}bash '$ur/test/unit.sh'" bash test/all.sh >"$t/unit-bad" || status=$?
 [ "$status" = 1 ] && grep -q '^FAIL unit exit ' "$t/unit-bad" && grep -q '^RED: unit$' "$t/unit-bad" && grep -q deliberate-unit-failure "$t/unit-bad" || fail 'failing unit test must turn all.sh red'
 find "$t" -type d -name 'agent-tests.*' -prune -exec rm -rf {} \;
+# Regression: the pytest conftest clears installed-wrapper variables for an install-sensitive case.
+py=python3; [ -x .venv/bin/python ] && py=.venv/bin/python
+env AGENT_KIT_HOME="$t/leak/agent-kit" AGENT_KIT_SOURCE=/nonexistent AGENT_KIT_RELEASE="$t/leak/release" AGENT_KIT_BIN_DIR="$t/leak/bin" AGENT_KIT_PYTHON=/nonexistent/python AGENT_KIT_LIB="$t/leak/lib" AGENT_KIT_LIB_DIR="$t/leak/lib-dir" AGENT_KIT_SHARE="$t/leak/share" AGENT_KIT_UV=/nonexistent/uv \
+    "$py" -m pytest -q -p no:cacheprovider agentkit/tests/test_release_install.py -k rollback_switches >"$t/pytest-leak" 2>&1 || { cat "$t/pytest-leak"; fail 'install env leaked into pytest'; }
 python3 agentkit/tests/test_suites.py list | grep -q '^unit	bash test/unit.sh$' \
     && python3 agentkit/tests/test_suites.py list | grep -q '^contract	bash test/contract.sh$' \
     || fail 'unit/contract suites registered in test_suites.py'

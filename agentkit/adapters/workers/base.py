@@ -6,6 +6,9 @@ main() runs the steps in a fixed order; an adapter overrides only the hooks that
 Exit codes: 2 usage / bad flag, 3 not in agents.allowed or a build/logs write failed, 75 run refused by agent-run
 (nothing written), 124 wall-clock kill and any other worker status pass through unchanged.
 """
+
+from __future__ import annotations
+
 import os
 import re
 import sys

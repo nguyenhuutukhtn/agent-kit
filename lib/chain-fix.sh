@@ -23,6 +23,12 @@ cap_continue() {
     echo "Worker hit its cap (exit 124) with a changed tree; continuing to Verify" >> "$LOG"
     CAP_CONTINUED=1
 }
+# One question-state call per poll; prints shell-safe assignments read by eval.
+poll_question_state() {
+    local out
+    out=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID" --shell) || out="QS_UNANSWERED=0; QS_QUESTION=''; QS_ASK_MTIME=0; QS_ANSWER_MTIME=0; QS_INBOX_LINES=0"
+    eval "$out"
+}
 # Run a coder command JSON file with HELD question monitoring and post-exit answer resume.
 run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 = edge (optional), $4 = clear_stale_ask (1|0)
     local cmd_json=$1 phase_name=$2 stage_edge=${3:-__NULL__} clear_ask=${4:-0}
@@ -40,43 +46,34 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
         local is_held=0
         while kill -0 "$CODER_PID" 2>/dev/null; do
             if [[ $is_held == 1 || -e "$ROOT/build/logs/$ID.ask" ]]; then
-                local qinfo q_unans q_text
-                qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"unanswered":false}'
-                q_unans=$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$qinfo")
-                if [[ $q_unans == 1 && $is_held == 0 ]]; then
-                    q_text=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("question") or "")' "$qinfo")
+                poll_question_state
+                if [[ $QS_UNANSWERED == 1 && $is_held == 0 ]]; then
                     is_held=1
-                    p_stage code held --edge question --question "$q_text" --state held
-                    python3 "$LIB/chain_registry.py" phase "$ID" held "$q_text" || true
-                elif [[ $q_unans == 0 && $is_held == 1 ]]; then
+                    p_stage code held --edge question --question "$QS_QUESTION" --state held
+                    python3 "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
+                elif [[ $QS_UNANSWERED == 0 && $is_held == 1 ]]; then
                     is_held=0
                     p_stage code running --edge resumed-answer --question __NULL__ --state running
                     python3 "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
                 fi
             fi
-            sleep "$POLL_S"
+            if [[ $is_held == 1 ]]; then sleep "$HELD_POLL_S"; else sleep "$POLL_S"; fi
         done
         wait "$CODER_PID"; CODER_EXIT=$?; CODER_PID=
         if [[ $is_held == 1 || -e "$ROOT/build/logs/$ID.ask" ]]; then
-            local qinfo q_unans q_text wait_inbox wait_ask_mtime
-            qinfo=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || qinfo='{"unanswered":false}'
-            q_unans=$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$qinfo")
-            if [[ $q_unans == 1 ]]; then
-                q_text=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("question") or "")' "$qinfo")
-                wait_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$qinfo")
-                wait_ask_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("ask_mtime") or 0)' "$qinfo")
+            local wait_inbox wait_ask_mtime
+            poll_question_state
+            if [[ $QS_UNANSWERED == 1 ]]; then
+                wait_inbox=$QS_INBOX_LINES
+                wait_ask_mtime=$QS_ASK_MTIME
                 if [[ $is_held == 0 ]]; then
-                    p_stage code held --edge question --question "$q_text" --state held
-                    python3 "$LIB/chain_registry.py" phase "$ID" held "$q_text" || true
+                    p_stage code held --edge question --question "$QS_QUESTION" --state held
+                    python3 "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
                 fi
                 while true; do
-                    sleep "$POLL_S"
-                    local cur_q cur_unans cur_inbox cur_ans_mtime
-                    cur_q=$(python3 "$LIB/pipeline.py" question-state "$ROOT" "$ID") || cur_q='{"unanswered":false}'
-                    cur_unans=$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("unanswered") else "0")' "$cur_q")
-                    cur_inbox=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("inbox_lines") or 0)' "$cur_q")
-                    cur_ans_mtime=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("answer_mtime") or 0)' "$cur_q")
-                    if [[ $cur_unans == 0 || $cur_inbox -gt $wait_inbox ]] || [[ $cur_ans_mtime -ge $wait_ask_mtime && $cur_ans_mtime -gt 0 ]]; then
+                    sleep "$HELD_POLL_S"
+                    poll_question_state
+                    if [[ $QS_UNANSWERED == 0 || $QS_INBOX_LINES -gt $wait_inbox ]] || [[ $QS_ANSWER_MTIME -ge $wait_ask_mtime && $QS_ANSWER_MTIME -gt 0 ]]; then
                         break
                     fi
                 done

@@ -1,5 +1,7 @@
 """Account directories, per-account environment, quota/model selection for the agy adapter."""
 
+from __future__ import annotations
+
 import os
 import re
 import signal
@@ -228,7 +230,7 @@ class Accounts:
             self.cfg.err(f"agent-agy: model list unavailable (account {state.chosen}); skipping model check")
         return 0, state.chosen
 
-    def _consider_account(self, state: "_PickState", name: str) -> None:
+    def _consider_account(self, state: _PickState, name: str) -> None:
         if not self.ready(name):
             state.diag.append(f"{name}: not logged in (run agent-agy --account-add {name})")
             return
@@ -269,7 +271,7 @@ class Accounts:
             return None, False
         return raw, exhausted
 
-    def _rank(self, state: "_PickState", name: str, confirmed: int, metrics: tuple[str, str]) -> None:
+    def _rank(self, state: _PickState, name: str, confirmed: int, metrics: tuple[str, str]) -> None:
         reset, five = metrics
         tier = _tier(name, confirmed, state.jail_available)
         if state.chosen == "" or _better(tier, reset, five, name, state):
@@ -279,7 +281,7 @@ class Accounts:
             state.best_five = five
             state.best_confirmed = confirmed
 
-    def _pick_failed(self, state: "_PickState", model: str) -> tuple[int, str]:
+    def _pick_failed(self, state: _PickState, model: str) -> tuple[int, str]:
         if state.ready_n > 0 and state.not_offered_n == state.ready_n:
             self.cfg.err(f"agent-agy: model {model} not offered by any logged-in account")
             return 2, ""

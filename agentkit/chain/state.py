@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import json
 import os
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -676,6 +677,17 @@ def read_answer_text(root: str, ident: str, prev_inbox_lines: int = 0) -> str:
     return ""
 
 
+def question_state_shell(data: dict[str, Any]) -> str:
+    lines = [
+        "QS_UNANSWERED=" + ("1" if data.get("unanswered") else "0"),
+        "QS_QUESTION=" + shlex.quote(data.get("question") or ""),
+        "QS_ASK_MTIME=" + str(data.get("ask_mtime") or 0),
+        "QS_ANSWER_MTIME=" + str(data.get("answer_mtime") or 0),
+        "QS_INBOX_LINES=" + str(data.get("inbox_lines") or 0),
+    ]
+    return "\n".join(lines) + "\n"
+
+
 __all__ = [
     'STAGES',
     'STAGES_WITH_QUALITY',
@@ -714,5 +726,6 @@ __all__ = [
     '_safe_read_text',
     '_safe_read_repo_file',
     'question_state',
+    'question_state_shell',
     'read_answer_text',
 ]

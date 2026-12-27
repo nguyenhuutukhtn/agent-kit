@@ -6,6 +6,8 @@ with denial redaction and auto-resume/switch, the ask MCP edit-only mode, and th
 worker base supplies the typed ports and helpers.
 """
 
+from __future__ import annotations
+
 import contextlib
 import json
 import os

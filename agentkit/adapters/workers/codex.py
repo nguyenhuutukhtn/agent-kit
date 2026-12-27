@@ -6,6 +6,8 @@ codex_proxy, loopback network opt-in, Gradle/Go/pnpm/Flutter/npm offline environ
 the sandbox/flags carry-over, and the usage.py codex line. The shared flow is agentkit.adapters.workers.base.
 """
 
+from __future__ import annotations
+
 import contextlib
 import os
 import re
