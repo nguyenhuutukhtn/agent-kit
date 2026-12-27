@@ -91,6 +91,75 @@ TOML
     unset GH_STATE GH_URL
 }
 
+
+# Creates a chain fixture repo with test/suite-map.txt and brief C1.
+setup_chain_repo() {
+    local name=$1
+    REPO=$(new_repo "$name")
+    mkdir -p "$REPO/test"
+    printf 'echo v-file >> %s/%s.verify # covers file.txt\n' "$T" "$name" >"$REPO/test/v-file.sh"
+    printf 'echo v-other >> %s/%s.verify # covers other.txt\n' "$T" "$name" >"$REPO/test/v-other.sh"
+    printf 'file.txt v-file\nother.txt v-other\ntest/*.sh @self\n' >"$REPO/test/suite-map.txt"
+    cat >"$REPO/.agent-kit.toml" <<TOML
+[repo]
+forge = "github"
+base_branch = "main"
+check = "echo run >> $T/$name.count; echo CHECK-OK"
+check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]
+
+[pm]
+pm_dir = "docs"
+briefs_dir = "docs/tasks"
+attribution = "none"
+TOML
+    git -C "$REPO" add .agent-kit.toml test
+    git -C "$REPO" commit -qm config
+    git -C "$REPO" push -q -u origin main
+    printf '# C1 — Chain reuse\nSize: S · Owns: `file.txt`\n\n## Output\n- Change file\n\n## Verify\n```sh\nbash test/v-file.sh\nbash test/v-other.sh\n```\n' >"$REPO/docs/tasks/C1.md"
+    (cd "$REPO" && agent-task start C1 >/dev/null 2>&1)
+}
+
+# Exports the chain test environment and installs the fake agent binaries.
+setup_chain_fake() {
+    export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts" AGENT_KIT_NO_ADDENDUM=1 AGENT_AGY_NO_MODEL_CHECK=1
+    export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_NOW=2026-11-26T11:00:00Z
+    export AGENT_CHAIN_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_REGISTER_SECONDS=5
+    export AGENT_KIT_MODELS="$T/models.toml" FAKE_T="$T"
+    printf '[routing]\ncoding_high = ["codex-terra"]\n' >"$AGENT_KIT_MODELS"
+    cat >"$FAKEBIN/chain-fake" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+case $name in
+    agent-status|agent-notify) exit 0 ;;
+    agent-route)
+        [[ ${1:-} != pick ]] || exit 1
+        printf 'fixed\n' >>"$FAKE_FIX_TOUCH"; exit 0 ;;
+esac
+id=$1; shift; prompt=
+while [[ $# -gt 0 ]]; do case $1 in --*) shift 2 ;; *) prompt=$1; shift ;; esac; done
+mkdir -p build/logs
+if [[ $id == *-review ]]; then
+    n=$(( $(cat "$FAKE_T/review.$id" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_T/review.$id"
+    set -- $FAKE_REVIEW_VERDICTS; shift $((n - 1)); v=${1:-PASS}
+    if [[ $v == FIX ]]; then printf 'session: s\nfile.txt:1 — fix it\nVERDICT: FIX\n' >"build/logs/$id.out"
+    else printf 'session: s\nVERDICT: PASS\n' >"build/logs/$id.out"; fi
+    exit 0
+fi
+printf 'coded\n' >>file.txt
+printf '# C1 report\n' >"docs/reports/$id.md"
+printf '1. Change file — file.txt:1\n' >>"docs/reports/$id.md"
+if [[ -n ${FAKE_EDIT_OUTSIDE:-} ]]; then
+    printf 'coded-outside\n' >>outside.txt
+    printf 'Outside Owns: outside.txt\n' >>"docs/reports/$id.md"
+fi
+printf '%s\n' '- Change file — file.txt:1' >"build/logs/$id.out"
+SH
+    chmod +x "$FAKEBIN/chain-fake"
+    for x in agent-agy agent-deepseek agent-route agent-status agent-notify; do ln -sf chain-fake "$FAKEBIN/$x"; done
+}
+
+if [[ ${CHECK_REUSE_LIB_ONLY:-} == 1 ]]; then return 0; fi
+
 # 1. Config default and validation for repo.check_ignore_paths.
 RCFG=$(new_repo cfg)
 cfg_def=$(cd "$RCFG" && agent-kit config repo.check_ignore_paths)
@@ -201,134 +270,133 @@ assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head1\")
 assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head2\") is None
 "' _ "$HERE" "$T/runs"
 
-# 4b. Chain: the check stage records its pass on the uncommitted tree; after commit, manual
-# check and pr reuse it; a fix round runs only the brief Verify lines.
-export AGENT_AGY_ACCOUNTS_DIR="$T/no-agy-accounts" AGENT_KIT_NO_ADDENDUM=1 AGENT_AGY_NO_MODEL_CHECK=1
-export AGENT_KIT_CACHE="$T/cache" AGENT_KIT_NOW=2026-11-26T11:00:00Z
-export AGENT_CHAIN_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_POLL_SECONDS=0.1 AGENT_CHAIN_WAIT_REGISTER_SECONDS=5
-export AGENT_KIT_MODELS="$T/models.toml" FAKE_T="$T"
-printf '[routing]\ncoding_high = ["codex-terra"]\n' >"$AGENT_KIT_MODELS"
-cat >"$FAKEBIN/chain-fake" <<'SH'
-#!/usr/bin/env bash
-name=${0##*/}
-case $name in
-    agent-status|agent-notify) exit 0 ;;
-    agent-route)
-        [[ ${1:-} != pick ]] || exit 1
-        printf 'fixed\n' >>"$FAKE_FIX_TOUCH"; exit 0 ;;
-esac
-id=$1; shift; prompt=
-while [[ $# -gt 0 ]]; do case $1 in --*) shift 2 ;; *) prompt=$1; shift ;; esac; done
-mkdir -p build/logs
-if [[ $id == *-review ]]; then
-    n=$(( $(cat "$FAKE_T/review.$id" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_T/review.$id"
-    set -- $FAKE_REVIEW_VERDICTS; shift $((n - 1)); v=${1:-PASS}
-    if [[ $v == FIX ]]; then printf 'session: s\nfile.txt:1 — fix it\nVERDICT: FIX\n' >"build/logs/$id.out"
-    else printf 'session: s\nVERDICT: PASS\n' >"build/logs/$id.out"; fi
-    exit 0
-fi
-printf 'coded\n' >>file.txt
-printf '# C1 report\n' >"docs/reports/$id.md"
-printf '1. Change file — file.txt:1\n' >>"docs/reports/$id.md"
-if [[ -n ${FAKE_EDIT_OUTSIDE:-} ]]; then
-    printf 'coded-outside\n' >>outside.txt
-    printf 'Outside Owns: outside.txt\n' >>"docs/reports/$id.md"
-fi
-printf '%s\n' '- Change file — file.txt:1' >"build/logs/$id.out"
-SH
-chmod +x "$FAKEBIN/chain-fake"
-for x in agent-agy agent-deepseek agent-route agent-status agent-notify; do ln -sf chain-fake "$FAKEBIN/$x"; done
-setup_chain_repo() {
-    local name=$1
+
+# 4c. Clean-merge reuse: a clean main merge reuses P1's pass when a, b and c all hold.
+# Creates a fixture repo with test/all.sh mapping changed paths to dry-run suites.
+setup_merge_repo() {
+    local name=$1 ignore_patterns=$2
     REPO=$(new_repo "$name")
+    printf 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n' >"$REPO/file.txt"
+    printf 'main\n' >"$REPO/other.txt"
+    printf 'main\n' >"$REPO/main.txt"
+    printf 'shared\n' >"$REPO/shared.txt"
     mkdir -p "$REPO/test"
-    printf 'echo v-file >> %s/%s.verify # covers file.txt\n' "$T" "$name" >"$REPO/test/v-file.sh"
-    printf 'echo v-other >> %s/%s.verify # covers other.txt\n' "$T" "$name" >"$REPO/test/v-other.sh"
-    printf 'file.txt v-file\nother.txt v-other\ntest/*.sh @self\n' >"$REPO/test/suite-map.txt"
+    cat >"$REPO/test/all.sh" <<'SH'
+#!/usr/bin/env bash
+# Fixture selector for dry-run suite selection in merge reuse tests.
+if [ "${AGENT_TEST_DRY:-}" != 1 ]; then echo FIXTURE-CHECK; exit 0; fi
+base=${AGENT_TASK_BASE:-}
+changed=$(git diff --name-only --no-renames "$base" 2>/dev/null)
+selected=
+all_selected=
+for path in $changed; do
+    case $path in
+        *.py|*.sh) selected="${selected:+$selected }static-full" ;;
+        file.txt) selected="${selected:+$selected }suite-file" ;;
+        other.txt) selected="${selected:+$selected }suite-other" ;;
+        main.txt) selected="${selected:+$selected }suite-file" ;;
+        both.txt) selected="${selected:+$selected }suite-shared" ;;
+        shared.txt) selected="${selected:+$selected }suite-shared" ;;
+        all.txt) all_selected=1 ;;
+    esac
+done
+if [ -n "$all_selected" ]; then echo "SELECT all (all.txt changed)"; exit 0; fi
+names=$(printf '%s\n' "$selected" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')
+names=${names% }
+[ -n "$names" ] || names=none
+count=$(printf '%s\n' "$names" | tr ' ' '\n' | grep -v '^none$' | grep -c . || true)
+echo "SELECT $count/6 suites (base ${base:0:7}): $names"
+SH
+    chmod +x "$REPO/test/all.sh"
     cat >"$REPO/.agent-kit.toml" <<TOML
 [repo]
 forge = "github"
 base_branch = "main"
 check = "echo run >> $T/$name.count; echo CHECK-OK"
-check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]
+check_ignore_paths = [$ignore_patterns]
 
 [pm]
 pm_dir = "docs"
 briefs_dir = "docs/tasks"
 attribution = "none"
 TOML
-    git -C "$REPO" add .agent-kit.toml test
-    git -C "$REPO" commit -qm config
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -qm fixture
     git -C "$REPO" push -q -u origin main
-    printf '# C1 — Chain reuse\nSize: S · Owns: `file.txt`\n\n## Output\n- Change file\n\n## Verify\n```sh\nbash test/v-file.sh\nbash test/v-other.sh\n```\n' >"$REPO/docs/tasks/C1.md"
-    (cd "$REPO" && agent-task start C1 >/dev/null 2>&1)
+    printf '# R1 — Merge reuse\n\n## Goal\nG\n\n## Acceptance\nA\n' >"$REPO/docs/tasks/R1.md"
+    (cd "$REPO" && agent-task start R1 >/dev/null 2>&1)
 }
-setup_chain_repo chainreuse
-export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain1.out" 2>&1); c1=$?
-git -C "$REPO" add -A && git -C "$REPO" commit -qm coded
-chain_head=$(git -C "$REPO" rev-parse --short HEAD)
-(cd "$REPO" && agent-task check C1 >"$T/chain1.check" 2>&1); c2=$?
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/chain1b.out" 2>&1); c4=$?
-(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chain1.pr"); c3=$?
-result "chain check pass is reused by manual check and pr after commit" test "$c1|$c2|$c3|$(cnt "$T/chainreuse.count")|$(reused "$T/chain1.check")|$(reused "$T/chain1.pr")" = "0|0|0|1|1|1"
-result "chain check stage reuses the HEAD record" test "$c4|$(grep -c "^check reused ($(git -C "$REPO" rev-parse --short HEAD~1), " "$REPO/build/logs/C1.chain.md")" = "0|1"
 
-setup_chain_repo chainfix
-rm -f "$T/review.C1-review"
-export FAKE_REVIEW_VERDICTS='FIX PASS' FAKE_FIX_TOUCH="$REPO/file.txt"
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain2.out" 2>&1); f1=$?
-fx="$(grep -c "^v-file$" "$T/chainfix.verify")|$(grep -c "^v-other$" "$T/chainfix.verify")"
-result "fix round reruns the Verify line covering the changed file, reuses the other; full check once" test "$f1|$fx|$(cnt "$T/chainfix.count")" = "0|2|1|1"
-unset FAKE_REVIEW_VERDICTS FAKE_FIX_TOUCH
+# Creates P1 (a task commit with a passing check) in a merge-reuse fixture repo.
+prepare_merge_case() {
+    local name=$1 task_changes=$2 ignore_patterns=$3 check_status
+    setup_merge_repo "$name" "$ignore_patterns"
+    (cd "$REPO" && eval "$task_changes")
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -qm task-work
+    check_status=0
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1) || check_status=$?
+    P1_SHORT=$(git -C "$REPO" rev-parse --short HEAD)
+    return "$check_status"
+}
 
-# Outside-Owns edit after a passing check changes the tree hash: rerun --from check reruns the check, --from join re-Verifies.
-setup_chain_repo chainout
-rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/out.chain" 2>&1)
-th() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["tree_hash"])' "$AGENT_RUNS_DIR/chains/C1.entry"; }
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out0.out" 2>&1); o0=$?
-h_before=$(th); n0=$(cnt "$T/chainout.count")
-result "unchanged tree: rerun --from check reuses the check" test "$o0|$(grep -c 'check reused' "$REPO/build/logs/C1.chain.md")|$n0" = "0|1|1"
-printf 'outside\n' >"$REPO/outside.txt"
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out1.out" 2>&1); o1=$?
-result "outside-Owns edit changes the tree hash" test "$h_before" != "$(th)"
-result "outside-Owns edit: rerun --from check runs check again" test "$o1|$(cnt "$T/chainout.count")" = "0|$((n0 + 1))"
-rm -f "$T/chainout.verify"
-printf 'outside2\n' >>"$REPO/outside.txt"
-(cd "$REPO" && agent-chain --rerun C1 --from join >"$T/out2.out" 2>&1)
-result "outside-Owns edit: rerun --from join re-runs Verify" test -s "$T/chainout.verify"
-# Deleting a clean tracked outside-Owns file also changes the hash and reruns the check.
-git -C "$REPO" add outside.txt && git -C "$REPO" commit -qm tracked-outside
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out3.out" 2>&1)
-h_tracked=$(th); n1=$(cnt "$T/chainout.count")
-rm -f "$REPO/outside.txt"
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/out4.out" 2>&1); o4=$?
-result "outside-Owns tracked deletion changes the tree hash" test "$h_tracked" != "$(th)"
-result "outside-Owns tracked deletion: rerun --from check runs check again" test "$o4|$(cnt "$T/chainout.count")" = "0|$((n1 + 1))"
-unset FAKE_REVIEW_VERDICTS
+# Advances origin/main with the given change, then merges it into task/R1 (extra adds a merge-only file).
+advance_main_and_merge() {
+    local main_changes=$1 merge_mode=${2:-plain}
+    git -C "$REPO" checkout -q main
+    (cd "$REPO" && eval "$main_changes")
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -qm main-work
+    git -C "$REPO" push -q origin main
+    git -C "$REPO" checkout -q task/R1
+    if [[ $merge_mode == extra ]]; then
+        git -C "$REPO" merge -q --no-ff --no-commit origin/main
+        printf 'extra\n' >"$REPO/extra.txt"
+        git -C "$REPO" add extra.txt
+        git -C "$REPO" commit -qm merge-extra
+    else
+        git -C "$REPO" merge -q --no-ff --no-edit -m merge-main origin/main
+    fi
+}
 
-# build/ is excluded from the hash even when it is not gitignored.
-setup_chain_repo chainbuild
-: >"$REPO/.gitignore"; git -C "$REPO" add .gitignore; git -C "$REPO" commit -qm unignore-build
-rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/outb.chain" 2>&1)
-hb=$(th); mkdir -p "$REPO/build/other"; printf 'x\n' >"$REPO/build/other/x.txt"; printf 'y\n' >"$REPO/build/logs/unrelated.txt"
-(cd "$REPO" && agent-chain --rerun C1 --from check >"$T/outb1.out" 2>&1); ob=$?
-result "change under build/ (not ignored) keeps the tree hash and reuses the check" test "$ob|$hb|$(grep -c 'check reused' "$REPO/build/logs/C1.chain.md")" = "0|$(th)|1"
-unset FAKE_REVIEW_VERDICTS
+MERGE_IGNORE='"docs/STATUS.md", "docs/tasks/*", "docs/reports/*"'
 
-# Chain Verify PASS of the repo.typecheck command (bin/agent-chain path) records typecheck reuse.
-setup_chain_repo chaintc
-sed -i 's|^base_branch = "main"$|base_branch = "main"\ntypecheck = "echo CVTC"|' "$REPO/.agent-kit.toml"
-printf '# C1 — Chain typecheck\nSize: S · Owns: `file.txt`\n\n## Output\n- Change file\n\n## Verify\n```sh\necho CVTC\n```\n' >"$REPO/docs/tasks/C1.md"
-git -C "$REPO" add .agent-kit.toml && git -C "$REPO" commit -qm typecheck
-export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chain3.out" 2>&1); t1=$?
-(cd "$REPO" && agent-task check C1 --force >"$T/chain3.check" 2>&1)
-result "chain Verify PASS of repo.typecheck is reused by agent-task check (no --verbose)" test "$t1|$(grep -c 'typecheck ok (reused)' "$T/chain3.check")" = "0|1"
-unset FAKE_REVIEW_VERDICTS
+prepare_merge_case mergeok 'printf "task\n" >> file.txt; printf "task py\n" > task.py' "$MERGE_IGNORE"; mergeok_prepare=$?
+mergeok_p1=$P1_SHORT
+advance_main_and_merge 'printf "main\n" >> other.txt; printf "main py\n" > main.py'
+(cd "$REPO" && agent-task check R1 >"$T/mergeok.out" 2>&1); mergeok_check=$?
+mergeok_records=$(ls "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check" | wc -l | tr -d ' ')
+result "clean merge reuses P1's pass and records HEAD when a, b, c hold" test "$mergeok_prepare|$mergeok_check|$(cnt "$T/mergeok.count")|$(grep -c "^check reused after clean merge ($mergeok_p1, [0-9-]*)$" "$T/mergeok.out")|$mergeok_records" = "0|0|1|1|2"
+(cd "$REPO" && agent-task check R1 --force >"$T/mergeok.force" 2>&1); mergeok_force=$?
+result "check --force after a clean merge reruns instead of reusing" test "$mergeok_force|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.force")" = "0|2|0"
+(cd "$REPO" && agent-task check R1 --full >"$T/mergeok.full" 2>&1); mergeok_full=$?
+result "check --full after a clean merge reruns instead of reusing" test "$mergeok_full|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.full")" = "0|3|0"
 
+prepare_merge_case mergea 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergea_prepare=$?
+advance_main_and_merge 'printf "main\n" >> other.txt' extra
+(cd "$REPO" && agent-task check R1 >"$T/mergea.out" 2>&1); mergea_check=$?
+result "clean merge not reused when condition a fails (not a pure auto-merge)" test "$mergea_prepare|$mergea_check|$(cnt "$T/mergea.count")|$(grep -c 'clean-merge reuse: no (a:' "$T/mergea.out")|$(grep -c 'check reused after clean merge' "$T/mergea.out")" = "0|0|2|1|0"
+
+prepare_merge_case mergeb 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergeb_prepare=$?
+advance_main_and_merge 'sed -i "1s/^/main-/" file.txt'
+(cd "$REPO" && agent-task check R1 >"$T/mergeb.out" 2>&1); mergeb_check=$?
+result "clean merge not reused when condition b fails (a path changed on both sides)" test "$mergeb_prepare|$mergeb_check|$(cnt "$T/mergeb.count")|$(grep -c 'clean-merge reuse: no (b:' "$T/mergeb.out")|$(grep -c 'check reused after clean merge' "$T/mergeb.out")" = "0|0|2|1|0"
+
+prepare_merge_case mergec 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergec_prepare=$?
+advance_main_and_merge 'printf "main\n" >> main.txt'
+(cd "$REPO" && agent-task check R1 >"$T/mergec.out" 2>&1); mergec_check=$?
+result "clean merge not reused when condition c fails (selected suites intersect)" test "$mergec_prepare|$mergec_check|$(cnt "$T/mergec.count")|$(grep -c 'clean-merge reuse: no (c: suites selected on both sides: suite-file' "$T/mergec.out")|$(grep -c 'check reused after clean merge' "$T/mergec.out")" = "0|0|2|1|0"
+
+prepare_merge_case mergeall 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergeall_prepare=$?
+advance_main_and_merge 'printf "main\n" >> all.txt'
+(cd "$REPO" && agent-task check R1 >"$T/mergeall.out" 2>&1); mergeall_check=$?
+result "clean merge not reused when condition c fails (SELECT all on main side)" test "$mergeall_prepare|$mergeall_check|$(cnt "$T/mergeall.count")|$(grep -c 'clean-merge reuse: no (c: SELECT all on the main side)' "$T/mergeall.out")|$(grep -c 'check reused after clean merge' "$T/mergeall.out")" = "0|0|2|1|0"
+
+prepare_merge_case mergealltask 'printf "all\n" >> all.txt' "$MERGE_IGNORE"; mergealltask_prepare=$?
+advance_main_and_merge 'printf "main\n" >> other.txt'
+(cd "$REPO" && agent-task check R1 >"$T/mergealltask.out" 2>&1); mergealltask_check=$?
+result "clean merge not reused when condition c fails (SELECT all on task side)" test "$mergealltask_prepare|$mergealltask_check|$(cnt "$T/mergealltask.count")|$(grep -c 'clean-merge reuse: no (c: SELECT all on the task side)' "$T/mergealltask.out")|$(grep -c 'check reused after clean merge' "$T/mergealltask.out")" = "0|0|2|1|0"
+setup_chain_fake
 # 5. Workspace mode: pr skips check and allows dirty ignored tracked/untracked files without committing them.
 WS="$T/ws"
 mkdir -p "$WS/repos" "$WS/docs/tasks"
@@ -428,30 +496,5 @@ printf 'ignored\n' >"$REPO/ignored.out"
 (cd "$REPO" && agent-task check C1 >"$T/chainmanual.c4" 2>&1); m4=$?
 result "gitignored file edit keeps the tree hash and reuses the check" test "$m4|$(reused "$T/chainmanual.c4")|$(cnt "$T/chainmanual.count")" = "0|1|$mcount2"
 unset FAKE_REVIEW_VERDICTS
-
-# 5. check/pr from the main checkout use the task's worktree; no worktree keeps the refusal.
-setup_check_repo wtmain "echo run >> $T/wtmain.count; echo CHECK-OK"
-git -C "$REPO" checkout -q main
-git -C "$REPO" worktree add -q "$T/wtmain-R1" task/R1
-(cd "$REPO" && agent-task check R1 >"$T/wtmain.o1" 2>&1); w1=$?
-result "check from the main checkout runs in the task worktree" test "$w1|$(cnt "$T/wtmain.count")|$(git -C "$REPO" branch --show-current)" = "0|1|main"
-git -C "$REPO" worktree remove --force "$T/wtmain-R1"
-(cd "$REPO" && agent-task check R1 >"$T/wtmain.o2" 2>&1); w2=$?
-result "check from the main checkout without a worktree still refuses" test "$w2|$(grep -c 'refusing: must be on' "$T/wtmain.o2")" = "1|1"
-
-# 6. check --detach through the CLI: from the main checkout, --base, --pr, and refusal without a worktree.
-detach_state() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/checks/R1.json" 2>/dev/null; }
-detach_wait() { local i; for i in $(seq 1 150); do [[ $(detach_state) == running || -z $(detach_state) ]] || return 0; sleep 0.2; done; return 1; }
-setup_check_repo detach "echo run >> $T/detach.count; echo CHECK-OK"
-git -C "$REPO" checkout -q main
-(cd "$REPO" && agent-task check R1 --detach --base main >"$T/detach.o0" 2>&1); d0=$?
-result "check --detach without a worktree refuses at once" test "$d0|$(grep -c 'refusing: must be on' "$T/detach.o0")|$(detach_state)" = "1|1|"
-git -C "$REPO" worktree add -q "$T/detach-R1" task/R1
-: >"$GH_LOG"
-(cd "$REPO" && agent-task check R1 --detach --pr --base main >"$T/detach.o1" 2>&1); d1=$?
-detach_wait
-result "check --detach --pr --base from the main checkout passes in the worktree" test "$d1|$(detach_state)|$(cnt "$T/detach.count")|$(grep -c '^pr ' "$GH_LOG")" = "0|pass|1|$(grep -c '^pr ' "$GH_LOG")" -a "$(grep -c '^pr ' "$GH_LOG")" -ge 1
-result "check --detach log lives in the task worktree" test -s "$T/detach-R1/build/logs/R1.detach.txt"
-git -C "$REPO" worktree remove --force "$T/detach-R1"
 
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse"; else exit 1; fi

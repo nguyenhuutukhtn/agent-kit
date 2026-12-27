@@ -112,6 +112,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("codex-proxy", "bash test/codex-proxy.sh"),
     ("codex-loopback", "bash test/codex-loopback.sh"),
     ("check-reuse", "bash test/check-reuse.sh"),
+    ("check-reuse-2", "bash test/check-reuse-2.sh"),
     ("check-scope", "bash test/check-scope.sh"),
     ("all-selftest", "bash test/all-selftest.sh"),
 )

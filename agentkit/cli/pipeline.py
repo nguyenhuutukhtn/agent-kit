@@ -409,7 +409,11 @@ def _cmd_check_key(argv: list[str]) -> int:
     cwd, check_cmd = argv[1], argv[2]
     patterns = [line for line in (argv[3] if len(argv) > 3 else "").splitlines() if line]
     try:
-        print(check_content_key(cwd, check_cmd, patterns, argv[4] if len(argv) > 4 else ""))
+        print(check_content_key(
+            cwd, check_cmd, patterns,
+            argv[4] if len(argv) > 4 else "",
+            argv[5] if len(argv) > 5 else "",
+        ))
     except (OSError, subprocess.CalledProcessError):
         return 1
     return 0
