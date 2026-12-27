@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import datetime
 import os
 import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from typing import Any, cast
 
 from agentkit.chain import state
@@ -33,7 +37,36 @@ STAGE_STATUS: dict[str, str] = {
     "starved": "fail",
     "died": "fail",
 }
-_unsupported_printed = False
+
+
+@dataclass
+class _Guard:
+    is_current: Callable[[], bool] | None = None
+    pipeline_lock: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+
+
+_GUARD: contextvars.ContextVar[_Guard | None] = contextvars.ContextVar("gate_report_guard", default=None)
+
+
+@contextlib.contextmanager
+def report_guard(
+    *,
+    is_current: Callable[[], bool] | None = None,
+    pipeline_lock: Callable[[], contextlib.AbstractContextManager[None]] | None = None,
+) -> Generator[None]:
+    """Install the current report guard for the wrapped block."""
+    token = _GUARD.set(_Guard(is_current=is_current, pipeline_lock=pipeline_lock))
+    try:
+        yield
+    finally:
+        _GUARD.reset(token)
+
+
+def _is_current() -> bool:
+    guard = _GUARD.get()
+    if guard is None or guard.is_current is None:
+        return True
+    return bool(guard.is_current())
 
 
 class ReportError(RuntimeError):
@@ -57,7 +90,7 @@ def render_block(rec: Record) -> str:
     state_name = str(rec.get("state") or "queued")
     label = STATE_LABELS.get(state_name, state_name.upper())
     sha = str(rec.get("sha") or "")[:8]
-    tree = str(rec.get("tree_key") or rec.get("key") or "")[:8]
+    tree = str(rec.get("tree") or rec.get("tree_key") or rec.get("key") or "")[:8]
     stamp = str(rec.get("ended") or rec.get("started") or rec.get("enqueued") or _now_iso())
     log = str(rec.get("log") or "-")
     lines = [f"Full gate: {label} {sha} {tree} {stamp} {_duration_text(rec.get('duration'))} {log}"]
@@ -164,33 +197,34 @@ def _repo_config(cwd: str) -> dict[str, str]:
     return values
 
 
-def _report_pr(rec: Record) -> None:
-    global _unsupported_printed
-    ident = str(rec.get("id") or rec.get("ID") or "")
-    if not ident:
-        return
-    cwd = _cwd_for(rec)
-    config = _repo_config(cwd)
-    forge = config.get("repo.forge") or "github"
-    if forge != "github":
-        if not _unsupported_printed:
-            print("forge unsupported", file=sys.stderr)
-            _unsupported_printed = True
-        rec["pr"] = "none"
-        return
-    prefix = config.get("repo.branch_prefix") or "task/"
-    branch = f"{prefix}{ident}"
+def _resolve_tree(cwd: str, sha: str) -> str:
+    if not sha:
+        return ""
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", f"{sha}^{{tree}}"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def read_pr_body(cwd: str, branch: str) -> str | None:
+    """Return the PR body for branch, or None when no PR exists."""
     read = _run_adapter_bytes(cwd, 'source "$1/forge-github.sh"; forge_pr_body "$2"', branch)
     if read.returncode != 0:
         stderr = read.stderr.decode("utf-8", "replace")
         if "no pull requests found" in stderr.lower():
-            rec["pr"] = "none"
-            return
+            return None
         raise ReportError(f"forge_pr_body failed: {stderr.strip() or read.returncode}")
-    body = read.stdout.decode("utf-8", "surrogateescape")
-    url = _run_adapter(cwd, 'source "$1/forge-github.sh"; forge_pr_url "$2"', branch)
-    rec["pr"] = url.stdout.strip() if url.returncode == 0 and url.stdout.strip() else branch
-    new_body = apply_block(body, render_block(rec))
+    return read.stdout.decode("utf-8", "surrogateescape")
+
+
+def _edit_pr_body(cwd: str, branch: str, new_body: str) -> None:
     fd, path = tempfile.mkstemp(prefix=".gate-body-", suffix=".md")
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -207,6 +241,35 @@ def _report_pr(rec: Record) -> None:
     finally:
         if os.path.exists(path):
             os.unlink(path)
+
+
+def _report_pr(rec: Record) -> None:
+    if not _is_current():
+        return
+    ident = str(rec.get("id") or rec.get("ID") or "")
+    if not ident:
+        return
+    cwd = _cwd_for(rec)
+    config = _repo_config(cwd)
+    forge = config.get("repo.forge") or "github"
+    if forge != "github":
+        rec["pr"] = "none"
+        raise ReportError("forge unsupported")
+    if not rec.get("tree") and rec.get("sha"):
+        rec["tree"] = _resolve_tree(cwd, str(rec["sha"])) or rec.get("tree")
+    prefix = config.get("repo.branch_prefix") or "task/"
+    branch = f"{prefix}{ident}"
+    body = read_pr_body(cwd, branch)
+    if body is None:
+        rec["pr"] = "none"
+        return
+    url = _run_adapter(cwd, 'source "$1/forge-github.sh"; forge_pr_url "$2"', branch)
+    pr_value = url.stdout.strip() if url.returncode == 0 and url.stdout.strip() else branch
+    new_body = apply_block(body, render_block(rec))
+    if not _is_current():
+        return
+    rec["pr"] = pr_value
+    _edit_pr_body(cwd, branch, new_body)
 
 
 def _report_pipeline(rec: Record) -> None:
@@ -240,10 +303,20 @@ def report_pipeline(rec: Record) -> Record:
     return rec
 
 
+def _guarded_pipeline(rec: Record) -> None:
+    guard = _GUARD.get()
+    lock_factory = guard.pipeline_lock if guard is not None else None
+    cm = lock_factory() if lock_factory is not None else contextlib.nullcontext()
+    with cm:
+        if not _is_current():
+            return
+        _report_pipeline(rec)
+
+
 def report(rec: Record) -> Record:
     errors: list[str] = []
     rec["report_error"] = None
-    for step in (_report_pipeline, _report_pr):
+    for step in (_guarded_pipeline, _report_pr):
         try:
             step(rec)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

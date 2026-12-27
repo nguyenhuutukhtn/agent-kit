@@ -18,7 +18,9 @@ of the clean tree. A job for the same key is deduplicated in the queue.
 
 Queue state and records live under `${AGENT_RUNS_DIR:-~/.agent-runs}/test-gate/` (host-wide, shared by all
 repos). If no worker holds `test-gate/worker.lock`, `gate` spawns a detached worker. The worker takes jobs
-FIFO and exits when no queued job remains.
+FIFO and exits when no queued job remains. Before exiting, the worker stops its pending reporter, re-checks
+the queue, releases `worker.lock`, and re-checks the queue once more (re-acquiring `worker.lock` if needed)
+so a job enqueued during shutdown is never left `queued` with no worker alive.
 
 Before starting a job the worker requires host idle: the `heavy` hostlock is free, there is no live
 non-`selftest` ticket in `locks/heavy.queue/`, and the 1-minute load average is at most `0.5 * CPU count`
@@ -48,6 +50,7 @@ Each key has one JSON sidecar `test-gate/<key>.json`:
 | `repo` | job repo git common dir (never the temporary worktree) |
 | `worktree` | original repo worktree used for the log |
 | `sha` | HEAD commit the job runs at |
+| `tree` | git tree hash of `sha` (`git rev-parse <sha>^{tree}`); first 8 chars appear as `<tree8>` |
 | `base` / `base_branch` | merge-base sha with `origin/<base_branch>` and the base branch name |
 | `key` / `tree_key` | queue key (check-key with the full-run command) |
 | `check_key` | reuse key for plain `repo.check` (same base and tree) |
@@ -69,7 +72,9 @@ Each key has one JSON sidecar `test-gate/<key>.json`:
 
 Every state change (`queued`, `running`, `pass`, `fail`, `starved`, `died`) updates the PR body block
 for the task branch (`<repo.branch_prefix><ID>`, default `task/<ID>`) and the `full-gate` pipeline stage
-for the task ID.
+for the task ID. Reporting is serialized per task and newest wins: when a newer tree is enqueued for a
+task, an older job finishing later keeps its own record result without replacing the newer job's PR block
+or `full-gate` stage.
 
 The PR block is delimited by `<!-- agent-kit:full-gate -->` and `<!-- /agent-kit:full-gate -->` and is
 replaced in place on every update; a PR body without the block gets it appended once and all other body
@@ -81,12 +86,14 @@ Full gate: PENDING|RUNNING|GREEN|RED|STARVED|DIED <sha8> <tree8> <ISO date> <dur
 <!-- /agent-kit:full-gate -->
 ```
 
-A `RED` block lists up to 10 failing test/suite names from `failing`, one per line, followed by
-`... +N more` when more exist. A `RED` or `DIED` report with no parsed failing names shows
-`(no failing names: <reason>)`. The PR is updated through `lib/forge-github.sh`; when
-`repo.forge` is not `github` the report prints `forge unsupported` once, and when the task branch has no
-PR it is skipped quietly with `pr: none`. Reporting failures (gh down, no auth) never change the gate
-result and are stored in `report_error`.
+`<sha8>` is the first 8 chars of `sha` and `<tree8>` is the first 8 chars of the git tree hash `tree` (not
+the composite `key`). A `RED` block lists up to 10 failing test/suite names from `failing`, one per line,
+followed by `... +N more` when more exist. A `RED` or `DIED` report with no parsed failing names shows
+`(no failing names: <reason>)`. The PR is updated through `lib/forge-github.sh`; when `repo.forge` is not
+`github`, `agent-task gate` prints `forge unsupported` once on stderr for that repo, the gate record sets
+`pr: none` and `report_error: forge unsupported`, and wait/status output appends `(forge unsupported)`.
+When the task branch has no PR it is skipped quietly with `pr: none`. Reporting failures (gh down, no auth)
+never change the gate result and are stored in `report_error`.
 
 The Paseo pipeline stage `full-gate` uses the existing statuses and carries `log` and `key` fields:
 

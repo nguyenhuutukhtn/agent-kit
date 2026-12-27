@@ -507,40 +507,77 @@ def finish(rec: Record, attempt: Attempt, elapsed: float) -> None:
     core.report_record(key, saved)
 
 
+def _start_reporter(
+    pending_events: dict[tuple[str, object], threading.Event],
+    pending_lock: threading.Lock,
+) -> tuple[threading.Event, threading.Thread]:
+    stop = threading.Event()
+    reporter = threading.Thread(
+        target=_pending_loop,
+        args=(stop, pending_events, pending_lock),
+        name="gate-pending-reporter",
+        daemon=True,
+    )
+    reporter.start()
+    return stop, reporter
+
+
+def release_worker_lock(lock_fd: int) -> None:
+    """Close the worker lock file descriptor."""
+    os.close(lock_fd)
+
+
+def _run_queued_job(
+    queued: Record,
+    pending_events: dict[tuple[str, object], threading.Event],
+    pending_lock: threading.Lock,
+) -> None:
+    report_pending(queued, pending_events, pending_lock, wait=True)
+    wait_for_idle()
+    if not is_idle_now():
+        return
+    rec = claim(queued)
+    if rec is None:
+        return
+    begin = time.monotonic()
+    try:
+        attempt = execute(rec)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        finish_error(rec, str(exc), time.monotonic() - begin)
+        return
+    finish(rec, attempt, time.monotonic() - begin)
+
+
 def worker_main() -> int:
+    """Run the worker loop until the queue stays empty while unlocked."""
     lock = acquire_worker_lock()
     if lock is None:
         return 0
     pending_events: dict[tuple[str, object], threading.Event] = {}
     pending_lock = threading.Lock()
-    stop_pending = threading.Event()
-    reporter = threading.Thread(
-        target=_pending_loop,
-        args=(stop_pending, pending_events, pending_lock),
-        name="gate-pending-reporter",
-        daemon=True,
-    )
-    reporter.start()
+    stop_pending, reporter = _start_reporter(pending_events, pending_lock)
     try:
         while True:
             queued = next_queued()
-            if queued is None:
+            if queued is not None:
+                _run_queued_job(queued, pending_events, pending_lock)
+                continue
+            stop_pending.set()
+            reporter.join(timeout=35.0)
+            if next_queued() is not None:
+                stop_pending, reporter = _start_reporter(pending_events, pending_lock)
+                continue
+            release_worker_lock(lock)
+            lock = None
+            if next_queued() is None:
                 return 0
-            report_pending(queued, pending_events, pending_lock, wait=True)
-            wait_for_idle()
-            if not is_idle_now():
-                continue
-            rec = claim(queued)
-            if rec is None:
-                continue
-            begin = time.monotonic()
-            try:
-                attempt = execute(rec)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                finish_error(rec, str(exc), time.monotonic() - begin)
-                continue
-            finish(rec, attempt, time.monotonic() - begin)
+            lock = acquire_worker_lock()
+            if lock is None:
+                return 0
+            stop_pending, reporter = _start_reporter(pending_events, pending_lock)
     finally:
         stop_pending.set()
-        reporter.join(timeout=35.0)
-        os.close(lock)
+        if reporter.is_alive():
+            reporter.join(timeout=35.0)
+        if lock is not None:
+            release_worker_lock(lock)
