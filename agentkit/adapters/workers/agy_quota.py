@@ -1,5 +1,7 @@
 """Quota/model parsing and cache helpers for the agy worker adapter."""
 
+from __future__ import annotations
+
 import contextlib
 import json
 import os

@@ -5,7 +5,7 @@
 # Never prints, never blocks, never returns a decision, always exits 0. Errors -> hook-errors.log.
 RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 mkdir -p "$RUNS" 2>/dev/null
-{ python3 -c '
+{ . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/lib/python.sh"; "$AGENT_KIT_PYTHON" -c '
 import datetime, json, os, select, sys, time
 runs = sys.argv[1]
 def now(): return datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")

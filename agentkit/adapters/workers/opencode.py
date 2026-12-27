@@ -6,6 +6,8 @@ registry addendum (coding/qc only), merge-base diff files (single repo and works
 and its JSONL report parser. The shared flow is agentkit.adapters.workers.base.
 """
 
+from __future__ import annotations
+
 import contextlib
 import hashlib
 import json
