@@ -280,6 +280,7 @@ def admit(args):
         record['reviewer'] = 'none'
     if old:
         record['review_attempts'] = old.get('review_attempts', [])
+        record['timings'] = old.get('timings', [])
     write(record)
     return 0
 
