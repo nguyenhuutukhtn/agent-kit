@@ -11,7 +11,17 @@ rebase_undo() {
     REBASE_UNDO=
 }
 
+# Finish the rebase timing row: $1 = note, $2 = 1 for a zero-second skipped row.
+rebase_timing_done() {
+    local note=$1 zero=${2:-0} start=${REBASE_TIMING_START:-}
+    [[ -n $start ]] || return 0
+    REBASE_TIMING_START=
+    if [[ $zero == 1 ]]; then timing_add rebase --zero --note "$note"
+    else timing_add rebase --start "$start" --note "$note"; fi
+}
+
 rebase_fail() { # $1 = reason
+    REBASE_TIMING_NOTE=conflict
     rebase_undo
     p_stage code fail --ended now --edge rebase-conflict
     STATE="NEEDS-PM: rebase conflict: ${REBASE_FILES:-unknown} ($1; branch left as before the rebase)"
@@ -19,6 +29,7 @@ rebase_fail() { # $1 = reason
 }
 
 rebase_block() { # $1 = reason; the base cannot be checked, so the chain must not report READY
+    REBASE_TIMING_NOTE=blocked
     rebase_undo
     p_stage code fail --ended now --edge rebase-blocked
     STATE="NEEDS-PM: rebase blocked: $1"
@@ -165,14 +176,15 @@ commit_catchup_merge() { # after Verify passed
 run_rebase_stage() {
     local wd=${WORKTREE:-$ROOT} ref behind rounds=0 f
     local -a unmerged=()
-    [[ $CATCHUP_PENDING == 1 ]] && return 0
-    if merge_in_progress "$wd"; then STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
-    if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; return 0; fi
+    REBASE_TIMING_START=$(timing_now) REBASE_TIMING_NOTE=
+    if [[ $CATCHUP_PENDING == 1 ]]; then rebase_timing_done "catch-up merged" 1; return 0; fi
+    if merge_in_progress "$wd"; then REBASE_TIMING_NOTE=blocked; STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
+    if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; rebase_timing_done "off" 1; return 0; fi
     rebase_probe; rc=$?
-    [[ $rc -ne 2 ]] || return 0
+    if [[ $rc -eq 2 ]]; then rebase_timing_done "skipped (workspace)" 1; return 0; fi
     [[ $rc -eq 0 ]] || rebase_block "$REBASE_ERR"
     ref=$REBASE_REF; behind=$REBASE_BEHIND
-    [[ $behind -gt 0 ]] || return 0
+    [[ $behind -gt 0 ]] || { rebase_timing_done "up-to-date" 1; return 0; }
     echo "Rebase: $behind commit(s) behind $ref" >> "$LOG"
     REBASE_ORIG=$(git -C "$wd" rev-parse HEAD) || rebase_block 'cannot read HEAD'
     REBASE_WIP=$REBASE_ORIG
@@ -220,4 +232,5 @@ run_rebase_stage() {
     tree "$PRIVATE/coded.json" || rebase_fail 'cannot snapshot the rebased tree'
     CURRENT_TREE_HASH=$(record_stage_tree code "$PRIVATE/coded.json") || CURRENT_TREE_HASH=
     [[ $REBASE_NOTE == clean ]] || p_stage code pass --ended now --edge rebase-resolved --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    rebase_timing_done "${REBASE_NOTE:-clean}"
 }

@@ -99,6 +99,59 @@ unset CODER_HOOK
 name='held question: ticks at most every 2s, one python start per tick'
 check test "$held_rc" -eq 0; check test "$ticks" -ge 1; check test "$ticks" -le 4; check test "$starts" -eq "$ticks"; check contains build/logs/task.chain.md 'State: READY'
 fi
+if case_wanted 'chain timings table records stage wall time | chain timings rerun appends rows'; then
+reset_case; { printf '# t\nSize: M\n'; cat brief.md; } > brief.m; mv brief.m brief.md
+run_chain
+name='chain timings table records stage wall time'
+python3 - "$AGENT_RUNS_DIR/chains/task.json" build/logs/task.chain.md "$T/timings-before.json" <<'PYTIMINGS' && timings_ok=1 || timings_ok=0
+import datetime, json, re, sys
+rec = json.load(open(sys.argv[1]))
+md = open(sys.argv[2]).read()
+assert isinstance(rec.get('timings'), list) and rec['timings'], rec
+assert '## Timings' in md
+section = md.split('## Timings', 1)[1]
+table = []
+for line in section.splitlines():
+    if not line.startswith('| '):
+        continue
+    cols = [c.strip() for c in line.strip('|').split('|')]
+    if cols[0] == 'stage' or set(cols[0]) <= set('-: '):
+        continue
+    assert len(cols) == 5, cols
+    table.append((cols[0], datetime.datetime.fromisoformat(cols[1]), datetime.datetime.fromisoformat(cols[2]), float(cols[3]), cols[4]))
+assert table
+stages = {row[0] for row in table}
+for wanted in ('code', 'verify', 'test', 'review', 'join', 'check', 'rebase', 'gate'):
+    assert wanted in stages, (wanted, stages)
+for _stage, start, end, secs, _note in table:
+    assert start <= end and secs >= 0, (start, end, secs)
+assert all(table[i][1] <= table[i + 1][1] for i in range(len(table) - 1)), table
+match = re.search(r'Total wall time: ([0-9.]+)s \(([^ ]+) -> ([^)]+)\)', section)
+assert match, section
+total = float(match.group(1))
+start = datetime.datetime.fromisoformat(match.group(2))
+end = datetime.datetime.fromisoformat(match.group(3))
+assert abs(total - (end - start).total_seconds()) <= 1, (total, start, end)
+assert sorted(r['stage'] for r in rec['timings']) == sorted(row[0] for row in table)
+json.dump(rec['timings'], open(sys.argv[3], 'w'))
+PYTIMINGS
+check test "${timings_ok:-0}" -eq 1
+"$SOURCE/bin/agent-chain" --timings --json > "$T/timings.json" 2>&1; timings_cli_code=$?
+name='chain timings summary lists the chain'
+check test "$timings_cli_code" -eq 0; check contains "$T/timings.json" '"chain": "task"'; check contains "$T/timings.json" '"chain": "median"'
+"$SOURCE/bin/agent-chain" --rerun task --from check >/dev/null 2>&1; rerun_code=$?
+name='chain timings rerun appends rows'
+check test "$rerun_code" -eq 0
+python3 - "$AGENT_RUNS_DIR/chains/task.json" "$T/timings-before.json" build/logs/task.chain.md <<'PYTIMINGSRERUN' && rerun_timings_ok=1 || rerun_timings_ok=0
+import json, sys
+rec = json.load(open(sys.argv[1]))
+before = json.load(open(sys.argv[2]))
+assert len(rec['timings']) > len(before), (len(rec['timings']), len(before))
+assert rec['timings'][:len(before)] == before
+assert '## Timings' in open(sys.argv[3]).read()
+PYTIMINGSRERUN
+check test "${rerun_timings_ok:-0}" -eq 1
+fi
 if case_wanted 'chain skips tester for S low brief | chain runs tester for S high brief | chain tester flag forces S low'; then
 reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
 name='chain skips tester for S low brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tester: skipped (Size S, Risk low)'; check not_contains build/logs/task.chain.md 'Test verdict'

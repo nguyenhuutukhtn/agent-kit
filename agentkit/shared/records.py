@@ -246,6 +246,7 @@ CHAIN_FIELDS: tuple[tuple[Any, ...], ...] = (
     ("phase_detail", str | None, None),
     ("phase_started", str | None, None),
     ("ended", str | None, None),
+    ("timings", list[Any] | None, None),
 )
 
 CHECK_FIELDS: tuple[tuple[Any, ...], ...] = (

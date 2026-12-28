@@ -43,7 +43,7 @@ else
                 if [[ $PLAN_RUN_REVIEW == 1 ]]; then
                     VERDICT=none
                     [[ -f $OUT ]] && VERDICT=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT")
-                    VERDICT=${VERDICT:-none}
+                    VERDICT=${VERDICT:-none}; timing_add review --zero --note reused
                 else
                     VERDICT=skipped
                 fi
@@ -55,7 +55,7 @@ else
                 if [[ $FORCE_RETEST == 1 || -z $LAST_TEST_PASS_TREE || $LAST_TEST_PASS_TREE != "$CURRENT_TREE_HASH" ]]; then
                     RUN_TEST=1
                 else
-                    TEST_VERDICT=PASS
+                    TEST_VERDICT=PASS; timing_add test --zero --note reused
                 fi
             else
                 TEST_VERDICT=skipped
