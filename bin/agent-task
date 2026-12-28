@@ -16,7 +16,7 @@ orig_args=("$action" "$id" "$@")
 verbose=no
 comments_action=list comments_run= ci_route=no
 worktree_flag=no no_worktree=no dry_run=no bug_url=
-detach=no detach_pr=no check_force= check_full= gate_force= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since=
+detach=no detach_pr=no check_force= check_full= gate_force= base_override= close_size= close_result= close_note= close_runs= close_force= close_pm_since= pr_catch_up=no
 while [[ $# -gt 0 ]]; do
     case $1 in
         --fix|--done) [[ $comments_action == list ]] || usage; comments_action=${1#--}; shift ;;
@@ -50,6 +50,7 @@ while [[ $# -gt 0 ]]; do
         --full) check_full=yes; shift ;;
         --detach) detach=yes; shift ;;
         --pr) detach_pr=yes; shift ;;
+        --catch-up) pr_catch_up=yes; shift ;;
         --verbose) verbose=yes; shift ;;
         *) usage ;;
     esac
@@ -69,6 +70,7 @@ done
 [[ -z $check_full || $action == check ]] || { echo "agent-task: --full is only valid with check" >&2; exit 2; }
 [[ $detach == no || $action == check ]] || { echo "agent-task: --detach is only valid with check" >&2; exit 2; }
 [[ $detach_pr == no || $detach == yes ]] || { echo "agent-task: --pr is only valid with check --detach" >&2; exit 2; }
+[[ $pr_catch_up == no || $action == pr ]] || { echo "agent-task: --catch-up is only valid with pr" >&2; exit 2; }
 if [[ $action == check ]]; then check_force=$close_force; close_force=; fi
 if [[ $action == gate ]]; then gate_force=$close_force; close_force=; fi
 [[ -z $close_size$close_result$close_note$close_runs$close_force$close_pm_since || $action == close ]] || { echo "agent-task: $action does not take close flags" >&2; exit 2; }
@@ -136,7 +138,7 @@ if [[ $detach == yes ]]; then
     json() { "$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"; }
     check_json=$(json "$src" check "$id" ${base_args[@]+"${base_args[@]}"} ${check_full:+--full} ${check_force:+--force} $([[ $verbose == no ]] || echo --verbose))
     detach_args=(start "$id" "$root/build/logs/$id.detach.txt" "$check_json")
-    [[ $detach_pr == no ]] || detach_args+=(--pr-cmd "$(json "$src" pr "$id" ${base_args[@]+"${base_args[@]}"})")
+    [[ $detach_pr == no ]] || detach_args+=(--pr-cmd "$(json "$src" pr "$id" --catch-up ${base_args[@]+"${base_args[@]}"})")
     PYTHONPATH="$(dirname "$lib")${PYTHONPATH:+:$PYTHONPATH}" exec "$AGENT_KIT_PYTHON" -m agentkit.cli.check_detach "${detach_args[@]}"
 fi
 

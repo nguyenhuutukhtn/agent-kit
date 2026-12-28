@@ -57,18 +57,43 @@ section() {
     '
 }
 
+# Checks whether the branch is behind origin/<base>. Plain `pr` refuses; `--catch-up` (detached
+# check --pr only) merges origin/<base> and runs the recorded check path before opening the PR.
+pr_check_behind() { # $1 branch $2 base $3 id $4 catch_up
+    local pr_branch=$1 pr_base=$2 pr_id=$3 pr_catch_up=$4 behind_ref behind_n check_cmd check_status=0
+    git fetch -q origin "$pr_base" || { echo "refusing: cannot fetch origin/$pr_base to check whether $pr_branch is behind" >&2; return 1; }
+    behind_ref=$(git rev-parse -q --verify FETCH_HEAD) || { echo "refusing: cannot resolve origin/$pr_base after fetch" >&2; return 1; }
+    behind_n=$(git rev-list --count "HEAD..$behind_ref") || { echo "refusing: cannot compare $pr_branch with origin/$pr_base" >&2; return 1; }
+    (( behind_n > 0 )) || return 0
+    if [[ $pr_catch_up != yes ]]; then
+        echo "refusing: $pr_branch is behind origin/$pr_base by $behind_n commit(s); run: agent-chain --rerun $pr_id --from rebase (chain.catch_up = off: merge origin/$pr_base into the branch by hand)" >&2
+        return 1
+    fi
+    if ! git merge --no-edit -m "merge origin/$pr_base into $pr_branch" "origin/$pr_base" >/dev/null 2>&1; then
+        git merge --abort >/dev/null 2>&1 || true
+        echo "refusing: merge conflict with origin/$pr_base on $pr_branch; run: agent-chain --rerun $pr_id --from rebase" >&2
+        return 1
+    fi
+    check_cmd=$(config repo.check)
+    if [[ -n $check_cmd ]]; then
+        ( check_force=; check_full=; check_scope_sha=; check_run_recorded "$root" "$pr_base" "$check_cmd" "$pr_id.check.txt" "" "$pr_id" ) || check_status=$?
+        if (( check_status != 0 )); then
+            echo "refusing: check failed after merging origin/$pr_base into $pr_branch; run: agent-task check $pr_id --verbose" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
-    if [[ -f $root/build/logs/$id.chain.md ]] && git remote get-url origin >/dev/null 2>&1; then
-        git fetch -q origin "$base" || { echo "refusing: cannot fetch origin/$base to check whether $branch is behind" >&2; exit 1; }
-        local behind_ref behind_n
-        behind_ref=$(git rev-parse -q --verify FETCH_HEAD) || { echo "refusing: cannot resolve origin/$base after fetch" >&2; exit 1; }
-        behind_n=$(git rev-list --count "HEAD..$behind_ref") || { echo "refusing: cannot compare $branch with origin/$base" >&2; exit 1; }
-        if (( behind_n > 0 )); then
-            echo "refusing: $branch is behind origin/$base by $behind_n commit(s); run: agent-chain --rerun $id --from rebase (chain.catch_up = off: merge origin/$base into the branch by hand)" >&2
-            exit 1
+    if [[ ${pr_catch_up:-no} == yes ]]; then
+        if git remote get-url origin >/dev/null 2>&1; then
+            pr_check_behind "$branch" "$base" "$id" yes || exit 1
         fi
+    elif [[ -f $root/build/logs/$id.chain.md ]] && git remote get-url origin >/dev/null 2>&1; then
+        pr_check_behind "$branch" "$base" "$id" no || exit 1
     fi
     local pr_check_cmd; pr_check_cmd=$(config repo.check)
     [[ -z $pr_check_cmd ]] || check_reuse_print "$root" "$base" "$pr_check_cmd" >&2 || true

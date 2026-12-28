@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import datetime
+import hashlib
 import os
 import re
 import subprocess
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from agentkit.chain import state
+from agentkit.shared.lock import locked
 
 Record = dict[str, Any]
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -243,6 +245,29 @@ def _edit_pr_body(cwd: str, branch: str, new_body: str) -> None:
             os.unlink(path)
 
 
+def _pr_report_lock(cwd: str, branch: str) -> contextlib.AbstractContextManager[int]:
+    directory = os.path.realpath(
+        os.path.join(os.path.expanduser(os.environ.get("AGENT_RUNS_DIR") or "~/.agent-runs"), "locks")
+    )
+    os.makedirs(directory, exist_ok=True)
+    repo = ""
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10.0,
+        )
+        if result.returncode == 0:
+            repo = os.path.realpath(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        repo = ""
+    scope = f"{repo or os.path.realpath(cwd)}\0{branch}"
+    token = hashlib.sha256(scope.encode("utf-8", "surrogateescape")).hexdigest()
+    return locked(os.path.join(directory, f".pr-report.{token}.lock"))
+
+
 def _report_pr(rec: Record) -> None:
     if not _is_current():
         return
@@ -259,17 +284,18 @@ def _report_pr(rec: Record) -> None:
         rec["tree"] = _resolve_tree(cwd, str(rec["sha"])) or rec.get("tree")
     prefix = config.get("repo.branch_prefix") or "task/"
     branch = f"{prefix}{ident}"
-    body = read_pr_body(cwd, branch)
-    if body is None:
-        rec["pr"] = "none"
-        return
-    url = _run_adapter(cwd, 'source "$1/forge-github.sh"; forge_pr_url "$2"', branch)
-    pr_value = url.stdout.strip() if url.returncode == 0 and url.stdout.strip() else branch
-    new_body = apply_block(body, render_block(rec))
-    if not _is_current():
-        return
-    rec["pr"] = pr_value
-    _edit_pr_body(cwd, branch, new_body)
+    with _pr_report_lock(cwd, branch):
+        body = read_pr_body(cwd, branch)
+        if body is None:
+            rec["pr"] = "none"
+            return
+        url = _run_adapter(cwd, 'source "$1/forge-github.sh"; forge_pr_url "$2"', branch)
+        pr_value = url.stdout.strip() if url.returncode == 0 and url.stdout.strip() else branch
+        new_body = apply_block(body, render_block(rec))
+        if not _is_current():
+            return
+        rec["pr"] = pr_value
+        _edit_pr_body(cwd, branch, new_body)
 
 
 def _report_pipeline(rec: Record) -> None:

@@ -108,4 +108,120 @@ result "check --detach --pr --base from the main checkout passes in the worktree
 result "check --detach log lives in the task worktree" test -s "$T/detach-R1/build/logs/R1.detach.txt"
 git -C "$REPO" worktree remove --force "$T/detach-R1"
 
+# 7. Detached check --pr catches up a moved origin/<base>: clean-merge reuse opens the PR;
+# a clean merge whose rerun fails keeps the merge commit and prints the reason + next command.
+cat >"$T/catchup-check.sh" <<'SH'
+#!/usr/bin/env bash
+echo run >> "$3"
+n=$(wc -l <"$3")
+if [ "$n" -eq 1 ]; then
+    touch "$1"
+    while [ ! -e "$2" ]; do sleep 0.05; done
+fi
+if [ "${4:-}" = fail2 ] && [ "$n" -ge 2 ]; then exit 1; fi
+echo CHECK-OK
+SH
+chmod +x "$T/catchup-check.sh"
+
+# Creates a catch-up fixture repo with a dry-run suite selector and counting check.
+setup_catchup_repo() {
+    local name=$1 check_body=$2
+    REPO=$(new_repo "$name")
+    mkdir -p "$REPO/test"
+    cat >"$REPO/test/all.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${AGENT_TEST_DRY:-}" != 1 ]; then echo FIXTURE-CHECK; exit 0; fi
+base=${AGENT_TASK_BASE:-}
+changed=$(git diff --name-only --no-renames "$base" 2>/dev/null)
+selected=
+for path in $changed; do
+    case $path in
+        *.py|*.sh) selected="${selected:+$selected }static-full" ;;
+        file.txt) selected="${selected:+$selected }suite-file" ;;
+        other.txt) selected="${selected:+$selected }suite-other" ;;
+    esac
+done
+names=$(printf '%s\n' "$selected" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')
+names=${names% }
+[ -n "$names" ] || names=none
+count=$(printf '%s\n' "$names" | tr ' ' '\n' | grep -v '^none$' | grep -c . || true)
+echo "SELECT $count/2 suites (base ${base:0:7}): $names"
+SH
+    chmod +x "$REPO/test/all.sh"
+    printf 'line1\nline2\nline3\nline4\nline5\n' >"$REPO/file.txt"
+    printf 'main\n' >"$REPO/other.txt"
+    cat >"$REPO/.agent-kit.toml" <<TOML
+[repo]
+forge = "github"
+base_branch = "main"
+check = "$check_body"
+check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]
+TOML
+    finish_fixture_config
+    printf '# R1 — Catch-up\n\n## Goal\nG\n\n## Acceptance\nA\n' >"$REPO/docs/tasks/R1.md"
+    (cd "$REPO" && agent-task start R1 >/dev/null 2>&1)
+}
+
+# Advances origin/main from a separate clone and prints the new main commit.
+advance_origin_main() {
+    local repo=$1 snippet=$2 adv
+    adv=$(mktemp -d "$T/advance.XXXXXX")
+    git clone -q -b main "$repo.git" "$adv"
+    git -C "$adv" config user.email test@example.com
+    git -C "$adv" config user.name Test
+    (cd "$adv" && eval "$snippet")
+    git -C "$adv" add -A
+    git -C "$adv" commit -qm main-work
+    git -C "$adv" push -q origin main
+    git -C "$adv" rev-parse HEAD
+}
+# Waits for a file to appear (bounded) so tests wait on a condition, not a fixed sleep.
+wait_file() { local i; for i in $(seq 1 300); do [[ -e $1 ]] && return 0; sleep 0.05; done; return 1; }
+# Reads one field from the detached check record.
+detach_value() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$AGENT_RUNS_DIR/checks/R1.json" "$1" 2>/dev/null; }
+
+setup_catchup_repo detachreuse "bash $T/catchup-check.sh $T/detachreuse.ready $T/detachreuse.release $T/detachreuse.count"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+: >"$GH_LOG"
+rm -f "$AGENT_RUNS_DIR/checks/R1.json"
+(cd "$REPO" && agent-task check R1 --detach --pr --force >"$T/detachreuse.start" 2>&1); dr=$?
+wait_file "$T/detachreuse.ready"; dr_ready=$?
+main_sha=$(advance_origin_main "$REPO" 'printf "main\n" >> other.txt')
+: >"$T/detachreuse.release"
+detach_wait
+result "detached check --pr catches up a moved main, reuses the check, and opens the PR" test "$dr|$dr_ready|$(detach_state)|$(detach_value pr_url)|$(line_count "$T/detachreuse.count")|$(git -C "$REPO" rev-list --merges --count HEAD)|$(git -C "$REPO" merge-base --is-ancestor "$main_sha" HEAD && echo merged || echo missing)" = "0|0|pass|https://example.test/pr/1|1|1|merged"
+result "detached check --pr logs the clean-merge reuse and creates the PR" bash -c 'grep -q "check reused after clean merge" "$1" && grep -q "^pr create " "$2"' _ "$REPO/build/logs/R1.detach.txt" "$GH_LOG"
+
+setup_catchup_repo detachfail "bash $T/catchup-check.sh $T/detachfail.ready $T/detachfail.release $T/detachfail.count fail2"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+: >"$GH_LOG"
+rm -f "$AGENT_RUNS_DIR/checks/R1.json"
+(cd "$REPO" && agent-task check R1 --detach --pr --force >"$T/detachfail.start" 2>&1); df=$?
+wait_file "$T/detachfail.ready"; df_ready=$?
+main_sha=$(advance_origin_main "$REPO" "sed -i '1s/^/main-/' file.txt")
+: >"$T/detachfail.release"
+detach_wait
+result "detached check --pr keeps the clean merge when the rerun fails and opens no PR" test "$df|$df_ready|$(detach_state)|$(detach_value pr_url)|$(line_count "$T/detachfail.count")|$(git -C "$REPO" rev-parse HEAD^2)|$(grep -c '^pr create ' "$GH_LOG")" = "0|0|fail||2|$main_sha|0"
+result "detached check --pr prints the failure reason and next command" bash -c 'grep -q "refusing: check failed after merging origin/main into task/R1; run: agent-task check R1 --verbose" "$1"' _ "$REPO/build/logs/R1.detach.txt"
+
+setup_catchup_repo detachconflict "echo CHECK-OK"
+sed -i '2s/.*/task-line/' "$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+advance_origin_main "$REPO" "sed -i '2s/.*/main-line/' file.txt" >/dev/null
+before=$(git -C "$REPO" rev-parse HEAD)
+: >"$GH_LOG"
+(cd "$REPO" && agent-task pr R1 --catch-up >"$T/detachconflict.out" 2>"$T/detachconflict.err"); dc=$?
+result "pr --catch-up aborts a conflicting merge and prints the next command" test "$dc|$(git -C "$REPO" rev-parse HEAD)|$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD || true)|$(grep -c 'refusing: merge conflict with origin/main on task/R1; run: agent-chain --rerun R1 --from rebase' "$T/detachconflict.err")|$(grep -c '^pr create ' "$GH_LOG")" = "1|$before||1|0"
+
+setup_catchup_repo plainrefuse "echo run >> $T/plainrefuse.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+mkdir -p "$REPO/build/logs"; : >"$REPO/build/logs/R1.chain.md"
+advance_origin_main "$REPO" 'printf "main\n" >> other.txt' >/dev/null
+before=$(git -C "$REPO" rev-parse HEAD)
+(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/plainrefuse.err"); pr=$?
+result "plain pr keeps the behind-base refusal" test "$pr|$(grep -c 'refusing: task/R1 is behind origin/main by 1 commit(s)' "$T/plainrefuse.err")|$(git -C "$REPO" rev-parse HEAD)|$(line_count "$T/plainrefuse.count")" = "1|1|$before|0"
+
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse-2"; else exit 1; fi
