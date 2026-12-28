@@ -329,6 +329,70 @@ class GateReportTest(GateBase):
             self.assertEqual(final["state"], "running")
             self.assertEqual(final["started"], "2026-12-27T11:05:00+00:00")
 
+    def test_two_reporters_same_pr_are_serialized(self) -> None:
+        """Concurrent PR reporters serialize read-check-edit so the newer block wins."""
+        body_file = os.path.join(self.dir, "pr-body-race.md")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            handle.write("Race PR body\n")
+        repo = self.make_repo("pr-race-repo", self.write_script("prrace", "exit 0\n"))
+        with self.patched_env({"GH_BODY_FILE": body_file}):
+            older = self.report_record(repo, ident="PRR1", state_name="pass")
+            older.update(sha="1" * 40, tree="2" * 40, ended="2026-12-27T10:00:00+00:00", duration=1.0)
+            newer = self.report_record(repo, ident="PRR1", state_name="pass")
+            newer.update(sha="3" * 40, tree="4" * 40, ended="2026-12-27T11:00:00+00:00", duration=2.0)
+            real_read = report.read_pr_body
+            real_locked = report.locked
+            older_read = threading.Event()
+            release_older = threading.Event()
+            lock_waiter = threading.Event()
+            lock_calls: list[str] = []
+            read_calls = 0
+
+            def paused_read(cwd: str, branch: str) -> str | None:
+                nonlocal read_calls
+                result = real_read(cwd, branch)
+                read_calls += 1
+                if read_calls == 1:
+                    older_read.set()
+                    release_older.wait(timeout=5.0)
+                return result
+
+            def tracking_locked(path: str, **kwargs: Any) -> Any:
+                lock_calls.append(path)
+                if len(lock_calls) == 2:
+                    lock_waiter.set()
+                return real_locked(path, **kwargs)
+
+            errors: list[Exception] = []
+
+            def run_recorder(rec: dict[str, Any]) -> None:
+                try:
+                    report.report(rec)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    errors.append(exc)
+
+            with (
+                mock.patch.object(report, "read_pr_body", side_effect=paused_read),
+                mock.patch.object(report, "locked", side_effect=tracking_locked),
+            ):
+                older_thread = threading.Thread(target=run_recorder, args=(older,))
+                older_thread.start()
+                self.assertTrue(older_read.wait(timeout=5.0))
+                newer_thread = threading.Thread(target=run_recorder, args=(newer,))
+                newer_thread.start()
+                self.assertTrue(lock_waiter.wait(timeout=5.0))
+                self.assertTrue(newer_thread.is_alive())
+                release_older.set()
+                older_thread.join(timeout=10.0)
+                newer_thread.join(timeout=10.0)
+            self.assertFalse(older_thread.is_alive())
+            self.assertFalse(newer_thread.is_alive())
+            self.assertEqual(errors, [])
+            body = self.read_text(body_file)
+            self.assertIn("Full gate: GREEN 33333333 44444444 ", body)
+            self.assertNotIn("Full gate: GREEN 11111111 22222222 ", body)
+            self.assertEqual(body.count(report.BLOCK_START), 1)
+
     def _commit_file(self, repo: str, name: str, content: str) -> tuple[str, str]:
         with open(os.path.join(repo, name), "w", encoding="utf-8") as handle:
             handle.write(content)

@@ -158,6 +158,20 @@ SH
     for x in agent-agy agent-deepseek agent-route agent-status agent-notify; do ln -sf chain-fake "$FAKEBIN/$x"; done
 }
 
+# Appends the shared [pm] fixture config, commits the fixture and pushes main.
+finish_fixture_config() {
+    cat >>"$REPO/.agent-kit.toml" <<TOML
+
+[pm]
+pm_dir = "docs"
+briefs_dir = "docs/tasks"
+attribution = "none"
+TOML
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -qm fixture
+    git -C "$REPO" push -q -u origin main
+}
+
 if [[ ${CHECK_REUSE_LIB_ONLY:-} == 1 ]]; then return 0; fi
 
 # 1. Config default and validation for repo.check_ignore_paths.
@@ -314,15 +328,8 @@ forge = "github"
 base_branch = "main"
 check = "echo run >> $T/$name.count; echo CHECK-OK"
 check_ignore_paths = [$ignore_patterns]
-
-[pm]
-pm_dir = "docs"
-briefs_dir = "docs/tasks"
-attribution = "none"
 TOML
-    git -C "$REPO" add -A
-    git -C "$REPO" commit -qm fixture
-    git -C "$REPO" push -q -u origin main
+    finish_fixture_config
     printf '# R1 — Merge reuse\n\n## Goal\nG\n\n## Acceptance\nA\n' >"$REPO/docs/tasks/R1.md"
     (cd "$REPO" && agent-task start R1 >/dev/null 2>&1)
 }
