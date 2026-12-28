@@ -1,10 +1,8 @@
 {
  "bash_case": {},
  "file_lines": {
-  "lib/brief_lint.py": 1498,
   "lib/config.py": 903,
-  "lib/models.py": 923,
-  "lib/snapshot.py": 896
+  "lib/models.py": 923
  },
  "func_lines": {
   "lib/bugbrief.py::build_stub": 156,
@@ -104,7 +102,6 @@
  "noqa": {
   "agentkit/cli/worker.py": 3,
   "agentkit/tests/test_architecture.py": 1,
-  "lib/brief_lint.py": 3,
   "lib/bugbrief.py": 1,
   "lib/chain_registry.py": 1,
   "lib/claude_procs.py": 1,
