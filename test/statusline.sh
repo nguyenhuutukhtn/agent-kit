@@ -9,6 +9,17 @@ unset CLAUDE_CONFIG_DIR
 mkdir -p "$HOME"
 FAIL=0
 check() { if "$@"; then echo "ok $name"; else echo "FAIL $name"; FAIL=1; fi; }
+# Instrument a copied quota implementation so the inline fallback cannot satisfy this check.
+mkdir -p "$T/status-root/hooks" "$T/status-root/lib" "$T/status-root/agentkit/adapters"
+cp "$HERE/hooks/claude-statusline.sh" "$T/status-root/hooks/"
+cp "$HERE/lib/quota.py" "$HERE/lib/python.sh" "$T/status-root/lib/"
+cp "$HERE/agentkit/__init__.py" "$T/status-root/agentkit/"
+cp "$HERE/agentkit/adapters/__init__.py" "$T/status-root/agentkit/adapters/"
+cp -R "$HERE/agentkit/adapters/quota" "$T/status-root/agentkit/adapters/"
+printf '\ndef claude_cache_tag(cfg_dir):\n    return "from-quota", "proof", False\n' >> "$T/status-root/agentkit/adapters/quota/common.py"
+name='statusline imports quota implementation'
+printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":1794710400}}}' | bash "$T/status-root/hooks/claude-statusline.sh" > "$T/out"
+check python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["account"] == "from-quota"' "$AGENT_KIT_CACHE/claude-rate.proof.json"
 name='statusline writes cache from rate_limits'
 printf '%s' '{"model":{"display_name":"Sonnet"},"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1794710400},"seven_day":{"used_percentage":41,"resets_at":1795000000}}}' | CLAUDE_CONFIG_DIR= bash "$HERE/hooks/claude-statusline.sh" > "$T/out"
 check python3 -c 'import json,sys,os; p=json.load(open(sys.argv[1])); assert p["five_hour"]["used_percentage"]==23.5 and p["seven_day"]["used_percentage"]==41 and os.stat(sys.argv[1]).st_mode & 0o777 == 0o600; assert open(sys.argv[2]).read().strip()=="Sonnet · 5h 76% · wk 59%"' "$AGENT_KIT_CACHE/claude-rate.json" "$T/out"

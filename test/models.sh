@@ -395,6 +395,10 @@ else
     echo "FAIL pick explicit zero floor: $(cat "$T/pick-zero")"; FAIL=1
 fi
 cp "$HERE/lib/quota.py" "$T/fallback-run/lib/quota.py"
+mkdir -p "$T/fallback-run/agentkit/adapters"
+cp "$HERE/agentkit/__init__.py" "$T/fallback-run/agentkit/"
+cp "$HERE/agentkit/adapters/__init__.py" "$T/fallback-run/agentkit/adapters/"
+cp -R "$HERE/agentkit/adapters/quota" "$T/fallback-run/agentkit/adapters/"
 awk '/^\[quota_floor\]$/ { skip=1; next } /^\[/ { skip=0 } !skip { print }' "$HERE/share/models.toml" >"$T/share-root/share/models.toml"
 AGENT_KIT_SHARE="$T/share-root" AGENT_QUOTA_AGY="$T/bin/agy-low" python3 "$T/fallback-run/lib/models.py" pick --role coding --size M >"$T/pick-default-floor"
 if grep -q '^skip agy-hydrogen-high quota agy-gemini 8% < 10%$' "$T/pick-default-floor"; then
