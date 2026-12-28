@@ -22,6 +22,7 @@ class StateError(Exception):
 
 SHARED_GIT = frozenset(
     (
+        "config",
         "objects",
         "refs",
         "logs",
@@ -37,7 +38,7 @@ SHARED_GIT = frozenset(
         "branches",
     )
 )
-COMMON_GIT_KEEP = frozenset(("config", "hooks", "info"))
+COMMON_GIT_KEEP = frozenset(("hooks", "info"))
 GitState = Callable[[list[str], str], ProcessResult]
 
 

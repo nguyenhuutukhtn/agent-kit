@@ -1,0 +1,22 @@
+Impact:
+- `agentkit.chain.impact.compute_impact` -> `agentkit/cli/pipeline.py:_cmd_impact` via `impact_for_review`, `agentkit/tests/chain/test_impact.py` -> covered by `test_changed_python_and_shell_functions_list_callers`, `test_removed_function_lists_callers`, `test_cap_and_more_line`
+- `agentkit.chain.impact.impact_for_review` -> `agentkit/cli/pipeline.py:_cmd_impact` -> covered by `test_error_path_gives_impact_unavailable`, `test_rendered_review_prompt_contains_list_or_none`
+- `agentkit.chain.impact.render_markdown` -> `impact_for_review` -> covered by `test_cap_and_more_line`, `test_unsupported_language_line`
+- `agentkit.chain.impact.render_prompt` -> `impact_for_review` -> covered by `test_rendered_review_prompt_contains_list_or_none`
+- `agentkit.chain.impact.unavailable_message` -> `impact_for_review` -> covered by `test_error_path_gives_impact_unavailable`
+- CLI `agentkit/cli/pipeline.py impact` -> `lib/chain-review.sh:82` -> CLI error path covered by `test_error_path_gives_impact_unavailable`; shell integration consumer `none`
+- review placeholder `{{impact}}` / `stage_plan.KNOWN_PLACEHOLDERS` -> `share/prompts/review`, `lib/chain-review.sh` review context, repo prompt overrides -> covered by `test_rendered_review_prompt_contains_list_or_none`, `test_override_without_placeholder_has_no_section`
+- saved file format `build/logs/<ID>.impact.md` and `$PRIVATE/impact.prompt` -> reviewer prompt pipeline / chain artifacts -> shell artifact consumer `none` (unit tests cover markdown/prompt rendering only)
+
+Findings:
+agentkit/cli/pipeline.py:192 — BLOCK: add a Google-style docstring to `_cmd_impact`; this new 23-line CLI handler has only a `#` comment and is called from the `impact` CLI command, so it needs summary plus Args, Returns and failure/stderr behavior.
+docs/reports/AK-impact-comments.md:5 — SHOULD: proof line references are stale after the fix-round docstrings (`CAP`/`EXPECTED_ERRORS` now lines 22-28, `_Quality` 41, `_load_quality` 146, `_word_re` 331, `_similar_reason` 366, `_cap` 563) and the file is 751 lines, not 684; refresh them.
+lib/chain-review.sh:7 — SHOULD: the new `run_review` Globals header is incomplete (reads `BRIEF_SIZE`, `BRIEF_RISK`, `CUR_CODER_FAMILY`, `CLI_REVIEW_MIN`, `CONFIG_CAP`, `EFFORT_GIVEN`, `TEST_HELD_HARNESS`, `SAFEFILE`; writes `IMPACT_REASON`, `REVIEWER_AGENT`, `REVIEWER_MODEL`, `REVIEWER_ACCOUNT`, `REVIEW_ACTIVE`, `TIMER_PID`), and `Returns:` omits exit 2 on review-config/provider-flag errors.
+agentkit/chain/impact.py:26 — SHOULD: the comment says programming bugs still propagate, but `EXPECTED_ERRORS` includes `AttributeError`, `KeyError`, `IndexError` and `TypeError`, which commonly indicate programming bugs; narrow the tuple or reword the comment.
+lib/chain-review.sh:82 — SHOULD: no focused test covers `run_review`'s impact block (writing `build/logs/<ID>.impact.md` / `$PRIVATE/impact.prompt`, recompute on rerun/`--replace-reviewer`, or shell fail-open); add a `test/chain-reviewers.sh` integration case.
+agentkit/tests/chain/test_impact.py:1 — SHOULD: add focused cases for stated behaviors still untested: CLI success plus `repos.json` path, rename as removed+added, `quality.exclude_paths` filtering, untracked caller search, and the 5-similar cap.
+agentkit/chain/impact.py:109 — NOTE: new identifiers `_q_functions`/`_q_read_text`/`_q_base_text`, `wt` and `sig` abbreviate words without being on the allowlist; the static gate passes only because the shipped denylist lacks those tokens.
+agentkit/chain/impact.py:121 — NOTE: the comment lists "C#/.NET" redundantly and says JVM/C#/.NET/C++ share brace matching, while `.h`/`.hpp` also map C/C++ here; simplify if touched.
+
+NO VERDICT: reviewer modified the worktree (Git metadata: ~/Projects/personal/agent-kit/.git/config)
+usage: model=opencode-go/deepseek-v4.1-flash provider=opencode requests=21 prompt=1132287 cached=1043968 hit=92.2% miss=88319 output=4565 reasoning=19142

@@ -1,0 +1,28 @@
+Review of the AK-supervisor diff against origin/main. I read the diff, the brief and the report, and ran a few size and heredoc counts. I did not run any tests.
+
+**Findings**
+- agentkit/tests/architecture_baseline.json:16-21 — SHOULD: The `heredocs` section is now `{}`. That deletes the ratchet entries for 23 other files (`agent-chain`, `lib/chain-flow.sh` and others), not only `bin/agent-run`. The report says arch_guard's regex measures 0 here, so growth anywhere else is no longer caught. Fix the guard's regex, or keep the other files' entries at their real counts and drop only `bin/agent-run`.
+- agentkit/tests/architecture_baseline.json:4-16 — NOTE: `lib/config.py` 907→903 and the removed `lib/config.py::load_full` entry have nothing to do with this task, because `lib/config.py` is not in the diff. They are stale entries that got re-baselined. The change only lowers the numbers, so it is allowed, but the report should say so.
+- test/jail.sh:79 — SHOULD: The change to `env -u AGENT_KIT_JAIL` is outside Owns and is not listed under `Outside Owns` in the report. The report also calls `jail-config-validate` "pre-existing red", yet this edit looks like the fix for it. List the file in `Outside Owns` and say what the edit does.
+- docs/reports/AK-supervisor.md:Measurements — NOTE: The 6 remaining heredocs fit the PM override (≤6). The brief's Output 3 said ≤4, and the three netcheck-related ones (:327, :528, :576) are only loosely justified. I counted 9 hits for `<<` in `bin/agent-run`, of which 6 are `<<'PY'` heredocs and the rest are `<<<` here-strings.
+- agentkit/cli/supervisor.py:50-90 — SHOULD: `from agentkit.supervisor import ...` is repeated inside about 15 functions. Import `logs`, `registry` and `token` once at the top, since the module already imports them every run. If the lazy imports are there for startup time, add a one-line comment saying so.
+- agentkit/cli/supervisor.py:229-299 — SHOULD: `_watchdog` is about 90 lines. It mixes parsing the CLI options, reading the environment knobs and wiring dependencies. Split the option and environment parsing into a helper, which would also let you unit-test the knob defaults.
+- agentkit/cli/supervisor.py:206-233 — SHOULD: `_write_record` maps 25 positional arguments by index. This is brittle and the arity is hard-coded. Use named options, as `_watchdog` does, or a table of field names.
+- agentkit/cli/supervisor.py:229-299 — SHOULD: No test covers the CLI layer (`_watchdog` option parsing, the test-cap override, `_write_record` arity). The supervisor tests exercise modules only. `test/run.sh` and `test/lifecycle.sh` cover it end to end, but a focused unit test is missing.
+- agentkit/adapters/local.py:121-141 — NOTE: `AttachedProcessHandle.wait()` polls with `time.sleep(0.05)` and has duplicated branches. The loop can be simplified to compute a sleep and break once, with no behaviour change.
+- agentkit/adapters/local.py:61 — NOTE: `_shell_code` gives `128 - code` for negative codes, which equals 128 + signal. That is correct, but a short comment would help.
+- agentkit/shared/procs.py — NOTE: `tree()` only wraps `children(recursive=True)`, and `terminate_tree` has a redundant `seen` set. Unrequested but small.
+- pyproject.toml:394 — NOTE: Adding the `supervisor` layer is outside Owns but is reported and PM-approved.
+- Diff size — NOTE: `bin/agent-run` drops from 1067 to 662 lines, and `agentkit/supervisor/` plus `cli/supervisor.py` add about 1.4k lines and the tests about 900. That is proportionate to the brief and I found no unrequested behaviour.
+
+**Impact:**
+- `ProcessRunner.start` / `ProcessHandle` (new port method) -> `FakeRunner`, `SubprocessRunner` and the `cli/supervisor.py` watchdog -> `agentkit/tests/supervisor/test_process_runner.py`, `test_kill_path.py`
+- `ProcessRunner.spawn` / `run` / `exec` (unchanged) -> `workers/base.py:408`, `workers/agy.py:756` -> existing worker tests
+- `shared/procs.py` `children` / `tree` / `terminate_tree` (new) -> `local.py` handles -> `test_shared_procs.py`
+- `bin/agent-run` CLI contract (flags, stdout lines, exit codes, registry keys, file names) -> `workers/base.py:205`, `agent-status`, `agent-wait`, `agent-stop`, `agent-netcheck`, `agent-notify`, `lib/runstatus.py`, `lib/tokencap.py`, `lib/claude_procs.py`, `bin/agent-chain` -> `test/run.sh`, `test/lifecycle.sh`, `test/log-rotate.sh`, `test/contract/cli/agent-run.txt`. The report says these pass, but I did not run them.
+- `cli/supervisor.py` subcommand interface (new, internal) -> only `bin/agent-run` -> end-to-end suites only, with no unit test of the argument parsing (see the SHOULD above)
+- `architecture_baseline.json` heredocs section -> `test/unit.sh` ratchet -> weakened, see the first SHOULD
+- `pyproject.toml` import-linter layers -> `lint-imports` in `agent-kit static` -> covered by static
+
+VERDICT: PASS
+usage: model=claude-sonnet-5-5-medium provider=google requests=5 prompt=33232 cached=113074 output=3985 reasoning=0

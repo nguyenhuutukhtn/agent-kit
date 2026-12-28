@@ -26,13 +26,20 @@ cat > "$T/bin/opencode" <<'SH'
 #!/usr/bin/env bash
 case "${FAKE_CASE:-}" in
     shared-object) printf 'blob\n' | git -C "$FAKE_ROOT/other" hash-object -w --stdin >/dev/null; printf 'x\n' >> "$FAKE_ROOT/repo/.git/FETCH_HEAD" ;;
+    shared-config) git -C "$FAKE_ROOT/other" config agentkit.test run >/dev/null ;;
+    packed-refs) git -C "$FAKE_ROOT/other" pack-refs --all ;;
     other-index) printf 'n\n' > "$FAKE_ROOT/other/n.txt"; git -C "$FAKE_ROOT/other" add n.txt ;;
     other-commit) git -C "$FAKE_ROOT/other" -c user.name=t -c user.email=t@e.com commit -q --allow-empty -m pm ;;
     fetch) git -C "$FAKE_ROOT/other" fetch -q "$FAKE_ROOT/repo" main 2>/dev/null; git -C "$FAKE_ROOT/other" update-ref refs/remotes/origin/main HEAD ;;
     edit-tracked) printf 'edit\n' >> f.txt ;;
     edit-untracked) printf 'new\n' > reviewer-wrote.txt ;;
+    stage-file) printf 'staged\n' >> f.txt; git add f.txt ;;
+    move-head) git -c user.name=t -c user.email=t@e.com commit -q --allow-empty -m reviewer ;;
 esac
-printf '%s\n' '{"type":"text","sessionID":"s","part":{"text":"VERDICT: PASS"}}'
+case "${FAKE_CASE:-}" in
+    shared-config) printf '%s\n' '{"type":"text","sessionID":"s","part":{"text":"Impact:\n- none\nVERDICT: PASS"}}' ;;
+    *) printf '%s\n' '{"type":"text","sessionID":"s","part":{"text":"VERDICT: PASS"}}' ;;
+esac
 SH
 chmod +x "$T/bin/opencode"
 failed=0
@@ -41,15 +48,24 @@ run() { # $1 = case name, $2 = worktree dir
     ( cd "$1" && mkdir -p build/logs && FAKE_CASE=$id agent-opencode "G-$id" --role review hello >/dev/null 2>&1 ); echo $?
 }
 out() { cat "$1/build/logs/G-$2.out" 2>/dev/null; }
-for c in shared-object other-index other-commit fetch; do
+base_head=$(git -C "$T/wt" rev-parse HEAD)
+for c in shared-object shared-config packed-refs other-index other-commit fetch; do
     rc=$(run $c "$T/wt")
     if [[ $rc == 0 ]] && out "$T/wt" $c | grep -qxF 'VERDICT: PASS'; then echo "ok   guard ignores shared git metadata: $c"; else echo "FAIL guard ignores shared git metadata: $c (rc $rc)"; failed=$((failed+1)); fi
 done
-rc=$(run shared-object "$T/repo")
-if [[ $rc == 0 ]] && out "$T/repo" shared-object | grep -qxF 'VERDICT: PASS'; then echo "ok   guard ignores shared git metadata in main checkout"; else echo "FAIL guard ignores shared git metadata in main checkout"; failed=$((failed+1)); fi
-for c in edit-tracked edit-untracked; do
-    rc=$(run $c "$T/wt"); want=f.txt; [[ $c == edit-untracked ]] && want=reviewer-wrote.txt
-    if [[ $rc != 0 ]] && out "$T/wt" $c | grep -qxF "NO VERDICT: reviewer modified the worktree ($want)"; then echo "ok   guard still catches own edit: $c"; else echo "FAIL guard still catches own edit: $c (rc $rc)"; failed=$((failed+1)); fi
-    git -C "$T/wt" checkout -q -- f.txt; rm -f "$T/wt/reviewer-wrote.txt"
+for c in shared-object shared-config; do
+    rc=$(run $c "$T/repo")
+    if [[ $rc == 0 ]] && out "$T/repo" $c | grep -qxF 'VERDICT: PASS'; then echo "ok   guard ignores shared git metadata in main checkout: $c"; else echo "FAIL guard ignores shared git metadata in main checkout: $c"; failed=$((failed+1)); fi
+done
+for c in edit-tracked edit-untracked stage-file move-head; do
+    rc=$(run $c "$T/wt")
+    case $c in
+        edit-tracked) pat='f\.txt' ;;
+        edit-untracked) pat='reviewer-wrote\.txt' ;;
+        stage-file) pat='Git metadata: .*/index, f\.txt' ;;
+        move-head) pat='HEAD,.*' ;;
+    esac
+    if [[ $rc != 0 ]] && out "$T/wt" $c | grep -qE "^NO VERDICT: reviewer modified the worktree \(${pat}\)$"; then echo "ok   guard still catches own edit: $c"; else echo "FAIL guard still catches own edit: $c (rc $rc, out: $(out "$T/wt" $c | tr '\n' '|'))"; failed=$((failed+1)); fi
+    git -C "$T/wt" reset -q --hard "$base_head"; rm -f "$T/wt/reviewer-wrote.txt"
 done
 exit "$failed"
