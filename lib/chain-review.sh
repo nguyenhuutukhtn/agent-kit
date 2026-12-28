@@ -1,5 +1,20 @@
 # agent-chain module: review stage. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+# Run the chain review stage for the active task: resolve the reviewer route and base commit,
+# compute the deterministic impact list, render and run the review prompt (with timeout resume
+# and provider-down retry), verify the worktree stayed clean, and record the stage verdict.
+# Globals:
+#   ID, ROOT, WORKTREE, PRIVATE, LIB, LOG, OUT, BRIEF, MULTI, REVIEWER, AUTO_REVIEWER, REPLACE,
+#   RERUN, WORKSPACE_BASE, ENTRY_BASE, REBASE_REF, EFFORT, REVIEW_TARGET, REVIEW_MIN, DECISIONS,
+#   CURRENT_TREE_HASH (read); REVIEW_ERROR, REVIEW_TREE_ERR, VERDICT, BASE_BRANCH, BASE,
+#   IMPACT_TEXT, IMPACT_PROMPT_FILE (written).
+# Arguments:
+#   None.
+# Outputs:
+#   Writes $ID.impact.md, $PRIVATE/impact.prompt, $PRIVATE/review.ctx.json, $PRIVATE/review.prompt
+#   (and $ID-review.diff for file-tool reviewers); appends reviewer logs to $LOG.
+# Returns:
+#   0 when a PASS or FIX verdict is recorded; 1 on route, base, template, tree, or verdict errors.
 run_review() {
 REVIEW_ERROR=
 REVIEW_TREE_ERR=
@@ -54,16 +69,26 @@ BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) 
         REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
     fi
 }
+# Compute the deterministic impact list before launching the reviewer, failing open so an impact
+# error never blocks a review run.
+# Arguments:
+#   None (reads ROOT, BASE_BRANCH, WORKTREE, PRIVATE, LIB, ID, LOG from run_review).
+# Outputs:
+#   Writes the full impact markdown to $ID.impact.md and the prompt block to $PRIVATE/impact.prompt;
+#   sets IMPACT_TEXT and IMPACT_PROMPT_FILE; never exits non-zero.
 IMPACT_TEXT=
 IMPACT_PROMPT_FILE=$PRIVATE/impact.prompt
+# Capture stderr to a file so its first line becomes the fail-open reason without polluting $LOG.
 if IMPACT_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" impact "$ROOT" "$BASE_BRANCH" "$WORKTREE" "$PRIVATE/repos.json" "$IMPACT_PROMPT_FILE" 2>"$PRIVATE/impact.err"); then
     :
 else
+    # Keep the unavailable banner single-line so it renders cleanly inside the review prompt.
     IMPACT_REASON=$(head -n 1 "$PRIVATE/impact.err" 2>/dev/null) || IMPACT_REASON=
     [[ -n $IMPACT_REASON ]] || IMPACT_REASON='impact failed'
     IMPACT_TEXT="Impact: unavailable ($IMPACT_REASON)"
     printf '%s\n' "$IMPACT_TEXT" > "$IMPACT_PROMPT_FILE"
 fi
+# Ignore safe_write errors so a failed log artifact write does not abort the review stage.
 printf '%s\n' "$IMPACT_TEXT" | safe_write "$ID.impact.md" 2>>"$LOG" || true
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
@@ -112,8 +137,11 @@ fi
 OUTSIDE_TEXT=""
 [[ $MULTI == True || $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
 [[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
+# Pass the impact prompt via file path (sys.argv[10]) rather than raw text to avoid ARG_MAX
+# limits on large diffs; fail open if the file is missing or blank so template rendering succeeds.
 "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" "$IMPACT_PROMPT_FILE" <<'PYREVCTX'
 import json, sys
+# Read the impact prompt file the shell wrote here so missing/empty artifacts degrade to a clear unavailable line.
 try:
     with open(sys.argv[10], encoding='utf-8') as f:
         impact_text = f.read().strip()
