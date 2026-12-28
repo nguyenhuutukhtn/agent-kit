@@ -25298,46 +25298,6 @@
             {
                 "code": "reportCallIssue",
                 "range": {
-                    "startColumn": 63,
-                    "endColumn": 95,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 63,
-                    "endColumn": 84,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 63,
-                    "endColumn": 104,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 63,
-                    "endColumn": 88,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 67,
-                    "endColumn": 100,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
                     "startColumn": 71,
                     "endColumn": 95,
                     "lineCount": 1
@@ -25348,14 +25308,6 @@
                 "range": {
                     "startColumn": 71,
                     "endColumn": 115,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 74,
-                    "endColumn": 110,
                     "lineCount": 1
                 }
             },
@@ -25386,32 +25338,8 @@
             {
                 "code": "reportCallIssue",
                 "range": {
-                    "startColumn": 70,
-                    "endColumn": 93,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 49,
-                    "endColumn": 55,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
                     "startColumn": 74,
                     "endColumn": 109,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportCallIssue",
-                "range": {
-                    "startColumn": 66,
-                    "endColumn": 89,
                     "lineCount": 1
                 }
             },

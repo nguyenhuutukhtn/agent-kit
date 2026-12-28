@@ -103,6 +103,7 @@ ok 'no addendum env' "$(has 'Append to the report after each Do item'; echo $?)-
 run_case agent-codex stderr-line --provider luna-relay --model gpt-6-luna 'PROMPT'
 ok 'codex addendum stderr line' "$(cat "$T/err")" "agent-codex: addendum luna-relay (${LUNA_LEN} chars)"
 printf '[model.luna-relay]\nunknown_key = "bad"\n' >"$AGENT_KIT_MODELS"
-run_case agent-codex broken --provider luna-relay --model gpt-6-luna 'PROMPT'
-ok 'broken registry still launches' "$(test -f "$ARGV_FILE" && echo yes)-$(grep -c 'registry addendum skipped:' "$T/err" || true)" 'yes-1'
+run_case agent-codex unknown-key --provider luna-relay --model gpt-6-luna 'PROMPT'
+ok 'unknown key override warns nothing in addendum' "$(test -f "$ARGV_FILE" && echo yes)-$(grep -c 'registry addendum skipped:' "$T/err" || true)-$(grep -c 'unknown key' "$T/err" || true)" 'yes-0-0'
+ok 'unknown key override keeps addendum' "$(has 'Append to the report after each Do item'; echo $?)" 0
 exit "$FAIL"

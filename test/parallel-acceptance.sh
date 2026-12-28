@@ -66,8 +66,9 @@ accepted('agy first account',admit('G1','agy-gemini',1,account='acc1',override=o
 for i in range(2,6): accepted('agy account '+str(i),admit('G'+str(i),'agy-gemini',i,account='acc'+str(i),override=over))
 refused('agy capacity',admit('G6','agy-gemini',6,account='acc6',override=over),'agy-gemini','limit 5')
 clear()
-for value in ('unknown-pool = 2','codex = 0','codex = -1','codex = "two"','codex = true'):
+for value in ('codex = 0','codex = -1','codex = "two"','codex = true'):
     over.write_text('[pool_limits]\n'+value+'\n'); r=run([sys.executable,src/'lib/models.py'],extra={'AGENT_KIT_MODELS':str(over)}); check('invalid registry '+value,r,r.returncode!=0 and str(over)+':2:' in r.stderr,'nonzero with file and line')
+over.write_text('[pool_limits]\nunknown-pool = 2\n'); r=run([sys.executable,src/'lib/models.py'],extra={'AGENT_KIT_MODELS':str(over)}); check('unknown pool warns and is ignored',r,r.returncode==0 and str(over)+':2:' in r.stderr and 'unknown pool unknown-pool (ignored; newer agent-kit?)' in r.stderr,'exit 0 with warning naming file and line')
 
 # Keep an actual chain running while checking its reserved run IDs.
 gate=t/'release'; chaincmd=['agent-chain','T-04','--brief',str(brief),'--no-review','--','agent-qwen','T-04','prompt']
