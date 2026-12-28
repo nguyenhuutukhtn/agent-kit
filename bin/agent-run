@@ -256,6 +256,20 @@ if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
         exit 75
     fi
 fi
+src=${BASH_SOURCE[0]}
+if [[ $src != /* ]]; then
+    if [[ $src == */* ]]; then src=$PWD/$src; else src=$(command -v -- "$src" 2>/dev/null || printf '%s' "$PWD/$src"); fi
+fi
+hops=0
+while [[ -L $src ]]; do
+    hops=$((hops + 1))
+    if ((hops > 40)); then echo "error: too many symlink hops resolving $src" >&2; exit 2; fi
+    target=$(readlink "$src") || break
+    case $target in
+        /*) src=$target ;;
+        *) src=$(dirname "$src")/$target ;;
+    esac
+done
 CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
