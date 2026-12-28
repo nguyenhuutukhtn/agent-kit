@@ -37,6 +37,7 @@ agentkit/cli/worker.py              unit contract addendum jail-wrappers provide
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/drift.py                 unit orient installed-smoke
+agentkit/chain/impact.py            unit pipeline chain-reviewers chain-workspace
 agentkit/*                          unit contract installed-smoke
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint

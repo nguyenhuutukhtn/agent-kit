@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+from typing import Any, cast
 
 from agentkit.chain.acceptance import (
     acceptance_report_files,
@@ -20,6 +21,7 @@ from agentkit.chain.acceptance import (
     outside_owns_files,
     outside_owns_report_line,
 )
+from agentkit.chain import impact
 from agentkit.chain.resume import build_resume_cmd, escalate_coder
 from agentkit.chain.stage_plan import (
     PromptTemplateError,
@@ -183,6 +185,32 @@ def _cmd_render_prompt(argv: list[str]) -> int:
             handle.write(rendered)
     except (OSError, ValueError, PromptTemplateError) as exc:
         print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+def _cmd_impact(argv: list[str]) -> int:
+    # impact ROOT BASE_BRANCH WORKTREE [REPOS_JSON] [PROMPT_OUT] -> markdown on stdout; prompt text in PROMPT_OUT
+    if len(argv) < 4:
+        return 2
+    root, base_branch, worktree = argv[1], argv[2], argv[3]
+    repos_path = argv[4] if len(argv) > 4 else ""
+    prompt_out = argv[5] if len(argv) > 5 else ""
+    try:
+        repos: list[dict[str, Any]] | None = None
+        if repos_path and os.path.isfile(repos_path):
+            with open(repos_path, encoding="utf-8") as handle:
+                loaded: Any = json.load(handle)
+            if isinstance(loaded, list) and loaded:
+                repos = cast(list[dict[str, Any]], loaded)
+        markdown, prompt = impact.impact_for_review(root, worktree, base_branch, repos)
+        if prompt_out:
+            with open(prompt_out, "w", encoding="utf-8") as handle:
+                handle.write(prompt + "\n")
+        sys.stdout.write(markdown)
+    except impact.EXPECTED_ERRORS as exc:
+        lines = str(exc).strip().splitlines()
+        print(lines[0].strip() if lines else exc.__class__.__name__, file=sys.stderr)
         return 2
     return 0
 
@@ -521,6 +549,7 @@ _HANDLERS = {
     "should-test": _cmd_should_test,
     "stage-plan": _cmd_stage_plan,
     "render-prompt": _cmd_render_prompt,
+    "impact": _cmd_impact,
     "pick-route": _cmd_pick_route,
     "coder-family": _cmd_coder_family,
     "tester-smoke": _cmd_tester_smoke,
