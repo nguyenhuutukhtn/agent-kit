@@ -206,6 +206,11 @@ def record_account(record):
 
 
 def admit(args):
+    """Admit a chain process and write its initial record.
+
+    Args:
+        args: Chain admission arguments in positional order.
+    """
     ident, repo, root, pid, pool, brief, maximum = args[:7]
     logs_root = args[7] if len(args) > 7 else root
     roots = json.loads(args[8]) if len(args) > 8 else [root]
@@ -279,8 +284,7 @@ def admit(args):
     if len(args) > 10 and args[10] == 'none':
         record['reviewer'] = 'none'
     if old:
-        record['review_attempts'] = old.get('review_attempts', [])
-        record['timings'] = old.get('timings', [])
+        record['review_attempts'], record['timings'] = old.get('review_attempts', []), old.get('timings', [])
     write(record)
     return 0
 
@@ -441,13 +445,11 @@ def archive(args):
     write(record)
     return 0
 
-
 def attempt_summary(ident):
     record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
     print('\nReview attempts:')
     for attempt in (record or {}).get('review_attempts', []):
         print('- %s · %ss · %s · verdict %s · archive %s' % (attempt.get('reviewer'), attempt.get('elapsed') if attempt.get('elapsed') is not None else elapsed(attempt['start']), attempt.get('end_reason') or 'running', attempt.get('verdict') or 'none', attempt.get('archive') or 'none'))
-
 
 def phase(args):
     if len(args) < 2:
@@ -459,7 +461,6 @@ def phase(args):
                       phase_started=datetime.datetime.now(datetime.timezone.utc).isoformat())
         write(record)
     return 0
-
 
 def wait(args):
     def usage():
@@ -595,7 +596,6 @@ def wait(args):
             return code
         time.sleep(poll_seconds)
 
-
 def repo_chains(persist_dead=False):
     """Chain records whose root belongs to the current repo/workspace."""
     def git(*cmd):
@@ -611,7 +611,6 @@ def repo_chains(persist_dead=False):
         return []
     recs = [_read_persist(os.path.join(DIRECTORY, n)) if persist_dead else read(os.path.join(DIRECTORY, n)) for n in names if is_chain_record_file(n)]
     return [r for r in recs if chain_watch.in_repo(r, here, common)]
-
 
 def live_records():
     try:

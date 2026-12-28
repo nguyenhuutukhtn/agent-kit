@@ -11,6 +11,7 @@ from typing import Any, cast
 from unittest import mock
 
 from agentkit.chain import state, timings
+from agentkit.cli import pipeline
 
 
 def _record(
@@ -169,6 +170,49 @@ class TimingsSummaryTest(unittest.TestCase):
             self.assertIn("| pr |", report)
             self.assertIn("| code |", report)
             self.assertEqual(report.count("## Timings"), 1)
+
+    def test_gate_only_rerun_failure_adds_no_stale_code_row(self) -> None:
+        """A failed gate-only rerun appends no code/fix row from the original code start."""
+        runs = os.path.join(self.temp.name, "runs")
+        chains = os.path.join(runs, "chains")
+        os.makedirs(chains)
+        old_start = "2026-01-01T00:00:00+00:00"
+        old_end = "2026-01-01T00:10:00+00:00"
+        gate_end = "2026-01-01T03:00:00+00:00"
+        with open(os.path.join(chains, "G1.json"), "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "id": "G1",
+                    "state": "READY",
+                    "started": old_start,
+                    "ended": old_end,
+                    "timings": [
+                        timings.make_row("code", start=old_start, end=old_end),
+                        timings.make_row("gate", start=old_end, end=old_end, note="pass"),
+                    ],
+                },
+                handle,
+            )
+        with mock.patch.dict(os.environ, {"AGENT_RUNS_DIR": runs}):
+            state.init_pipeline("G1", fix_rounds=1)
+            state.update_stage("G1", "code", status="running", started=old_start, ended=None)
+            state.update_stage("G1", "code", status="pass", started=old_start, ended=old_end)
+            code = pipeline.main(["stage", "G1", "code", "fail", "--ended", gate_end, "--edge", "acceptance-gate"])
+            self.assertEqual(code, 0)
+            with open(os.path.join(chains, "G1.json"), encoding="utf-8") as handle:
+                saved = json.load(handle)
+            self.assertEqual([row["stage"] for row in saved["timings"]], ["code", "gate"])
+
+            state.init_pipeline("G2")
+            state.update_stage("G2", "code", status="running", started=old_start, ended=None)
+            with open(os.path.join(chains, "G2.json"), "w", encoding="utf-8") as handle:
+                json.dump({"id": "G2", "state": "running", "started": old_start, "timings": []}, handle)
+            code = pipeline.main(["stage", "G2", "code", "fail", "--ended", gate_end, "--edge", "acceptance-gate"])
+            self.assertEqual(code, 0)
+            with open(os.path.join(chains, "G2.json"), encoding="utf-8") as handle:
+                saved = json.load(handle)
+            self.assertEqual([row["stage"] for row in saved["timings"]], ["code"])
+            self.assertEqual((saved["timings"][0]["start"], saved["timings"][0]["end"]), (old_start, gate_end))
 
     def test_since_filters_old_records(self) -> None:
         """The since window includes only chains started inside it."""

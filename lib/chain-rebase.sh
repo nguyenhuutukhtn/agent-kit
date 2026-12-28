@@ -11,7 +11,8 @@ rebase_undo() {
     REBASE_UNDO=
 }
 
-# Finish the rebase timing row: $1 = note, $2 = 1 for a zero-second skipped row.
+# Finish the rebase timing row.
+# Arguments: $1 = note, $2 = 1 for a zero-second skipped row.
 rebase_timing_done() {
     local note=$1 zero=${2:-0} start=${REBASE_TIMING_START:-}
     [[ -n $start ]] || return 0

@@ -44,7 +44,11 @@ def now_iso() -> str:
 
 
 def parse_time(value: object) -> datetime.datetime | None:
-    """Parse an ISO 8601 timestamp into an aware UTC datetime."""
+    """Parse an ISO 8601 timestamp into an aware UTC datetime.
+
+    Args:
+        value: Timestamp value to parse.
+    """
     if isinstance(value, datetime.datetime):
         moment = value
     elif isinstance(value, str) and value.strip():
@@ -69,7 +73,15 @@ def make_row(
     note: str = "",
     seconds: float | None = None,
 ) -> dict[str, Any]:
-    """Build one timing row with clamped start and end and computed seconds."""
+    """Build one timing row with clamped start and end and computed seconds.
+
+    Args:
+        stage: Stage name for the row.
+        start: Optional start timestamp.
+        end: Optional end timestamp.
+        note: Optional note for the row.
+        seconds: Optional duration override; computed from start and end when None.
+    """
     now = now_utc()
     start_dt = parse_time(start) if start not in (None, "") else now
     end_dt = parse_time(end) if end not in (None, "") else now
@@ -101,7 +113,13 @@ def _read_json(path: str) -> dict[str, Any] | None:
 
 
 def append_timing(ident: str, row: dict[str, Any], directory: str | None = None) -> dict[str, Any] | None:
-    """Append one timing row to a chain record under its file lock."""
+    """Append one timing row to a chain record under its file lock.
+
+    Args:
+        ident: Chain identifier.
+        row: Timing row to append.
+        directory: Optional chain records directory.
+    """
     target = directory or chains_dir()
     path = os.path.join(target, ident + ".json")
     if not os.path.isfile(path):
@@ -128,7 +146,11 @@ def append_timing(ident: str, row: dict[str, Any], directory: str | None = None)
 
 
 def stage_group(stage: str) -> str:
-    """Map a stage name to its summary column."""
+    """Map a stage name to its summary column.
+
+    Args:
+        stage: Stage name to group.
+    """
     key = stage.strip().lower()
     if key in STAGE_GROUPS:
         return STAGE_GROUPS[key]
@@ -159,7 +181,13 @@ def _row_seconds(item: dict[str, Any]) -> float:
 
 
 def render_table(rows: list[Any], started: object = None, end: object = None) -> str:
-    """Render timing rows as the Markdown table and total wall-time line."""
+    """Render timing rows as the Markdown table and total wall-time line.
+
+    Args:
+        rows: Timing row dictionaries to render.
+        started: Optional chain start timestamp for the total.
+        end: Optional end timestamp for the total.
+    """
     entries: list[tuple[datetime.datetime, datetime.datetime, int, dict[str, Any]]] = []
     now = now_utc()
     for index, item in enumerate(rows):
@@ -189,7 +217,13 @@ def render_table(rows: list[Any], started: object = None, end: object = None) ->
 
 
 def render_report(ident: str, directory: str | None = None, end: object = None) -> str:
-    """Render the `## Timings` section for a chain record."""
+    """Render the `## Timings` section for a chain record.
+
+    Args:
+        ident: Chain identifier.
+        directory: Optional chain records directory.
+        end: Optional end timestamp for the total.
+    """
     target = directory or chains_dir()
     data = _read_json(os.path.join(target, ident + ".json")) or {}
     rows = data.get("timings")
@@ -199,7 +233,12 @@ def render_report(ident: str, directory: str | None = None, end: object = None) 
 
 
 def refresh_chain_report(ident: str, directory: str | None = None) -> bool:
-    """Rewrite the `## Timings` section of build/logs/<ID>.chain.md from the chain record."""
+    """Rewrite the `## Timings` section of build/logs/<ID>.chain.md from the chain record.
+
+    Args:
+        ident: Chain identifier.
+        directory: Optional chain records directory.
+    """
     target = directory or chains_dir()
     data = _read_json(os.path.join(target, ident + ".json"))
     if data is None:
@@ -237,6 +276,7 @@ def refresh_chain_report(ident: str, directory: str | None = None) -> bool:
 
 
 def _wall_total(record: dict[str, Any], rows: list[Any], now: datetime.datetime) -> float | None:
+    """Return the total wall time from record start to end or latest row end."""
     start = parse_time(record.get("started"))
     end = parse_time(record.get("ended"))
     if start is not None and end is not None:
@@ -256,7 +296,13 @@ def _wall_total(record: dict[str, Any], rows: list[Any], now: datetime.datetime)
 
 
 def summarize_record(record: dict[str, Any], ident: str, now: datetime.datetime) -> dict[str, Any]:
-    """Summarize one chain record into per-group seconds and total."""
+    """Summarize one chain record into per-group seconds and total.
+
+    Args:
+        record: Chain record dictionary.
+        ident: Chain identifier.
+        now: Current timestamp used when the record has no end.
+    """
     row: dict[str, Any] = {"chain": ident}
     raw_rows = record.get("timings")
     if not isinstance(raw_rows, list) or not raw_rows:
@@ -278,7 +324,11 @@ def summarize_record(record: dict[str, Any], ident: str, now: datetime.datetime)
 
 
 def median_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Return the median row across summarized chain rows."""
+    """Return the median row across summarized chain rows.
+
+    Args:
+        rows: Summarized chain rows.
+    """
     median: dict[str, Any] = {"chain": "median"}
     for column in SUMMARY_COLUMNS:
         values = [
@@ -296,7 +346,13 @@ def summarize(
     since_hours: float = 24.0,
     now: datetime.datetime | str | None = None,
 ) -> dict[str, Any]:
-    """Summarize chain records started within the since window."""
+    """Summarize chain records started within the since window.
+
+    Args:
+        directory: Optional chain records directory.
+        since_hours: Window length in hours before now.
+        now: Optional current timestamp.
+    """
     target = directory or chains_dir()
     moment = parse_time(now) if now is not None else now_utc()
     if moment is None:
@@ -332,7 +388,11 @@ def _format_value(value: object) -> str:
 
 
 def format_text(summary: dict[str, Any]) -> str:
-    """Format a summary as a fixed-width text table."""
+    """Format a summary as a fixed-width text table.
+
+    Args:
+        summary: Summary dictionary with rows and median.
+    """
     headers = ("chain", *SUMMARY_COLUMNS)
     output_rows: list[list[str]] = []
     for row in cast(list[dict[str, Any]], summary.get("rows") or []):
@@ -347,6 +407,11 @@ def format_text(summary: dict[str, Any]) -> str:
             widths[index] = max(widths[index], len(cell))
 
     def aligned(values: list[str]) -> str:
+        """Align one row of cells to the column widths.
+
+        Args:
+            values: Cell values for one row.
+        """
         cells = [
             values[index].ljust(widths[index]) if index == 0 else values[index].rjust(widths[index])
             for index in range(len(headers))
@@ -357,7 +422,11 @@ def format_text(summary: dict[str, Any]) -> str:
 
 
 def format_json(summary: dict[str, Any]) -> str:
-    """Format a summary as indented JSON."""
+    """Format a summary as indented JSON.
+
+    Args:
+        summary: Summary dictionary with rows and median.
+    """
     return json.dumps(summary, indent=2) + "\n"
 
 

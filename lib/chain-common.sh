@@ -87,6 +87,7 @@ parse_spec_agent_model() {
 p_stage() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" stage "$ID" "$@" || true; }
 p_top() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" top "$ID" "$@" || true; }
 # Append one timing row for this chain.
+# Arguments: stage and flags passed to pipeline timing-add (--start, --end, --note, --zero).
 timing_add() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" timing-add "$ID" "$@" || true; }
 # Print the current UTC timestamp for timing starts.
 timing_now() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true; }

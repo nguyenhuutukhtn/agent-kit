@@ -67,18 +67,46 @@ def _cmd_init(argv: list[str]) -> int:
     return 0
 
 
+def _stage_status(record: dict[str, Any] | None, name: str) -> str | None:
+    """Return one stage's status from a pipeline record."""
+    if record is None:
+        return None
+    for item in cast(list[Any], record.get("stages") or []):
+        if isinstance(item, dict) and cast(dict[str, Any], item).get("name") == name:
+            value = cast(dict[str, Any], item).get("status")
+            return str(value) if value is not None else None
+    return None
+
+
 def _record_stage_timing(
     ident: str,
     stage_name: str,
-    status: str,
     kwargs: dict[str, Any],
     after: dict[str, Any],
+    before: dict[str, Any] | None = None,
 ) -> None:
+    """Append one timing row for a terminal stage update.
+
+    Args:
+        ident: Task identifier.
+        stage_name: Updated stage name.
+        kwargs: Stage update keyword arguments including status.
+        after: Pipeline record after the update.
+        before: Pipeline record before the update, used to skip rerun-only rows.
+    """
+    status = str(kwargs.get("status") or "")
     terminal = ("pass", "fail", "skipped", "pm-fixed")
     if status not in terminal and (status != "held" or kwargs.get("ended") in (None, "MISSING")):
         return
     edge = str(kwargs.get("edge") or "")
     if stage_name == "code" and edge in ("rebase-resolved", "rebase-conflict", "rebase-blocked", "gate-rerun"):
+        return
+    if stage_name == "code" and edge == "acceptance-gate" and _stage_status(before, "code") in (
+        "pass",
+        "pm-fixed",
+        "fail",
+        "skipped",
+    ):
         return
     stage: dict[str, Any] = {}
     for item in cast(list[Any], after.get("stages") or []):
@@ -110,6 +138,7 @@ def _record_stage_timing(
 
 
 def _cmd_stage(argv: list[str]) -> int:
+    """Update one pipeline stage and record its timing row."""
     # stage ID STAGE STATUS [--agent A] [--model M] [--account ACC] [--started now|null|V]
     #   [--ended now|null|V] [--inc-attempt] [--edge E] [--question Q] [--state S]
     #   [--fix-rounds N] [--tree T]
@@ -128,8 +157,9 @@ def _cmd_stage(argv: list[str]) -> int:
             i += 2
         else:
             return 2
+    before = read_pipeline(ident)
     updated = update_stage(ident, stage_name, **kwargs)
-    _record_stage_timing(ident, stage_name, status, kwargs, updated)
+    _record_stage_timing(ident, stage_name, kwargs, updated, before)
     return 0
 
 
@@ -148,6 +178,7 @@ def _cmd_top(argv: list[str]) -> int:
 
 
 def _cmd_timing_add(argv: list[str]) -> int:
+    """Append an explicit timing row, optionally zero-second for skipped stages."""
     ident, stage = argv[1], argv[2]
     start: str | None = None
     end: str | None = None

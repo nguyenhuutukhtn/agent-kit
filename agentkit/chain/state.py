@@ -116,7 +116,12 @@ def make_record(ident: str, state: str = "running", fix_rounds: int = 0, tree: s
 
 
 def read_pipeline(ident: str, directory: str | None = None) -> dict[str, Any] | None:
-    """Read the pipeline record, or None when missing or malformed."""
+    """Read the pipeline record, or None when missing or malformed.
+
+    Args:
+        ident: Task identifier.
+        directory: Optional directory holding the pipeline record.
+    """
     try:
         with open(pipeline_path(ident, directory=directory), encoding="utf-8") as handle:
             data = json.load(handle)
@@ -146,7 +151,15 @@ def _ensure_stages(record: dict) -> dict:
 
 def init_pipeline(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None,
                   quality_enabled: bool = False) -> dict[str, Any]:
-    """Create or reset the pipeline record, preserving recorded optional stages."""
+    """Create or reset the pipeline record, preserving recorded optional stages.
+
+    Args:
+        ident: Task identifier.
+        state: Initial pipeline state.
+        fix_rounds: Number of fix rounds already used.
+        tree: Optional current tree hash.
+        quality_enabled: Whether the quality stage is enabled.
+    """
     with record_lock(ident):
         existing = read_pipeline(ident) or {}
         record = cast(dict[str, Any], make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree, quality_enabled=quality_enabled))
@@ -303,7 +316,11 @@ def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head
 
 
 def start_pr(ident: str) -> dict[str, Any] | None:
-    """Mark the pr stage running with its start time; no-op without a pipeline record."""
+    """Mark the pr stage running with its start time; no-op without a pipeline record.
+
+    Args:
+        ident: Task identifier.
+    """
     record = read_pipeline(ident)
     if record is None:
         return None
@@ -311,7 +328,13 @@ def start_pr(ident: str) -> dict[str, Any] | None:
 
 
 def record_pr(ident: str, status: str, text: str = "") -> dict[str, Any] | None:
-    """`agent-task pr` outcome on the pr stage: pass + url, or fail + reason. No-op without a pipeline record."""
+    """`agent-task pr` outcome on the pr stage: pass + url, or fail + reason. No-op without a pipeline record.
+
+    Args:
+        ident: Task identifier.
+        status: Stage outcome, pass or fail.
+        text: PR url on pass or failure reason on fail.
+    """
     record = read_pipeline(ident)
     if record is None:
         return None

@@ -152,6 +152,34 @@ assert '## Timings' in open(sys.argv[3]).read()
 PYTIMINGSRERUN
 check test "${rerun_timings_ok:-0}" -eq 1
 fi
+if case_wanted 'chain timings gate rerun failure skips stale code row'; then
+reset_case; rm -rf docs/reports
+{ printf '# t\nSize: M\n\n## Output\n- Add line\n\n## Verify\n\n```sh\n"$T/check"\n```\n'; } > brief.md
+mkdir -p docs/reports; printf '%s\n' '- Add line — `tracked:1`' > docs/reports/task.md
+run_chain
+name='chain timings gate rerun failure skips stale code row'
+check test "$code" -eq 0
+python3 - "$AGENT_RUNS_DIR/chains/task.json" "$T/gate-rerun-before.json" <<'PYBEFORE' && before_ok=1 || before_ok=0
+import json, sys
+rec = json.load(open(sys.argv[1]))
+assert rec.get('timings'), rec
+json.dump(rec['timings'], open(sys.argv[2], 'w'))
+PYBEFORE
+check test "${before_ok:-0}" -eq 1
+printf '%s\n' '- nothing mapped' > docs/reports/task.md
+"$SOURCE/bin/agent-chain" --rerun task --from gate >/dev/null 2>&1; gate_rerun_code=$?
+check test "$gate_rerun_code" -eq 6
+python3 - "$AGENT_RUNS_DIR/chains/task.json" "$T/gate-rerun-before.json" <<'PYAFTER' && after_ok=1 || after_ok=0
+import json, sys
+rec = json.load(open(sys.argv[1]))
+before = json.load(open(sys.argv[2]))
+after = rec['timings']
+assert after[:len(before)] == before, (len(after), len(before))
+added = after[len(before):]
+assert added and all(row['stage'] not in ('code', 'fix') for row in added), added
+PYAFTER
+check test "${after_ok:-0}" -eq 1
+fi
 if case_wanted 'chain skips tester for S low brief | chain runs tester for S high brief | chain tester flag forces S low'; then
 reset_case; { printf '# t\nSize: S · Risk: low\n\n'; cat brief.md; } > brief.s; mv brief.s brief.md; run_chain
 name='chain skips tester for S low brief'; check test "$code" -eq 0; check contains build/logs/task.chain.md 'tester: skipped (Size S, Risk low)'; check not_contains build/logs/task.chain.md 'Test verdict'

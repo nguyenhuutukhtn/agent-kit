@@ -11,6 +11,7 @@ USAGE = "usage: agent-chain --timings [--since <hours>] [--json]"
 
 
 def _parse(argv: list[str]) -> tuple[float, bool] | None:
+    """Parse --since and --json arguments, returning None on invalid input."""
     since = 24.0
     as_json = False
     index = 0
@@ -33,7 +34,11 @@ def _parse(argv: list[str]) -> tuple[float, bool] | None:
 
 
 def main(argv: list[str]) -> int:
-    """Print the chain timings summary as a table or JSON."""
+    """Print the chain timings summary as a table or JSON.
+
+    Args:
+        argv: Command-line arguments after --timings.
+    """
     parsed = _parse(argv)
     if parsed is None:
         print(USAGE, file=sys.stderr)
