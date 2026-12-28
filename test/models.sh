@@ -46,7 +46,8 @@ cat >"$T/resolve-malformed.toml" <<'EOF'
 [model.codex-terra]
 bad_key = 1
 EOF
-expect_bad "resolve malformed override exits 2" "unknown key 'bad_key'" env AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" resolve --tool codex --name terra
+resolve_warn=$(AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" resolve --tool codex --name terra 2>"$T/resolve-malformed.err"); resolve_warn_status=$?
+ok "resolve malformed override warns and ignores" "$resolve_warn|$resolve_warn_status|$(cat "$T/resolve-malformed.err")" "gpt-6.1-terra|0|models: $T/resolve-malformed.toml:2: unknown key bad_key (ignored; newer agent-kit?)"
 cat >"$T/resolve-override.toml" <<'EOF'
 [model.codex-custom]
 tool="codex"
@@ -159,7 +160,8 @@ cat >"$T/bad-name.toml" <<'EOF'
 [model.Bad]
 id="bad"
 EOF
-expect_bad "invalid model name refused" "unknown section" env AGENT_KIT_MODELS="$T/bad-name.toml" python3 "$HERE/lib/models.py"
+bad_name_out=$(AGENT_KIT_MODELS="$T/bad-name.toml" python3 "$HERE/lib/models.py" --all 2>"$T/bad-name.err"); bad_name_status=$?
+ok "invalid model section in override warns and is ignored" "$bad_name_status|$(cat "$T/bad-name.err")" "0|models: $T/bad-name.toml:1: unknown section model.Bad (ignored; newer agent-kit?)"
 cat >"$T/bare-string.toml" <<'EOF'
 [model.codex-terra]
 tool = codex
@@ -169,7 +171,8 @@ cat >"$T/unknown-key.toml" <<'EOF'
 [model.codex-terra]
 unknown="value"
 EOF
-expect_bad "unknown key refused" "unknown key" env AGENT_KIT_MODELS="$T/unknown-key.toml" python3 "$HERE/lib/models.py"
+unknown_key_out=$(AGENT_KIT_MODELS="$T/unknown-key.toml" python3 "$HERE/lib/models.py" --all 2>"$T/unknown-key.err"); unknown_key_status=$?
+ok "unknown key in override warns and is ignored" "$unknown_key_status|$(cat "$T/unknown-key.err")" "0|models: $T/unknown-key.toml:2: unknown key unknown (ignored; newer agent-kit?)"
 cat >"$T/bad-bool.toml" <<'EOF'
 [model.codex-terra]
 ask_first="true"
@@ -423,7 +426,9 @@ fi
 printf '[quota_floor]\nunknown-pool = 5\n' >"$T/floor-bad-key.toml"
 printf '[quota_floor]\ncodex = 101\n' >"$T/floor-bad-value.toml"
 printf '[quota_floor]\ncodex = true\n' >"$T/floor-bad-type.toml"
-for file in floor-bad-key floor-bad-value floor-bad-type; do
+floor_bad_out=$(AGENT_KIT_MODELS="$T/floor-bad-key.toml" python3 "$HERE/lib/models.py" --all 2>"$T/floor-bad-key.err"); floor_bad_status=$?
+ok "floor-bad-key warns and is ignored" "$floor_bad_status|$(cat "$T/floor-bad-key.err")" "0|models: $T/floor-bad-key.toml:2: unknown key unknown-pool (ignored; newer agent-kit?)"
+for file in floor-bad-value floor-bad-type; do
     expect_bad "$file refused" "$T/$file.toml:2:" env AGENT_KIT_MODELS="$T/$file.toml" python3 "$HERE/lib/models.py"
 done
 "$HERE/bin/agent-kit" models --all >"$T/agent-kit-models-all"
@@ -665,7 +670,8 @@ peak_out=$(AGENT_KIT_NOW=2026-11-26T11:00:00Z run peak --tool deepseek); peak_ou
 ok "peak deepseek outside window" "$peak_out|$peak_out_rc" "|1"
 peak_sat=$(AGENT_KIT_NOW=2026-11-28T07:00:00Z run peak --tool deepseek); peak_sat_rc=$?
 ok "peak deepseek Saturday outside window" "$peak_sat|$peak_sat_rc" "|1"
-expect_bad "peak malformed override exits 2" "unknown key 'bad_key'" env AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" peak --tool deepseek
+peak_warn_out=$(AGENT_KIT_MODELS="$T/resolve-malformed.toml" python3 "$HERE/lib/models.py" peak --tool deepseek 2>"$T/peak-malformed.err"); peak_warn_status=$?
+ok "peak malformed override warns and ignores" "$peak_warn_out|$peak_warn_status|$(cat "$T/peak-malformed.err")" "|1|models: $T/resolve-malformed.toml:2: unknown key bad_key (ignored; newer agent-kit?)"
 
 # ---- AK-repo-routing: per-repo [routing] override and agents.allowed filter ----
 mkdir -p "$T/repo" "$T/outside"
@@ -965,7 +971,9 @@ printf '[pool_limits]\ncodex = 0\n' >"$T/pool-bad-zero.toml"
 printf '[pool_limits]\ncodex = -1\n' >"$T/pool-bad-neg.toml"
 printf '[pool_limits]\ncodex = "two"\n' >"$T/pool-bad-str.toml"
 printf '[pool_limits]\ncodex = true\n' >"$T/pool-bad-bool.toml"
-for file in pool-bad-name pool-bad-zero pool-bad-neg pool-bad-str pool-bad-bool; do
+pool_bad_out=$(AGENT_KIT_MODELS="$T/pool-bad-name.toml" python3 "$HERE/lib/models.py" --all 2>"$T/pool-bad-name.err"); pool_bad_status=$?
+ok "pool-bad-name warns and is ignored" "$pool_bad_status|$(cat "$T/pool-bad-name.err")" "0|models: $T/pool-bad-name.toml:2: unknown pool unknown-pool (ignored; newer agent-kit?)"
+for file in pool-bad-zero pool-bad-neg pool-bad-str pool-bad-bool; do
     expect_bad "$file refused" "$T/$file.toml:2:" env AGENT_KIT_MODELS="$T/$file.toml" python3 "$HERE/lib/models.py"
 done
 

@@ -5,6 +5,8 @@
 # default applies to pools without a key.
 # [pool_limits] keys are quota_pool names; values are integers >= 1, merged per key in overrides.
 # Unlisted pools default to distinct active accounts (if any) or 1.
+# An override may use keys or sections from a newer agent-kit: unknown keys, sections and pool names warn and are
+# ignored; `agent-kit models --check [path]` validates strictly. This shipped file stays strict.
 # Evidence per task stays in skill/pm-core/models.md; this file holds what routing needs.
 #
 # Fields per [model.<name>]:
@@ -22,6 +24,10 @@
 #   constraints subset of verify_one_command_per_line, no_shell_probe, small_patches
 #   ask_first   true when the user must approve each launch
 #   tool_default  optional bool; when true, models pool uses this row when --model is omitted (at most one per tool)
+#   providers   optional provider names tried in order (--providers list, or one non-default --provider)
+#   accounts    optional agy account names allowed for this row (agy models only)
+#   like        optional target model name to inherit unset keys from
+#   peak_utc    optional UTC windows, for example "mon-fri 01:00-04:00" (end exclusive)
 #   status      active | paused | removed
 #   until       ISO time after which the row counts as removed ("" = no end)
 #   note        dated reason, user decisions first

@@ -12,25 +12,28 @@ import shlex
 import sys
 from pathlib import Path
 
-MODEL_KEYS = {
-    "tool", "id", "family", "roles", "cost_class", "quota_pool", "effort",
-    "minutes_S", "minutes_M", "minutes_L", "launch", "prompt_addendum",
-    "prompt_addendum_review", "constraints", "ask_first", "status", "until", "note",
+KEYS = {
+    "tool": ("enum", True, ("opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude")),
+    "id": ("str", True),
+    "family": ("enum", True, ("gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse")),
+    "roles": ("list", True, {"coding", "review", "research", "qc"}),
+    "cost_class": ("enum", True, ("subscription", "pay-per-use", "free-temp", "scarce")),
+    "quota_pool": ("enum", True, ("deploy", "opencode-free", "opencode-go", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude")),
+    "effort": ("str", True), "minutes_S": ("int", True, 1, 600), "minutes_M": ("int", True, 1, 600), "minutes_L": ("int", True, 1, 600),
+    "launch": ("str", True), "prompt_addendum": ("str", True), "prompt_addendum_review": ("str", True),
+    "constraints": ("list", True, {"verify_one_command_per_line", "no_shell_probe", "small_patches"}),
+    "ask_first": ("bool", True), "status": ("enum", True, ("active", "paused", "removed")),
+    "until": ("str", True), "note": ("str", True), "tool_default": ("bool", False),
+    "providers": ("list", False), "accounts": ("list", False), "like": ("str", False), "peak_utc": ("list", False),
 }
-OPTIONAL_MODEL_KEYS = {"tool_default", "providers", "accounts", "like", "peak_utc"}
+MODEL_KEYS = {key for key, spec in KEYS.items() if spec[1]}
+ENUMS = {key: set(spec[2]) for key, spec in KEYS.items() if spec[0] == "enum"}
+SECTIONS = ("routing", "quota_floor", "pool_limits")
 PEAK_DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
-ROLES = {"coding", "review", "research", "qc"}
+ROLES = KEYS["roles"][2]
 HIGH_ROLES = {role + "_high" for role in ROLES}
 SIZE_ROLES = {role + "_" + size for role in ROLES for size in ("S", "M", "L")}
-CONSTRAINTS = {"verify_one_command_per_line", "no_shell_probe", "small_patches"}
-ENUMS = {
-    "tool": {"opencode", "codex", "deepseek", "glm", "qwen", "agy", "muse", "claude"},
-    "family": {"gpt", "deepseek", "minimax", "glm", "gemini", "claude", "qwen", "muse"},
-    "cost_class": {"subscription", "pay-per-use", "free-temp", "scarce"},
-    "quota_pool": {"deploy", "opencode-free", "opencode-go", "codex", "deepseek", "vercel", "luna-relay", "agy-gemini", "agy-claude", "glm", "muse", "claude"},
-    "status": {"active", "paused", "removed"},
-}
-
+CONSTRAINTS = KEYS["constraints"][2]
 
 class RegistryError(Exception):
     pass
@@ -38,11 +41,23 @@ class RegistryError(Exception):
 def fail(path: str, line: int, message: str) -> None:
     raise RegistryError(f"{path}:{line}: {message}")
 
-def parse_file(path: Path):
-    from config import parse_string, split_array, strip_comment
+WARNED: set[tuple[str, int]] = set()
+
+def _unknown_file_line(path: str, number: int, kind: str, name: str, strict: bool, warn: bool = True) -> None:
+    if strict:
+        fail(path, number, f"unknown section [{name}]" if kind == "section" else f"unknown {kind} {name!r}")
+    if not warn or (path, number) in WARNED:
+        return
+    WARNED.add((path, number))
+    print(f"models: {path}:{number}: unknown {kind} {name} (ignored; newer agent-kit?)", file=sys.stderr)
+
+def parse_file(path: Path, strict: bool = True, warn: bool = True):
+    """Parse one models.toml file into data and line numbers."""
+    from config import parse_value, strip_comment
     data = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
     lines = {"routing": {}, "quota_floor": {}, "pool_limits": {}}
     section = None
+    ignored = False
     declared_sections = set()
     try:
         source = path.read_text(encoding="utf-8")
@@ -57,19 +72,26 @@ def parse_file(path: Path):
             continue
         if line.startswith("[") and line.endswith("]"):
             raw = line[1:-1]
-            if raw in ("routing", "quota_floor", "pool_limits"):
+            if raw in SECTIONS:
                 section = raw
+                ignored = False
             elif raw.startswith("model.") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw[6:]):
                 section = "model." + raw[6:]
                 data.setdefault(section, {})
                 lines.setdefault(section, {})
+                ignored = False
             else:
-                fail(str(path), number, f"unknown section [{raw}]")
+                _unknown_file_line(str(path), number, "section", raw, strict, warn)
+                section = None
+                ignored = True
+                continue
             if section in declared_sections:
                 fail(str(path), number, f"duplicate section [{raw}]")
             declared_sections.add(section)
             if section in lines and isinstance(lines[section], dict):
                 lines[section].setdefault("__section__", number)
+            continue
+        if ignored:
             continue
         if section is None:
             fail(str(path), number, "key outside a section")
@@ -78,21 +100,12 @@ def parse_file(path: Path):
         if not match:
             fail(str(path), number, "expected key = value")
         key, raw = match.groups()
-        allowed = (set(ROLES) | HIGH_ROLES | SIZE_ROLES if section == "routing" else
-                   ENUMS["quota_pool"] | {"default"} if section == "quota_floor" else
-                   ENUMS["quota_pool"] if section == "pool_limits" else
-                   MODEL_KEYS | OPTIONAL_MODEL_KEYS)
+        allowed = (set(ROLES) | HIGH_ROLES | SIZE_ROLES if section == "routing" else ENUMS["quota_pool"] | {"default"} if section == "quota_floor" else ENUMS["quota_pool"] if section == "pool_limits" else set(KEYS))
         if key not in allowed:
-            fail(str(path), number, f"unknown pool {key!r}" if section == "pool_limits" else f"unknown key {key!r}")
+            _unknown_file_line(str(path), number, "pool" if section == "pool_limits" else "key", key, strict, warn)
+            continue
         try:
-            if raw.startswith("[") and raw.endswith("]"):
-                value = split_array(raw)
-            elif raw in ("true", "false"):
-                value = raw == "true"
-            elif re.fullmatch(r"-?[0-9]+", raw):
-                value = int(raw)
-            else:
-                value = parse_string(raw)
+            value = int(raw) if re.fullmatch(r"-?[0-9]+", raw) else parse_value(raw)
         except Exception as exc:
             fail(str(path), number, str(exc))
         target = data[section]
@@ -116,6 +129,27 @@ def shipped_path() -> Path:
         if candidate.is_file():
             return candidate
     raise RegistryError("models.toml: shipped registry not found")
+
+def parse_peak_window(entry):
+    """Parse one UTC peak window into (weekday numbers, start minute, end minute), or None."""
+    match = re.fullmatch(r"([a-z]{3}(?:-[a-z]{3}|(?:,[a-z]{3})*)?) ([0-2][0-9]:[0-5][0-9])-([0-2][0-9]:[0-5][0-9])", entry)
+    if not match:
+        return None
+    day_spec, start, end = match.groups()
+    if "-" in day_spec:
+        first, last = day_spec.split("-")
+        if first not in PEAK_DAYS or last not in PEAK_DAYS or PEAK_DAYS[first] > PEAK_DAYS[last]:
+            return None
+        days = set(range(PEAK_DAYS[first], PEAK_DAYS[last] + 1))
+    else:
+        named = day_spec.split(",")
+        if any(day not in PEAK_DAYS for day in named) or len(set(named)) != len(named):
+            return None
+        days = {PEAK_DAYS[day] for day in named}
+    start_min, end_min = int(start[:2]) * 60 + int(start[3:]), int(end[:2]) * 60 + int(end[3:])
+    if not (start_min < 24 * 60 and end_min <= 24 * 60 and start_min < end_min):
+        return None
+    return days, start_min, end_min
 
 def validate(data, lines, origins, section_origins):
     tool_defaults = {}
@@ -149,32 +183,29 @@ def validate(data, lines, origins, section_origins):
         path, line = section_origins[section]
         if missing:
             fail(path, line, "incomplete model; missing " + ", ".join(sorted(missing)))
-        for key, allowed in ENUMS.items():
+        for key, spec in KEYS.items():
+            if key not in values:
+                continue
             value = values[key]
-            if not isinstance(value, str) or value not in allowed:
-                fail(*origins[section].get(key, (path, line)), f"invalid {key} value {value!r}")
-        for key, allowed in (("roles", ROLES), ("constraints", CONSTRAINTS)):
-            value = values[key]
-            if not isinstance(value, list) or any(not isinstance(v, str) or v not in allowed for v in value):
-                fail(*origins[section].get(key, (path, line)), f"invalid {key} list")
-        for key in ("minutes_S", "minutes_M", "minutes_L"):
-            value = values[key]
-            if type(value) is not int or not 1 <= value <= 600:
-                fail(*origins[section].get(key, (path, line)), f"{key} must be an integer from 1 to 600")
-        for key in MODEL_KEYS - set(ENUMS) - {"roles", "constraints", "minutes_S", "minutes_M", "minutes_L", "ask_first"}:
-            if not isinstance(values[key], str):
-                fail(*origins[section].get(key, (path, line)), f"{key} must be a string")
-        if type(values["ask_first"]) is not bool:
-            fail(*origins[section].get("ask_first", (path, line)), "ask_first must be true or false")
+            where = origins[section].get(key, (path, line))
+            kind = spec[0]
+            if kind == "enum" and (not isinstance(value, str) or value not in spec[2]):
+                fail(where[0], where[1], f"invalid {key} value {value!r}")
+            elif kind == "list":
+                allowed = spec[2] if len(spec) > 2 else None
+                if not isinstance(value, list) or any(not isinstance(v, str) or (allowed is not None and v not in allowed) for v in value):
+                    fail(where[0], where[1], f"invalid {key} list")
+            elif kind == "int" and (type(value) is not int or not spec[2] <= value <= spec[3]):
+                fail(where[0], where[1], f"{key} must be an integer from {spec[2]} to {spec[3]}")
+            elif kind == "str" and not isinstance(value, str):
+                fail(where[0], where[1], f"{key} must be a string")
+            elif kind == "bool" and type(value) is not bool:
+                fail(where[0], where[1], f"{key} must be true or false")
         if "providers" in values:
-            providers = values["providers"]
-            if not isinstance(providers, list) or any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in providers):
+            if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in values["providers"]):
                 fail(*origins[section].get("providers", (path, line)), "invalid providers list")
             if re.search(r"(?:^|\s)--provider(?:\s|$)", values["launch"]):
                 fail(*origins[section].get("providers", (path, line)), "providers conflicts with launch --provider")
-        if "tool_default" in values:
-            if type(values["tool_default"]) is not bool:
-                fail(*origins[section].get("tool_default", (path, line)), "tool_default must be true or false")
         if values.get("tool_default") is True:
             tool = values["tool"]
             if tool in tool_defaults:
@@ -182,37 +213,14 @@ def validate(data, lines, origins, section_origins):
             tool_defaults[tool] = section
         if "accounts" in values:
             accounts = values["accounts"]
-            if not isinstance(accounts, list) or not accounts or any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) for name in accounts):
+            if not accounts or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) for name in accounts):
                 fail(*origins[section].get("accounts", (path, line)), "invalid accounts list")
             if values["tool"] != "agy":
                 fail(*origins[section].get("accounts", (path, line)), "accounts allowed only on agy models")
         if "peak_utc" in values:
-            windows = values["peak_utc"]
-            if not isinstance(windows, list) or any(not isinstance(entry, str) for entry in windows):
-                fail(*origins[section].get("peak_utc", (path, line)), "invalid peak_utc list")
-            for entry in windows:
-                match = re.fullmatch(r"([a-z]{3}(?:-[a-z]{3}|(?:,[a-z]{3})*)?) ([0-2][0-9]:[0-5][0-9])-([0-2][0-9]:[0-5][0-9])", entry)
-                valid = bool(match)
-                if valid:
-                    day_spec, start, end = match.groups()
-                    if "-" in day_spec:
-                        first, last = day_spec.split("-")
-                        valid = first in PEAK_DAYS and last in PEAK_DAYS and PEAK_DAYS[first] <= PEAK_DAYS[last]
-                        days = list(range(PEAK_DAYS[first], PEAK_DAYS[last] + 1)) if valid else []
-                    else:
-                        named = day_spec.split(",")
-                        valid = all(day in PEAK_DAYS for day in named) and len(set(named)) == len(named)
-                        days = [PEAK_DAYS[day] for day in named] if valid else []
-                    def peak_minutes(value):
-                        hour, minute = map(int, value.split(":"))
-                        return hour * 60 + minute
-                    start_min, end_min = peak_minutes(start), peak_minutes(end)
-                    valid = valid and start_min < 24 * 60 and end_min <= 24 * 60 and start_min < end_min
-                if not valid:
+            for entry in values["peak_utc"]:
+                if parse_peak_window(entry) is None:
                     fail(*origins[section].get("peak_utc", (path, line)), f"invalid peak_utc entry {entry!r}")
-        if "like" in values:
-            if not isinstance(values["like"], str) or not values["like"]:
-                fail(*origins[section].get("like", (path, line)), "like must be a string")
         # User rule 2026-11-14: every Claude-family launch (any tool or pool) needs the user's approval first.
         # User rule 2026-11-19: agy Claude is picked by the PM without asking; other tools stay ask-first.
         if values["family"] == "claude" and values["tool"] != "agy" and not values["ask_first"]:
@@ -230,27 +238,25 @@ def validate(data, lines, origins, section_origins):
         if values["launch"] and "{ID}" not in values["launch"]:
             fail(*origins[section].get("launch", (path, line)), "launch must be empty or contain {ID}")
 
-def load_registry():
+def load_registry(strict: bool = False, override=None, warn: bool = True, warn_missing: bool = False):
+    """Load the shipped registry merged with repo routing and the override file."""
     from config import ConfigError, load_full, resolve_root
     base_path = shipped_path()
     base, base_lines = parse_file(base_path)
-    override_name = os.environ.get("AGENT_KIT_MODELS") or str(Path.home() / ".config/agent-kit/models.toml")
-    override_path = Path(override_name).expanduser()
-    origins = {section: {key: (str(base_path), line) for key, line in section_lines.items()}
-               for section, section_lines in base_lines.items()}
+    override_name = os.environ.get("AGENT_KIT_MODELS")
+    override_path = Path(override if override is not None else (override_name or str(Path.home() / ".config/agent-kit/models.toml"))).expanduser()
+    origins = {section: {key: (str(base_path), line) for key, line in section_lines.items()} for section, section_lines in base_lines.items()}
     for section in origins:
         origins[section].pop("__section__", None)
-    section_origins = {section: (str(base_path), lines.get("__section__", 1))
-                       for section, lines in base_lines.items()}
+    section_origins = {section: (str(base_path), lines.get("__section__", 1)) for section, lines in base_lines.items()}
     routing_sources = {key: "shipped" for key in base["routing"]}
     if override_path.is_file():
-        over, over_lines = parse_file(override_path)
+        over, over_lines = parse_file(override_path, strict=strict, warn=warn)
         for section, values in over.items():
-            if section in ("routing", "quota_floor", "pool_limits"):
+            if section in SECTIONS:
                 base[section].update(values)
                 base_lines[section].update(over_lines[section])
-                origins.setdefault(section, {}).update({key: (str(override_path), line)
-                                                        for key, line in over_lines[section].items() if key != "__section__"})
+                origins.setdefault(section, {}).update({key: (str(override_path), line) for key, line in over_lines[section].items() if key != "__section__"})
                 if section == "routing":
                     for key in values:
                         routing_sources[key] = "user"
@@ -259,11 +265,13 @@ def load_registry():
                 base.setdefault(section, {})
                 base[section].update(values)
                 base_lines.setdefault(section, {}).update(over_lines[section])
-                origins.setdefault(section, {}).update({key: (str(override_path), line)
-                                                        for key, line in over_lines[section].items() if key != "__section__"})
+                origins.setdefault(section, {}).update({key: (str(override_path), line) for key, line in over_lines[section].items() if key != "__section__"})
                 if is_new:
                     base_lines[section]["__section__"] = over_lines[section].get("__section__", 1)
                     section_origins[section] = (str(override_path), over_lines[section].get("__section__", 1))
+    elif warn_missing and override_name and (str(override_path), 0) not in WARNED:
+        WARNED.add((str(override_path), 0))
+        print(f"models: {override_path}: override file not found (ignored)", file=sys.stderr)
     allowed_tools = None
     try:
         repo_root, repo_mode = resolve_root()
@@ -278,8 +286,7 @@ def load_registry():
         if repo_routing:
             base["routing"].update(repo_routing)
             base_lines["routing"].update(repo_routing_lines)
-            origins.setdefault("routing", {}).update({key: (repo_path, line)
-                                                      for key, line in repo_routing_lines.items() if key != "__section__"})
+            origins.setdefault("routing", {}).update({key: (repo_path, line) for key, line in repo_routing_lines.items() if key != "__section__"})
             for key in repo_routing:
                 routing_sources[key] = "repo"
     like_sections = [s for s in base if s.startswith("model.") and "like" in base[s]]
@@ -302,14 +309,11 @@ def load_registry():
                 values[k] = list(v) if isinstance(v, list) else v
                 origins[section][k] = origins[target_section].get(k, section_origins[target_section])
                 base_lines[section][k] = base_lines[target_section].get(k, section_origins[target_section][1])
-        values.setdefault("note", "")
-        values.setdefault("until", "")
-        if "note" not in origins[section]:
-            origins[section]["note"] = section_origins[section]
-            base_lines[section]["note"] = section_origins[section][1]
-        if "until" not in origins[section]:
-            origins[section]["until"] = section_origins[section]
-            base_lines[section]["until"] = section_origins[section][1]
+        for key in ("note", "until"):
+            values.setdefault(key, "")
+            if key not in origins[section]:
+                origins[section][key] = section_origins[section]
+                base_lines[section][key] = section_origins[section][1]
     validate(base, base_lines, origins, section_origins)
     base["routing_sources"] = routing_sources
     base["allowed_tools"] = allowed_tools
@@ -329,26 +333,14 @@ def load_registry():
         until = model["until"]
         model["effective_status"] = "expired" if until and dt.datetime.fromisoformat(until.replace("Z", "+00:00")) < now else model["status"]
         peak = False
+        minute = peak_now.hour * 60 + peak_now.minute
         for entry in model.get("peak_utc", []):
-            days, hours = entry.split(" ", 1)
-            start, end = hours.split("-")
-            if "," in days:
-                named_days = days.split(",")
-            elif "-" in days:
-                first, last = days.split("-")
-                named_days = [day for day, number in PEAK_DAYS.items() if PEAK_DAYS[first] <= number <= PEAK_DAYS[last]]
-            else:
-                named_days = [days]
-            minute = peak_now.hour * 60 + peak_now.minute
-            def to_minutes(value):
-                hour, mins = map(int, value.split(":"))
-                return hour * 60 + mins
-            if peak_now.weekday() in (PEAK_DAYS[day] for day in named_days) and to_minutes(start) <= minute < to_minutes(end):
+            window = parse_peak_window(entry)
+            if window and peak_now.weekday() in window[0] and window[1] <= minute < window[2]:
                 peak = True
                 break
         model["in_peak"] = peak
     return base
-
 
 EFFORT_RANK = {"": 0, "low": 1, "medium": 2, "high": 3, "max": 4}
 PICK_USAGE = (
@@ -702,7 +694,6 @@ def pick_main(argv):
             print(f"skip {row['name']} {row['reason']}")
     return 0 if candidates else 4
 
-
 def provider_matches(row, provider):
     providers = row.get("providers", [])
     if providers:
@@ -714,7 +705,6 @@ def provider_matches(row, provider):
         return bool(match and match.group(1) == provider)
     return not re.search(r"(?:^|\s)--provider(?:\s|$)", row["launch"])
 
-
 def addendum_main(argv):
     parser = argparse.ArgumentParser(prog="agent-route addendum")
     parser.add_argument("--tool", required=True)
@@ -723,7 +713,7 @@ def addendum_main(argv):
     parser.add_argument("--role", default="")
     args = parser.parse_args(argv)
     try:
-        data = load_registry()
+        data = load_registry(warn=False)
         rows = [(key[6:], row) for key, row in data.items() if key.startswith("model.") and row["tool"] == args.tool]
         rows = [(name, row) for name, row in rows if provider_matches(row, args.provider)]
         if args.model:
@@ -747,7 +737,6 @@ def addendum_main(argv):
         print(str(exc), file=sys.stderr)
         return 2
 
-
 def pool_accounts(data, pool):
     """Distinct accounts across active models in the given quota pool."""
     accounts = set()
@@ -762,7 +751,6 @@ def pool_accounts(data, pool):
             accounts.add(account)
     return accounts
 
-
 def pool_limit(data, pool):
     """Effective concurrency limit for a quota pool (explicit > distinct active accounts > 1)."""
     limits = data.get("pool_limits") or {}
@@ -772,7 +760,6 @@ def pool_limit(data, pool):
     if accounts:
         return len(accounts)
     return 1
-
 
 def pool_main(argv):
     parser = argparse.ArgumentParser(prog="models pool")
@@ -795,7 +782,6 @@ def pool_main(argv):
     except RegistryError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-
 
 def resolve_main(argv):
     parser = argparse.ArgumentParser(prog="models resolve")
@@ -850,6 +836,17 @@ def resolve_main(argv):
     print(args.name)
     return 0
 
+def check_main(path):
+    """Strictly validate the shipped registry with an override file (or the given path)."""
+    if path and not Path(path).expanduser().is_file():
+        print(f"models: {path}: no such file", file=sys.stderr)
+        return 2
+    try:
+        load_registry(strict=True, override=path, warn_missing=path is None)
+    except RegistryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -886,7 +883,10 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--role", choices=sorted(ROLES))
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--check", nargs="?", const="", default=None)
     args = parser.parse_args(argv)
+    if args.check is not None:
+        return check_main(args.check or None)
     try:
         data = load_registry()
         if args.json:
@@ -917,7 +917,6 @@ def main(argv=None):
     except RegistryError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-
 
 if __name__ == "__main__":
     sys.exit(main())
