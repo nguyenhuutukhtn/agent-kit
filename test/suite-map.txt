@@ -41,6 +41,10 @@ agentkit/ports/*                    unit contract addendum jail-wrappers provide
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/drift.py                 unit orient installed-smoke
 agentkit/chain/impact.py            unit pipeline chain-reviewers chain-workspace
+agentkit/brief/*                    unit brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
+agentkit/snapshot/*                 unit snapshot agy-status run contract installed-smoke
+agentkit/tests/brief/*              unit
+agentkit/tests/snapshot/*           unit
 agentkit/*                          unit contract installed-smoke
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint
