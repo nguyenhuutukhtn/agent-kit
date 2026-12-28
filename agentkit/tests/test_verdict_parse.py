@@ -45,6 +45,32 @@ class VerdictParseTest(unittest.TestCase):
             "MISSING",
         )
 
+    def test_quality_impact_section_forms_and_fixtures(self):
+        for heading in ("Impact:", "**Impact:**", "**Impact**:", "## Impact", "### Impact", "**Impact**: none"):
+            with self.subTest(heading=heading):
+                parsed = quality.parse_quality_output(heading + "\n- a -> b -> test/ok\nVERDICT: PASS\n")
+                self.assertEqual(parsed["verdict"], "PASS")
+                self.assertTrue(parsed["impact"])
+        fixtures = Path(__file__).resolve().parents[2] / "test" / "fixtures"
+        supervisor = (fixtures / "quality-supervisor.out").read_text(encoding="utf-8")
+        parsed = quality.parse_quality_output(supervisor)
+        self.assertEqual(parsed["verdict"], "PASS")
+        self.assertTrue(parsed["impact"])
+        impact = (fixtures / "quality-impact-comments.out").read_text(encoding="utf-8")
+        original = impact.split("NO VERDICT:", 1)[0] + "VERDICT: PASS\n"
+        parsed = quality.parse_quality_output(original)
+        self.assertTrue(parsed["impact"])
+        self.assertEqual(parsed["verdict"], "FIX")
+        for bad in (
+            "Findings:\nVERDICT: PASS\n",
+            "Impact\nVERDICT: PASS\n",
+            "Impactful: x\nVERDICT: PASS\n",
+            "Impact:\n",
+            "VERDICT: PASS\n",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(quality.parse_quality_output(bad)["verdict"], "MISSING")
+
     def test_cli_verdict(self):
         out = subprocess.run(
             [sys.executable, str(LIB / "quality.py"), "verdict", "PASS,FAIL"],

@@ -219,7 +219,7 @@ class PureHelpers(unittest.TestCase):
         self.assertIn("U\tbuild/keep.txt\t", text)
         self.assertNotIn("build/logs/ID1.out", text)
         self.assertNotIn("build/scratch/ID1/x", text)
-        self.assertIn(".git/config", text)
+        self.assertNotIn(".git/config", text)
         self.assertIn(".git/hooks/a", text)
         self.assertNotIn(".git/objects/o", text)
         self.assertNotIn(".git/refs/r", text)

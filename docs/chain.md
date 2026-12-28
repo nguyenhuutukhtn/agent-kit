@@ -144,7 +144,7 @@ chain. The measured changed-line count is recorded as `diff_lines` on the `quali
 
 ### Tier 2 (`quality`)
 
-Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an `Impact:` section; otherwise the verdict is `MISSING` and the chain ends in `NEEDS-PM`.
+Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an Impact section (plain `Impact:`, bold `**Impact:**` / `**Impact**:`, or markdown heading `## Impact`); otherwise the verdict is `MISSING` and the chain ends in `NEEDS-PM`.
 
 When `quality.enabled = true` and `review` ran, the changed-line count (projected from the measured diff) selects the
 stage:
