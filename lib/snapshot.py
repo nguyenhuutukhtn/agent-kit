@@ -13,9 +13,12 @@ from typing import Any
 def _bootstrap_paths() -> None:
     lib_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.dirname(lib_dir)
+    # Put this tree first even when it is already on sys.path: a caller's cwd ('' from `python -`) can hold another
+    # agent-kit checkout's `agentkit/` (an older task worktree), and importing that one mixes trees.
     for position, directory in enumerate((lib_dir, repo_root)):
-        if directory not in sys.path:
-            sys.path.insert(position, directory)
+        while directory in sys.path:
+            sys.path.remove(directory)
+        sys.path.insert(position, directory)
 
 
 _bootstrap_paths()
