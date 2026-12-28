@@ -2,6 +2,7 @@ Implement {{brief}} for task {{id}} (base: origin/{{base}}).
 Read the brief and find the code yourself.
 Do the Output items only, with the simplest change that satisfies Acceptance: no extra features, options or edge cases beyond them. A gap or idea goes under a `Gaps` heading in the report, not into code.
 Write the report to docs/reports/{{id}}.md; it must exist at task end and map every Output bullet to concrete evidence. A missing report is never a reason to ask the PM.
+Comments: follow the repository code style doc if it has one (agent-kit: docs/code-style.md "Comments and docstrings"); otherwise Google style: docstrings on public functions with Args for every parameter, on other functions unless under 10 lines and obvious, and short why-comments (never what) at magic numbers, fallbacks, broad excepts, lookup orders and truncation/priority rules in code you add or change.
 Run only the focused Verify commands (agent-brief verify {{id}}), never the full repository check.
 Never edit docs/STATUS.md or docs/token_log.md.
 Leave all changes uncommitted.
