@@ -54,6 +54,17 @@ BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) 
         REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
     fi
 }
+IMPACT_TEXT=
+IMPACT_PROMPT_FILE=$PRIVATE/impact.prompt
+if IMPACT_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" impact "$ROOT" "$BASE_BRANCH" "$WORKTREE" "$PRIVATE/repos.json" "$IMPACT_PROMPT_FILE" 2>"$PRIVATE/impact.err"); then
+    :
+else
+    IMPACT_REASON=$(head -n 1 "$PRIVATE/impact.err" 2>/dev/null) || IMPACT_REASON=
+    [[ -n $IMPACT_REASON ]] || IMPACT_REASON='impact failed'
+    IMPACT_TEXT="Impact: unavailable ($IMPACT_REASON)"
+    printf '%s\n' "$IMPACT_TEXT" > "$IMPACT_PROMPT_FILE"
+fi
+printf '%s\n' "$IMPACT_TEXT" | safe_write "$ID.impact.md" 2>>"$LOG" || true
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
 if [[ $MULTI == True ]]; then
@@ -101,11 +112,19 @@ fi
 OUTSIDE_TEXT=""
 [[ $MULTI == True || $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
 [[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
-"$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" <<'PYREVCTX'
+"$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" "$IMPACT_PROMPT_FILE" <<'PYREVCTX'
 import json, sys
+try:
+    with open(sys.argv[10], encoding='utf-8') as f:
+        impact_text = f.read().strip()
+except OSError:
+    impact_text = 'Impact: unavailable (impact prompt missing)'
+if not impact_text:
+    impact_text = 'Impact: unavailable (empty impact)'
 ctx = {
     'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4],
     'review_source': sys.argv[5], 'review_target': sys.argv[6], 'decisions': sys.argv[7], 'outside_owns': sys.argv[9],
+    'impact': impact_text,
 }
 with open(sys.argv[8], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)

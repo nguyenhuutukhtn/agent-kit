@@ -17,6 +17,7 @@ PROMPT_PLACEHOLDER_RE = re.compile(r"\{\{([^{}\r\n]+?)\}\}")
 
 KNOWN_PLACEHOLDERS = {
     "outside_owns",
+    "impact",
     "id",
     "brief",
     "base",

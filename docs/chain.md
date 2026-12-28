@@ -205,9 +205,27 @@ agent-chain --rerun <ID> --from code|verify|gate|test|review|quality|join|check
 - A worker that exits on its cap (124) with a changed tree goes on to Verify on every fix path; after a capped coder `--rerun --from verify` and `--replace-reviewer` proceed when the tree changed since, and refuse when it did not.
 - If the chain process is killed mid-stage, `agent-chain --wait <ID>` reports `NEEDS-PM: chain died in <stage>` (exit `6`), and `agent-chain --rerun <ID> --from <stage>` recovers from that stage.
 
+## Review Impact List
+
+At every `review` stage start (including `--rerun` and `--replace-reviewer`), `agent-chain` runs the deterministic,
+model-free impact command in `agentkit/chain/impact.py` (via `agentkit/cli/pipeline.py impact`) against the same
+merge-base as review plus uncommitted and untracked worktree changes. It searches `git ls-files` minus
+`quality.exclude_paths` and reuses the function/diff helpers from `lib/quality.py`. The saved list
+`build/logs/<ID>.impact.md` has two sections: (a) every function/method definition the diff changes or removes with
+each call site (`path:line`, definition line excluded; a rename is removed plus added), and (b) every added function
+with up to 5 existing functions whose name tokens or signature are similar (`path:line` plus a one-line reason).
+Workspace entries carry their repo prefix (`<repo>/<path>`); changed files in unsupported languages are listed once
+as `unsupported: <path>`; entries are deduplicated, ordered by `(path, line)` and capped at 200 entries followed by
+`... +N more`.
+
+The review is fail-open: any impact error renders `Impact: unavailable (<reason>)` in the prompt and never fails or
+skips review. The shipped review prompt's `{{impact}}` placeholder carries section (a) and the rule to check each
+call site against the changed definition (a broken caller is BLOCK with its `path:line`); an empty (a) renders
+`Impact: none`. A repository prompt override without `{{impact}}` keeps working with no impact section.
+
 ## Prompt Templates
 
-- Shipped plain-text templates live in `share/prompts/` (`code`, `fix`, `test`, `review`) with placeholders such as `{{id}}`, `{{brief}}`, `{{base}}`, `{{worktree}}`, `{{result_file}}`, `{{findings_file}}`, `{{acceptance}}`, `{{review_source}}`, `{{review_target}}`, `{{decisions}}`, `{{outside_owns}}`, and `{{fix_instructions}}`.
+- Shipped plain-text templates live in `share/prompts/` (`code`, `fix`, `test`, `review`) with placeholders such as `{{id}}`, `{{brief}}`, `{{base}}`, `{{worktree}}`, `{{result_file}}`, `{{findings_file}}`, `{{acceptance}}`, `{{review_source}}`, `{{review_target}}`, `{{decisions}}`, `{{outside_owns}}`, `{{impact}}`, and `{{fix_instructions}}`.
 - A repository may override any stage template with a same-named file under `<pm.pm_dir>/prompts/<stage>` (default `docs/prompts/<stage>`), affecting that repository only.
 - Before launching a stage, `agent-chain` renders its template and saves the rendered prompt to `build/logs/<ID>.<stage>.prompt` (`code`, `fix`, `test`, `review`) with no unresolved `{{...}}`.
 - An unknown placeholder fails stage start before launch with `<file>:<line>: unknown placeholder {{x}}`.
