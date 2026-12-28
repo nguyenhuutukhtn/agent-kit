@@ -19,6 +19,7 @@ alone). Each finding prints `path:line rule message`:
   underscore/camel-case token is in the shipped denylist (`share/static/abbreviations.txt`) is rejected,
   except standard short names in the same file's allowlist (`i j k n id ok io os fd db pr mr url api
   cli env`). Rule `abbreviation`.
+- **Gate rules**: `D100`, `D101`, `D102`, `D103` (public docstrings plus non-public functions of 10+ body lines), `D417` (`Args:` must document every parameter except `self`/`cls`), `missing-function-comment`, `missing-arguments-comment` (functions in `bin/*` and `lib/*.sh` that read positional parameters need `Arguments:` in the header comment), `abbreviation`.
 
 `static.readability = false` (the default) leaves `agent-kit static` output and exit codes unchanged.
 

@@ -5,10 +5,15 @@ from __future__ import annotations
 import io
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
+from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from agentkit.cli import static_check
 
@@ -150,3 +155,210 @@ class StaticCheckPyrightFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.fixture
+def gate_repo() -> Iterator[Path]:
+    """Create a temporary repository with legacy code on main."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "repo"
+        (root / "lib").mkdir(parents=True)
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "config", "user.email", "t@t")
+        _git(root, "config", "user.name", "t")
+        (root / "legacy.py").write_text(
+            '"""Legacy module."""\n\n\ndef legacy_function():\n    return 1\n', encoding="utf-8"
+        )
+        (root / "lib" / "legacy.sh").write_text(
+            "#!/usr/bin/env bash\n# Old function.\nlegacy_function() {\n    echo legacy\n}\n", encoding="utf-8"
+        )
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "base")
+        _git(root, "checkout", "-qb", "work")
+        yield root
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def _run_gate(root: Path) -> tuple[int, str]:
+    values: dict[str, object] = {
+        "repo.static": "ts=",
+        "repo.base_branch": "main",
+        "static.require": False,
+        "static.readability": True,
+    }
+    output_stream, error_stream = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(static_check.cfg, "resolve_root", return_value=(str(root), "repo")),
+        mock.patch.object(static_check.cfg, "load", return_value=values),
+        redirect_stdout(output_stream),
+        redirect_stderr(error_stream),
+    ):
+        code = static_check.main(["--base", "main"])
+    return code, output_stream.getvalue() + error_stream.getvalue()
+
+
+def test_public_function_needs_docstring(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "added.py"
+    path.write_text('"""Added module."""\n\ndef added_function():\n    return 1\n', encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "added.py:3 D103" in output
+    path.write_text(
+        '"""Added module."""\n\ndef added_function():\n    """Return one."""\n    return 1\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+
+
+def test_public_method_needs_docstring(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "methods.py"
+    path.write_text(
+        '"""Methods module."""\n\n\nclass Helper:\n    """Helper class."""\n\n'
+        "    def compute(self):\n        return 1\n",
+        encoding="utf-8",
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "methods.py:7 D102" in output
+    path.write_text(
+        '"""Methods module."""\n\n\nclass Helper:\n    """Helper class."""\n\n'
+        '    def compute(self):\n        """Compute one."""\n        return 1\n',
+        encoding="utf-8",
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+
+
+def test_public_function_parameters_documented_in_args(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "parameterized.py"
+    path.write_text(
+        '"""Parameterized module."""\n\n\ndef compute(value, *extra, **options):\n'
+        '    """Compute a value.\n\n    Args:\n        value: Input value.\n    """\n    return value\n',
+        encoding="utf-8",
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "parameterized.py:4 D417" in output
+    assert "'extra'" in output
+    assert "'options'" in output
+    path.write_text(
+        '"""Parameterized module."""\n\n\ndef compute(value, *extra, **options):\n'
+        '    """Compute a value.\n\n    Args:\n        value: Input value.\n'
+        '        *extra: Extra values.\n        **options: Named options.\n    """\n    return value\n',
+        encoding="utf-8",
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+
+
+def test_private_function_docstring_required_from_ten_body_lines(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "private.py"
+    nine_lines = (
+        '"""Private module."""\n\n\ndef _helper():\n'
+        + "".join(f"    value_{index} = {index}\n" for index in range(8))
+        + "    return value_0\n"
+    )
+    path.write_text(nine_lines, encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+    ten_lines = (
+        '"""Private module."""\n\n\ndef _helper():\n'
+        + "".join(f"    value_{index} = {index}\n" for index in range(9))
+        + "    return value_0\n"
+    )
+    path.write_text(ten_lines, encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "private.py:4 D103" in output
+    assert "non-public function" in output
+
+
+def test_shell_function_positional_parameters_need_arguments_header(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "lib" / "message.sh"
+    path.write_text('#!/usr/bin/env bash\n# Print message.\nshow_message() {\n    echo "$1"\n}\n', encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "lib/message.sh:3 missing-arguments-comment" in output
+    path.write_text(
+        "#!/usr/bin/env bash\n# Print message.\n# Arguments:\n"
+        '#   $1 = message text\nshow_message() {\n    echo "$1"\n}\n',
+        encoding="utf-8",
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+    path.write_text(
+        '#!/usr/bin/env bash\n# Shift values.\nshift_values() {\n    shift\n    echo "$@"\n}\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "lib/message.sh:3 missing-arguments-comment" in output
+    # $0 is the script name, not a function parameter, so it needs no Arguments header.
+    path.write_text(
+        '#!/usr/bin/env bash\n# Print usage.\nshow_usage() {\n    echo "usage: $0 ${0##*/}"\n}\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+
+
+def test_shell_arguments_header_only_required_in_bin_and_lib(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    (gate_repo / "test").mkdir()
+    path = gate_repo / "test" / "message.sh"
+    path.write_text('#!/usr/bin/env bash\n# Print message.\nshow_message() {\n    echo "$1"\n}\n', encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+
+
+def test_untouched_undocumented_function_is_ignored(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    (gate_repo / "added.py").write_text(
+        '"""Added module."""\n\n\ndef added_function():\n    """Return two."""\n    return 2\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+    assert "legacy.py:" not in output
+    assert "lib/legacy.sh:" not in output
+
+
+def test_changed_body_of_undocumented_function_is_checked(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "legacy.py"
+    path.write_text(
+        '"""Legacy module."""\n\n\ndef legacy_function():\n    value = 1\n    return value\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 1
+    assert "legacy.py:4 D103" in output
+
+
+def test_test_functions_do_not_need_docstrings(gate_repo: Path) -> None:
+    """Test that the readability gate handles this case."""
+    path = gate_repo / "test_added.py"
+    path.write_text('"""Added tests."""\n\n\ndef test_something():\n    return 1\n', encoding="utf-8")
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
+    test_path = gate_repo / "agentkit" / "tests"
+    test_path.mkdir(parents=True)
+    (test_path / "helper.py").write_text(
+        '"""Test helpers."""\n\n\ndef helper_function():\n    return 1\n', encoding="utf-8"
+    )
+    code, output = _run_gate(gate_repo)
+    assert code == 0
+    assert "static: readability PASS" in output
