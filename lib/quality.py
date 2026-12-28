@@ -16,6 +16,10 @@ from agentkit.shared.paths import covers
 from agentkit.shared.verdict import parse as parse_verdict
 
 LEVELS = ("BLOCK", "SHOULD", "NOTE")
+IMPACT_RE = re.compile(
+    r"^(?:[-*]\s+|\d+\.\s+)?(?:#{1,6}\s+(?:\*\*|__)?Impact\b|(?:\*\*|__)?Impact(?:\*\*|__)?\s*:(?:\*\*|__)?.*)",
+    re.M,
+)
 FINDING_RE = re.compile(
     r"^(.*?):([0-9]+) — (?:\*\*|`)?(?:LEVEL:\s*)?(?:\*\*|`)?"
     r"(BLOCK|SHOULD|NOTE)(?:(?:\*\*|`)?(?::|[ \t]+(?:—|-)(?:[ \t]+|$))(?:\*\*|`)?)\s*(.*)$"
@@ -428,8 +432,16 @@ def extract_verdict(text: str, allowed: tuple[str, ...] = ("PASS", "FIX", "FAIL"
 
 
 def parse_quality_output(text: str) -> dict:
+    """Parse quality reviewer output into its verdict, Impact flag and findings.
+
+    Args:
+        text: Reviewer output text.
+
+    Returns:
+        Dict with `verdict` (`PASS`, `FIX` or `MISSING`), `impact` and per-level finding lists.
+    """
     level_findings = {level: finding_lines(text, level) for level in LEVELS}
-    impact = bool(re.search(r"^(?:[-*] |[0-9]+\. )?(?:Impact:.*|##\s+Impact\b.*)$", text, re.M))
+    impact = bool(IMPACT_RE.search(text))
     final = parse_verdict(text, ("PASS", "FIX"), require_last=True)
     if not final or not impact:
         verdict = "MISSING"
