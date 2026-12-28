@@ -107,6 +107,7 @@ agentkit/adapters/workers/agy_accounts.py agy account dirs, per-account env, mod
 agentkit/adapters/workers/agy_quota.py agy quota/model parsing and caches
 agentkit/adapters/workers/agy_state.py agy stream-json parser, verdict/redaction markers, resume id, run records
 agentkit/adapters/workers/agy_prompt.py agy prompt preamble/footer, allow rules/settings, result notices
+agentkit/adapters/quota/              quota source registry, provider readers, shared cache and CLI orchestration
 agentkit/adapters/workers/agy_mcp.py  agy edit-only MCP setup (calls lib/agy_ask_mcp.py)
 agentkit/adapters/local.py            real ports: SubprocessRunner, SystemClock, SafeFileLogs (lib/safefile.py),
                                       FileRunStore (run.json)
