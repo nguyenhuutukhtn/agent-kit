@@ -85,6 +85,63 @@ class SharedProcsTest(unittest.TestCase):
             process.return_value.cwd.side_effect = psutil.AccessDenied(123)
             self.assertIsNone(procs.cwd(123))
 
+    def test_children_tree_and_terminate_tree(self) -> None:
+        """children/tree expose descendants; terminate_tree removes a grandchild too."""
+        child_script = os.path.join(self.tmp.name, "child.py")
+        root_script = os.path.join(self.tmp.name, "root.py")
+        pid_file = os.path.join(self.tmp.name, "grandchild.pid")
+        with open(child_script, "w", encoding="utf-8") as handle:
+            handle.write(
+                "import subprocess, sys, time\n"
+                "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                "with open(sys.argv[1], 'w', encoding='utf-8') as output:\n"
+                "    output.write(str(grand.pid))\n"
+                "time.sleep(30)\n"
+            )
+        with open(root_script, "w", encoding="utf-8") as handle:
+            handle.write(
+                "import subprocess, sys, time\n"
+                "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+                "time.sleep(30)\n"
+            )
+        root = subprocess.Popen(
+            [sys.executable, root_script, child_script, pid_file],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.addCleanup(self._stop, root)
+        self.addCleanup(procs.terminate_tree, root.pid, grace=0.5)
+        deadline = time.monotonic() + 5
+        grandchild = 0
+        while time.monotonic() < deadline and not grandchild:
+            try:
+                with open(pid_file, encoding="utf-8") as handle:
+                    text = handle.read().strip()
+            except OSError:
+                text = ""
+            if text.isdigit():
+                grandchild = int(text)
+            else:
+                time.sleep(0.01)
+        self.assertNotEqual(grandchild, 0, "grandchild pid was not recorded")
+        grand_identity = procs.identity(grandchild)
+        self.assertIsNotNone(grand_identity)
+        assert grand_identity is not None
+        child_pids = procs.children(root.pid)
+        self.assertEqual(len(child_pids), 1)
+        child_pid = child_pids[0]
+        self.assertIn(grandchild, procs.children(child_pid))
+        self.assertIn(grandchild, procs.tree(root.pid))
+        self.assertIn(child_pid, procs.tree(root.pid))
+        procs.terminate_tree(root.pid, grace=2.0)
+        root.wait(timeout=5)
+        self.assertFalse(procs.is_alive(grandchild, grand_identity[1]))
+        self.assertFalse(procs.is_alive(root.pid))
+        self.assertEqual(procs.tree(root.pid), [])
+        self.assertEqual(procs.children(99999999), [])
+
 
 if __name__ == "__main__":
     unittest.main()

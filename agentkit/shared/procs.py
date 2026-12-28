@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
+import time
 
 import psutil
 
@@ -59,3 +62,46 @@ def cwd(pid: int) -> str | None:
     if not path:
         return None
     return os.path.realpath(path)
+
+
+def children(pid: int, *, recursive: bool = False) -> list[int]:
+    """Child pids of pid (all descendants when recursive), empty when unreadable."""
+    try:
+        return [child.pid for child in psutil.Process(pid).children(recursive=recursive)]
+    except (psutil.Error, OSError):
+        return []
+
+
+def tree(pid: int) -> list[int]:
+    """All descendant pids of pid, empty when unreadable."""
+    return children(pid, recursive=True)
+
+
+def _signal_if_alive(pid: int, started: float, signum: int) -> None:
+    if not is_alive(pid, started):
+        return
+    with contextlib.suppress(OSError):
+        os.kill(pid, signum)
+
+
+def terminate_tree(pid: int, *, grace: float = 5.0) -> None:
+    """Send SIGTERM to pid and its descendants, then SIGKILL survivors after grace."""
+    root_identity = identity(pid)
+    if root_identity is None:
+        return
+    targets: list[tuple[int, float]] = []
+    seen: set[int] = set()
+    for child_pid in tree(pid):
+        child_identity = identity(child_pid)
+        if child_identity is not None and child_pid not in seen:
+            seen.add(child_pid)
+            targets.append(child_identity)
+    targets.append(root_identity)
+    for target_pid, started in targets:
+        _signal_if_alive(target_pid, started, signal.SIGTERM)
+    if grace > 0:
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and any(is_alive(target_pid, started) for target_pid, started in targets):
+            time.sleep(0.05)
+    for target_pid, started in targets:
+        _signal_if_alive(target_pid, started, signal.SIGKILL)

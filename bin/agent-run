@@ -12,6 +12,10 @@ RUNSTATUS_LIB="$SCRIPT_ROOT/lib"
 [[ -f "$RUNSTATUS_LIB/runstatus.py" ]] || RUNSTATUS_LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"; . "$RUNSTATUS_LIB/python.sh"
 CHAIN_LIB=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))), "lib"))' "${BASH_SOURCE[0]}")
 [[ -f "$CHAIN_LIB/chain_registry.py" ]] || CHAIN_LIB="$RUNSTATUS_LIB"
+AGENT_RUN_KIT="$SCRIPT_ROOT"
+[[ -f "$AGENT_RUN_KIT/agentkit/cli/supervisor.py" ]] || AGENT_RUN_KIT="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/.."
+# Run the Python supervisor helper without cwd or PYTHONPATH on sys.path.
+agent_run_python() { "$AGENT_KIT_PYTHON" -I "$AGENT_RUN_KIT/agentkit/cli/supervisor.py" "$@"; }
 
 JAIL_LIB="$RUNSTATUS_LIB/jail.py"
 if [[ "${1:-}" == --jail-probe ]]; then
@@ -162,20 +166,7 @@ HOLDER="${AGENT_RUN_HOLDER:-}"; unset AGENT_RUN_HOLDER
 RECORD_EXTRA=""
 RECORD_EXTRA_INPUT="${AGENT_RUN_RECORD_EXTRA:-}"; unset AGENT_RUN_RECORD_EXTRA
 if [[ -n "$RECORD_EXTRA_INPUT" ]]; then
-    RECORD_EXTRA="$("$AGENT_KIT_PYTHON" - "$RECORD_EXTRA_INPUT" <<'PYEXTRA'
-import json, sys
-try:
-    obj = json.loads(sys.argv[1])
-    allowed = {"account": str, "edit_only": bool, "pnpm": bool, "preset": str}
-    if not isinstance(obj, dict) or any(key not in allowed or type(value) is not allowed[key] for key, value in obj.items()):
-        raise ValueError()
-    encoded = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
-    print("," + encoded[1:-1] if obj else "")
-except (ValueError, TypeError):
-    print("agent-run: invalid AGENT_RUN_RECORD_EXTRA", file=sys.stderr)
-    sys.exit(2)
-PYEXTRA
-)" || exit 2
+    RECORD_EXTRA="$(agent_run_python record-extra "$RECORD_EXTRA_INPUT")" || exit 2
 fi
 unset RECORD_EXTRA_INPUT
 case "$HOLDER" in ""|*[!0-9]*) HOLDER="" ;; esac
@@ -207,41 +198,7 @@ RUNS="${AGENT_RUNS_DIR:-$HOME/.agent-runs}"
 # Model, effort and the cap are deliberately not carried here: the wrappers know which of their flags were
 # explicit, so they read them from the registry and pass real values down to the worker.
 if [[ -n "$APPEND" ]]; then
-    carried="$("$AGENT_KIT_PYTHON" - "$RUNS/$ID.run.json" "$ID" "$CWD" <<'PY'
-import glob, json, os, sys
-record = None
-try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        record = json.load(handle)
-except FileNotFoundError:
-    archive = os.path.join(os.path.dirname(sys.argv[1]), "archive")
-    if not os.path.islink(archive):
-        name = os.path.basename(sys.argv[1])
-        candidates = glob.glob(os.path.join(glob.escape(archive), glob.escape(name[:-9]) + "-*.run.json"))
-        candidates.append(os.path.join(archive, name))
-        candidates = [candidate for candidate in candidates if os.path.isfile(candidate)]
-        for candidate in sorted(candidates, key=lambda item: os.stat(item).st_mtime, reverse=True):
-            try:
-                with open(candidate, encoding="utf-8") as handle:
-                    record = json.load(handle)
-                break
-            except (OSError, ValueError):
-                continue
-except (OSError, ValueError):
-    pass
-if not isinstance(record, dict):
-    record = {}
-# The registry is keyed by ID only, so the same ID may have been used in another repo. Carrying that
-# record's brief/role/launcher (paths and labels of a different checkout) would be wrong: a record whose
-# recorded cwd is another repo is treated as absent. Records without a cwd predate the field and are kept.
-recorded_cwd = record.get("cwd")
-if isinstance(recorded_cwd, str) and recorded_cwd and os.path.realpath(recorded_cwd) != os.path.realpath(sys.argv[3]):
-    print("agent-run: ignoring registry of %s from another repo (%s)" % (sys.argv[2], recorded_cwd), file=sys.stderr)
-    record = {}
-print("\n".join(record.get(key) if isinstance(record.get(key), str) else ""
-                 for key in ("brief", "role", "launcher")))
-PY
-)" || carried=""
+    carried="$(agent_run_python carry-record "$RUNS/$ID.run.json" "$ID" "$CWD")" || carried=""
     { IFS= read -r carried_brief; IFS= read -r carried_role; IFS= read -r carried_launcher; } <<<"$carried"
     # A carried brief is only trusted as a plain regular file: a symlink recorded earlier (or planted since) is
     # ignored, because the snapshot copy would otherwise follow it into an arbitrary target.
@@ -293,23 +250,7 @@ fi
 # worker and its watchdog still own. Exit 75 also covers an ID owned by a running chain.
 # Checked before the log is opened, so a refusal leaves the log untouched.
 if [[ -n "$APPEND" && -f "$RUNS/$ID.run.json" ]]; then
-    live_pid="$("$AGENT_KIT_PYTHON" - "$RUNS/$ID.run.json" "$RUNSTATUS_LIB" <<'PY'
-import json, sys
-import os
-sys.path.insert(0, sys.argv[2])
-from runstatus import derive
-try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        record = json.load(handle)
-except (OSError, ValueError):
-    record = None
-if not isinstance(record, dict) or derive(record) != "running":
-    raise SystemExit(0)
-pid = record.get("pid")
-if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
-    print(pid)
-PY
-)" || live_pid=""
+    live_pid="$(agent_run_python resume-live-pid "$RUNS/$ID.run.json" "$RUNSTATUS_LIB")" || live_pid=""
     if [[ -n "${live_pid:-}" ]] && kill -0 "$live_pid" 2>/dev/null; then
         echo "agent-run: $ID is still running (pid $live_pid)" >&2
         exit 75
@@ -333,81 +274,24 @@ CONFIG="$SCRIPT_ROOT/lib/config.py"
 [[ -f "$CONFIG" ]] || CONFIG="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/config.py"
 LOGS="$CWD/build/logs"
 REAL_HOME=$HOME
+unset AGENT_RUN_TOKEN
 AGENT_RUN_TOKEN=$("$AGENT_KIT_PYTHON" -c 'import os; print(os.urandom(24).hex())')
 mkdir -p "$RUNS" "$RUNS/tmp"
-# Validate and create build/logs one component at a time before any repository mkdir.
-if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then "$AGENT_KIT_PYTHON" - "$CWD" <<'PY' || exit 2
-import os, stat, sys
-root = sys.argv[1]
-flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-try:
-    descriptor = os.open(root, flags)
-except OSError as exc:
-    raise SystemExit(f"agent-run: refusing repository root: {exc}")
-try:
-    for component in ("build", "logs"):
-        try:
-            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
-        except FileNotFoundError:
-            os.mkdir(component, 0o755, dir_fd=descriptor)
-            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
-            raise SystemExit(f"agent-run: refusing unsafe directory: {component}")
-        next_descriptor = os.open(component, flags, dir_fd=descriptor)
-        os.close(descriptor)
-        descriptor = next_descriptor
-finally:
-    os.close(descriptor)
-PY
-fi
 RUNS_REAL=$(cd -P "$RUNS" && pwd)
 case "$RUNS_REAL/" in "$CWD/"*) echo "agent-run: AGENT_RUNS_DIR must be outside the repository" >&2; exit 2 ;; esac
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then exec 9<"$LOGS"; fi
-"$AGENT_KIT_PYTHON" - <<'PY' || exit $?
-import os, stat
-metadata = os.fstat(9)
-if not stat.S_ISDIR(metadata.st_mode):
-    raise SystemExit("agent-run: refusing unsafe build/logs descriptor")
-PY
+agent_run_python fd9-check || exit $?
 chmod 700 "$RUNS/tmp" 2>/dev/null
 PRIVATE="$(mktemp -d "$RUNS/tmp/agent-run.$ID.XXXXXX")" || exit 1
 chmod 700 "$PRIVATE"
 swept_token=false
 sweeping_token=false
-token_pids() {
-    "$AGENT_KIT_PYTHON" - "$AGENT_RUN_TOKEN" <<'PY'
-import os, sys
-token = b'AGENT_RUN_TOKEN=' + sys.argv[1].encode()
-for name in os.listdir('/proc'):
-    if not name.isdigit(): continue
-    try:
-        if token in open('/proc/%s/environ' % name, 'rb').read().split(b'\0'):
-            print(name)
-    except OSError: pass
-PY
-}
+# Sweep processes carrying this run's environment token through the supervisor CLI.
 sweep_token() {
     [[ "$swept_token" == false ]] || return 0
     [[ "$sweeping_token" == false ]] || return 0
     sweeping_token=true
-    if [[ "${OSTYPE:-}" != darwin* ]]; then  # macOS has no reliable per-process environment read.
-        pids=$(token_pids)
-        for pid in $pids; do
-            if [[ "$pid" != "$$" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
-        done
-        if [[ -n "$pids" ]]; then
-            deadline=$(( $(date +%s) + 2 ))
-            while [[ $(date +%s) -lt $deadline ]]; do
-                alive=""
-                for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive="$alive $pid"; done
-                [[ -n "$alive" ]] || break
-                sleep 0.05
-            done
-            for pid in $pids; do kill -KILL "$pid" 2>/dev/null || true; done
-        fi
-        pids=$(token_pids)
-        for pid in $pids; do kill -KILL "$pid" 2>/dev/null || true; done
-    fi
+    agent_run_python sweep-token "$AGENT_RUN_TOKEN" "$$" || true
     swept_token=true
     sweeping_token=false
 }
@@ -425,98 +309,15 @@ CONFIG_COPY="$PRIVATE/config.py"
 APPROVAL_COPY="$PRIVATE/approvals.json"
 cp "$CONFIG" "$CONFIG_COPY"
 
-publish_file() { # Rename through the pre-worker logs-directory descriptor.
-    [[ -f "$1" ]] || return 1
-    "$AGENT_KIT_PYTHON" - "$1" "${2##*/}" <<'PY'
-import os, stat, sys
-metadata = os.stat(sys.argv[1], follow_symlinks=False)
-if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-    raise SystemExit(f"agent-run: refusing unsafe publication source: {sys.argv[1]}")
-os.rename(sys.argv[1], sys.argv[2], dst_dir_fd=9)
-PY
-}
-safe_append() { # Refuse symlinks, hardlinks and special files without blocking.
-    "$AGENT_KIT_PYTHON" - "${1##*/}" "$2" <<'PY'
-import os, stat, sys
-name, line = sys.argv[1:]
-flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-try:
-    descriptor = os.open(name, flags, 0o600, dir_fd=9)
-except OSError as exc:
-    print(f"agent-run: refusing append to build/logs/{name}: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-metadata = os.fstat(descriptor)
-if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-    os.close(descriptor)
-    print(f"agent-run: refusing append to build/logs/{name}: unsafe file type or link count", file=sys.stderr)
-    raise SystemExit(1)
-with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-    handle.write(line + "\n")
-PY
-}
-safe_create_copy() { # Replace a pre-worker file through the trusted logs-directory descriptor.
-    "$AGENT_KIT_PYTHON" - "$CWD" "$1" "${2##*/}" <<'PY'
-import os, shutil, stat, sys
-root, source, name = sys.argv[1:]
-read_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-source_abs = os.path.abspath(source)
-try:
-    inside = os.path.commonpath((os.path.abspath(root), source_abs)) == os.path.abspath(root)
-except ValueError:
-    inside = False
-if inside:
-    relative = os.path.relpath(source_abs, root)
-    parts = relative.split(os.sep)
-    parent = os.open(root, directory_flags)
-    try:
-        for component in parts[:-1]:
-            next_parent = os.open(component, directory_flags, dir_fd=parent)
-            os.close(parent)
-            parent = next_parent
-        input_descriptor = os.open(parts[-1], read_flags, dir_fd=parent)
-    finally:
-        os.close(parent)
-else:
-    input_descriptor = os.open(source, read_flags)
-source_metadata = os.fstat(input_descriptor)
-if not stat.S_ISREG(source_metadata.st_mode) or source_metadata.st_nlink != 1:
-    os.close(input_descriptor)
-    raise SystemExit(f"agent-run: refusing unsafe copy source: {source}")
-with os.fdopen(input_descriptor, "rb") as input_handle:
-    try:
-        os.unlink(name, dir_fd=9)
-    except FileNotFoundError:
-        pass
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(name, flags, 0o600, dir_fd=9)
-    metadata = os.fstat(descriptor)
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        os.close(descriptor)
-        raise SystemExit(f"agent-run: refusing unsafe copy destination: build/logs/{name}")
-    with os.fdopen(descriptor, "wb") as output_handle:
-        shutil.copyfileobj(input_handle, output_handle)
-PY
-}
+# Rename a safe file into build/logs through the supervisor CLI.
+publish_file() { agent_run_python publish "$1" "${2##*/}"; }
+# Append one line to a build/logs file without following links.
+safe_append() { agent_run_python append "${1##*/}" "$2"; }
+# Copy a safe brief file into build/logs without following links.
+safe_create_copy() { agent_run_python copy-brief "$CWD" "$1" "${2##*/}"; }
 
 # Remove stale protocol entries through the saved directory descriptor. Never recurse.
-"$AGENT_KIT_PYTHON" - "$ID" <<'PY'
-import os, stat, sys
-run_id = sys.argv[1]
-exact = {f"{run_id}.killed", f"{run_id}.netreq", f"{run_id}.netseq"}
-prefix = f"{run_id}.netres."
-for entry in os.scandir(9):
-    if entry.name not in exact and not entry.name.startswith(prefix) and entry.name != f"{run_id}.netreq.lock":
-        continue
-    try:
-        metadata = os.stat(entry.name, dir_fd=9, follow_symlinks=False)
-        if stat.S_ISDIR(metadata.st_mode):
-            os.rmdir(entry.name, dir_fd=9)
-        else:
-            os.unlink(entry.name, dir_fd=9)
-    except OSError as exc:
-        print(f"agent-run: refusing stale log cleanup build/logs/{entry.name}: {exc}", file=sys.stderr)
-PY
+agent_run_python clean-stale "$ID"
 
 # Snapshot checks and authoritative approvals before the sandboxed worker starts.
 # The worker can edit the repository, so neither config nor approval files are read again.
@@ -598,29 +399,13 @@ unset AGENT_RUN_AGENT
 # ASK_CLEARED tracks the cleanup on its own: an empty but regular .ask still means a question was cleared.
 PREVIOUS_ASK=""
 ASK_CLEARED=""
-if [[ -e "$LOGS/$ID.ask" || -L "$LOGS/$ID.ask" ]]; then
-    ask_mtime=$("$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" mtime "$ID.ask" 2>/dev/null) || ask_mtime=""
-    answer_mtime=$("$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" mtime "$ID.answer" 2>/dev/null) || answer_mtime=""
-    if [[ -n "$ask_mtime" && ( -z "$answer_mtime" || "$ask_mtime" -gt "$answer_mtime" ) ]]; then
-        ASK_CLEARED=1
-        # The note keeps the first 300 characters, read through safefile's no-follow rules; an unreadable ask
-        # (unsafe entry) still records the cleanup, just without its text.
-        PREVIOUS_ASK=$("$AGENT_KIT_PYTHON" - "$SAFEFILE" "$CWD" "$ID.ask" <<'PY2'
-import subprocess, sys
-helper, root, name = sys.argv[1:4]
-try:
-    data = subprocess.run([sys.executable, helper, "--root", root, "read", name],
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False).stdout
-except (OSError, subprocess.SubprocessError):
-    data = b""
-# Collapse all whitespace and drop control characters: the note is one line in a file the PM may print.
-text = "".join(ch if ch.isprintable() else " " for ch in data.decode("utf-8", "replace"))
-print(" ".join(text.split())[:300])
-PY2
-        ) || PREVIOUS_ASK=""
-    fi
-    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" remove "$ID.ask" >/dev/null 2>&1 || true
-    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" remove "$ID.answer" >/dev/null 2>&1 || true
+ask_clear_result="$(agent_run_python clear-ask "$ID")" || ask_clear_result=""
+ask_was_cleared=""
+cleared_previous=""
+IFS=$'\t' read -r ask_was_cleared cleared_previous <<<"$ask_clear_result"
+if [[ "$ask_was_cleared" == 1 ]]; then
+    ASK_CLEARED=1
+    PREVIOUS_ASK="$cleared_previous"
 fi
 # The launcher opens the public log through the already-open directory descriptor,
 # then execs the worker. Thus worker code cannot race the initial unlink/create.
@@ -644,65 +429,19 @@ if [[ "$JAIL_ACTIVE" == true ]]; then
     JAIL_PREFIX=$("$AGENT_KIT_PYTHON" "$JAIL_LIB" argv --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID") || exit 2
 fi
 TOKEN_STARTED=$(date +%s)
-"$AGENT_KIT_PYTHON" - "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" <<'PY' &
-import json, os, stat, sys, time
-name, root, token, append, jail, command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5]), sys.argv[6:]
+"$AGENT_KIT_PYTHON" - "$AGENT_RUN_KIT" "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" <<'PY' &
+import json, os, sys, time
+kit_root, name, root, token, append, jail, command = (sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4],
+    sys.argv[5], json.loads(sys.argv[6]), sys.argv[7:])
+sys.path.insert(0, kit_root)
+from agentkit.supervisor import logs
 if jail:
     command = jail + ["--"] + command
-if append:
-    # O_NONBLOCK: a FIFO planted at the log path must be refused, not block the launcher.
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        descriptor = os.open(name, flags, 0o600, dir_fd=9)
-    except OSError as exc:
-        # 75 (EX_TEMPFAIL) tells the wrapper this resume was refused, not that the worker ran and failed.
-        print(f"agent-run: refusing unsafe worker log build/logs/{name}: {exc}", file=sys.stderr)
-        raise SystemExit(75)
-    metadata = os.fstat(descriptor)
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        os.close(descriptor)
-        print(f"agent-run: refusing unsafe worker log build/logs/{name}: not a plain file", file=sys.stderr)
-        raise SystemExit(75)
-    os.set_blocking(descriptor, True)
-    marker = "--- agent-run resume %s ---\n" % time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    os.write(descriptor, marker.encode("utf-8", "replace"))
-else:
-    def regular(entry):
-        try: st = os.stat(entry, dir_fd=9, follow_symlinks=False)
-        except OSError: return False
-        return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0
-    def drop(entry):
-        try: os.unlink(entry, dir_fd=9)
-        except OSError: pass
-    if regular(name):
-        stem, n = (name[:-4] if name.endswith(".log") else name), 1
-        try:
-            while True:
-                try:
-                    os.link(name, f"{stem}.{n}.log", src_dir_fd=9, dst_dir_fd=9, follow_symlinks=False)
-                    os.unlink(name, dir_fd=9); break
-                except FileExistsError: n += 1
-        except (OSError, NotImplementedError) as exc:
-            print(f"agent-run: could not keep previous log build/logs/{name}: {exc}", file=sys.stderr); drop(name)
-    else: drop(name)
-    out = (name[:-4] if name.endswith(".log") else name) + ".out"
-    if regular(out):
-        base = out
-        try:
-            drop(base + ".3")
-            for n in (2, 1):
-                try: os.replace(f"{base}.{n}", f"{base}.{n+1}", src_dir_fd=9, dst_dir_fd=9)
-                except FileNotFoundError: pass
-            os.replace(out, base + ".1", src_dir_fd=9, dst_dir_fd=9)
-        except (OSError, NotImplementedError) as exc:
-            print(f"agent-run: could not keep previous output build/logs/{out}: {exc}", file=sys.stderr); drop(out)
-    else: drop(out)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(name, flags, 0o600, dir_fd=9)
-    metadata = os.fstat(descriptor)
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        os.close(descriptor)
-        raise SystemExit(f"agent-run: refusing unsafe worker log build/logs/{name}")
+try:
+    descriptor = logs.open_worker_log(9, name, append=bool(append), stamp=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+except logs.LogError as error:
+    print(error.message, file=sys.stderr)
+    raise SystemExit(error.code)
 os.dup2(descriptor, 1)
 os.dup2(descriptor, 2)
 if descriptor not in (1, 2):
@@ -717,14 +456,7 @@ PY
 PID=$!
 # Do not publish a registry entry whose log path is not present yet.
 log_is_regular() { [[ -f "$LOG" && ! -L "$LOG" ]] || return 1
-    "$AGENT_KIT_PYTHON" - "$ID.log" <<'PY'
-import os, stat, sys
-try:
-    metadata = os.stat(sys.argv[1], dir_fd=9, follow_symlinks=False)
-except FileNotFoundError:
-    raise SystemExit(1)
-raise SystemExit(0 if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 else 1)
-PY
+    agent_run_python log-regular "$ID.log"
 }
 while ! log_is_regular
 do
@@ -741,35 +473,12 @@ do
     sleep 0.01
 done
 STARTED="$(date +%Y-%m-%dT%H:%M:%S%z)"
-json_esc() { # bash fast path; python3 only when the value holds control characters
-    if [[ "$1" != *[[:cntrl:]]* ]]; then local v="${1//\\/\\\\}"; v="${v//\"/\\\"}"; printf '%s' "$v"; return; fi
-    "$AGENT_KIT_PYTHON" -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$1"
-}
-write_run() { # status [ended]  (atomic: tmp + mv)
-    local tmp="$RUNFILE.tmp.$$" ended="" sub_status="" status="$1"
-    if [[ -n "$HOLDER" && "$status" != running ]]; then
-        sub_status=",\"sub_status\":\"$(json_esc "$status")\""
-        status=running
-    elif [[ -n "${2:-}" ]]; then
-        ended=",\"ended\":\"$2\""
-    fi
-    local brief=""; [[ -n "$BRIEF_COPY" ]] && brief=",\"brief\":\"$(json_esc "$BRIEF_COPY")\""
-    local role=""; [[ -n "$ROLE" ]] && role=",\"role\":\"$(json_esc "$ROLE")\""
-    # Model/effort are omitted when not passed; capMinutes records the wall-clock cap the watchdog enforces.
-    local model=""; [[ -n "$MODEL" ]] && model=",\"model\":\"$(json_esc "$MODEL")\""
-    local effort=""; [[ -n "$EFFORT" ]] && effort=",\"effort\":\"$(json_esc "$EFFORT")\""
-    local sandbox=""; [[ -n "$SANDBOX" ]] && sandbox=",\"sandbox\":\"$(json_esc "$SANDBOX")\""
-    local flags=""; [[ -n "$FLAGS" ]] && flags=",\"flags\":\"$(json_esc "$FLAGS")\""
-    local provider=""; [[ -n "$PROVIDER" ]] && provider=",\"provider\":\"$(json_esc "$PROVIDER")\""
-    local launcher=""; [[ -n "$LAUNCHER" ]] && launcher=",\"launcher\":\"$(json_esc "$LAUNCHER")\""; local release=""; [[ -n "${AGENT_KIT_RELEASE:-}" ]] && release=",\"release\":\"$(json_esc "$AGENT_KIT_RELEASE")\""
-    local holder=""; [[ -n "$HOLDER" ]] && holder=",\"holder\":$((10#$HOLDER))"
-    local jail=""
-    if [[ -n "$JAIL_REQUEST" ]]; then jail=",\"jail\":$JAIL_ACTIVE,\"jailReason\":\"$(json_esc "$JAIL_REASON")\""; fi
-    local capMinutes=""
-    if [[ "$MINUTES" =~ ^[0-9]+$ ]]; then capMinutes=",\"capMinutes\":$((10#$MINUTES))"; fi
-    printf '{"id":"%s","agent":"%s","pid":%s,"runner":%s,"cwd":"%s","started":"%s","log":"%s","status":"%s"%s%s%s%s%s%s%s%s%s%s%s%s%s%s}\n' \
-        "$(json_esc "$ID")" "$(json_esc "$AGENT")" "$PID" "$$" "$(json_esc "$CWD")" "$STARTED" "$(json_esc "$LOG")" "$(json_esc "$status")" "$ended" "$brief" "$role" "$model" "$effort" "$sandbox" "$flags" "$provider" "$launcher" "$release" "$capMinutes" "$holder" "$sub_status" "$RECORD_EXTRA$jail" >"$tmp" \
-        && mv "$tmp" "$RUNFILE"
+# Write the run registry record atomically through the supervisor CLI.
+write_run() { # status [ended]
+    agent_run_python write-record "$RUNFILE" "$ID" "$AGENT" "$PID" "$$" "$CWD" "$STARTED" "$LOG" \
+        "$1" "${2:-}" "$BRIEF_COPY" "$ROLE" "$MODEL" "$EFFORT" "$SANDBOX" "$FLAGS" "$PROVIDER" \
+        "$LAUNCHER" "${AGENT_KIT_RELEASE:-}" "$MINUTES" "$HOLDER" "$JAIL_REQUEST" "$JAIL_ACTIVE" \
+        "$JAIL_REASON" "$RECORD_EXTRA"
 }
 write_run running
 echo "$ID: pid $PID, cap ${MINUTES}m, log $LOG"
@@ -932,110 +641,10 @@ NETWATCH=$!
 disown "$NETWATCH" 2>/dev/null
 
 # Watchdog: wall-clock cap (checked every second) and "one line repeated 25+ times in the last 200" (every 20 s).
-(
-    cap_seconds=$(( MINUTES * 60 ))
-    if [[ "${AGENT_RUN_TEST_CAP_SECONDS:-}" =~ ^[0-9]+$ ]]; then cap_seconds=$((10#${AGENT_RUN_TEST_CAP_SECONDS})); fi
-    run_started=$(date +%s)
-    deadline=$(( run_started + cap_seconds ))
-    soft_sent=0
-    n=0
-    token_soft_sent=0; token_hard_sent=0; token_next=$TOKEN_STARTED
-    token_interval=${AGENT_RUN_TOKENCAP_INTERVAL:-30}
-    [[ "$token_interval" =~ ^[1-9][0-9]*$ ]] || token_interval=30
-    token_soft=; token_hard=; token_median=; token_thread=
-    if [[ "$TOKEN_CAPS" =~ ^cap\ soft=([0-9]+)\ hard=([0-9]+)\ median=([0-9]+)\ runs=([0-9]+)$ ]]; then
-        token_soft=${BASH_REMATCH[1]}; token_hard=${BASH_REMATCH[2]}; token_median=${BASH_REMATCH[3]}
-    fi
-    watchdog_interval=${AGENT_RUN_WATCHDOG_INTERVAL:-1}
-    [[ "$MINUTES" == 0 ]] && watchdog_interval=1
-    prev_ts=$run_started
-    while kill -0 "$PID" 2>/dev/null; do
-        sleep "$watchdog_interval"; n=$((n + 1))
-        cur_ts=$(date +%s)
-        dt=$(( cur_ts - prev_ts ))
-        prev_ts=$cur_ts
-        # Pause the wall-clock cap while the worker is HELD waiting for a PM answer.
-        if [[ -f "$LOGS/$ID.ask" && ! -L "$LOGS/$ID.ask" && -s "$LOGS/$ID.ask" ]] && [[ ! -f "$LOGS/$ID.answer" || "$LOGS/$ID.ask" -nt "$LOGS/$ID.answer" ]]; then
-            deadline=$(( deadline + dt ))
-            run_started=$(( run_started + dt ))
-            continue
-        fi
-        elapsed=$(( cur_ts - run_started ))
-        if (( soft_sent == 0 && cap_seconds >= 10 && elapsed < cap_seconds && elapsed * 10 >= cap_seconds * 7 )); then
-            left=$(( cap_seconds - elapsed ))
-            if (( cap_seconds < 120 )); then
-                soft_text="about ${left} s"
-            else
-                left_minutes=$(( left / 60 )); (( left_minutes >= 1 )) || left_minutes=1
-                cap_minutes=$(( (cap_seconds + 59) / 60 ))
-                soft_text="about ${left_minutes} min of your ${cap_minutes} min cap"
-            fi
-            note="PM (automatic): ${soft_text} is left. Write or update your report and final verdict now, then continue."
-            printf '%s\n' "$note" | "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$CWD" append "$ID.inbox" >/dev/null 2>&1 || true
-            pm_note "soft cap note sent"
-            soft_sent=1
-        fi
-        if (( $(date +%s) >= deadline )); then
-            echo "wall-clock cap ${MINUTES}m reached" >"$KILLED_TMP"
-            pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
-        fi
-        now=$(date +%s)
-        if [[ -n "$token_soft" ]] && (( now >= token_next )); then
-            token_next=$((now + token_interval))
-            if [[ -z "$token_thread" ]]; then
-                token_thread=$("$AGENT_KIT_PYTHON" "$TOKEN_CAP_LIB" thread --log "/dev/fd/9/$ID.log")
-            fi
-            token_value=unknown
-            if [[ -n "$token_thread" ]]; then
-                token_value=$("$AGENT_KIT_PYTHON" "$TOKEN_CAP_LIB" codex-live --thread "$token_thread" --since "$TOKEN_STARTED")
-            fi
-            token_value=${token_value#uncached=}
-            if [[ "$token_value" =~ ^[0-9]+$ ]]; then
-                if (( token_value > token_soft && token_soft_sent == 0 )); then
-                    token_message="token cap: $token_value uncached > soft $token_soft (3x median $token_median, $MODEL $ROLE)"
-                    pm_note "$token_message"
-                    notifier="$SCRIPT_ROOT/bin/agent-notify"
-                    [[ -x "$notifier" ]] || notifier=$(command -v agent-notify 2>/dev/null) || notifier=""
-                    [[ -z "$notifier" ]] || "$notifier" "$ID" "$token_message" --level warn </dev/null >/dev/null 2>&1 &
-                    token_soft_sent=1
-                fi
-                if (( token_value > token_hard )); then
-                    if [[ "$TOKEN_HARD" == true ]]; then
-                        echo "token cap: $token_value uncached > hard $token_hard (6x median $token_median, $MODEL $ROLE)" >"$KILLED_TMP"
-                        pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
-                    elif (( token_hard_sent == 0 )); then
-                        pm_note "token cap hard reached (soft-only mode)"
-                        token_hard_sent=1
-                        token_soft=  # Both soft-only notices are complete.
-                    fi
-                fi
-            fi
-        fi
-        (( n % 20 == 0 )) || continue
-        repeats=$("$AGENT_KIT_PYTHON" - "$ID.log" <<'PY'
-import collections, os, stat, sys
-name = sys.argv[1]
-flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-try:
-    descriptor = os.open(name, flags, dir_fd=9)
-    metadata = os.fstat(descriptor)
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        raise OSError("unsafe file type or link count")
-    with os.fdopen(descriptor, "r", encoding="utf-8", errors="replace") as handle:
-        lines = collections.deque((line.rstrip("\n") for line in handle if line.strip()), maxlen=200)
-except OSError as exc:
-    print(f"agent-run: refusing watchdog read build/logs/{name}: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-counts = collections.Counter(lines)
-print(max(counts.values(), default=0))
-PY
-        )
-        if [[ -n "${repeats:-}" ]] && (( repeats >= 25 )); then
-            echo "loop watchdog: one line repeated ${repeats}x in the last 200 log lines" >"$KILLED_TMP"
-            pkill -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null; break
-        fi
-    done
-) 2>/dev/null &
+"$AGENT_KIT_PYTHON" -I "$AGENT_RUN_KIT/agentkit/cli/supervisor.py" watchdog --id "$ID" --pid "$PID" \
+    --minutes "$MINUTES" --token-started "$TOKEN_STARTED" --token-caps "$TOKEN_CAPS" --token-hard "$TOKEN_HARD" \
+    --model "$MODEL" --role "$ROLE" --script-root "$SCRIPT_ROOT" --killed-temp "$KILLED_TMP" \
+    --tokencap "$TOKEN_CAP_LIB" 2>/dev/null &
 WATCHDOG=$!
 disown "$WATCHDOG" 2>/dev/null
 

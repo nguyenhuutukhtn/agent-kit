@@ -20,12 +20,42 @@ class ProcessResult(NamedTuple):
         return self.stdout.decode("utf-8", "surrogateescape")
 
 
+class ProcessHandle(Protocol):
+    """A running or finished process that can be polled, waited for and tree-terminated."""
+
+    @property
+    def pid(self) -> int:
+        """Process id."""
+        ...
+
+    @property
+    def new_session(self) -> bool:
+        """True when the process was started in a new session."""
+        ...
+
+    def poll(self) -> Optional[int]:
+        """Exit status in shell form (128 + signal), or None while running."""
+        ...
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[int]:
+        """Wait up to timeout seconds; return None when the timeout expires."""
+        ...
+
+    def terminate_tree(self, grace: float = 5.0) -> None:
+        """Terminate the process and its descendants with TERM, then KILL after grace."""
+        ...
+
+
 class ProcessRunner(Protocol):
     def run(self, argv: Sequence[str], *, env: dict, stdin: Optional[bytes] = None, stdout: str = INHERIT,
             stderr: str = INHERIT) -> ProcessResult: ...
 
     def spawn(self, argv: Sequence[str], *, env: dict) -> None:
         """Start in the background, all streams on /dev/null; never waited for."""
+
+    def start(self, argv: Sequence[str], *, env: dict[str, str], new_session: bool = False) -> ProcessHandle:
+        """Start a supervised process in the background, all streams on /dev/null."""
+        ...
 
     def exec(self, argv: Sequence[str], *, env: dict) -> int:
         """Replace this process (returns only in fakes, or with 127 when the program is missing)."""

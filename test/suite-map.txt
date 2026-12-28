@@ -33,6 +33,9 @@ test/unit.sh                        unit
 agentkit/tests/conftest.py          all
 agentkit/tests/test_suites.py       all
 agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback agy-accounts agy-edit-only agy-interrupt agy-status installed-smoke
+agentkit/cli/supervisor.py         unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
+agentkit/supervisor/*              unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
+agentkit/tests/supervisor/*        unit
 agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke

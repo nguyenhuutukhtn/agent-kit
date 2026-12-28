@@ -3,6 +3,7 @@ import io
 import os
 import shutil
 import tempfile
+from collections.abc import Sequence
 
 from agentkit.adapters.workers import registry
 from agentkit.adapters.workers.base import Context
@@ -22,9 +23,52 @@ def key(argv):
     return (first,)
 
 
+class FakeProcessHandle:
+    """In-memory ProcessHandle returned by FakeRunner.start."""
+
+    def __init__(self, argv: list[str], new_session: bool, pid: int) -> None:
+        """Record the started command, session flag and pid."""
+        self.argv = argv
+        self._new_session = new_session
+        self._pid = pid
+        self._code: int | None = None
+        self.terminated = False
+        self.termination_grace: float | None = None
+
+    @property
+    def pid(self) -> int:
+        """The fake process id."""
+        return self._pid
+
+    @property
+    def new_session(self) -> bool:
+        """Whether a new session was requested."""
+        return self._new_session
+
+    def finish(self, code: int) -> None:
+        """Mark the fake process exited with code."""
+        self._code = code
+
+    def poll(self) -> int | None:
+        """Return the exit code once finished."""
+        return self._code
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        """Return the exit code (the fake never blocks)."""
+        return self._code
+
+    def terminate_tree(self, grace: float = 5.0) -> None:
+        """Record a tree termination request and mark the process killed."""
+        self.terminated = True
+        self.termination_grace = grace
+        if self._code is None:
+            self._code = 143
+
+
 class FakeRunner:
     def __init__(self):
         self.calls, self.spawned, self.execs = [], [], []
+        self.started: list[FakeProcessHandle] = []
         self.rules = {
             ("agent-kit", "root"): ProcessResult(0, (ROOT + "\n").encode()),
             ("agent-kit", "config", "agents.allowed"): ProcessResult(0, b"deepseek\nglm\nqwen\n"),
@@ -53,6 +97,12 @@ class FakeRunner:
 
     def spawn(self, argv, *, env):
         self.spawned.append(list(argv))
+
+    def start(self, argv: Sequence[str], *, env: dict[str, str], new_session: bool = False) -> FakeProcessHandle:
+        """Record a supervised start and return its fake handle."""
+        handle = FakeProcessHandle(list(argv), new_session, 9000 + len(self.started))
+        self.started.append(handle)
+        return handle
 
     def exec(self, argv, *, env):
         self.execs.append((list(argv), dict(env)))
