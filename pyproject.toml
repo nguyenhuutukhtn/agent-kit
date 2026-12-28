@@ -85,7 +85,6 @@ max-positional-args = 5
 "hooks/install_hooks.py" = ["E401", "E501", "E701", "I001", "UP031"]
 "lib/agy_ask_mcp.py" = ["C901", "E501"]
 "lib/brief.py" = ["B007", "C901", "E501", "E701", "I001"]
-"lib/brief_lint.py" = ["B905", "C901", "E501", "E701", "I001", "SIM108"]
 "lib/bugbrief.py" = ["C901", "E501", "I001", "PLR0913", "SIM105"]
 "lib/chain_registry.py" = ["B007", "B905", "C901", "E501", "E702", "F401", "I001", "SIM105", "UP017", "UP031"]
 "lib/ci.py" = ["C901", "E501", "E701", "E702", "UP022", "UP031"]
@@ -107,7 +106,6 @@ max-positional-args = 5
 "lib/review_levels.py" = ["BLE001", "E501", "PLR0913"]
 "lib/runstatus.py" = ["BLE001", "C901", "SIM105", "UP031"]
 "lib/safefile.py" = ["B904", "C901", "SIM105", "SIM115", "UP031"]
-"lib/snapshot.py" = ["B034", "BLE001", "C901", "E501", "E741", "I001", "UP017", "UP031"]
 "lib/status_archive.py" = ["BLE001", "C901", "E701", "E702", "UP031"]
 "lib/tokencap.py" = ["BLE001", "E501", "E702", "E741", "SIM105", "UP017", "UP031"]
 "lib/tracker.py" = ["BLE001", "C901", "E501", "F401", "SIM108"]
@@ -175,7 +173,6 @@ exclude = [
     "hooks/install_hooks.py",
     "lib/agy_ask_mcp.py",
     "lib/brief.py",
-    "lib/brief_lint.py",
     "lib/bugbrief.py",
     "lib/chain_registry.py",
     "lib/ci.py",
@@ -197,7 +194,6 @@ exclude = [
     "lib/review_levels.py",
     "lib/runstatus.py",
     "lib/safefile.py",
-    "lib/snapshot.py",
     "lib/status_archive.py",
     "lib/tokencap.py",
     "lib/tracker.py",
@@ -391,7 +387,7 @@ exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift"]
 layers = [
     "cli",
     "gate",
-    "chain | routing | (task) | (review) | (workers) | supervisor",
+    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot",
     "ports",
     "shared",
 ]
@@ -411,7 +407,7 @@ name = "features are independent"
 type = "layers"
 containers = ["agentkit"]
 layers = [
-    "chain | routing | (task) | (review) | (workers) | supervisor",
+    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot",
 ]
 
 [[tool.importlinter.contracts]]

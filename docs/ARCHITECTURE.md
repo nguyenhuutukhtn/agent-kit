@@ -40,6 +40,8 @@ agentkit/
   task/          start / check / pr / close / done services
   routing/       model registry, ranking, quota gates, pool limits
   review/        findings, verdicts, review levels
+  brief/         brief markdown/Owns/shell parsing, git-ref linter, Verify runner and CLI
+  snapshot/      read-only run/chain/token/detail snapshot presentation and answer delivery
   ports/         Protocols: WorkerProvider, Forge, Sandbox, QuotaSource, Notifier, StateStore, ProcessRunner, Clock
   adapters/      workers/ (claude, codex, agy, opencode, deepseek, qwen, glm), forge/ (github, gitlab),
                  sandbox/ (bwrap), store/ (file JSON), notify/ (desktop)
