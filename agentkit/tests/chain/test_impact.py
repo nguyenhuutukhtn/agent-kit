@@ -155,6 +155,23 @@ class ImpactTest(unittest.TestCase):
         markdown = impact.render_markdown(result)
         self.assertIn("... +5 more", markdown)
 
+    def test_prompt_caps_callers_per_definition_and_total_size(self):
+        """Many callers per definition and many definitions keep the prompt block bounded."""
+        callers = [{"path": f"src/use_{number}.py", "line": number} for number in range(50)]
+        entry = {"path": "src/app.py", "line": 1, "name": "show", "kind": "function", "callers": callers}
+        result = {
+            "changed": [dict(entry, line=number) for number in range(400)],
+            "added": [],
+            "unsupported": [],
+            "more": 0,
+        }
+        prompt_text = impact.render_prompt(result)
+        self.assertIn("(+40 more)", prompt_text)
+        self.assertNotIn("src/use_10.py", prompt_text)
+        self.assertLess(len(prompt_text), impact.PROMPT_BUDGET + 1000)
+        self.assertRegex(prompt_text, r"\.\.\. \+\d+ more \(full list in build/logs/<ID>\.impact\.md\)")
+        self.assertIn("Check each listed call site", prompt_text)
+
     def test_unsupported_language_line(self):
         """Changed unsupported-language files are listed once."""
         root = self._repo()
