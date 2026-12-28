@@ -147,11 +147,13 @@ rm -f build/logs; mv "$T/reallogs" build/logs
 fi
 if case_wanted 'verify uses worktree agent-kit and installed agent-kit keeps one tree'; then
 reset_case
-mkdir -p bin lib agentkit/cli
+mkdir -p bin lib agentkit/cli agentkit/gate
 cp "$SOURCE/bin/agent-kit" bin/agent-kit
 cp "$SOURCE/lib/python.sh" lib/python.sh
 cp "$SOURCE/agentkit/__init__.py" agentkit/__init__.py
 cp "$SOURCE/agentkit/cli/__init__.py" agentkit/cli/__init__.py
+cp "$SOURCE/agentkit/gate/__init__.py" agentkit/gate/__init__.py
+cp "$SOURCE/agentkit/gate/readability.py" agentkit/gate/readability.py
 chmod +x bin/agent-kit
 python3 - "$SOURCE" <<'PYWORKTREE'
 import pathlib, sys
