@@ -76,7 +76,7 @@ config_test() {
     python3 "$SOURCE/lib/config.py" sandbox.jail >"$T/out" 2>&1; [[ $? == 2 ]] || return 1
     "$SOURCE/bin/agent-run" --jail-probe >"$T/out" 2>&1; [[ $? == 2 ]] || return 1
     printf '[sandbox]\njail = "require"\n' > .agent-kit.toml
-    [[ $(cd "$HOME" && python3 "$SOURCE/lib/jail.py" mode --root "$T/repo") == require ]] || return 1
+    [[ $(cd "$HOME" && env -u AGENT_KIT_JAIL python3 "$SOURCE/lib/jail.py" mode --root "$T/repo") == require ]] || return 1
     rm -f .agent-kit.toml
     python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$HOME" <<'PYARGV'
 import json,os,subprocess,sys

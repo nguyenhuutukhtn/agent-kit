@@ -391,7 +391,7 @@ exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift"]
 layers = [
     "cli",
     "gate",
-    "chain | routing | (task) | (review) | (workers)",
+    "chain | routing | (task) | (review) | (workers) | supervisor",
     "ports",
     "shared",
 ]
@@ -411,7 +411,7 @@ name = "features are independent"
 type = "layers"
 containers = ["agentkit"]
 layers = [
-    "chain | routing | (task) | (review) | (workers)",
+    "chain | routing | (task) | (review) | (workers) | supervisor",
 ]
 
 [[tool.importlinter.contracts]]

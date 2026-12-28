@@ -1,9 +1,8 @@
 {
  "bash_case": {},
  "file_lines": {
-  "bin/agent-run": 1067,
   "lib/brief_lint.py": 1498,
-  "lib/config.py": 907,
+  "lib/config.py": 903,
   "lib/models.py": 923,
   "lib/snapshot.py": 896
  },
@@ -14,7 +13,6 @@
   "lib/chain_registry.py::wait": 133,
   "lib/ci.py::main": 194,
   "lib/close.py::pm_usage": 125,
-  "lib/config.py::load_full": 136,
   "lib/config.py::snapshot_manifest": 122,
   "lib/prcomments.py::main": 132,
   "lib/task-common.sh::pr_short_body": 367,
@@ -25,7 +23,7 @@
   "bin/agent-kit": 4,
   "bin/agent-notify": 2,
   "bin/agent-route": 1,
-  "bin/agent-run": 19,
+  "bin/agent-run": 6,
   "bin/agent-status": 2,
   "bin/agent-stop": 1,
   "bin/agent-wait": 1,
