@@ -32,6 +32,7 @@ test/contract-case.sh                contract
 test/unit.sh                        unit
 agentkit/tests/conftest.py          all
 agentkit/tests/test_suites.py       all
+agentkit/adapters/quota/*           agy-accounts models paseo-quota quota statusline contract installed-smoke unit
 agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback agy-accounts agy-edit-only agy-interrupt agy-status installed-smoke
 agentkit/cli/supervisor.py         unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
 agentkit/supervisor/*              unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
@@ -117,6 +118,7 @@ lib/prcomments.py prcomments contract installed-smoke
 lib/provider.py                     chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close opencode provider-failover run contract installed-smoke
 lib/python.sh                       unit installed-smoke contract pm-guard
 lib/quota.py                        agy-accounts models paseo-quota quota statusline contract installed-smoke
+agentkit/tests/quota/*              unit
 lib/redact.py redact bugbrief run snapshot contract installed-smoke
 lib/review.py                       forge gitlab run contract installed-smoke
 lib/run-root.sh                     lifecycle run snapshot contract installed-smoke
