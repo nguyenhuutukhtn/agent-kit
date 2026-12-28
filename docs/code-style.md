@@ -22,6 +22,52 @@ alone). Each finding prints `path:line rule message`:
 
 `static.readability = false` (the default) leaves `agent-kit static` output and exit codes unchanged.
 
+## Comments and docstrings (what every worker writes)
+
+Standards: Google Python Style Guide (sections 3.8 Comments and Docstrings), Google Shell Style Guide (Function
+Comments), PEP 257. These apply to every line a task adds or changes; never rewrite or annotate untouched code.
+
+**Python functions and methods**
+
+- Public (no leading `_`, or called from another module/CLI): Google docstring with a one-line summary, `Args:` for
+  **every** parameter, `Returns:` when the return value is not `None`, `Raises:` for exceptions raised on purpose.
+- Non-public: a docstring unless the function is under 10 lines **and** obvious from its name; `Args:` only for
+  parameters whose meaning is not obvious.
+- `Args:` text never repeats the type hint; it states meaning, unit (seconds, bytes, lines), allowed values, and what
+  `None`/empty means.
+- Modules and classes: a one-line summary of their responsibility.
+- Tests: no docstring required; the test name states the scenario.
+
+```python
+def similar_functions(added: Function, corpus: Corpus, limit: int = 5) -> list[Match]:
+    """Rank existing functions that may duplicate a newly added one.
+
+    Args:
+        added: function the diff introduces.
+        corpus: functions on the task branch, excluding the diff's own.
+        limit: max matches returned; 0 returns none.
+
+    Returns:
+        Matches sorted by score, highest first; a signature match outranks name overlap.
+    """
+```
+
+**Shell functions** (`lib/*.sh`, `bin/*`, `test/*.sh`): a header comment above every function except a short obvious
+helper (one line is enough there). A sourced-library function lists what applies:
+
+```bash
+# Merge origin/<base> into the task branch when it is clean.
+# Globals: ROOT (read), BASE_BRANCH (read)
+# Arguments: $1 task ID, $2 worktree path
+# Outputs: one reason line on stderr when refused
+# Returns: 0 merged or already current, 1 conflict (merge aborted)
+```
+
+**Inline comments explain why, never what.** Required at: magic numbers, thresholds, weights and caps; fallbacks and
+broad `except`/`|| true`; lookup order for files, paths or env vars; priority, ordering or truncation policies;
+race/locking decisions; workarounds (name the bug or tool). A comment that restates the code is a finding. Keep
+comments current: a changed line with a stale comment is a finding.
+
 ## Gate vs checklist
 
 The static gate enforces the mechanical rules on added lines only. The quality checklist
