@@ -23,6 +23,11 @@ from typing import Any, Protocol, cast
 CAP = 200
 # Caps per-function similarity hints so reviewers can scan section (b) quickly.
 MAX_SIMILAR = 5
+# Name-based caller search matches every use of a generic name (`show`, `git`), so a split refactor can list
+# hundreds of call sites per definition; the review prompt goes to the worker as one argv string (Linux caps a
+# single argument at 128 KiB), so both the per-definition list and the whole prompt block are bounded.
+MAX_CALLERS = 10
+PROMPT_BUDGET = 48_000
 # Fail-open boundary: expected operational/input errors become "Impact: unavailable",
 # while programming bugs (e.g. AssertionError) still propagate.
 EXPECTED_ERRORS = (
@@ -640,7 +645,10 @@ def compute_impact(
 
 
 def _changed_line(entry: dict[str, Any]) -> str:
-    callers = ", ".join(f"`{item['path']}:{item['line']}`" for item in entry["callers"]) or "none"
+    shown = entry["callers"][:MAX_CALLERS]
+    callers = ", ".join(f"`{item['path']}:{item['line']}`" for item in shown) or "none"
+    if len(entry["callers"]) > MAX_CALLERS:
+        callers += f" (+{len(entry['callers']) - MAX_CALLERS} more)"
     return f"- `{entry['path']}:{entry['line']}` `{entry['name']}` ({entry['kind']}) — call sites: {callers}"
 
 
@@ -691,9 +699,19 @@ def render_prompt(result: dict[str, Any]) -> str:
     if not result["changed"]:
         return "Impact: none"
     lines = ["Impact:"]
-    lines.extend(_changed_line(entry) for entry in result["changed"])
-    if result["more"]:
-        lines.append(f"... +{result['more']} more")
+    more = result["more"]
+    size = 0
+    for index, entry in enumerate(result["changed"]):
+        line = _changed_line(entry)
+        size += len(line) + 1
+        if size > PROMPT_BUDGET:
+            # Stop listing once the block would crowd out the rest of the prompt; the full list stays in the
+            # saved <ID>.impact.md (render_markdown).
+            more += len(result["changed"]) - index
+            break
+        lines.append(line)
+    if more:
+        lines.append(f"... +{more} more (full list in build/logs/<ID>.impact.md)")
     lines.append(
         "Check each listed call site against the changed definition; a caller the diff breaks "
         "(signature, return shape, behaviour the caller relies on) is BLOCK with the caller's path:line."
@@ -742,6 +760,8 @@ def impact_for_review(
 
 __all__ = [
     "CAP",
+    "MAX_CALLERS",
+    "PROMPT_BUDGET",
     "EXPECTED_ERRORS",
     "compute_impact",
     "impact_for_review",
