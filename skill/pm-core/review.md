@@ -50,7 +50,7 @@ never at a stale main checkout.
 
 ## Chain review severity
 
-The chain reviewer grades each finding `BLOCK`, `SHOULD` or `NOTE`; only BLOCK findings start a fix round, SHOULD/NOTE go to `Follow-ups (not blocking)` in `ID.chain.md` and the PR body. Triage `NEEDS-PM: BLOCK after N fix rounds` and `NEEDS-PM: fix rounds diverging` from the summary tables (finding, level, round first seen; round, diff lines, BLOCK count, findings by file) and read code only for findings that keep recurring.
+The chain reviewer grades each finding `BLOCK`, `SHOULD` or `NOTE`; only BLOCK findings start a fix round. Fix-round triage (user 2026-12-29): every round fixes all findings that can be fixed now (BLOCK plus in-scope SHOULD/NOTE: inside Owns, few lines, near the changed code); rounds continue while the BLOCK count strictly drops, cap 3 (`[chain] max_fix_rounds`), else NEEDS-PM. Only the last round's leftovers are noted: personal repos in `docs/followups.md` (task ID, `path:line`), team repos as one "Known, deferred: <reason>" summary comment on the MR (no backlog file in company repos). Debt-sweep tasks run during idle or QC-wait time on their own branch; never push to a branch under QC. Triage `NEEDS-PM: BLOCK after N fix rounds` and `NEEDS-PM: fix rounds diverging` from the summary tables (finding, level, round first seen; round, diff lines, BLOCK count, findings by file) and read code only for findings that keep recurring.
 
 ## Detached checks and PM hygiene
 
