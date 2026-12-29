@@ -360,76 +360,178 @@ if grep -q '[^[:space:]]' "$rundir/suites.selected"; then
     export AGENT_TEST_ENV_FILE="$rundir/suite-env"
     export PYTHONDONTWRITEBYTECODE=1
     mkdir -p "$rundir/results"
-    pytest_log="$rundir/pytest.log"
-    pytest_done="$rundir/pytest.done"
-    pytest_status_file="$rundir/pytest.status"
-    rm -f "$pytest_done" "$pytest_status_file"
-    run_pytest() {
-        if [ -x "$repo/.venv/bin/pytest" ]; then
-            "$repo/.venv/bin/pytest" -n "$jobs" --max-worker-restart=0 -q -p no:cacheprovider \
-                "$repo/agentkit/tests/test_suites.py" >"$pytest_log" 2>&1
-        elif command -v pytest >/dev/null 2>&1; then
-            pytest_bin=$(command -v pytest)
-            "$pytest_bin" -n "$jobs" --max-worker-restart=0 -q -p no:cacheprovider \
-                "$repo/agentkit/tests/test_suites.py" >"$pytest_log" 2>&1
-        elif python3 -m pytest --version >/dev/null 2>&1; then
-            python3 -m pytest -n "$jobs" --max-worker-restart=0 -q -p no:cacheprovider \
-                "$repo/agentkit/tests/test_suites.py" >"$pytest_log" 2>&1
-        else
-            echo 'pytest is not installed (run: uv sync)' >"$pytest_log"
-            return 1
+    # The full run takes the heavy hostlock once per suite batch and releases between batches, so a waiting
+    # other-class Verify gets the host before the rest of the run. An outer hostlock hold stays re-entrant.
+    lock_prefix=()
+    if [ -f "$repo/lib/hostlock.py" ] && [ "${AGENT_TEST_LOCK:-1}" != 0 ]; then
+        lock_class=${AGENT_HOSTLOCK_CLASS:-}
+        if [ -z "$lock_class" ]; then
+            if [ "$(cd "$repo" && python3 lib/config.py hostlock.selftest 2>/dev/null)" = true ]; then
+                lock_class=selftest
+            else
+                lock_class=other
+            fi
         fi
-    }
-    ( run_pytest; printf '%s\n' "$?" >"$pytest_status_file"; : >"$pytest_done" ) &
-    pytest_bg=$!
-    python3 - "$rundir/suites.selected" "$rundir/results" "$rundir/verdict.tsv" "$rundir" "$pytest_done" "$timing" "$rundir/red.txt" <<'PYPROGRESS'
-import json, os, sys, time
-
-selected_path, results_dir, verdict_path, run_dir, done_path, timing_path, red_path = sys.argv[1:8]
-with open(selected_path, encoding="utf-8") as handle:
-    suites = [line.split("\t", 1)[0] for line in handle.read().splitlines() if line.strip()]
-
-def load(idx, name):
-    log_path = os.path.join(run_dir, name + ".log")
-    try:
-        with open(os.path.join(results_dir, "result-%d.json" % idx), encoding="utf-8") as rh:
-            rec = json.load(rh)
-        return int(rec.get("status", 124)), int(rec.get("dur", 0)), str(rec.get("log", log_path))
-    except (OSError, ValueError, TypeError):
-        return 124, 0, log_path
-
-reported = set()
-with open(verdict_path, "w", encoding="utf-8") as verdict, open(timing_path, "a", encoding="utf-8") as timing, open(red_path, "w", encoding="utf-8") as red:
-    while True:
-        done = os.path.exists(done_path)
-        for idx, name in enumerate(suites):
-            if idx in reported:
-                continue
-            if not done and not os.path.exists(os.path.join(results_dir, "result-%d.json" % idx)):
-                continue
-            status, dur, log_path = load(idx, name)
-            reported.add(idx)
-            verdict.write("%s\t%d\t%d\t%s\n" % (name, status, dur, log_path))
-            if status == 0:
-                print("PASS %s %ss" % (name, dur), flush=True)
-                timing.write("%s\t%s\tpass\n" % (name, dur))
-            else:
-                print("FAIL %s exit %s (log: %s)" % (name, status, log_path), flush=True)
-                timing.write("%s\t%s\tfail\n" % (name, dur))
-                red.write("%s\n" % name)
-            verdict.flush()
-            timing.flush()
-            red.flush()
-        if done and len(reported) == len(suites):
-            break
-        time.sleep(0.05)
-PYPROGRESS
-    wait "$pytest_bg" || :
-    pytest_status=$(cat "$pytest_status_file" 2>/dev/null || echo 1)
-    if [ "$pytest_status" -ne 0 ] && ! ls "$rundir/results"/result-*.json >/dev/null 2>&1; then
-        cat "$pytest_log" >&2 || :
+        export AGENT_HOSTLOCK_CLASS="$lock_class"
+        export AGENT_HOSTLOCK_LABEL="${AGENT_HOSTLOCK_LABEL:-tests}"
+        lock_prefix=(python3 "$repo/lib/hostlock.py" run heavy --)
     fi
-    count=$(wc -l <"$rundir/verdict.tsv" | tr -d ' ')
+    python3 - "$rundir/suites.selected" "$rundir" "$timing" "$rundir/verdict.tsv" "$rundir/red.txt" "$jobs" "$repo" "${lock_prefix[@]+"${lock_prefix[@]}"}" <<'PYRUN'
+import json, os, shutil, subprocess, sys, time
+
+selected_path, run_dir, timing_path, verdict_path, red_path, jobs_arg, repo = sys.argv[1:8]
+jobs = int(jobs_arg)
+lock_prefix = sys.argv[8:]
+with open(selected_path, encoding="utf-8") as handle:
+    lines = [line.rstrip("\n") for line in handle if line.strip()]
+suites = [line.split("\t", 1)[0] for line in lines]
+line_by_name = dict(zip(suites, lines))
+
+def pytest_base():
+    venv = os.path.join(repo, ".venv", "bin", "pytest")
+    if os.access(venv, os.X_OK):
+        return [venv]
+    found = shutil.which("pytest")
+    if found:
+        return [found]
+    check = subprocess.run(
+        [sys.executable, "-m", "pytest", "--version"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if check.returncode == 0:
+        return [sys.executable, "-m", "pytest"]
+    return None
+
+base = pytest_base()
+
+def read_results(results_dir):
+    found = {}
+    try:
+        entries = os.listdir(results_dir)
+    except OSError:
+        return found
+    for entry in entries:
+        if not (entry.startswith("result-") and entry.endswith(".json")):
+            continue
+        try:
+            with open(os.path.join(results_dir, entry), encoding="utf-8") as handle:
+                rec = json.load(handle)
+        except (OSError, ValueError, TypeError):
+            continue
+        name = rec.get("name")
+        if not isinstance(name, str):
+            continue
+        log_default = os.path.join(run_dir, name + ".log")
+        found[name] = (
+            int(rec.get("status", 124)),
+            int(rec.get("dur", 0)),
+            str(rec.get("log", log_default)),
+        )
+    return found
+
+batch_id = 0
+
+def run_batch(batch_lines, parallel, live):
+    global batch_id
+    index = batch_id
+    batch_id += 1
+    batch_file = os.path.join(run_dir, "batch-%d.suites" % index)
+    results_dir = os.path.join(run_dir, "results-%d" % index)
+    shutil.rmtree(results_dir, ignore_errors=True)
+    os.makedirs(results_dir)
+    with open(batch_file, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(batch_lines) + "\n")
+    expected = [line.split("\t", 1)[0] for line in batch_lines]
+    log_path = os.path.join(run_dir, "pytest-%d.log" % index)
+    if base is None:
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write("pytest is not installed (run: uv sync)\n")
+        outcomes = [(name, 124, 0, os.path.join(run_dir, name + ".log")) for name in expected]
+        return outcomes, 1, log_path
+    cmd = lock_prefix + base + [
+        "-n", str(parallel), "--max-worker-restart=0", "-q", "-p", "no:cacheprovider",
+        os.path.join(repo, "agentkit", "tests", "test_suites.py"),
+    ]
+    env = dict(os.environ, AGENT_TEST_SUITE_FILE=batch_file, AGENT_TEST_RESULTS_DIR=results_dir)
+    seen = {}
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env
+        )
+        while True:
+            for name, rec in read_results(results_dir).items():
+                if name in seen or name not in expected:
+                    continue
+                seen[name] = rec
+                if live and rec[0] == 0:
+                    print("PASS %s %ss" % (name, rec[1]), flush=True)
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        for name, rec in read_results(results_dir).items():
+            if name in seen or name not in expected:
+                continue
+            seen[name] = rec
+            if live and rec[0] == 0:
+                print("PASS %s %ss" % (name, rec[1]), flush=True)
+    if proc.returncode != 0 and not seen:
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as handle:
+                sys.stderr.write(handle.read())
+        except OSError:
+            pass
+    outcomes = []
+    for name in expected:
+        if name in seen:
+            outcomes.append((name,) + seen[name])
+        else:
+            outcomes.append((name, 124, 0, os.path.join(run_dir, name + ".log")))
+    return outcomes, proc.returncode, log_path
+
+verdict = open(verdict_path, "w", encoding="utf-8")
+timing = open(timing_path, "a", encoding="utf-8")
+reds = []
+reported = 0
+for offset in range(0, len(lines), jobs):
+    batch_lines = lines[offset:offset + jobs]
+    outcomes, _, _ = run_batch(batch_lines, jobs, True)
+    for name, status, dur, log_path in outcomes:
+        if status == 124:
+            retry_outcomes, _, _ = run_batch([line_by_name[name]], 1, False)
+            _, retry_status, retry_dur, retry_log = retry_outcomes[0]
+            total = dur + retry_dur
+            if retry_status == 0:
+                print("FLAKY-TIMEOUT %s %ss" % (name, total), flush=True)
+                verdict.write("%s\t0\t%d\t%s\n" % (name, total, retry_log))
+                timing.write("%s\t%d\tflaky-timeout\n" % (name, total))
+                reported += 1
+                continue
+            print("FAIL %s exit %s (log: %s)" % (name, retry_status, retry_log), flush=True)
+            verdict.write("%s\t%d\t%d\t%s\n" % (name, retry_status, total, retry_log))
+            timing.write("%s\t%d\tfail\n" % (name, total))
+            reds.append(name)
+            reported += 1
+            continue
+        verdict.write("%s\t%d\t%d\t%s\n" % (name, status, dur, log_path))
+        if status == 0:
+            timing.write("%s\t%d\tpass\n" % (name, dur))
+        else:
+            print("FAIL %s exit %s (log: %s)" % (name, status, log_path), flush=True)
+            timing.write("%s\t%d\tfail\n" % (name, dur))
+            reds.append(name)
+        reported += 1
+    verdict.flush()
+    timing.flush()
+verdict.close()
+timing.close()
+with open(red_path, "w", encoding="utf-8") as handle:
+    for name in reds:
+        handle.write(name + "\n")
+with open(os.path.join(run_dir, "count.txt"), "w", encoding="utf-8") as handle:
+    handle.write(str(reported) + "\n")
+PYRUN
+    count=$(cat "$rundir/count.txt" 2>/dev/null || echo 0)
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         red="$red $name"

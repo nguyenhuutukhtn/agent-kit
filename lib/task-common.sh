@@ -84,14 +84,17 @@ run_tracker_done() {
     fi
 }
 
+# Run a repo check with its hostlock class; a test/all.sh check self-locks per suite batch so it can yield.
 run_repo_check() {
     local check_cwd=$1 check_base=$2 check_cmd=$3 label=${4:-} task_base_sha
     local kit_python=${AGENT_KIT_PYTHON:-}
     [[ -n $kit_python ]] || kit_python=$(. "$(dirname "${BASH_SOURCE[0]}")/python.sh"; printf '%s' "$AGENT_KIT_PYTHON")
     local -a command=(bash -c "$check_cmd")
-    local lock_class=other
+    local lock_class=other self_yield=no
     if [[ -n $label && $(cd "$check_cwd" && AGENT_KIT_PYTHON=$kit_python config hostlock.selftest 2>/dev/null) == true ]]; then lock_class=selftest; fi
-    if [[ -n $label ]]; then command=("$kit_python" "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
+    # test/all.sh holds heavy only for each suite batch and yields between batches; other checks hold it whole.
+    if [[ $check_cmd =~ (^|[[:space:];&|])(bash[[:space:]]+)?(\./)?test/all\.sh([[:space:]]|$) ]]; then self_yield=yes; fi
+    if [[ -n $label && $self_yield != yes ]]; then command=("$kit_python" "$lib/hostlock.py" run heavy -- bash -c "$check_cmd"); fi
     local tc_reused=
     if [[ -n $label ]] && "$kit_python" "$lib/pipeline.py" verify-reused "$check_cwd" "$(cd "$check_cwd" && AGENT_KIT_PYTHON=$kit_python config repo.typecheck 2>/dev/null)" 2>/dev/null; then
         tc_reused=1

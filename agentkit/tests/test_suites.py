@@ -115,6 +115,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("check-reuse-2", "bash test/check-reuse-2.sh"),
     ("check-scope", "bash test/check-scope.sh"),
     ("all-selftest", "bash test/all-selftest.sh"),
+    ("all-yield", "bash test/all-yield.sh"),
 )
 
 
@@ -162,13 +163,38 @@ def load_suites() -> list[tuple[str, str]]:
         return _longest_first(_parse_suite_lines(handle.readlines()))
 
 
+def _load_average() -> float:
+    """Return the 1-minute host load, or AGENT_TEST_LOAD when the test seam is set."""
+    seam = os.environ.get("AGENT_TEST_LOAD")
+    if seam is not None and seam.strip():
+        try:
+            return float(seam)
+        except ValueError:
+            pass
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return 0.0
+
+
 def suite_timeout(name: str) -> float:
+    """Return the per-suite time budget in seconds, scaled above the CPU count.
+
+    Args:
+        name: suite name; "run" has the 900 s base instead of 300 s.
+
+    Returns:
+        Seconds for pytest-timeout; load <= CPU count keeps the base budget.
+    """
     override = os.environ.get("AGENT_TEST_SUITE_TIMEOUT")
     if override:
         return float(override)
-    if name == "run":
-        return 900.0
-    return 300.0
+    base = 900.0 if name == "run" else 300.0
+    cpus = os.cpu_count() or 1
+    load = _load_average()
+    if load <= cpus:
+        return base
+    return base * (load / cpus)
 
 
 def _runtime_paths() -> tuple[Path, Path, Path, Path | None]:

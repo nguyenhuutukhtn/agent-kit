@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-_INSTALL_ENV_VARS = (
+INSTALL_ENV_VARS = (
     "AGENT_KIT_HOME",
     "AGENT_KIT_SOURCE",
     "AGENT_KIT_RELEASE",
@@ -21,7 +21,8 @@ _INSTALL_ENV_VARS = (
     "AGENT_KIT_SHARE",
     "AGENT_KIT_UV",
 )
-for _name in _INSTALL_ENV_VARS:
+
+for _name in INSTALL_ENV_VARS:
     os.environ.pop(_name, None)
 
 
