@@ -175,3 +175,4 @@ skill/*.md                          none
 docs/*.md                           none
 AGENTS.md                           none
 README.md                           none
+LICENSE                             none
