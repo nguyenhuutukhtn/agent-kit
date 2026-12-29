@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import signal
 import time
@@ -77,26 +76,61 @@ def tree(pid: int) -> list[int]:
     return children(pid, recursive=True)
 
 
-def _signal_if_alive(pid: int, started: float, signum: int) -> None:
+def _signal_if_alive(pid: int, started: float, signum: int) -> bool:
     if not is_alive(pid, started):
-        return
-    with contextlib.suppress(OSError):
+        return False
+    try:
         os.kill(pid, signum)
+    except OSError:
+        return False
+    return True
 
 
-def terminate_tree(pid: int, *, grace: float = 5.0) -> None:
-    """Send SIGTERM to pid and its descendants, then SIGKILL survivors after grace."""
+def _tree_targets(pid: int) -> list[tuple[int, float]]:
+    """Root identity first, then descendants, skipping processes that vanish while reading."""
     root_identity = identity(pid)
     if root_identity is None:
-        return
-    targets: list[tuple[int, float]] = []
-    seen: set[int] = set()
+        return []
+    targets = [root_identity]
+    seen = {pid}
     for child_pid in tree(pid):
         child_identity = identity(child_pid)
         if child_identity is not None and child_pid not in seen:
             seen.add(child_pid)
             targets.append(child_identity)
-    targets.append(root_identity)
+    return targets
+
+
+def signal_tree(pid: int, signum: int = signal.SIGTERM) -> bool:
+    """Send signum to pid and its descendants, signalling pid first.
+
+    Args:
+        pid: root process id.
+        signum: signal number for every process in the tree.
+
+    Returns:
+        True when the root process existed and was signalled; False when it was already gone.
+    """
+    targets = _tree_targets(pid)
+    if not targets:
+        return False
+    root_pid, root_started = targets[0]
+    root_sent = _signal_if_alive(root_pid, root_started, signum)
+    for target_pid, started in targets[1:]:
+        _signal_if_alive(target_pid, started, signum)
+    return root_sent
+
+
+def terminate_tree(pid: int, *, grace: float = 5.0) -> None:
+    """Send SIGTERM to pid and its descendants, then SIGKILL survivors after grace.
+
+    Args:
+        pid: root process id.
+        grace: seconds to wait after SIGTERM before SIGKILL.
+    """
+    targets = _tree_targets(pid)
+    if not targets:
+        return
     for target_pid, started in targets:
         _signal_if_alive(target_pid, started, signal.SIGTERM)
     if grace > 0:

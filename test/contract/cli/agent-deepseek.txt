@@ -9,3 +9,7 @@ bin/agent-deepseek: line N: 1: usage: agent-deepseek <ID> [--resume SESSION] [--
 $ agent-deepseek unknown flag
 exit 2
 no prompt
+
+$ agent-deepseek --attached
+exit 2
+no prompt

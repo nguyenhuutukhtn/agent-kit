@@ -34,6 +34,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("contract", "bash test/contract.sh"),
     ("pm-guard", "bash test/pm-guard.sh"),
     ("wait", "bash test/wait.sh"),
+    ("detach", "bash test/detach.sh"),
     ("status-archive", "bash test/status-archive.sh"),
     ("snapshot", "bash test/snapshot.sh"),
     ("tokencap", "bash test/tokencap.sh"),

@@ -1,5 +1,6 @@
 {
  "agent": "str",
+ "attached": "bool",
  "capMinutes": "int",
  "cwd": "str",
  "ended": "str",

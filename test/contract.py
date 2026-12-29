@@ -9,6 +9,8 @@ NO_ARGS_SKIP = {"agent-stop", "agent-quota", "agent-fake"}
 # Commands skipped with --help / unknown flag: they treat the argument as an ID and wait or launch.
 HELP_SKIP = set()
 UNKNOWN_SKIP = {"agent-ask"}
+ATTACHED_CMDS = {"agent-agy", "agent-claude", "agent-codex", "agent-deepseek", "agent-glm", "agent-opencode",
+                 "agent-qwen"}
 
 
 def scrub(text, home, temp_dir):
@@ -24,6 +26,7 @@ def scrub(text, home, temp_dir):
         text = text.replace(os.path.realpath(value), tag)
     text = re.sub(r"(?:\S*/)?bin/(agent-[\w-]+): line \d+:", r"bin/\1: line N:", text)
     text = re.sub(r"/tmp/[\w.-]+", "<TMP>", text)
+    text = re.sub(r"since \d\d:\d\d", "since <HH:MM>", text)
     return text
 
 
@@ -127,6 +130,21 @@ def schema(v):
     return {bool: "bool", int: "int", float: "float", str: "str", type(None): "null"}[type(v)]
 
 
+def _dead_wait_case(home):
+    """Create a dead run record and log for the agent-wait contract case."""
+    runs = os.path.join(home, "runs")
+    logs = os.path.join(home, "build", "logs")
+    os.makedirs(runs, exist_ok=True)
+    os.makedirs(logs, exist_ok=True)
+    log = os.path.join(logs, "DEAD.log")
+    with open(log, "w", encoding="utf-8") as handle:
+        handle.write('{"type":"system","subtype":"init","session_id":"contract-session"}\n')
+    record = {"id": "DEAD", "agent": "claude", "pid": 999999999, "runner": 999999999, "cwd": home,
+              "started": "2026-01-01T00:00:00+0000", "log": log, "status": "running"}
+    with open(os.path.join(runs, "DEAD.run.json"), "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+
+
 def build(home):
     """Build all CLI and JSON contract snapshots into a relative-path mapping.
 
@@ -140,6 +158,11 @@ def build(home):
         for label, args, skip in (("--help", ["--help"], HELP_SKIP), ("no arguments", [], NO_ARGS_SKIP),
                                   ("unknown flag", ["--zzz-unknown"], UNKNOWN_SKIP)):
             parts.append("$ %s %s\n%s" % (c, label, "SKIPPED" if c in skip else run(c, args, home)))
+        if c in ATTACHED_CMDS:
+            parts.append("$ %s --attached\n%s" % (c, run(c, ["ATTACHED-ID", "--attached"], home)))
+        if c == "agent-wait":
+            _dead_wait_case(home)
+            parts.append("$ agent-wait dead run\n" + run("agent-wait", ["DEAD"], home))
         if c == "agent-run":
             parts.extend(_agent_run_repo_cases(home))
         snaps["cli/%s.txt" % c] = "\n".join(parts)

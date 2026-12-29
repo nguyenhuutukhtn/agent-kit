@@ -38,11 +38,21 @@ class RegistryTest(unittest.TestCase):
         )
 
     def test_record_extra_validation(self) -> None:
-        """AGENT_RUN_RECORD_EXTRA accepts only the four allowed keys and exact types."""
-        fragment = registry.record_extra_fragment('{"account":"a","edit_only":true,"pnpm":false,"preset":"p"}')
-        self.assertEqual(fragment, ',"account":"a","edit_only":true,"pnpm":false,"preset":"p"')
+        """AGENT_RUN_RECORD_EXTRA accepts only the allowed keys and exact types."""
+        fragment = registry.record_extra_fragment(
+            '{"account":"a","attached":false,"edit_only":true,"pnpm":false,"preset":"p"}'
+        )
+        self.assertEqual(fragment, ',"account":"a","attached":false,"edit_only":true,"pnpm":false,"preset":"p"')
         self.assertEqual(registry.record_extra_fragment("{}"), "")
-        for bad in ('{"closed":true}', '{"account":true}', '{"edit_only":1}', '{"pnpm":"yes"}', "[1]", "{"):
+        for bad in (
+            '{"closed":true}',
+            '{"account":true}',
+            '{"attached":1}',
+            '{"edit_only":1}',
+            '{"pnpm":"yes"}',
+            "[1]",
+            "{",
+        ):
             with self.assertRaises(ValueError):
                 registry.record_extra_fragment(bad)
 

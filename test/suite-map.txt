@@ -33,17 +33,17 @@ test/unit.sh                        unit
 agentkit/tests/conftest.py          all
 agentkit/tests/test_suites.py       all
 agentkit/adapters/quota/*           agy-accounts models paseo-quota quota statusline contract installed-smoke unit
-agentkit/adapters/*                 unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback agy-accounts agy-edit-only agy-interrupt agy-status installed-smoke
+agentkit/adapters/*                 unit contract addendum detach jail-wrappers provider-failover run tokencap worker-consumers codex-proxy codex-loopback agy-accounts agy-edit-only agy-interrupt agy-status installed-smoke
 agentkit/cli/supervisor.py         unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
 agentkit/supervisor/*              unit agy-accounts agy-interrupt agy-status cache chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close forge lifecycle log-rotate provider-failover run tokencap parallel-acceptance contract installed-smoke
 agentkit/tests/supervisor/*        unit
-agentkit/cli/worker.py              unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
+agentkit/cli/worker.py              unit contract addendum detach jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/ports/*                    unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/shared/run_record.py       unit contract addendum jail-wrappers provider-failover run tokencap worker-consumers installed-smoke
 agentkit/drift.py                 unit orient installed-smoke
 agentkit/chain/impact.py            unit pipeline chain-reviewers chain-workspace
 agentkit/brief/*                    unit brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
-agentkit/snapshot/*                 unit snapshot agy-status run contract installed-smoke
+agentkit/snapshot/*                 unit snapshot agy-status run contract detach installed-smoke
 agentkit/tests/brief/*              unit
 agentkit/tests/snapshot/*           unit
 agentkit/*                          unit contract installed-smoke
@@ -73,7 +73,7 @@ bin/agent-codex                     addendum cache codex-proxy jail-wrappers pro
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap worker-consumers contract installed-smoke
 bin/agent-fake                      forge contract installed-smoke
 bin/agent-glm                       run worker-consumers contract installed-smoke
-bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker static contract installed-smoke
+bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker static contract detach installed-smoke
 bin/agent-netcheck                  run contract installed-smoke
 bin/agent-notify                    run contract installed-smoke
 bin/agent-opencode opencode chain-guard-metadata contract installed-smoke
@@ -88,7 +88,7 @@ bin/agent-stop                      chain-admission-2 chain-replace-pm run contr
 bin/agent-task                      status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-reuse-2 check-scope contract installed-smoke
 bin/agent-tell                      run contract installed-smoke
 bin/agent-watch                     run contract installed-smoke
-bin/agent-wait wait contract installed-smoke
+bin/agent-wait wait contract detach installed-smoke
 
 # --- Libraries (lib/) ---
 lib/agy_ask_mcp.py                  agy-edit-only contract installed-smoke
@@ -122,7 +122,7 @@ agentkit/tests/quota/*              unit
 lib/redact.py redact bugbrief run snapshot contract installed-smoke
 lib/review.py                       forge gitlab run contract installed-smoke
 lib/run-root.sh                     lifecycle run snapshot contract installed-smoke
-lib/runstatus.py                    agy-status chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close lifecycle node run snapshot wait contract installed-smoke
+lib/runstatus.py                    agy-status chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close lifecycle node run snapshot wait contract detach installed-smoke
 lib/safefile.py                     chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse check-reuse-2 node run contract installed-smoke
 lib/snapshot.py snapshot agy-status run contract installed-smoke
 lib/status_archive.py               status-archive contract installed-smoke

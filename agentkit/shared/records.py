@@ -203,6 +203,7 @@ RUN_FIELDS: tuple[tuple[Any, ...], ...] = (
     ("preset", str | None, None),
     ("session", str | None, None),
     ("session_id", str | None, None),
+    ("attached", bool | None, None),
     ("usage", dict[str, Any] | None, None),
     ("closed", str | None, None),
 )

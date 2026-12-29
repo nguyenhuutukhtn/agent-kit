@@ -9,3 +9,7 @@ bin/agent-codex: line N: 1: usage: agent-codex <ID> [--resume SESSION] [--model 
 $ agent-codex unknown flag
 exit 2
 no prompt
+
+$ agent-codex --attached
+exit 2
+no prompt

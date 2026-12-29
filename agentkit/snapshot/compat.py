@@ -67,6 +67,23 @@ class RunStatusModule(Protocol):
         """
         ...
 
+    def wait_state(self, record: dict[str, Any]) -> str:
+        """Return the agent-wait state, adding stale for dead recorded pids.
+
+        Args:
+            record: run record dictionary.
+        """
+        ...
+
+    def log_idle_seconds(self, record: dict[str, Any], now: float | None = None) -> float | None:
+        """Return seconds since the run log changed, or None when unknown.
+
+        Args:
+            record: run record dictionary.
+            now: current Unix time; None uses the clock.
+        """
+        ...
+
 
 class SafeFileModule(Protocol):
     """Subset of ``lib/safefile.py`` used for symlink-safe log reads."""

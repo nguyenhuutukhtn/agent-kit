@@ -17,11 +17,14 @@ patterns=("$RUNS"/${ID:-*}.run.json)
 if [[ -n $ID ]]; then patterns+=("$RUNS"/"$ID"-*.run.json); fi
 for f in "${patterns[@]+"${patterns[@]}"}"; do  # ID is regex-checked above, so the unquoted glob is safe
     [[ -f "$f" ]] || { [[ -n "$ID" && "$f" == "$RUNS/$ID.run.json" && -z "$chains" ]] && { echo "no run file for $ID" >&2; rc=1; }; continue; }
-    # Prints "id pid" only for a live running run whose process started within 5 s of run.started (guards PID reuse, pid <= 1).
+    # Signals the whole live worker tree (root first: a shell worker must not resume and exit when its child dies),
+    # printing "id pid" only when the process started within 5 s of run.started (guards PID reuse, pid <= 1).
     out=$("$AGENT_KIT_PYTHON" - "$f" "$RUNSTATUS_LIB" <<'PY'
 import json, os, sys, subprocess, datetime as dt
 sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, os.path.dirname(sys.argv[2]))
 from runstatus import derive
+from agentkit.shared import procs
 def skip(why): sys.stderr.write(f"skip {os.path.basename(sys.argv[1])}: {why}\n"); sys.exit(1)
 try:
     d = json.load(open(sys.argv[1])); pid = int(d["pid"]); started = dt.datetime.strptime(d["started"], "%Y-%m-%dT%H:%M:%S%z")
@@ -32,12 +35,13 @@ ls = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True
 if not ls: skip("process gone")
 proc = dt.datetime.strptime(ls, "%a %b %d %H:%M:%S %Y").astimezone()
 if abs((proc - started).total_seconds()) > 5: skip("pid reused by another process")
+if not procs.signal_tree(pid): skip("process gone")
 print(d["id"], pid)
 PY
     )
     read -r id pid <<<"$out"
     [[ -n "${pid:-}" ]] || { [[ -n "$ID" ]] && rc=1; continue; }
-    pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null && { echo "stopped $id (pid $pid)"; n=$((n+1)); }
+    echo "stopped $id (pid $pid)"; n=$((n+1))
     pid=""
 done
 echo "stopped $n run(s)"

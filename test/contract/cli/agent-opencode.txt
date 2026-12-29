@@ -9,3 +9,7 @@ agent-opencode: invalid ID
 $ agent-opencode unknown flag
 exit 2
 agent-opencode: expected one prompt
+
+$ agent-opencode --attached
+exit 2
+agent-opencode: expected one prompt
