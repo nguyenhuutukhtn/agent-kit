@@ -79,6 +79,68 @@ class PostRun(Case):
         )
         self.assertEqual(self.h.runner.called(("usage.py", "opencode"))[0][2], b"line one\nline two\n")
 
+    def test_qc_out_is_report_text_not_raw_jsonl(self) -> None:
+        self.run_writes(text_event("tester result") + "\n" + text_event("VERDICT: PASS") + "\n" + step_finish() + "\n")
+        self.assertEqual(self.h.launch("opencode", "ID1", "--role", "qc", "p"), 0)
+        self.assertEqual(
+            self.h.logs.text("ID1.out"),
+            "tester result\nVERDICT: PASS\nusage: model=fake-model provider=deploycom requests=1\n",
+        )
+
+    def run_qc_with_change(self, untracked: bytes, build_untracked: bytes) -> tuple[int, str]:
+        changed = {"on": False}
+
+        def git_hook(argv: list[str], env: dict[str, str]) -> ProcessResult:
+            if "--porcelain" in argv:
+                return ProcessResult(0, b"")
+            if "rev-parse" in argv:
+                return ProcessResult(0, b".\n")
+            if "ls-files" in argv:
+                if changed["on"]:
+                    if "--exclude-standard" in argv:
+                        return ProcessResult(0, untracked)
+                    return ProcessResult(0, build_untracked)
+                return ProcessResult(0, b"")
+            if "diff" in argv:
+                return ProcessResult(0, b"")
+            return ProcessResult(0)
+
+        def agent_hook(argv: list[str], env: dict[str, str]) -> ProcessResult:
+            self.h.logs.append(
+                argv[1] + ".log",
+                (
+                    text_event("tester result") + "\n" + text_event("VERDICT: PASS") + "\n" + step_finish() + "\n"
+                ).encode(),
+            )
+            changed["on"] = True
+            return ProcessResult(0)
+
+        self.h.runner.on(("git",), hook=git_hook)
+        self.h.runner.on(("agent-run",), hook=agent_hook)
+        code = self.h.launch("opencode", "ID1", "--role", "qc", "p")
+        return code, self.h.logs.text("ID1.out")
+
+    def test_qc_new_test_files_and_build_artifacts_keep_verdict(self) -> None:
+        code, output = self.run_qc_with_change(b"agentkit/tests/t_new.py\0test/t_new.sh\0", b"build/artifact.txt\0")
+        self.assertEqual(code, 0)
+        self.assertIn("tester result\n", output)
+        self.assertIn("VERDICT: PASS\n", output)
+        self.assertNotIn("NO VERDICT:", output)
+
+    def test_qc_production_edit_does_not_keep_verdict(self) -> None:
+        code, output = self.run_qc_with_change(b"prod.py\0", b"")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("VERDICT: PASS", output)
+        self.assertIn("tester result\n", output)
+        self.assertIn("NO VERDICT: tester modified the worktree (prod.py)\n", output)
+
+    def test_qc_nested_test_and_build_paths_drop_verdict(self) -> None:
+        code, output = self.run_qc_with_change(b"src/test/file.py\0src/build/file.py\0", b"")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("VERDICT: PASS", output)
+        self.assertIn("tester result\n", output)
+        self.assertIn("NO VERDICT: tester modified the worktree (src/build/file.py, src/test/file.py)\n", output)
+
     def test_denied_reason_and_empty_review_get_no_verdict(self) -> None:
         denied = (
             text_event("checking external path")
@@ -170,6 +232,50 @@ class PureHelpers(unittest.TestCase):
         )
         self.assertEqual(opencode_state.changed_paths(["T\tf.txt\tx"], ["T\tf.txt\ty"]), "f.txt")
         self.assertEqual(opencode_state.changed_paths(["S\t M a.txt"], ["S\t M a.txt", "C\tnew"]), "HEAD")
+
+    def test_disallowed_tester_changes_only_new_tests_and_build(self) -> None:
+        self.assertEqual(opencode_state.disallowed_tester_changes([], []), [])
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(
+                [],
+                ["U\tagentkit/tests/new.py\t1", "U\ttest/new.sh\t2", "U\tbuild/artifact.txt\t3"],
+            ),
+            [],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes([], ["U\tprod.py\t1"]),
+            ["prod.py"],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(["T\tf.txt\tx"], ["T\tf.txt\ty"]),
+            ["f.txt"],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(["U\tagentkit/tests/old.py\t1"], ["U\tagentkit/tests/old.py\t2"]),
+            ["agentkit/tests/old.py"],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(["C\tabc"], ["C\tdef"]),
+            ["HEAD"],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(
+                [],
+                ["U\tsrc/test/file.py\t1", "U\tsrc/agentkit/tests/file.py\t2", "U\tsrc/build/file.py\t3"],
+            ),
+            ["src/agentkit/tests/file.py", "src/build/file.py", "src/test/file.py"],
+        )
+
+    def test_disallowed_tester_changes_keeps_repositories_apart(self) -> None:
+        before = ["== /a", "U\ttest/foo\t1", "== /b"]
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(before, [*before, "U\ttest/foo\t2"]),
+            [],
+        )
+        self.assertEqual(
+            opencode_state.disallowed_tester_changes(before, ["== /a", "U\ttest/foo\t9", "== /b"]),
+            ["test/foo"],
+        )
 
     def test_parse_repos(self) -> None:
         root = os.path.join(os.path.dirname(__file__), "..", "..")

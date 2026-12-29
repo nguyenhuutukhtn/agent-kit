@@ -1,7 +1,20 @@
 # agent-chain module: quality gate (tier 1 and quality stage). Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+# Log the fallback diff base once per chain.
+# Arguments: $1 = base branch.
+quality_base_note() {
+    local branch=${1:-} out note
+    [[ -n $branch ]] || return 0
+    out=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" diff-base "$WORKTREE" "$branch" "" 0 1 2>/dev/null) || return 0
+    note=$(printf '%s\n' "$out" | sed -n '2p')
+    [[ -n $note && ${QUALITY_BASE_NOTE:-} != "$note" ]] || return 0
+    QUALITY_BASE_NOTE=$note
+    [[ ! -f $LOG ]] || printf '%s\n' "$note" >> "$LOG"
+    return 0
+}
 run_tier1() { # tier 1 gate: findings -> QUALITY_FINDINGS, BLOCK lines -> $PRIVATE/tier1.block; sets QUALITY_DIFF_T1
     local t1_json
+    quality_base_note "$(resolve_base_branch)"
     t1_json=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" tier1 "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/tier1.err") || { cat "$PRIVATE/tier1.err" >> "$LOG"; QUALITY_T1_CAUSE=$(head -1 "$PRIVATE/tier1.err" | cut -c1-200); return 1; }
     printf '%s' "$t1_json" > "$PRIVATE/tier1.json"
     : > "$PRIVATE/tier1.block"

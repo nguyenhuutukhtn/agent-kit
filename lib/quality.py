@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config as kit_config
+from agentkit.chain.diffbase import resolve_diff_base
 from agentkit.shared.paths import covers
 from agentkit.shared.verdict import parse as parse_verdict
 
@@ -91,11 +92,20 @@ def git(wt: str, *args: str) -> subprocess.CompletedProcess:
 
 
 def base_commit(wt: str, base_branch: str) -> str | None:
-    for ref in ("origin/" + base_branch, "refs/remotes/origin/" + base_branch, base_branch, "refs/heads/" + base_branch):
-        proc = git(wt, "merge-base", "HEAD", ref)
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    return None
+    """Return the diff base commit, or None when no base ref resolves.
+
+    Args:
+        wt: Worktree to inspect.
+        base_branch: Base branch name to diff against.
+
+    Returns:
+        Merge-base commit, or the base ref when no merge-base exists; None on failure.
+    """
+    try:
+        base, _note = resolve_diff_base(wt, base_branch, allow_local=True)
+    except ValueError:
+        return None
+    return base
 
 
 def require_base(wt: str, base_branch: str) -> str:

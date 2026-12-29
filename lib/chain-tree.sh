@@ -1,7 +1,7 @@
 # agent-chain module: tree snapshot and checkpoint helpers. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 tree() {
- "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "$BRIEF" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "$AUTO_CODER" "$AUTO_REVIEWER" "$AUTO_TESTER" "${CUR_CODER_FAMILY:-}" "${CUR_CODER_NAME:-}" "${CUR_CODER_TOOL:-}" "${CUR_CODER_MODEL:-}" "${ACCOUNT:-}" "$NO_TESTER" "${args[@]+"${args[@]}"}" <<'PYTREE'
+ "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$1" "$ID" "$LIB" "${AGENT_RUNS_DIR:-$HOME/.agent-runs}" "${2:-}" "${RECORDED_BRIEF:-$BRIEF}" "${CODER_EXIT:-not-run}" "$ROOT" "$WORKSPACE_BASE" "${ENTRY_BASE:-}" "$DECISIONS" "$VERIFY_PAIRS" "$VERIFY_MIN" "$FIX_MIN" "$REVIEWER" "$TESTER" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" "$REVIEW_TARGET" "$NO_REVIEW" "$ALLOW_PEAK" "${FIX_ROUNDS:-0}" "${PREV_FINDINGS_COUNT:-0}" "$AUTO_CODER" "$AUTO_REVIEWER" "$AUTO_TESTER" "${CUR_CODER_FAMILY:-}" "${CUR_CODER_NAME:-}" "${CUR_CODER_TOOL:-}" "${CUR_CODER_MODEL:-}" "${ACCOUNT:-}" "$NO_TESTER" "${args[@]+"${args[@]}"}" <<'PYTREE'
 import hashlib,json,os,stat,subprocess,sys,tempfile
 sys.path.insert(0,sys.argv[5])
 import chain_registry, pipeline

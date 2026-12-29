@@ -126,7 +126,7 @@ case "$name" in
         if [[ -n $role ]]; then
             case "$name" in
                 agent-opencode)
-                    [[ $role == research || $role == review || $role == coding ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; }
+                    [[ $role == research || $role == review || $role == coding || $role == qc ]] || { echo 'agent-opencode: invalid role' >&2; exit 2; }
                     ;;
                 agent-claude)
                     [[ $role == review || $role == coding ]] || { echo "invalid role: $role (review|coding)" >&2; exit 2; }

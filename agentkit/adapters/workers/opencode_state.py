@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from agentkit.ports.worker import DEVNULL, INHERIT, ProcessResult
+from agentkit.shared.paths import is_build_path, is_test_path
 from agentkit.shared.verdict import strip as strip_verdicts
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -232,3 +233,59 @@ def changed_paths(before: Sequence[str], after: Sequence[str]) -> str:
         elif fields[0] == "G" and len(fields) > 1:
             paths.add("Git metadata: " + fields[1])
     return ", ".join(sorted(paths, key=lambda path: (path != "HEAD", path))) or "tracked diff changed"
+
+
+def _untracked_entries(lines: Sequence[str]) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    for line in lines:
+        fields = line.split("\t")
+        if len(fields) >= 3 and fields[0] == "U":
+            entries[fields[1]] = fields[2]
+    return entries
+
+
+def _by_directory(lines: Sequence[str]) -> dict[str, list[str]]:
+    """Group fingerprint lines under the ``== <directory>`` header they follow ('' before the first)."""
+    groups: dict[str, list[str]] = {}
+    directory = ""
+    for line in lines:
+        if line.startswith("== "):
+            directory = line[3:]
+        else:
+            groups.setdefault(directory, []).append(line)
+    return groups
+
+
+def disallowed_tester_changes(before: Sequence[str], after: Sequence[str]) -> list[str]:
+    """Changed paths a tester may not touch: only new test files and build artifacts are allowed.
+
+    Args:
+        before: Worktree fingerprint lines recorded before the tester ran.
+        after: Worktree fingerprint lines recorded after the tester ran.
+
+    Returns:
+        Sorted changed paths outside the permitted new test files under
+        ``agentkit/tests/`` or ``test/`` and ignored ``build/`` artifacts.
+    """
+    before_groups, after_groups = _by_directory(before), _by_directory(after)
+    bad: set[str] = set()
+    for directory in set(before_groups) | set(after_groups):
+        bad.update(_disallowed_in_directory(before_groups.get(directory, []), after_groups.get(directory, [])))
+    return sorted(bad)
+
+
+def _disallowed_in_directory(before: Sequence[str], after: Sequence[str]) -> list[str]:
+    """Return the disallowed changed paths between two states of one repository."""
+    if list(before) == list(after):
+        return []
+    before_untracked = _untracked_entries(before)
+    after_untracked = _untracked_entries(after)
+    changed = [path for path in changed_paths(before, after).split(", ") if path]
+    bad: list[str] = []
+    for path in changed:
+        if is_build_path(path):
+            continue
+        if path in after_untracked and path not in before_untracked and is_test_path(path):
+            continue
+        bad.append(path)
+    return sorted(bad)

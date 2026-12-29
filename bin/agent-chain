@@ -147,8 +147,7 @@ PYRERUNRESTORE
         AUTO_TESTER=0
     fi
     if [[ -z $CLI_EFFORT ]]; then
-        if [[ -n $CLI_REVIEWER && $CLI_REVIEWER != "$RESTORED_REVIEWER" ]]; then EFFORT=low; EFFORT_GIVEN=0
-        else EFFORT=${RESTORED_EFFORT:-low}; EFFORT_GIVEN=$RESTORED_EFFORT_GIVEN; fi
+        eval "$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" rerun-effort "$RESTORED_REVIEWER" "$RESTORED_EFFORT" "$RESTORED_EFFORT_GIVEN" "$CLI_REVIEWER" "${CLI_EFFORT:-}" "$CLI_EFFORT_GIVEN")" || { EFFORT=low; EFFORT_GIVEN=0; }
     fi
     [[ -n $CLI_REVIEW_MIN ]] || REVIEW_MIN=$RESTORED_REVIEW_MIN
     [[ -n $CLI_REVIEW_TARGET ]] || REVIEW_TARGET=$RESTORED_REVIEW_TARGET
@@ -260,7 +259,29 @@ fi
 BRIEF=$("$AGENT_KIT_PYTHON" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$BRIEF") || usage
 BRIEF_OPTIONAL=0
 [[ $RERUN == 1 && ( $FROM_STAGE == verify || $FROM_STAGE == gate ) ]] && BRIEF_OPTIONAL=1
-[[ -f $BRIEF || $BRIEF_OPTIONAL == 1 ]] || usage
+if [[ $REPLACE == 1 || $RERUN == 1 ]]; then ROOT=$RESTORED_ROOT; else ROOT=$(agent-kit root) || exit 2; fi
+cd "$ROOT" || exit 2
+[[ -f $BRIEF || $BRIEF_OPTIONAL == 1 || ( $RERUN == 1 && -f build/logs/$ID.brief.md ) ]] || usage
+mkdir -p build/logs
+SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LIB="$SCRIPT_ROOT/lib"
+[[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
+SAFEFILE="$LIB/safefile.py"
+[[ -f $SAFEFILE ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
+RECORDED_BRIEF=$BRIEF
+RERUN_BRIEF_NOTE=
+RERUN_BRIEF_SNAPSHOT=0
+if [[ $RERUN == 1 ]]; then
+    SNAPSHOT_BRIEF="$ROOT/build/logs/$ID.brief.md"
+    BRIEF_STATE=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" brief-snapshot "$BRIEF" "$SNAPSHOT_BRIEF" 2>/dev/null) || BRIEF_STATE=missing
+    if [[ $BRIEF_STATE == changed ]]; then
+        RERUN_BRIEF_SNAPSHOT=1
+        RERUN_BRIEF_NOTE='brief: re-snapshot (changed since launch)'
+    elif [[ $BRIEF_STATE == unchanged || -f $SNAPSHOT_BRIEF ]]; then
+        [[ $BRIEF_STATE == unchanged ]] || echo "agent-chain: warning: cannot re-read brief $BRIEF; using the launch snapshot" >&2
+        BRIEF=$SNAPSHOT_BRIEF
+    fi
+fi
 if [[ $NO_REVIEW == 1 && $BRIEF_OPTIONAL == 0 ]]; then
     "$AGENT_KIT_PYTHON" - "$LIB" "$BRIEF" <<'PYLANE' || exit 2
 import sys
@@ -325,6 +346,8 @@ if [[ ! -f $BRIEF ]]; then PLAN_BRIEF=$(mktemp) || exit 2; fi
 STAGE_PLAN_SH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" stage-plan "$PLAN_BRIEF" "$NO_REVIEW" "$NO_TESTER" $([[ $TESTER_GIVEN == 1 ]] && echo --force-test) --sh) || exit 2
 [[ $PLAN_BRIEF == "$BRIEF" ]] || rm -f "$PLAN_BRIEF"
 eval "$STAGE_PLAN_SH"
+TESTER_REFUSAL=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tester-refusal "$TESTER" "$PLAN_RUN_TEST" 2>/dev/null) || true
+[[ -z $TESTER_REFUSAL ]] || { echo "agent-chain: $TESTER_REFUSAL" >&2; exit 2; }
 # OpenCode reviews get 75 minutes by default; DeepSeek reviews and DeepSeek/OpenCode coder fix rounds get 60 minutes.
 CONFIG_REVIEW=$(review_config --review-settings) || exit 2
 read -r CONFIG_TARGET CONFIG_CAP <<<"$CONFIG_REVIEW"
@@ -346,15 +369,6 @@ for n in "$REVIEW_MIN" "$REVIEW_TARGET" "$VERIFY_MIN" "$FIX_MIN"; do [[ $n =~ ^[
 if [[ -n ${AGENT_CHAIN_VERIFY_SECONDS:-} ]]; then
     "$AGENT_KIT_PYTHON" -c 'import math,sys; v=float(sys.argv[1]); sys.exit(not math.isfinite(v) or v <= 0)' "$AGENT_CHAIN_VERIFY_SECONDS" 2>/dev/null || usage
 fi
-if [[ $REPLACE == 1 || $RERUN == 1 ]]; then ROOT=$RESTORED_ROOT; else ROOT=$(agent-kit root) || exit 2; fi
-cd "$ROOT" || exit 2
-[[ -f $BRIEF || $BRIEF_OPTIONAL == 1 ]] || usage
-mkdir -p build/logs
-SCRIPT_ROOT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-LIB="$SCRIPT_ROOT/lib"
-[[ -f "$LIB/brief.py" ]] || LIB="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}"
-SAFEFILE="$LIB/safefile.py"
-[[ -f $SAFEFILE ]] || SAFEFILE="${AGENT_KIT_LIB:-$HOME/.local/share/agent-kit/lib}/safefile.py"
 PRIVATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-chain.XXXXXX") || exit 2
 RLDIR=${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-rl # review-level history; survives --replace-reviewer
 if [[ $REPLACE != 1 && $RERUN != 1 ]]; then rm -rf "$RLDIR"; fi

@@ -26,6 +26,7 @@ from agentkit.adapters.workers.opencode_state import (
     capture_state,
     changed_paths,
     denied_reason,
+    disallowed_tester_changes,
     filter_verdicts,
     last_session,
     parse_repos,
@@ -108,6 +109,12 @@ class OpenCodeProvider(TypedWorker):
     tokencap = False
 
     def __init__(self, ctx: Context, row: Row) -> None:
+        """Initialize adapter state for one worker invocation.
+
+        Args:
+            ctx: Worker context with process runner, clock and log/store factories.
+            row: Registry row for this launcher.
+        """
         super().__init__(ctx, row)
         self.role = "research"
         self.role_set = False
@@ -127,6 +134,8 @@ class OpenCodeProvider(TypedWorker):
         self.auth_path = ""
         self.wt_dirs: list[str] = []
         self.wt_before: list[str] = []
+        self.wt_after: list[str] = []
+        self.guard_wt = False
         self.wt_changed = ""
         self.log_before = ""
         self.old_umask: int | None = None
@@ -171,11 +180,21 @@ class OpenCodeProvider(TypedWorker):
         return self._runner.run(argv, env=self.env, **kw)
 
     def run_worker(self, argv: Sequence[str], kw: dict[str, Any]) -> ProcessResult:
-        if not self.shell_on:
+        """Run agent-run with the worktree guard when the role needs it.
+
+        Args:
+            argv: agent-run argv.
+            kw: Keyword arguments forwarded to the process runner.
+
+        Returns:
+            Process result from agent-run.
+        """
+        if not self.guard_wt:
             return self._runner.run(argv, env=self.env, **kw)
         had = "AGENT_KIT_JAIL" in self.env
         previous = self.env.get("AGENT_KIT_JAIL")
-        self.env["AGENT_KIT_JAIL"] = "require"
+        if self.shell_on:
+            self.env["AGENT_KIT_JAIL"] = "require"
         try:
             result = self._runner.run(argv, env=self.env, **kw)
         finally:
@@ -186,6 +205,7 @@ class OpenCodeProvider(TypedWorker):
         after = self.snapshot_state()
         if after is None:
             after = ["unreadable"]
+        self.wt_after = after
         if after != self.wt_before:
             self.wt_changed = changed_paths(self.wt_before, after) or "worktree state changed"
         return result
@@ -265,6 +285,11 @@ class OpenCodeProvider(TypedWorker):
 
     # ---- prepare: root, review.shell and --base diff ----
     def prepare(self, o: Options) -> None:
+        """Prepare root, review shell config and optional base diff for this run.
+
+        Args:
+            o: Parsed worker options.
+        """
         if not _which("opencode", self.env.get("PATH", "")):
             self.err(f"{LABEL}: opencode not found on PATH")
             raise Exit(2)
@@ -276,7 +301,7 @@ class OpenCodeProvider(TypedWorker):
         if o.base and o.base.startswith("-"):
             self.err(f"{LABEL}: invalid base ref: {o.base}")
             raise Exit(2)
-        if o.base or self.review_shell:
+        if o.base or self.review_shell or o.role == "qc":
             self.prepare_workspace(o.id)
         if self.ws_mode and o.base and self.ws_err and not self.ws_err.startswith("no workspace"):
             self.err(f"{LABEL}: {self.ws_err}")
@@ -428,8 +453,14 @@ class OpenCodeProvider(TypedWorker):
             o.minutes = old_cap
 
     def configure(self, o: Options) -> None:
+        """Set role flags, provider/model and the per-run scratch directory.
+
+        Args:
+            o: Parsed worker options.
+        """
         self.role = o.role
         self.shell_on = o.role == "review" and self.review_shell
+        self.guard_wt = self.shell_on or o.role == "qc"
         self.configure_model(o)
         self.prepare_scratch(o)
 
@@ -542,11 +573,18 @@ class OpenCodeProvider(TypedWorker):
 
     # ---- worker env, prompt, argv ----
     def worker_env(self, o: Options) -> None:
+        """Record worktree state for guarded roles and snapshot the pre-run log signature.
+
+        Args:
+            o: Parsed worker options.
+        """
         self.role = o.role
         self.shell_on = o.role == "review" and self.review_shell
+        self.guard_wt = self.shell_on or o.role == "qc"
         self.wt_changed = ""
-        if self.shell_on:
-            if self.ws_mode and not self.ws_repos:
+        self.wt_after = []
+        if self.guard_wt:
+            if self.shell_on and self.ws_mode and not self.ws_repos:
                 detail = self.ws_err or "no workspace task state"
                 self.err(
                     f"{LABEL}: review shell in a workspace needs the task repos: {detail} "
@@ -559,6 +597,7 @@ class OpenCodeProvider(TypedWorker):
                 self.err(f"{LABEL}: cannot record worktree state")
                 raise Exit(2)
             self.wt_before = state
+            self.wt_after = state
         self.log_before = self.log_signature(o.id)
 
     def snapshot_state(self) -> list[str] | None:
@@ -646,11 +685,34 @@ class OpenCodeProvider(TypedWorker):
 
     # ---- post-run ----
     def finish(self, o: Options, status: int) -> int:
+        """Publish the worker output and post-run markers.
+
+        Args:
+            o: Parsed worker options.
+            status: Worker process exit status.
+
+        Returns:
+            Final exit status for the launcher.
+        """
+        tester_bad: list[str] = []
+        if o.role == "qc" and self.wt_changed:
+            tester_bad = disallowed_tester_changes(self.wt_before, self.wt_after)
         if o.role == "review" and status != 0 and not self.wt_changed and self.log_signature(o.id) == self.log_before:
             self.write_out(o, _bytes(f"NO VERDICT: reviewer did not start (agent-run exit {status})\n"))
             return status
         if o.role == "review":
             self.finish_review(o)
+        elif o.role == "qc":
+            logs = self.logs
+            assert logs is not None
+            text = report_text(_text(logs.read(o.id + ".log") or b""))
+            if tester_bad:
+                self.write_out(o, _bytes(filter_verdicts(text)))
+                line = f"NO VERDICT: tester modified the worktree ({', '.join(tester_bad)})\n"
+                if not logs.append(o.id + ".out", _bytes(line)):
+                    raise Exit(3)
+            else:
+                self.write_out(o, _bytes(text))
         else:
             logs = self.logs
             assert logs is not None
@@ -658,7 +720,7 @@ class OpenCodeProvider(TypedWorker):
         if status == 124:
             self.append_killed(o)
         self.append_usage(o)
-        if self.wt_changed and status == 0:
+        if self.wt_changed and status == 0 and not (o.role == "qc" and not tester_bad):
             status = 1
         return status
 

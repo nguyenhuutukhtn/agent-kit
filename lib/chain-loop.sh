@@ -1,5 +1,14 @@
 # agent-chain module: fork/join and fix-round loop, check, final rebase and finish. Sourced by bin/agent-chain; defines chain_flow_loop() only, sets no traps or shell options.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+# Refresh TESTER_ADDED from the snapshots taken around the tester run.
+refresh_tester_added() {
+    local -a ws_flag=()
+    [[ ${MULTI:-False} == True ]] && ws_flag=(--workspace)
+    local round
+    round=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tester-edits "$PRIVATE/tester-before.json" "$PRIVATE/before.json" "${ws_flag[@]+"${ws_flag[@]}"}" 2>/dev/null) || round=
+    # Keep paths from earlier test rounds: a later run that adds nothing must not erase them.
+    [[ -z $round ]] || TESTER_ADDED="${TESTER_ADDED:+$TESTER_ADDED, }$round"
+}
 chain_flow_loop() {
     collect_test_result() {
         if [[ -f $PRIVATE/test.result ]]; then
@@ -76,14 +85,14 @@ else
                     RUN_TEST=0
                 fi
             fi
-            cp "$PRIVATE/verified.json" "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+            cp "$PRIVATE/verified.json" "$PRIVATE/before.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }; cp "$PRIVATE/before.json" "$PRIVATE/tester-before.json" 2>/dev/null || true
 
             if [[ $RUN_TEST == 1 && $RUN_REVIEW == 1 ]]; then
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
                 # The tester may write tests: finish it first, re-baseline the tree guard, then review the result.
                 run_tester "$PRIVATE/test.result" || true
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                collect_test_result
+                collect_test_result; refresh_tester_added
                 run_review || true
             elif [[ $RUN_REVIEW == 1 ]]; then
                 run_review || true
@@ -91,7 +100,7 @@ else
                 rm -f "$PRIVATE/test.result" "$PRIVATE/test.log"
                 run_tester "$PRIVATE/test.result"
                 if [[ -f $PRIVATE/test.log ]]; then cat "$PRIVATE/test.log" >> "$LOG"; fi
-                collect_test_result
+                collect_test_result; refresh_tester_added
             fi
             if [[ $TEST_VERDICT == PASS ]]; then
                 LAST_TEST_PASS_TREE=$CURRENT_TREE_HASH
@@ -106,7 +115,7 @@ else
             QUALITY_DIFF=
             : > "$QUALITY_BLOCK_FILE"
             : > "$QUALITY_FINDINGS"
-            if [[ $QUALITY_MODE != off ]]; then
+            if [[ $QUALITY_MODE != off ]]; then quality_base_note "$(resolve_base_branch)"
                 QUALITY_DIFF=$("$AGENT_KIT_PYTHON" "$LIB/quality.py" diff-lines "$ROOT" "$WORKTREE" "$(resolve_base_branch)" 2>"$PRIVATE/diff-lines.err") || {
                     QUALITY_DIFF=
                     cat "$PRIVATE/diff-lines.err" >> "$LOG"

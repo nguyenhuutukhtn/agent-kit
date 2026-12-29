@@ -210,14 +210,18 @@ export AGENT_CHAIN_OWNER="$ID"
 MULTI=$("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1])))>1)' "$PRIVATE/repos.json")
 : > "$LOG"; : > "$FINDINGS"
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then
-    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID.chain.log" > "$LOG" 2>/dev/null || : > "$LOG"
+    if [[ ${RERUN_BRIEF_SNAPSHOT:-0} == 1 ]]; then safe_write "$ID.brief.md" < "$RECORDED_BRIEF" || exit 6; BRIEF=$SNAPSHOT_BRIEF; fi
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID.chain.log" > "$LOG" 2>/dev/null || : > "$LOG"; [[ -z ${RERUN_BRIEF_NOTE:-} ]] || echo "$RERUN_BRIEF_NOTE" >> "$LOG"
 else
     rm -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.entry"
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.brief.md" >/dev/null 2>&1 || true
+    if [[ -f $BRIEF ]]; then safe_write "$ID.brief.md" < "$BRIEF" || exit 6; fi
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.verify-pass.json" >/dev/null 2>&1 || true
     safe_write "$ID.chain.log" < "$LOG" || exit 6
     safe_write "$ID.chain.md" < /dev/null || exit 6
 fi
 safe_write "$ID.chain-findings.txt" < "$FINDINGS" || exit 6
-STATE= VERDICT=none TEST_VERDICT= QUALITY_VERDICT= QUALITY_DIFF= QUALITY_SKIP_EDGE= REVIEW_CMD=none TEST_CMD=none CODER_EXIT=not-run
+STATE= VERDICT=none TEST_VERDICT= QUALITY_VERDICT= QUALITY_DIFF= QUALITY_SKIP_EDGE= REVIEW_CMD=none TEST_CMD=none CODER_EXIT=not-run TESTER_ADDED=
 FIX_ROUNDS=${RESTORED_FIX_ROUNDS:-0}
 PREV_FINDINGS_COUNT=${RESTORED_LAST_FINDINGS:-0}
 CURRENT_TREE_HASH=${CURRENT_TREE_HASH:-}
@@ -245,9 +249,6 @@ elif [[ $REPLACE == 1 ]]; then
         "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" reset-from "$ID" review || true
     fi
 fi
-
-
-
 # Initial stages: code and verify (for normal run, rerun, or replace-reviewer)
 RUN_CODE_STAGE=0
 RUN_VERIFY_STAGE=0
@@ -448,9 +449,6 @@ PYPMFIX
     cp "$PRIVATE/current.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
     CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$PRIVATE/verified.json") || CURRENT_TREE_HASH=
 fi
-
-
-
 LAST_TEST_PASS_TREE=
 if [[ $RERUN == 1 && $SKIP_TEST_RERUN == 1 ]]; then
     LAST_TEST_PASS_TREE=$CURRENT_TREE_HASH

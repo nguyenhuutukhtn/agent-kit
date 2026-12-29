@@ -60,15 +60,12 @@ PYPICKREV
     fi
 fi
 if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
-BASE=$(cd "$WORKTREE" && git merge-base HEAD "origin/$BASE_BRANCH" 2>/dev/null) || {
-    if [[ -n ${REBASE_REF:-} && $REBASE_REF != origin/* ]] && ! git -C "$WORKTREE" rev-parse -q --verify "refs/remotes/origin/$BASE_BRANCH" >/dev/null 2>&1; then
-        BASE=$(cd "$WORKTREE" && git merge-base HEAD "$REBASE_REF" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; } # no tracking ref: the rebase stage fetched the base by URL
-    elif [[ ${TEST_HELD_HARNESS:-0} == 1 ]]; then
-        BASE=$(cd "$WORKTREE" && git merge-base HEAD "refs/heads/$BASE_BRANCH" 2>/dev/null) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
-    else
-        REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
-    fi
+DIFF_BASE_OUT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" diff-base "$WORKTREE" "$BASE_BRANCH" "${REBASE_REF:-}" "$([[ ${TEST_HELD_HARNESS:-0} == 1 ]] && echo 1 || echo 0)" 0 2>"$PRIVATE/diff-base.err") || {
+    REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
 }
+BASE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '1p')
+DIFF_BASE_NOTE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '2p')
+[[ -z $DIFF_BASE_NOTE ]] || printf '%s\n' "$DIFF_BASE_NOTE" >> "$LOG"
 # Compute the deterministic impact list before launching the reviewer, failing open so an impact
 # error never blocks a review run.
 # Arguments:
@@ -93,10 +90,13 @@ printf '%s\n' "$IMPACT_TEXT" | safe_write "$ID.impact.md" 2>>"$LOG" || true
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
 if [[ $MULTI == True ]]; then
-    MULTI_SOURCE=$("$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYREV'
-import json,subprocess,sys
+    MULTI_SOURCE=$("$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" "$LIB" <<'PYREV' 2>>"$LOG"
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[3])))
+from agentkit.chain.diffbase import resolve_diff_base
 for r in json.load(open(sys.argv[1])):
- wt=r['worktree']; base=subprocess.check_output(['git','merge-base','HEAD','origin/'+sys.argv[2]],cwd=wt,text=True).strip()
+ wt=r['worktree']; base, note = resolve_diff_base(wt, sys.argv[2])
+ if note: print(note, file=sys.stderr)
  print('review worktree %s (%s), git diff %s and untracked files' % (wt,base,base))
 PYREV
     ) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
@@ -104,10 +104,13 @@ PYREV
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
 if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
     if [[ $MULTI == True ]]; then
-        "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" <<'PYDIFF' | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
-import json,subprocess,sys
+        "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" "$LIB" <<'PYDIFF' 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
+import json, os, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[3])))
+from agentkit.chain.diffbase import resolve_diff_base
 for r in json.load(open(sys.argv[1])):
- wt=r['worktree']; base=subprocess.check_output(['git','merge-base','HEAD','origin/'+sys.argv[2]],cwd=wt,text=True).strip()
+ wt=r['worktree']; base, note = resolve_diff_base(wt, sys.argv[2])
+ if note: print(note, file=sys.stderr)
  print('## %s (%s)' % (r['repo'],wt))
  sys.stdout.flush(); subprocess.run(['git','diff','--no-color','--no-ext-diff','--no-textconv',base],cwd=wt,check=True)
  print('\nUntracked files:'); subprocess.run(['git','ls-files','--others','--exclude-standard'],cwd=wt,check=True)
