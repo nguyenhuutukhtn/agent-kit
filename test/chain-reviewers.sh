@@ -74,4 +74,196 @@ fi
 if case_wanted 'chain agy tester refused'; then
 reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md; "$SOURCE/bin/agent-chain" task --brief brief.md --reviewer agy:gemini-4-argon-medium --tester agy:agy-sonnet-55 -- agent-agy task prompt >"$T/agy-tester.err" 2>&1; code=$?; name='chain agy tester refused'; check test "$code" -eq 2; check contains "$T/agy-tester.err" 'tester agy cannot run a headless shell; pick another --tester'; check not_contains "$T/calls" 'task-test'
 fi
+# write route pick stub for the chain reviewer cases.
+write_route_pick_stub() {
+    rm -f "$T/bin/agent-route"
+    cat > "$T/bin/agent-route" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/pick-calls"
+if [[ ${1:-} != pick ]]; then exit 0; fi
+python3 - "$PICK_MODE" <<'PY'
+import json, sys
+mode = sys.argv[1]
+def cand(name, tool, model, family, launch):
+    return {"name": name, "tool": tool, "id": model, "family": family,
+            "cost_class": "subscription", "quota_pool": "agy-claude", "quota": "50%",
+            "effort": "", "minutes": 15, "ask": "no", "account": "",
+            "launch": launch, "note": ""}
+sonnet = cand("agy-sonnet", "agy", "claude-sonnet-5-5-medium", "claude",
+              "agent-agy <ID> --model claude-sonnet-5-5-medium --minutes 15")
+if mode == "quota-next":
+    cands = [sonnet,
+             cand("deepseek-flash", "deepseek", "deepseek-v4.1-flash", "deepseek",
+                  "agent-deepseek <ID> --effort high --minutes 60")]
+else:
+    cands = [sonnet,
+             cand("agy-opus", "agy", "claude-opus-5-5-medium", "claude",
+                  "agent-agy <ID> --model claude-opus-5-5-medium --minutes 15")]
+print(json.dumps({"role": "review", "size": "S", "risk": "low", "candidates": cands, "skipped": []}))
+PY
+SH
+    chmod +x "$T/bin/agent-route"
+}
+# write quota next launchers for the chain reviewer cases.
+write_quota_next_launchers() {
+    rm -f "$T/bin/agent-agy"
+    cat > "$T/bin/agent-agy" <<'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == task-review ]]; then
+    printf 'agent-agy: Claude pool low (weekly=15%% five-hour=100%%, min=20%%): use real Claude\n' >&2
+    exit 4
+fi
+exec "$T/bin/fake" "$@"
+SH
+    chmod +x "$T/bin/agent-agy"
+    ln -sf fake "$T/bin/agent-deepseek"
+}
+# write quota all launchers for the chain reviewer cases.
+write_quota_all_launchers() {
+    rm -f "$T/bin/agent-agy"
+    cat > "$T/bin/agent-agy" <<'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == task-review ]]; then
+    if [[ " $* " == *" --model claude-opus-5-5-medium "* ]]; then
+        printf 'default: claude weekly 0%% five-hour 100%%\n' >&2
+    else
+        printf 'agent-agy: Claude pool low (weekly=15%% five-hour=100%%, min=20%%): use real Claude\n' >&2
+    fi
+    exit 4
+fi
+exec "$T/bin/fake" "$@"
+SH
+    chmod +x "$T/bin/agent-agy"
+}
+# write nostart launcher for the chain reviewer cases.
+write_nostart_launcher() {
+    rm -f "$T/bin/agent-deepseek"
+    cat > "$T/bin/agent-deepseek" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+printf '%s' "$name" >> "$T/calls"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
+printf '\n' >> "$T/calls"
+if [[ ${1:-} == task-review ]]; then
+    printf 'agent-deepseek: no usable account\n' >&2
+    printf 'api_key=supersecret\n' >&2
+    exit 1
+fi
+exec "$T/bin/fake" "$@"
+SH
+    chmod +x "$T/bin/agent-deepseek"
+}
+# write cap launcher for the chain reviewer cases.
+write_cap_launcher() {
+    rm -f "$T/bin/agent-deepseek"
+    cat > "$T/bin/agent-deepseek" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+printf '%s' "$name" >> "$T/calls"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
+printf '\n' >> "$T/calls"
+if [[ ${1:-} == task-review ]]; then
+    mkdir -p build/logs
+    printf 'session: abc\n' >> "build/logs/$1.log"
+    exit 124
+fi
+exec "$T/bin/fake" "$@"
+SH
+    chmod +x "$T/bin/agent-deepseek"
+}
+# write tester nostart launcher for the chain reviewer cases.
+write_tester_nostart_launcher() {
+    rm -f "$T/bin/agent-deepseek"
+    cat > "$T/bin/agent-deepseek" <<'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == task-test ]]; then
+    printf 'agent-deepseek: tester refused before start\n' >&2
+    printf 'token=supersecret\n' >&2
+    exit 1
+fi
+exec "$T/bin/fake" "$@"
+SH
+    chmod +x "$T/bin/agent-deepseek"
+}
+# run chain auto for the chain reviewer cases.
+run_chain_auto() {
+    "$SOURCE/bin/agent-chain" task --brief brief.md --no-tester -- agent-agy task prompt >/dev/null 2>&1
+    code=$?
+}
+if case_wanted 'chain reviewer quota refusal picks next route'; then
+reset_case; write_route_pick_stub; write_quota_next_launchers
+rm -f "$T/pick-calls" build/logs/task-review.launch.log
+PICK_MODE=quota-next; export PICK_MODE
+run_chain_auto
+name='chain reviewer quota refusal picks next route'
+check test "$code" -eq 0
+check contains build/logs/task.chain.md 'State: READY'
+check contains build/logs/task.chain.md '· quota ·'
+check test "$(wc -l < "$T/pick-calls" | tr -d ' ')" -eq 2
+check test ! -e build/logs/task-review.launch.log
+check python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert [a["reviewer"] for a in r["review_attempts"]] == ["agy:claude-sonnet-5-5-medium", "deepseek"] and [a["end_reason"] for a in r["review_attempts"]] == ["quota", "verdict"], r["review_attempts"]' "$AGENT_RUNS_DIR/chains/task.json"
+fi
+if case_wanted 'chain reviewer quota exhausted every route'; then
+reset_case; write_route_pick_stub; write_quota_all_launchers
+rm -f "$T/pick-calls" build/logs/task-review.launch.log
+{ printf '# T\nSize: M · Risk: high · Owns: tracked\n'; cat brief.md; } > brief.high && mv brief.high brief.md
+PICK_MODE=quota-all; export PICK_MODE
+run_chain_auto
+name='chain reviewer quota exhausted every route'
+check test "$code" -eq 6
+check contains build/logs/task.chain.md 'State: NEEDS-PM: no reviewer: quota (agy-sonnet, agy-opus)'
+check test "$(grep -c '· quota ·' build/logs/task.chain.md)" -eq 2
+check python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert [a["end_reason"] for a in r["review_attempts"]] == ["quota", "quota"], r["review_attempts"]' "$AGENT_RUNS_DIR/chains/task.json"
+check test "$(grep -c -- '--not-family gemini' "$T/pick-calls")" -eq "$(wc -l < "$T/pick-calls" | tr -d ' ')"
+check test ! -e build/logs/task-review.launch.log
+fi
+if case_wanted 'chain reviewer nostart labels and writes launch log'; then
+reset_case; write_nostart_launcher
+rm -f build/logs/task-review.launch.log
+REVIEWER=deepseek; export REVIEWER
+run_chain
+unset REVIEWER
+name='chain reviewer nostart labels and writes launch log'
+check test "$code" -eq 6
+check contains build/logs/task.chain.md 'nostart'
+check contains build/logs/task.chain.md 'agent-deepseek: no usable account'
+check contains build/logs/task.chain.md '· nostart build/logs/task-review.launch.log ·'
+check test -f build/logs/task-review.launch.log
+check contains build/logs/task-review.launch.log 'agent-deepseek: no usable account'
+check contains build/logs/task-review.launch.log 'api_key=***'
+check not_contains build/logs/task-review.launch.log 'supersecret'
+check not_contains "$T/calls" '--resume'
+check count_is agent-deepseek 1
+check not_contains build/logs/task.chain.md '· cap ·'
+fi
+if case_wanted 'chain tester nostart labels and writes launch log'; then
+reset_case; write_tester_nostart_launcher
+{ printf '# T\nSize: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md
+rm -f build/logs/task-test.launch.log build/logs/task-test.out
+REVIEWER=deepseek; export REVIEWER
+run_chain
+unset REVIEWER
+name='chain tester nostart labels and writes launch log'
+check test "$code" -eq 6
+check contains build/logs/task.chain.md 'Test verdict: nostart'
+check contains build/logs/task.chain.md 'agent-deepseek: tester refused before start'
+check contains build/logs/task.chain.md 'build/logs/task-test.launch.log'
+check test -f build/logs/task-test.launch.log
+check contains build/logs/task-test.launch.log 'token=***'
+check not_contains build/logs/task-test.launch.log 'supersecret'
+check test ! -e build/logs/task-test.out
+fi
+if case_wanted 'chain reviewer started run hits limit stays cap'; then
+reset_case; write_cap_launcher
+rm -f build/logs/task-review.launch.log
+REVIEWER=deepseek; export REVIEWER
+run_chain
+unset REVIEWER
+name='chain reviewer started run hits limit stays cap'
+check test "$code" -eq 6
+check contains build/logs/task.chain.md '· cap ·'
+check not_contains build/logs/task.chain.md 'nostart'
+check test ! -e build/logs/task-review.launch.log
+check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+fi
 suite_done

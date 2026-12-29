@@ -20,15 +20,101 @@ REVIEW_ERROR=
 REVIEW_TREE_ERR=
 VERDICT=none
 local r_use_pick=0 r_pick_json="" r_pick_ask=0 r_pick_name="" r_pick_note="" r_pick_min=""
+local review_min_default=$REVIEW_MIN
+local r_tried="" r_review_retry=0 r_first_error=""
+local -a r_excluded
+r_excluded=()
+# A review run only counts sessions it recorded itself: the log survives earlier chain runs for
+# the same ID, and an old session ID must never be resumed (issue #114).
+# Read a session id recorded after this attempt's review log offset.
+# Arguments: $1 byte offset recorded before the review run
+review_session() {
+    chain_py review session "$ROOT" "$ID" "$1" "$REVIEWER"
+}
+# Print this run's PASS/FIX verdict when its result file exists.
+verdict() { [[ -f $OUT ]] && "$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
+# Close the active review attempt as verdict when a result file holds one.
+close_review_if_verdict() {
+    VERDICT=$(verdict); VERDICT=${VERDICT:-none}
+    if [[ $VERDICT != none && ${REVIEW_ACTIVE:-0} == 1 ]]; then
+        "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" verdict "$VERDICT" || true
+        REVIEW_ACTIVE=0
+        if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
+    fi
+}
+# Check the tree guard after a reviewer launch, keeping its two error messages.
+review_check_tree() {
+    check_tree; local ts=$?
+    if [[ $ts -eq 2 ]]; then REVIEW_TREE_ERR='NEEDS-PM: cannot read tree'; return 1; fi
+    if [[ $ts -ne 0 ]]; then REVIEW_TREE_ERR='NEEDS-PM: reviewer changed the tree'; return 1; fi
+    return 0
+}
+# Read the reviewer provider from its run record and probe provider health.
+review_provider_status() {
+    REVIEW_PROVIDER=$("$AGENT_KIT_PYTHON" - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
+import json, sys
+try:
+    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
+except (OSError, ValueError, AttributeError): print("default")
+PYPROVIDER
+)
+    if "$AGENT_KIT_PYTHON" "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
+}
+if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
+DIFF_BASE_OUT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" diff-base "$WORKTREE" "$BASE_BRANCH" "${REBASE_REF:-}" "$([[ ${TEST_HELD_HARNESS:-0} == 1 ]] && echo 1 || echo 0)" 0 2>"$PRIVATE/diff-base.err") || {
+    REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
+}
+BASE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '1p')
+DIFF_BASE_NOTE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '2p')
+[[ -z $DIFF_BASE_NOTE ]] || printf '%s\n' "$DIFF_BASE_NOTE" >> "$LOG"
+# Compute the deterministic impact list before launching the reviewer, failing open so an impact
+# error never blocks a review run.
+# Arguments:
+#   None (reads ROOT, BASE_BRANCH, WORKTREE, PRIVATE, LIB, ID, LOG from run_review).
+# Outputs:
+#   Writes the full impact markdown to $ID.impact.md and the prompt block to $PRIVATE/impact.prompt;
+#   sets IMPACT_TEXT and IMPACT_PROMPT_FILE; never exits non-zero.
+IMPACT_TEXT=
+IMPACT_PROMPT_FILE=$PRIVATE/impact.prompt
+# Capture stderr to a file so its first line becomes the fail-open reason without polluting $LOG.
+if IMPACT_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" impact "$ROOT" "$BASE_BRANCH" "$WORKTREE" "$PRIVATE/repos.json" "$IMPACT_PROMPT_FILE" 2>"$PRIVATE/impact.err"); then
+    :
+else
+    # Keep the unavailable banner single-line so it renders cleanly inside the review prompt.
+    IMPACT_REASON=$(head -n 1 "$PRIVATE/impact.err" 2>/dev/null) || IMPACT_REASON=
+    [[ -n $IMPACT_REASON ]] || IMPACT_REASON='impact failed'
+    IMPACT_TEXT="Impact: unavailable ($IMPACT_REASON)"
+    printf '%s\n' "$IMPACT_TEXT" > "$IMPACT_PROMPT_FILE"
+fi
+# Ignore safe_write errors so a failed log artifact write does not abort the review stage.
+printf '%s\n' "$IMPACT_TEXT" | safe_write "$ID.impact.md" 2>>"$LOG" || true
+DECISIONS_TEXT=""
+if [[ -s $DECISIONS ]]; then
+    DECISIONS_TEXT=$(printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS")
+fi
+OUTSIDE_TEXT=""
+[[ $MULTI == True || $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
+[[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
+if [[ -e $ROOT/build/logs/$ID-review.launch.log || -L $ROOT/build/logs/$ID-review.launch.log ]]; then
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.launch.log" >/dev/null 2>&1 || true
+fi
+while true; do
+REVIEW_MIN=$review_min_default
 if [[ $AUTO_REVIEWER == 1 ]]; then
     local -a r_pick_cmd
     r_pick_cmd=("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route review "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-review")
     if [[ $BRIEF_RISK == high && -n ${CUR_CODER_FAMILY:-} ]]; then
         r_pick_cmd+=(--not-family "$CUR_CODER_FAMILY")
     fi
+    local r_ex
+    for r_ex in ${r_excluded[@]+"${r_excluded[@]}"}; do r_pick_cmd+=(--exclude "$r_ex"); done
     r_pick_json=$("${r_pick_cmd[@]}" 2>>"$LOG") || r_pick_json=""
     if [[ -z $r_pick_json ]]; then
-        REVIEW_ERROR='NEEDS-PM: no review route available'
+        if [[ $r_review_retry == 1 ]]; then
+            REVIEW_ERROR="NEEDS-PM: no reviewer: quota ($r_tried)"
+        else
+            REVIEW_ERROR='NEEDS-PM: no review route available'
+        fi
         p_stage review fail --ended now --edge no-route
         return 1
     fi
@@ -59,34 +145,6 @@ PYPICKREV
         fi
     fi
 fi
-if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
-DIFF_BASE_OUT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" diff-base "$WORKTREE" "$BASE_BRANCH" "${REBASE_REF:-}" "$([[ ${TEST_HELD_HARNESS:-0} == 1 ]] && echo 1 || echo 0)" 0 2>"$PRIVATE/diff-base.err") || {
-    REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
-}
-BASE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '1p')
-DIFF_BASE_NOTE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '2p')
-[[ -z $DIFF_BASE_NOTE ]] || printf '%s\n' "$DIFF_BASE_NOTE" >> "$LOG"
-# Compute the deterministic impact list before launching the reviewer, failing open so an impact
-# error never blocks a review run.
-# Arguments:
-#   None (reads ROOT, BASE_BRANCH, WORKTREE, PRIVATE, LIB, ID, LOG from run_review).
-# Outputs:
-#   Writes the full impact markdown to $ID.impact.md and the prompt block to $PRIVATE/impact.prompt;
-#   sets IMPACT_TEXT and IMPACT_PROMPT_FILE; never exits non-zero.
-IMPACT_TEXT=
-IMPACT_PROMPT_FILE=$PRIVATE/impact.prompt
-# Capture stderr to a file so its first line becomes the fail-open reason without polluting $LOG.
-if IMPACT_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" impact "$ROOT" "$BASE_BRANCH" "$WORKTREE" "$PRIVATE/repos.json" "$IMPACT_PROMPT_FILE" 2>"$PRIVATE/impact.err"); then
-    :
-else
-    # Keep the unavailable banner single-line so it renders cleanly inside the review prompt.
-    IMPACT_REASON=$(head -n 1 "$PRIVATE/impact.err" 2>/dev/null) || IMPACT_REASON=
-    [[ -n $IMPACT_REASON ]] || IMPACT_REASON='impact failed'
-    IMPACT_TEXT="Impact: unavailable ($IMPACT_REASON)"
-    printf '%s\n' "$IMPACT_TEXT" > "$IMPACT_PROMPT_FILE"
-fi
-# Ignore safe_write errors so a failed log artifact write does not abort the review stage.
-printf '%s\n' "$IMPACT_TEXT" | safe_write "$ID.impact.md" 2>>"$LOG" || true
 REVIEW_SOURCE="review git diff $BASE and the untracked files in git status --short"
 MULTI_SOURCE=
 if [[ $MULTI == True ]]; then
@@ -133,13 +191,6 @@ if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
     else REVIEW_SOURCE="$REVIEW_SOURCE; do not run git"; fi
 fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
-DECISIONS_TEXT=""
-if [[ -s $DECISIONS ]]; then
-    DECISIONS_TEXT=$(printf '%s\n' "these are the user's signed decisions; do not propose against these"; cat "$DECISIONS")
-fi
-OUTSIDE_TEXT=""
-[[ $MULTI == True || $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -ne 0 ]] || OUTSIDE_TEXT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" outside-owns "$BRIEF" "$WORKTREE" "$ID" 2>/dev/null | paste -sd, -) || OUTSIDE_TEXT=""
-[[ -z $OUTSIDE_TEXT ]] || OUTSIDE_TEXT="Files changed outside Owns (the report's Outside Owns: line): $OUTSIDE_TEXT. Check each one is needed by the brief and correct."
 # Pass the impact prompt via file path (sys.argv[10]) rather than raw text to avoid ARG_MAX
 # limits on large diffs; fail open if the file is missing or blank so template rendering succeeds.
 "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" "$IMPACT_PROMPT_FILE" <<'PYREVCTX'
@@ -192,27 +243,10 @@ else
     esac
     printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 fi
-# A review run only counts sessions it recorded itself: the log survives earlier chain runs for
-# the same ID, and an old session ID must never be resumed (issue #114).
-review_log_offset() {
-    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" <<'PY'
-import os, stat, sys
-path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
-try:
-    metadata = os.stat(path)
-except OSError:
-    print(0)
-else:
-    print(metadata.st_size if stat.S_ISREG(metadata.st_mode) else 0)
-PY
-}
-review_session() { # byte offset recorded before the review run
-    chain_py review session "$ROOT" "$ID" "$1" "$REVIEWER"
-}
 if [[ -e $OUT || -L $OUT ]]; then
     "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
 fi
-REVIEW_LOG_OFFSET=$(review_log_offset) || REVIEW_LOG_OFFSET=0
+REVIEW_LOG_OFFSET=$(chain_py review log-offset "$ROOT/build/logs/$ID-review.log") || REVIEW_LOG_OFFSET=0
 REVIEW_STARTED=$("$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { REVIEW_ERROR='NEEDS-PM: cannot record review'; p_stage review fail --ended now --edge review-error; return 1; }
 REVIEW_ACTIVE=1
 TIMER_DELAY=${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-$((REVIEW_TARGET * 60))}
@@ -220,32 +254,34 @@ if [[ -n ${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-} ]]; then
     "$AGENT_KIT_PYTHON" -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { REVIEW_ERROR='NEEDS-PM: invalid review target timer'; p_stage review fail --ended now --edge review-error; return 1; }
 fi
 "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
-verdict() { [[ -f $OUT ]] && "$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
-close_review_if_verdict() {
-    VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-    if [[ $VERDICT != none && ${REVIEW_ACTIVE:-0} == 1 ]]; then
-        "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" verdict "$VERDICT" || true
-        REVIEW_ACTIVE=0
-        if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
+capture_launch "$PRIVATE/review.launch" "${REVIEW_ARGS[@]}" || true
+REVIEW_EXIT=$CAPTURE_EXIT
+cat "$CAPTURE_OUT" "$CAPTURE_ERROR" >>"$LOG"
+if chain_py review quota "$REVIEW_EXIT" "$CAPTURE_ERROR"; then
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" quota none || true
+    REVIEW_ACTIVE=0
+    if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
+    r_tried="${r_tried:+$r_tried, }${r_pick_name:-$REVIEWER}"
+    if [[ $AUTO_REVIEWER == 1 ]]; then
+        r_excluded+=("$r_pick_name")
+        r_review_retry=1
+        continue
     fi
-}
-review_check_tree() {
-    check_tree; local ts=$?
-    if [[ $ts -eq 2 ]]; then REVIEW_TREE_ERR='NEEDS-PM: cannot read tree'; return 1; fi
-    if [[ $ts -ne 0 ]]; then REVIEW_TREE_ERR='NEEDS-PM: reviewer changed the tree'; return 1; fi
-    return 0
-}
-review_provider_status() {
-    REVIEW_PROVIDER=$("$AGENT_KIT_PYTHON" - "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/$ID-review.run.json" <<'PYPROVIDER'
-import json, sys
-try:
-    with open(sys.argv[1]) as f: print(json.load(f).get("provider") or "default")
-except (OSError, ValueError, AttributeError): print("default")
-PYPROVIDER
-)
-    if "$AGENT_KIT_PYTHON" "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
-}
-"${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
+    REVIEW_ERROR="NEEDS-PM: no reviewer: quota ($r_tried)"
+    p_stage review fail --ended now --edge no-verdict
+    return 1
+fi
+if chain_py review nostart "$REVIEW_EXIT" "$OUT" "$ROOT/build/logs/$ID-review.log" "$REVIEW_LOG_OFFSET" "$CAPTURE_OUT" "$CAPTURE_ERROR" "$REVIEWER"; then
+    cat "$CAPTURE_OUT" "$CAPTURE_ERROR" | redact_to_log "$ID-review.launch.log" || true
+    r_first_error=$(head -n 1 "$CAPTURE_ERROR" 2>/dev/null || true)
+    r_first_error=$(redact_line "$r_first_error")
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" "nostart build/logs/$ID-review.launch.log" none || true
+    REVIEW_ACTIVE=0
+    if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
+    REVIEW_ERROR="NEEDS-PM: no reviewer verdict (nostart: $r_first_error; launch log build/logs/$ID-review.launch.log)"
+    p_stage review fail --ended now --edge no-verdict
+    return 1
+fi
 close_review_if_verdict
 if ! review_check_tree; then
     if [[ ${REVIEW_ACTIVE:-0} == 1 ]]; then "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" cap "$VERDICT" || true; REVIEW_ACTIVE=0; fi
@@ -255,7 +291,7 @@ if ! review_check_tree; then
 fi
 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
 if [[ $VERDICT == none ]]; then
-    RESUME=last
+    RESUME=""
     REVIEW_FRESH_RETRY=0
     if [[ $REVIEWER == deepseek || $REVIEWER == codex:* ]]; then
         review_provider_status
@@ -286,7 +322,8 @@ if [[ $VERDICT == none ]]; then
             fi
         fi
     fi
-    if [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
+    # A resume only makes sense with a session recorded by this attempt; a refused start has none.
+    if [[ -z $RESUME ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
     if [[ -z $REVIEW_ERROR && $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
         if [[ $REVIEWER == deepseek ]]; then
@@ -340,4 +377,5 @@ else
     p_stage review fail --ended now --edge verdict-fix --tree "${CURRENT_TREE_HASH:-__NULL__}"
 fi
 return 0
+done
 }
