@@ -27,117 +27,7 @@ fi
 # Open build/logs before the shell continuation starts, then inherit the trusted
 # descriptor as fd 9. This avoids validating a path and reopening it later.
 if [[ "${AGENT_RUN_FD9:-0}" != 1 ]]; then
-    exec "$AGENT_KIT_PYTHON" - "$0" "$@" <<'PY'
-import os
-import stat
-import subprocess
-import sys
-
-script = os.path.abspath(sys.argv[1])
-arguments = sys.argv[2:]
-try:
-    source = os.path.realpath(script)
-    config_path = os.path.join(os.path.dirname(os.path.dirname(source)), "lib", "config.py")
-    if not os.path.isfile(config_path):
-        config_path = os.path.join(os.environ.get("AGENT_KIT_LIB", os.path.expanduser("~/.local/share/agent-kit/lib")), "config.py")
-    sys.path.insert(0, os.path.dirname(config_path))
-    import config as kit_config
-    try:
-        root, mode = kit_config.resolve_root()
-        kit_config.load(root, mode)
-    except kit_config.ConfigError as exc:
-        print(f"agent-kit: {exc}", file=sys.stderr)
-        raise SystemExit(2)
-except (OSError, ImportError):
-    raise SystemExit(2)
-flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-descriptor = os.open(root, flags)
-try:
-    for component in ("build", "logs"):
-        try:
-            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
-        except FileNotFoundError:
-            os.mkdir(component, 0o755, dir_fd=descriptor)
-            metadata = os.stat(component, dir_fd=descriptor, follow_symlinks=False)
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
-            print(f"agent-run: refusing unsafe directory: {component}", file=sys.stderr)
-            raise SystemExit(2)
-        child = os.open(component, flags, dir_fd=descriptor)
-        os.close(descriptor)
-        descriptor = child
-    os.dup2(descriptor, 9)
-finally:
-    if descriptor != 9:
-        os.close(descriptor)
-# Registry retention: after seven days, move up to 100 ended records per
-# launch to archive/. Only files unmodified for seven days are considered;
-# this also gives concurrent resumes time to read their existing record.
-# Invalid records and filesystem failures must never prevent a launch.
-try:
-    import datetime
-    import json
-    import time
-    runs = os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
-    cutoff = time.time() - 7 * 86400
-    moved = 0
-    with os.scandir(runs) as entries:
-        for entry in entries:
-            if moved >= 100:
-                break
-            if not entry.name.endswith(".run.json") or entry.name == (arguments[0] + ".run.json" if arguments else ""):
-                continue
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime >= cutoff:
-                    continue
-                with open(entry.path, encoding="utf-8") as handle:
-                    record = json.load(handle)
-                status = record.get("status") if isinstance(record, dict) else None
-                if not isinstance(status, str) or not status.strip() or status == "running":
-                    continue
-                ended = record.get("ended")
-                if not isinstance(ended, str):
-                    continue
-                try:
-                    when = datetime.datetime.strptime(ended, "%Y-%m-%dT%H:%M:%S%z")
-                except ValueError:
-                    when = datetime.datetime.fromisoformat(ended.replace("Z", "+00:00"))
-                if when.tzinfo is None or when.timestamp() >= cutoff:
-                    continue
-                archive = os.path.join(runs, "archive")
-                # Reject symlinked components, and pin the directory during the move.
-                if os.path.realpath(os.path.abspath(runs)) != os.path.abspath(runs):
-                    continue
-                try:
-                    os.mkdir(archive, 0o755)
-                except FileExistsError:
-                    pass
-                if not stat.S_ISDIR(os.stat(archive, follow_symlinks=False).st_mode):
-                    continue
-                archive_fd = os.open(archive, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
-                try:
-                    suffix = when.strftime("%Y%m%dT%H%M%S%z")
-                    for number in range(101):
-                        name = entry.name if number == 0 else entry.name[:-9] + "-" + suffix + ("-" + str(number) if number > 1 else "") + ".run.json"
-                        try:
-                            # link is exclusive: an existing archive entry is never replaced.
-                            os.link(entry.path, name, dst_dir_fd=archive_fd, follow_symlinks=False)
-                        except FileExistsError:
-                            continue
-                        os.unlink(entry.path)
-                        moved += 1
-                        break
-                finally:
-                    os.close(archive_fd)
-            except Exception:
-                continue
-except Exception:
-    pass
-environment = os.environ.copy()
-environment["AGENT_RUN_FD9"] = "1"
-environment["AGENT_RUN_ROOT"] = root
-os.execve("/bin/bash", ["bash", script] + arguments, environment)
-PY
+    exec "$AGENT_KIT_PYTHON" -I "$AGENT_RUN_KIT/agentkit/cli/supervisor.py" bootstrap "$0" "$@"
 fi
 
 USAGE="usage: agent-run <ID> [--append] [--jail] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--provider P] [--launcher L] [--brief FILE] -- <command...>"
@@ -338,41 +228,7 @@ fi
 
 # A networked check gets a synthetic HOME containing only the two approved cache links.
 NET_HOME="$RUNS/netcheck-home"
-"$AGENT_KIT_PYTHON" - "$REAL_HOME" "$NET_HOME" <<'PY'
-import os, shutil, sys
-real_home, net_home = sys.argv[1:]
-if os.path.islink(net_home):
-    raise SystemExit(f"agent-run: refusing symlink netcheck HOME: {net_home}")
-os.makedirs(net_home, mode=0o700, exist_ok=True)
-os.chmod(net_home, 0o700)
-cache = os.path.join(net_home, ".cache")
-for child in os.listdir(net_home):
-    if child not in (".cache", ".gradle"):
-        path = os.path.join(net_home, child)
-        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
-if os.path.lexists(cache) and (os.path.islink(cache) or not os.path.isdir(cache)):
-    os.unlink(cache)
-os.makedirs(cache, mode=0o700, exist_ok=True)
-os.chmod(cache, 0o700)
-for child in os.listdir(cache):
-    if child != "ms-playwright":
-        path = os.path.join(cache, child)
-        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
-links = [
-    (os.path.join(real_home, ".cache", "ms-playwright"), os.path.join(cache, "ms-playwright")),
-    (os.path.join(real_home, ".gradle"), os.path.join(net_home, ".gradle")),
-]
-for source, link in links:
-    if os.path.lexists(link):
-        if os.path.islink(link) and os.readlink(link) == source:
-            continue
-        if os.path.isdir(link) and not os.path.islink(link):
-            shutil.rmtree(link)
-        else:
-            os.unlink(link)
-    if os.path.exists(source):
-        os.symlink(source, link)
-PY
+agent_run_python net-home "$REAL_HOME" "$NET_HOME" || exit $?
 BRIEF=""
 BRIEFS_DIR=""
 if [[ -n "$BRIEF_ARG" ]]; then
@@ -429,30 +285,7 @@ if [[ "$JAIL_ACTIVE" == true ]]; then
     JAIL_PREFIX=$("$AGENT_KIT_PYTHON" "$JAIL_LIB" argv --root "$CWD" --runs "$RUNS" --launcher "${LAUNCHER:-unknown}" --id "$ID") || exit 2
 fi
 TOKEN_STARTED=$(date +%s)
-"$AGENT_KIT_PYTHON" - "$AGENT_RUN_KIT" "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" <<'PY' &
-import json, os, sys, time
-kit_root, name, root, token, append, jail, command = (sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4],
-    sys.argv[5], json.loads(sys.argv[6]), sys.argv[7:])
-sys.path.insert(0, kit_root)
-from agentkit.supervisor import logs
-if jail:
-    command = jail + ["--"] + command
-try:
-    descriptor = logs.open_worker_log(9, name, append=bool(append), stamp=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-except logs.LogError as error:
-    print(error.message, file=sys.stderr)
-    raise SystemExit(error.code)
-os.dup2(descriptor, 1)
-os.dup2(descriptor, 2)
-if descriptor not in (1, 2):
-    os.close(descriptor)
-os.close(9)
-os.environ.pop("AGENT_RUN_FD9", None)
-os.environ.pop("AGENT_RUN_ROOT", None)
-os.environ["AGENT_RUN_TOKEN"] = token
-os.chdir(root)
-os.execvp(command[0], command)
-PY
+"$AGENT_KIT_PYTHON" -I "$AGENT_RUN_KIT/agentkit/cli/supervisor.py" launch "$ID.log" "$CWD" "$AGENT_RUN_TOKEN" "${APPEND:-}" "$JAIL_PREFIX" "$@" &
 PID=$!
 # Do not publish a registry entry whose log path is not present yet.
 log_is_regular() { [[ -f "$LOG" && ! -L "$LOG" ]] || return 1
@@ -499,69 +332,11 @@ answer_request() { # sequence status message/output-file
     publish_file "$temporary" "$response"
 }
 run_net_check() { # snapshot-tree command timeout output-file; returns check status
-    "$AGENT_KIT_PYTHON" - "$1" "$2" "$3" "$4" "${PATH:-}" "$NET_HOME" "${LANG:-}" "${TERM:-}" "$CWD" <<'PY'
-import collections, os, shlex, signal, subprocess, sys, tempfile
-root, command, timeout, output, path, home, lang, term, repo = sys.argv[1:]
-env = {"PATH": path, "HOME": home, "LANG": lang, "TERM": term,
-       "AGENT_NETCHECK": "1", "AGENT_NETCHECK_REPO": repo}
-with tempfile.TemporaryFile() as capture:
-    try:
-        child = subprocess.Popen(
-            shlex.split(command), cwd=root, env=env, stdout=capture, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        with open(output, "w", encoding="utf-8") as handle:
-            handle.write(f"netcheck: {exc}\n")
-        raise SystemExit(127)
-    def stop_child(_signum, _frame):
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        finally:
-            raise SystemExit(143)
-    signal.signal(signal.SIGTERM, stop_child)
-    try:
-        status = child.wait(timeout=int(timeout))
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGTERM)
-        try:
-            child.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-        status = 124
-    capture.seek(0)
-    lines = collections.deque(capture, maxlen=200)
-with open(output, "wb") as handle:
-    handle.writelines(lines)
-raise SystemExit(status if 0 <= status <= 255 else 1)
-PY
+    agent_run_python net-run "$1" "$2" "$3" "$4" "${PATH:-}" "$NET_HOME" "${LANG:-}" "${TERM:-}" "$CWD"
 }
 handle_net_request() {
-    local request="$LOGS/$ID.netreq" claimed="$PRIVATE/netreq" sequence name extra index=-1
-    "$AGENT_KIT_PYTHON" - "$ID.netreq" "$claimed" <<'PY' || return 0
-import os, stat, sys
-name, claimed = sys.argv[1:]
-try:
-    os.rename(name, claimed, src_dir_fd=9)
-except FileNotFoundError:
-    raise SystemExit(1)
-try:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(claimed, flags)
-    metadata = os.fstat(descriptor)
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        os.close(descriptor)
-        raise OSError("unsafe file type or link count")
-    os.close(descriptor)
-except OSError as exc:
-    print(f"agent-run: refusing request build/logs/{name}: {exc}", file=sys.stderr)
-    try:
-        os.unlink(claimed)
-    except FileNotFoundError:
-        pass
-    raise SystemExit(2)
-PY
+    local claimed="$PRIVATE/netreq" sequence name extra index=-1
+    agent_run_python net-claim "$ID.netreq" "$claimed" || return 0
     { IFS= read -r sequence; IFS= read -r name; IFS= read -r extra || true; } <"$claimed"
     rm -f "$claimed"
     if [[ ! "$sequence" =~ ^[0-9]+$ || "$sequence" -gt 1000000 || ! "$name" =~ ^[A-Za-z0-9._-]+$ || -n "$extra" ]]; then
@@ -587,19 +362,7 @@ PY
         fi
         return 0
     fi
-    if "$AGENT_KIT_PYTHON" - "$CWD" "${PATH:-}" <<'PY'
-import os, sys
-repo, path = os.path.realpath(sys.argv[1]), sys.argv[2]
-for entry in path.split(os.pathsep):
-    resolved = os.path.realpath(entry or os.getcwd())
-    try:
-        inside = os.path.commonpath((repo, resolved)) == repo
-    except ValueError:
-        inside = False
-    if inside:
-        raise SystemExit(0)
-raise SystemExit(1)
-PY
+    if agent_run_python net-path-inside "$CWD" "${PATH:-}"
     then
         pm_note "netcheck verdict $sequence: refused PATH contains a repository directory"
         answer_request "$sequence" 126 "refused: PATH contains a repository directory"

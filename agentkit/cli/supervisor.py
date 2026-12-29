@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, cast
 
 USAGE = "usage: python3 -I agentkit/cli/supervisor.py <subcommand> ..."
 
@@ -367,7 +368,105 @@ def _watchdog(arguments: list[str]) -> int:
     return 0
 
 
+def _bootstrap(arguments: list[str]) -> int:
+    if not arguments:
+        return 2
+    from agentkit.supervisor import bootstrap
+
+    return bootstrap.run_bootstrap(arguments[0], arguments[1:])
+
+
+def _net_home(arguments: list[str]) -> int:
+    if len(arguments) != 2:
+        return 2
+    from agentkit.supervisor import netcheck
+
+    netcheck.setup_net_home(arguments[0], arguments[1])
+    return 0
+
+
+def _launch(arguments: list[str]) -> int:
+    """Open worker log, apply optional jail prefix, and exec the worker command."""
+    if len(arguments) < 6:
+        return 2
+    from agentkit.supervisor import launch, logs
+
+    log_name, root, token, append_flag, jail_json = arguments[:5]
+    command = arguments[5:]
+    try:
+        parsed_jail: object = json.loads(jail_json)
+    except ValueError:
+        return 2
+    if not isinstance(parsed_jail, list):
+        return 2
+    raw_jail = cast(list[object], parsed_jail)
+    if not all(isinstance(item, str) for item in raw_jail):
+        return 2
+    jail_prefix = [item for item in raw_jail if isinstance(item, str)]
+    spec = launch.LaunchSpec(
+        log_name=log_name,
+        root=root,
+        token=token,
+        append=bool(append_flag),
+        jail_prefix=jail_prefix,
+        command=command,
+    )
+    try:
+        launch.exec_worker(spec)
+    except logs.LogError as error:
+        print(error.message, file=sys.stderr)
+        return error.code
+    return 0
+
+
+def _net_run(arguments: list[str]) -> int:
+    """Run one approved netcheck command inside the scrubbed environment."""
+    if len(arguments) != 9:
+        return 2
+    from agentkit.supervisor import netcheck
+
+    root, command, raw_timeout, output, path_value, home, lang, term, repo = arguments
+    try:
+        timeout = int(raw_timeout)
+    except ValueError:
+        return 2
+    request = netcheck.NetCheckRequest(
+        root=root,
+        command=command,
+        timeout=timeout,
+        output=output,
+        path=path_value,
+        home=home,
+        lang=lang,
+        term=term,
+        repo=repo,
+    )
+    return netcheck.run_net_check(request)
+
+
+def _net_claim(arguments: list[str]) -> int:
+    if len(arguments) != 2:
+        return 2
+    from agentkit.supervisor import netcheck
+
+    return netcheck.claim_net_request(9, arguments[0], arguments[1])
+
+
+def _net_path_inside(arguments: list[str]) -> int:
+    if len(arguments) != 2:
+        return 2
+    from agentkit.supervisor import netcheck
+
+    return 0 if netcheck.path_contains_repo(arguments[0], arguments[1]) else 1
+
+
 _COMMANDS: dict[str, Callable[[list[str]], int]] = {
+    "bootstrap": _bootstrap,
+    "net-home": _net_home,
+    "launch": _launch,
+    "net-run": _net_run,
+    "net-claim": _net_claim,
+    "net-path-inside": _net_path_inside,
     "record-extra": _record_extra,
     "carry-record": _carry_record,
     "resume-live-pid": _resume_live_pid,

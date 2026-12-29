@@ -230,3 +230,7 @@ unit test; do not start the slice's move inside an unrelated task.
   `systemd-run --user --scope -p TasksMax=300`.
 - Worker network: Codex has none by default (opt-in per mode via `sandbox.loopback_modes` = full network); jailed
   workers share the host network.
+
+## Refactor state
+
+- V8b done: all Python heredocs moved out of `bin/agent-run` (heredocs in `bin/agent-run` = 0) into `agentkit/supervisor/` (`bootstrap.py`, `launch.py`, `netcheck.py`) via `agentkit/cli/supervisor.py`, and the heredoc ratchet in `agentkit/tests/arch_guard.py` counts both `python3` and `AGENT_KIT_PYTHON` heredocs.
