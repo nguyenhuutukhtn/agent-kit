@@ -11,29 +11,114 @@ HELP_SKIP = set()
 UNKNOWN_SKIP = {"agent-ask"}
 
 
-def scrub(text, home, tmp):
-    for val, tag in ((home, "<HOME>"), (ROOT, "<REPO>"), (tmp, "<TMP>")):
-        text = text.replace(val, tag)
-        text = text.replace(os.path.realpath(val), tag)
+def scrub(text, home, temp_dir):
+    """Scrub temporary paths, home directory, and line numbers from CLI output.
+
+    Args:
+        text: Raw command output text.
+        home: Temporary home directory path.
+        temp_dir: Temporary directory path to mask.
+    """
+    for value, tag in ((home, "<HOME>"), (ROOT, "<REPO>"), (temp_dir, "<TMP>")):
+        text = text.replace(value, tag)
+        text = text.replace(os.path.realpath(value), tag)
     text = re.sub(r"(?:\S*/)?bin/(agent-[\w-]+): line \d+:", r"bin/\1: line N:", text)
     text = re.sub(r"/tmp/[\w.-]+", "<TMP>", text)
     return text
 
 
+def _base_env(home):
+    return {"PATH": os.path.join(ROOT, "bin") + os.pathsep + os.environ["PATH"], "HOME": home, "TMPDIR": home, "LANG": "C.UTF-8", "AGENT_KIT_JAIL": "off",
+            "AGENT_NOTIFY": "0", "AGENT_RUNS_DIR": os.path.join(home, "runs"), "AGENT_KIT_LIB": os.path.join(ROOT, "lib"),
+            "AGENT_AGY_ACCOUNTS_DIR": os.path.join(home, "no-agy"), "XDG_CONFIG_HOME": os.path.join(home, "xdg")}
+
+
 def run(cmd, args, home):
-    env = {"PATH": os.path.join(ROOT, "bin") + os.pathsep + os.environ["PATH"], "HOME": home, "TMPDIR": home, "LANG": "C.UTF-8", "AGENT_KIT_JAIL": "off",
-           "AGENT_NOTIFY": "0", "AGENT_RUNS_DIR": os.path.join(home, "runs"), "AGENT_KIT_LIB": os.path.join(ROOT, "lib"),
-           "AGENT_AGY_ACCOUNTS_DIR": os.path.join(home, "no-agy"), "XDG_CONFIG_HOME": os.path.join(home, "xdg")}
+    """Run one CLI command outside a repo and return its exit code and scrubbed output.
+
+    Args:
+        cmd: Command basename under bin/.
+        args: Argument list for the command.
+        home: Temporary home directory path.
+    """
+    env = _base_env(home)
     try:
         r = subprocess.run(["bash", os.path.join(ROOT, "bin", cmd)] + args, env=env, cwd=home, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         raise SystemExit("FAIL contract: %s %s timed out" % (cmd, " ".join(args)))
-    out = scrub(r.stdout + r.stderr, home, home)
-    return "exit %d\n%s" % (r.returncode, out)
+    output = scrub(r.stdout + r.stderr, home, home)
+    return "exit %d\n%s" % (r.returncode, output)
+
+
+def _run_agent_run_case(context, label, args, extra_env=None, check_run=None):
+    """Run one agent-run contract case inside repo and format its snapshot block."""
+    home, repo, base_env = context
+    env = dict(base_env)
+    if extra_env:
+        env.update(extra_env)
+    process = subprocess.Popen(
+        ["bash", os.path.join(ROOT, "bin", "agent-run")] + args,
+        env=env, cwd=repo, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE if check_run else subprocess.STDOUT, text=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise SystemExit("FAIL contract: agent-run %s timed out" % label)
+    if check_run and any(line.startswith("agent-run: ") for line in stderr.splitlines()):
+        raise SystemExit("FAIL contract: agent-run %s stderr: %s" % (label, stderr))
+    output = scrub(stdout, home, home)
+    output = re.sub(r"pid \d+,", "pid <PID>,", output)
+    lines = ["$ agent-run %s" % label, "exit %d" % process.returncode]
+    if output:
+        lines.append(output.rstrip("\n"))
+    if check_run:
+        check_run_id, pid_file = check_run
+        worker_pid, worker_ppid = open(pid_file).read().strip().splitlines()
+        record = json.load(open(os.path.join(home, "runs", check_run_id + ".run.json")))
+        lines.append(
+            "run.json pid==worker: %s, runner==agent-run: %s, worker_ppid==runner: %s, pid!=runner: %s, status: %s"
+            % (record.get("pid") == int(worker_pid), record.get("runner") == process.pid,
+               int(worker_ppid) == process.pid, record.get("pid") != record.get("runner"), record.get("status"))
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _agent_run_repo_cases(home):
+    """Run in-repo agent-run cases covering exit 2, passthrough exit, cap 124, and pid/runner."""
+    repo = os.path.join(home, "agent-run-repo")
+    os.makedirs(repo, exist_ok=True)
+    subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True, text=True)
+    context = (home, repo, _base_env(home))
+    exit_pids = os.path.join(home, "exit3.pids")
+    cap_pids = os.path.join(home, "cap.pids")
+    return [
+        _run_agent_run_case(context, "(repo) bad flag", ["BAD1", "--zzz-unknown", "--", "true"]),
+        _run_agent_run_case(context, "(repo) bad role", ["BAD2", "--role", "boss", "--", "true"]),
+        _run_agent_run_case(context, "(repo) no command", ["BAD3", "--"]),
+        _run_agent_run_case(
+            context, "(repo) exit passthrough",
+            ["EXIT3", "--", "bash", "-c", 'printf "%s\\n%s\\n" "$$" "$PPID" > "$1"; exit 3', "_", exit_pids],
+            check_run=("EXIT3", exit_pids),
+        ),
+        _run_agent_run_case(
+            context, "(repo) time cap 124",
+            ["CAP", "--minutes", "1", "--", "bash", "-c", 'printf "%s\\n%s\\n" "$$" "$PPID" > "$1"; sleep 30', "_", cap_pids],
+            extra_env={"AGENT_RUN_TEST_CAP_SECONDS": "0", "AGENT_RUN_WATCHDOG_INTERVAL": "0.05"},
+            check_run=("CAP", cap_pids),
+        ),
+    ]
 
 
 def schema(v):
+    """Compute a JSON type schema structure for snapshot comparison.
+
+    Args:
+        v: Decoded JSON value to summarize by type.
+    """
     if isinstance(v, dict):
         return {k: schema(v[k]) for k in sorted(v)}
     if isinstance(v, list):
@@ -43,6 +128,11 @@ def schema(v):
 
 
 def build(home):
+    """Build all CLI and JSON contract snapshots into a relative-path mapping.
+
+    Args:
+        home: Temporary home directory path used for isolated runs.
+    """
     snaps = {}
     cmds = sorted(os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "bin", "agent-*")))
     for c in cmds:
@@ -50,6 +140,8 @@ def build(home):
         for label, args, skip in (("--help", ["--help"], HELP_SKIP), ("no arguments", [], NO_ARGS_SKIP),
                                   ("unknown flag", ["--zzz-unknown"], UNKNOWN_SKIP)):
             parts.append("$ %s %s\n%s" % (c, label, "SKIPPED" if c in skip else run(c, args, home)))
+        if c == "agent-run":
+            parts.extend(_agent_run_repo_cases(home))
         snaps["cli/%s.txt" % c] = "\n".join(parts)
     for p in sorted(glob.glob(os.path.join(ART, "*.json"))):
         name = os.path.basename(p)
@@ -58,6 +150,7 @@ def build(home):
 
 
 def main():
+    """Check or update CLI and JSON contract snapshots."""
     home = tempfile.mkdtemp(prefix="contract-home.")
     try:
         snaps = build(home)
