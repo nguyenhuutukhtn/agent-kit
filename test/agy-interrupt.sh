@@ -236,14 +236,12 @@ ok "interrupted run killed at cap keeps exit 124" "$st" "124"
 ok "interrupted run killed at cap registry status starts with killed:" "$reg_status" "killed:"
 
 # 6. chain mapping: coder exit 7 -> NEEDS-PM: coder interrupted (resume); exit 3 -> coder exit 3.
-# Running agent-chain requires >40 lines of setup (git origin, remotes, admission locks, chain registry, brief);
-# test the mapping by verifying the dispatch lines in lib/chain-flow.sh as specified in the brief.
+# The mapping lives in agentkit/chain/fix.py (unit: agentkit/tests/chain/test_fix.py::test_coder_failure_state_message);
+# here only check that lib/chain-flow.sh still routes the coder exit through it.
 [[ -r $HERE/lib/chain-flow.sh ]] || { echo "FAIL: lib/chain-flow.sh missing" >&2; exit 1; }
-has_chain_interrupted_map=$(grep -c "STATE='NEEDS-PM: coder interrupted (resume)'" "$HERE/lib/chain-flow.sh" || true)
-has_chain_exit_map=$(grep -c 'STATE="NEEDS-PM: coder exit \$CODER_EXIT"' "$HERE/lib/chain-flow.sh" || true)
-[[ $has_chain_interrupted_map -ge 1 && $has_chain_exit_map -ge 1 ]] || { echo "FAIL: chain coder exit mapping text not found in lib/chain-flow.sh" >&2; exit 1; }
-ok "chain maps coder exit 7 to coder interrupted (resume)" "$has_chain_interrupted_map" "1"
-ok "chain maps other non-zero coder exit to coder exit N" "$has_chain_exit_map" "1"
+has_chain_exit_map=$(grep -c 'chain_py fix coder-failure-state "\$CODER_EXIT"' "$HERE/lib/chain-flow.sh" || true)
+[[ $has_chain_exit_map -ge 1 ]] || { echo "FAIL: chain coder exit mapping call not found in lib/chain-flow.sh" >&2; exit 1; }
+ok "chain routes coder exit through fix coder-failure-state" "$has_chain_exit_map" "1"
 
 # Resuming a recorded Claude run requires explicit authorization.
 echo '[]' > "$AGY_STATE"
