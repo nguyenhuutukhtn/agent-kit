@@ -98,6 +98,29 @@ OUTSIDE_TEXT=""
 if [[ -e $ROOT/build/logs/$ID-review.launch.log || -L $ROOT/build/logs/$ID-review.launch.log ]]; then
     "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.launch.log" >/dev/null 2>&1 || true
 fi
+# Rotate the previous run's log through the supervisor helper so stale output is never read.
+if ! "$AGENT_KIT_PYTHON" - "$(dirname "$LIB")" "$ROOT/build/logs/$ID-review.log" <<'PYROTATE'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from agentkit.supervisor import logs
+path = sys.argv[2]
+directory = os.path.dirname(path) or "."
+try:
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+except FileNotFoundError:
+    raise SystemExit(0)
+try:
+    logs._rotate_log(descriptor, os.path.basename(path))
+finally:
+    os.close(descriptor)
+if os.path.lexists(path):
+    raise SystemExit(1)
+PYROTATE
+then
+    REVIEW_ERROR='NEEDS-PM: cannot rotate review log'
+    p_stage review fail --ended now --edge review-error
+    return 1
+fi
 while true; do
 REVIEW_MIN=$review_min_default
 if [[ $AUTO_REVIEWER == 1 ]]; then

@@ -135,41 +135,37 @@ exec "$T/bin/fake" "$@"
 SH
     chmod +x "$T/bin/agent-agy"
 }
-# write nostart launcher for the chain reviewer cases.
-write_nostart_launcher() {
+# write a deepseek launcher whose task-review branch runs the given shell text.
+write_deepseek_launcher() {
     rm -f "$T/bin/agent-deepseek"
-    cat > "$T/bin/agent-deepseek" <<'SH'
+    {
+        cat <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
 printf '%s' "$name" >> "$T/calls"
 for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
 printf '\n' >> "$T/calls"
 if [[ ${1:-} == task-review ]]; then
-    printf 'agent-deepseek: no usable account\n' >&2
-    printf 'api_key=supersecret\n' >&2
-    exit 1
+SH
+        printf '%s\n' "$1"
+        cat <<'SH'
 fi
 exec "$T/bin/fake" "$@"
 SH
+    } > "$T/bin/agent-deepseek"
     chmod +x "$T/bin/agent-deepseek"
+}
+# write nostart launcher for the chain reviewer cases.
+write_nostart_launcher() {
+    write_deepseek_launcher '    printf "agent-deepseek: no usable account\n" >&2
+    printf "api_key=supersecret\n" >&2
+    exit 1'
 }
 # write cap launcher for the chain reviewer cases.
 write_cap_launcher() {
-    rm -f "$T/bin/agent-deepseek"
-    cat > "$T/bin/agent-deepseek" <<'SH'
-#!/usr/bin/env bash
-name=${0##*/}
-printf '%s' "$name" >> "$T/calls"
-for arg in "$@"; do printf '\t%s' "$arg" >> "$T/calls"; done
-printf '\n' >> "$T/calls"
-if [[ ${1:-} == task-review ]]; then
-    mkdir -p build/logs
-    printf 'session: abc\n' >> "build/logs/$1.log"
-    exit 124
-fi
-exec "$T/bin/fake" "$@"
-SH
-    chmod +x "$T/bin/agent-deepseek"
+    write_deepseek_launcher '    mkdir -p build/logs
+    printf "session: abc\n" >> "build/logs/$1.log"
+    exit 124'
 }
 # write tester nostart launcher for the chain reviewer cases.
 write_tester_nostart_launcher() {
@@ -265,5 +261,27 @@ check contains build/logs/task.chain.md '· cap ·'
 check not_contains build/logs/task.chain.md 'nostart'
 check test ! -e build/logs/task-review.launch.log
 check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+fi
+if case_wanted 'chain stale review log rotated and never read as verdict'; then
+# A silent reviewer writes nothing; like the worker it publishes the whole worker log to .out, so an
+# unrotated stale log holding an old VERDICT: PASS would be read as this run's verdict.
+reset_case
+write_deepseek_launcher '    if [[ -f build/logs/$1.log ]]; then
+        cp "build/logs/$1.log" "build/logs/$1.out"
+    fi
+    exit 0'
+rm -f build/logs/task-review.*.log
+mkdir -p build/logs
+printf 'session: old\nVERDICT: PASS\n' > build/logs/task-review.log
+REVIEWER=deepseek; export REVIEWER
+run_chain
+unset REVIEWER
+name='chain stale review log rotated and never read as verdict'
+check test "$code" -eq 6
+check not_contains build/logs/task.chain.md 'State: READY'
+check contains build/logs/task.chain.md 'NEEDS-PM: no reviewer verdict'
+check contains build/logs/task-review.1.log 'VERDICT: PASS'
+check test ! -e build/logs/task-review.log
+rm -f build/logs/task-review.*.log
 fi
 suite_done
