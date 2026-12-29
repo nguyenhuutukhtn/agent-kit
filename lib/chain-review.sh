@@ -204,35 +204,7 @@ else:
 PY
 }
 review_session() { # byte offset recorded before the review run
-    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" "$1" "$REVIEWER" <<'PY'
-import json, os, sys
-path = os.path.join(sys.argv[1], 'build', 'logs', sys.argv[2] + '-review.log')
-offset = int(sys.argv[3])
-try:
-    with open(path, 'rb') as handle:
-        if os.fstat(handle.fileno()).st_size < offset:
-            offset = 0  # this run replaced the log, so all of it belongs to the run
-        handle.seek(offset)
-        data = handle.read(1024 * 1024)
-except OSError:
-    data = b''
-found = ''
-for line in data.decode('utf-8', 'replace').splitlines():
-    if sys.argv[4] == 'opencode' or sys.argv[4].startswith('opencode:'):
-        try:
-            event = json.loads(line)
-            candidate = event.get('sessionID', '') if isinstance(event, dict) else ''
-        except ValueError:
-            candidate = ''
-        candidate = candidate.strip() if isinstance(candidate, str) else ''
-    else:
-        if not line.startswith('session: '):
-            continue
-        candidate = line[len('session: '):].strip()
-    if candidate:
-        found = candidate
-print(found)
-PY
+    chain_py review session "$ROOT" "$ID" "$1" "$REVIEWER"
 }
 if [[ -e $OUT || -L $OUT ]]; then
     "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
@@ -291,7 +263,7 @@ if [[ $VERDICT == none ]]; then
             close_review_if_verdict
             if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
             VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-            if [[ $VERDICT == none ]]; then REVIEW_ERROR='NEEDS-PM: no reviewer verdict (provider down)'; fi
+            if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error provider); fi
         fi
     fi
     if [[ -z $REVIEW_ERROR && $REVIEWER == deepseek ]]; then
@@ -299,13 +271,15 @@ if [[ $VERDICT == none ]]; then
         if [[ $VERDICT == none && -z $RESUME ]]; then
             # Only a recorded start failure is retried. No session without that marker means deepcode
             # ran and simply produced no verdict, so a second fresh run would just burn another call.
-            if [[ -f $OUT ]] && grep -q '^FAILED: deepcode start failed' "$OUT"; then
+            START_FAILED=0
+            [[ -f $OUT ]] && chain_py review start-failed "$OUT" && START_FAILED=1
+            if chain_py review should-retry "$VERDICT" "$RESUME" "$START_FAILED"; then
                 printf 'Reviewer start failed; retrying fresh\n' >>"$LOG"
                 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
                 close_review_if_verdict
                 if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
                 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-                if [[ $VERDICT == none ]]; then REVIEW_ERROR='NEEDS-PM: no reviewer verdict (reviewer start failed)'; fi
+                if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error start); fi
             fi
         fi
     fi
@@ -338,7 +312,7 @@ if [[ $VERDICT == none ]]; then
                 close_review_if_verdict
                 if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
                 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-                if [[ $VERDICT == none ]]; then REVIEW_ERROR='NEEDS-PM: no reviewer verdict (provider down)'; fi
+                if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error provider); fi
             fi
         fi
     fi
@@ -353,7 +327,7 @@ if [[ -n $REVIEW_ERROR ]]; then
     return 1
 fi
 if [[ $VERDICT == none ]]; then
-    REVIEW_ERROR='NEEDS-PM: no reviewer verdict'
+    REVIEW_ERROR=$(chain_py review missing-error)
     p_stage review fail --ended now --edge no-verdict
     return 1
 fi

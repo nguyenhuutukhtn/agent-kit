@@ -587,7 +587,7 @@ fi
 rc=2; [[ $CATCH_UP == off ]] || { rebase_probe; rc=$?; }
 if [[ $rc -eq 1 ]]; then rebase_block "$REBASE_ERR"; fi
 if [[ $rc -eq 0 && $REBASE_BEHIND -gt 0 ]]; then
-    if [[ ${AGENT_CHAIN_REBASE_RETRY:-0} -ge 2 ]]; then rebase_block "base moved again after ${AGENT_CHAIN_REBASE_RETRY} retries; still behind $REBASE_REF"; fi
+    if chain_py rebase moved-block "$REBASE_BEHIND" "${AGENT_CHAIN_REBASE_RETRY:-0}"; then rebase_block "base moved again after ${AGENT_CHAIN_REBASE_RETRY} retries; still behind $REBASE_REF"; fi
     echo "Rebase: base moved during the chain; rerunning from rebase" >> "$LOG"
     safe_write "$ID.chain.log" < "$LOG" || true
     AGENT_CHAIN_REBASE_RETRY=$(( ${AGENT_CHAIN_REBASE_RETRY:-0} + 1 )) AGENT_CHAIN_DETACHED=1 exec "$0" --rerun "$ID" --from rebase

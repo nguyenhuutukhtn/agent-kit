@@ -39,11 +39,11 @@ rebase_block() { # $1 = reason; the base cannot be checked, so the chain must no
 
 rebase_probe() { # sets REBASE_REF and REBASE_BEHIND; returns 1 when the base cannot be checked, 2 when not applicable
     [[ -z $WORKSPACE_BASE ]] || return 2
-    local wd=${WORKTREE:-$ROOT} base
+    local wd=${WORKTREE:-$ROOT} base fetch_source
     base=$(resolve_base_branch)
     if git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || git -C "$wd" remote get-url origin >/dev/null 2>&1; then
-        local src=origin; git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || src=$(git -C "$wd" remote get-url origin) # no tracking ref yet: fetch by URL so the probe does not create it
-        git -C "$wd" fetch -q "$src" "$base" >>"$LOG" 2>&1 || { REBASE_ERR="cannot fetch origin/$base"; return 1; }
+        fetch_source=$(chain_py rebase fetch-source "$(git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 && echo 1 || echo 0)" "$(git -C "$wd" remote get-url origin 2>/dev/null || true)") # no tracking ref: fetch by URL so the probe does not create it
+        git -C "$wd" fetch -q "$fetch_source" "$base" >>"$LOG" 2>&1 || { REBASE_ERR="cannot fetch origin/$base"; return 1; }
         REBASE_REF=$(git -C "$wd" rev-parse -q --verify FETCH_HEAD 2>/dev/null) || { REBASE_ERR="cannot resolve origin/$base after fetch"; return 1; } # the commit just fetched, never a possibly stale origin/<base>
     elif git -C "$wd" rev-parse -q --verify "refs/heads/$base" >/dev/null 2>&1; then REBASE_REF=refs/heads/$base
     else REBASE_ERR="base branch $base not found"; return 1; fi
@@ -90,10 +90,9 @@ rebase_pushed() { # 0 when the remote has a branch of the same name or the branc
 }
 
 rebase_method() { # prints merge or rebase for the configured chain.catch_up
-    case $CATCH_UP in
-        merge|rebase) echo "$CATCH_UP" ;;
-        *) if rebase_pushed; then echo merge; else echo rebase; fi ;;
-    esac
+    local pushed=0
+    [[ $CATCH_UP == auto || $CATCH_UP == off ]] && rebase_pushed && pushed=1
+    chain_py rebase method "$CATCH_UP" "$pushed"
 }
 
 rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch, the coder resolves conflicts
@@ -110,7 +109,7 @@ rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch
         (( ${#unmerged[@]} > 0 )) || rebase_fail 'merge stopped without conflicted files'
         rebase_resolve "$wd" "$ref" "${unmerged[@]}"
         for f in "${unmerged[@]}"; do
-            if [[ -f $wd/$f ]] && grep -qE '^(<{7,}|>{7,})( |$)' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+            if [[ -f $wd/$f ]] && chain_py rebase conflict-markers "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
         done
         git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
         git -C "$wd" diff --name-only --diff-filter=U | grep -q . && rebase_fail 'unresolved files remain'
@@ -128,10 +127,9 @@ rebase_merge() { # $1 = worktree, $2 = base ref; merges the base into the branch
 rebase_in_progress() { [[ -d $(git -C "$1" rev-parse --git-path rebase-merge) || -d $(git -C "$1" rev-parse --git-path rebase-apply) ]]; }
 
 merge_in_progress() { # $1 = worktree; a merge, rebase, cherry-pick or revert is unfinished
-    local g
-    g=$(git -C "$1" rev-parse --git-path MERGE_HEAD 2>/dev/null) && [[ -e $g ]] && return 0
-    g=$(git -C "$1" rev-parse --git-path CHERRY_PICK_HEAD 2>/dev/null) && [[ -e $g ]] && return 0
-    rebase_in_progress "$1"
+    local gdir
+    gdir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    chain_py rebase merge-in-progress "$gdir"
 }
 
 # Before the coder: the brief marks a catch-up (line "Catch-up: merge") or chain.catch_up = merge, and the branch is
@@ -143,7 +141,7 @@ precode_catch_up() {
     local wd=${WORKTREE:-$ROOT} ref base f
     local -a unmerged=()
     if merge_in_progress "$wd"; then STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
-    [[ $CATCH_UP == merge ]] || { [[ $CATCH_UP == auto ]] && grep -qiE '^Catch-up:[[:space:]]*merge' "$BRIEF" 2>/dev/null; } || return 0
+    chain_py rebase precode-merge "$CATCH_UP" "$BRIEF" || return 0
     rebase_probe; [[ $? -eq 0 ]] || return 0
     ref=$REBASE_REF; [[ $REBASE_BEHIND -gt 0 ]] || return 0
     base=$(resolve_base_branch)
@@ -166,7 +164,7 @@ commit_catchup_merge() { # after Verify passed
     [[ $CATCHUP_PENDING == 1 ]] || return 0
     local wd=${WORKTREE:-$ROOT} f left=
     while IFS= read -r -d '' f; do # files the merge left unmerged must be free of conflict markers
-        if [[ -f $wd/$f ]] && grep -qE '^(<<<<<<< |>>>>>>> )' "$wd/$f"; then left+="${left:+,}$f"; fi
+        if [[ -f $wd/$f ]] && chain_py rebase conflict-markers "$wd/$f" strict; then left+="${left:+,}$f"; fi
     done < <(printf '%s\0' ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"})
     if [[ -n $left ]]; then p_stage code fail --ended now --edge rebase-conflict; STATE="NEEDS-PM: rebase conflict: $left (catch-up merge left in progress in $wd; resolve and commit it)"; finish; fi
     git -C "$wd" add -- ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"} >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify --no-edit >>"$LOG" 2>&1 \
@@ -191,10 +189,7 @@ run_rebase_stage() {
     REBASE_WIP=$REBASE_ORIG
     # The base-side briefs come from the original branch and base, before the rebase moves HEAD.
     REBASE_OTHERS=$(git -C "$wd" log --format= --name-only "HEAD..$ref" -- docs/tasks 2>/dev/null | sort -u | paste -sd' ')
-    REBASE_OTHERS_TEXT=
-    for f in $REBASE_OTHERS; do # contents from the fetched base; a removed brief comes from the base history
-        REBASE_OTHERS_TEXT+="--- $f"$'\n'"$( { git -C "$wd" show "$ref:$f" 2>/dev/null || git -C "$wd" log -p --format= -n 1 "$ref" -- "$f" 2>/dev/null; } | head -c 6000)"$'\n'
-    done
+    REBASE_OTHERS_TEXT=$(chain_py rebase others-text "$wd" "$ref" $REBASE_OTHERS)
     REBASE_INDEX=$(git -C "$wd" write-tree 2>>"$LOG") || rebase_block 'cannot save the index'
     if [[ -n $(git -C "$wd" status --porcelain 2>/dev/null) ]]; then
         if ! { git -C "$wd" add -A >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify -m "$REBASE_WIP_MSG" >>"$LOG" 2>&1; }; then
@@ -218,7 +213,7 @@ run_rebase_stage() {
             (( ${#unmerged[@]} > 0 )) || rebase_fail 'rebase stopped without conflicted files'
             rebase_resolve "$wd" "$ref" "${unmerged[@]}"
             for f in "${unmerged[@]}"; do
-                if [[ -f $wd/$f ]] && grep -qE '^(<{7,}|>{7,})( |$)' "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
+                if [[ -f $wd/$f ]] && chain_py rebase conflict-markers "$wd/$f"; then rebase_fail "conflict markers left in $f"; fi
             done
             git -C "$wd" add -A -- "${unmerged[@]}" >>"$LOG" 2>&1 || rebase_fail 'cannot stage resolved files'
             GIT_EDITOR=true git -C "$wd" -c core.editor=true rebase --continue >>"$LOG" 2>&1 || true

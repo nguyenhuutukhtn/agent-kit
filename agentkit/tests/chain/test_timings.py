@@ -171,6 +171,23 @@ class TimingsSummaryTest(unittest.TestCase):
             self.assertIn("| code |", report)
             self.assertEqual(report.count("## Timings"), 1)
 
+    def test_append_timing_keeps_existing_rows(self) -> None:
+        """Appending a rerun timing row keeps earlier rows in order."""
+        runs = os.path.join(self.temp.name, "runs-append")
+        chains = os.path.join(runs, "chains")
+        os.makedirs(chains)
+        first = timings.make_row("code", start="2026-01-01T00:00:00+00:00", end="2026-01-01T00:00:03+00:00")
+        with open(os.path.join(chains, "A1.json"), "w", encoding="utf-8") as handle:
+            json.dump({"id": "A1", "state": "READY", "timings": [first]}, handle)
+        second = timings.make_row("review", seconds=2, note="rerun")
+        with mock.patch.dict(os.environ, {"AGENT_RUNS_DIR": runs}):
+            saved = timings.append_timing("A1", second)
+            self.assertEqual(saved, second)
+            with open(os.path.join(chains, "A1.json"), encoding="utf-8") as handle:
+                record = json.load(handle)
+        self.assertEqual([row["stage"] for row in record["timings"]], ["code", "review"])
+        self.assertEqual(record["timings"][0], first)
+
     def test_gate_only_rerun_failure_adds_no_stale_code_row(self) -> None:
         """A failed gate-only rerun appends no code/fix row from the original code start."""
         runs = os.path.join(self.temp.name, "runs")
