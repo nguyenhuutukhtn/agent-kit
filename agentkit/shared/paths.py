@@ -8,6 +8,42 @@ import re
 from collections.abc import Iterable
 from functools import cache, lru_cache
 
+TEST_PATH_PREFIXES = ("agentkit/tests/", "test/")
+
+
+def _repo_relative(path: str, workspace_prefixed: bool) -> str:
+    if not workspace_prefixed:
+        return path
+    return path.split("/", 1)[1] if "/" in path else ""
+
+
+def is_test_path(path: str, *, workspace_prefixed: bool = False) -> bool:
+    """True when a path is under repository-root ``agentkit/tests/`` or ``test/``.
+
+    Args:
+        path: Repo-relative path, or ``<repo>/<path>`` when ``workspace_prefixed`` is True.
+        workspace_prefixed: Whether the leading path segment is a workspace repo name.
+
+    Returns:
+        True when the repository-relative path starts with ``agentkit/tests/``
+        or ``test/``.
+    """
+    return _repo_relative(path, workspace_prefixed).startswith(TEST_PATH_PREFIXES)
+
+
+def is_build_path(path: str, *, workspace_prefixed: bool = False) -> bool:
+    """True when a path is under repository-root ``build/`` (or ``build``).
+
+    Args:
+        path: Repo-relative path, or ``<repo>/<path>`` when ``workspace_prefixed`` is True.
+        workspace_prefixed: Whether the leading path segment is a workspace repo name.
+
+    Returns:
+        True when the repository-relative path is ``build`` or starts with ``build/``.
+    """
+    target = _repo_relative(path, workspace_prefixed)
+    return target == "build" or target.startswith("build/")
+
 
 def looks_like_new_file(path: str) -> bool:
     """A path whose basename has an extension and is not a dotfile."""

@@ -67,10 +67,10 @@ calls = open(sys.argv[2]).read()
 s = {x['name']: x for x in p['stages']}
 assert p['state'] == 'READY', p
 assert s['test']['status'] == 'pass' and s['test']['agent'] == 'opencode', s['test']
-assert 'agent-opencode\tQCOC1-test\t--role\treview\t' in calls, calls
+assert 'agent-opencode\tQCOC1-test\t--role\tqc\t' in calls, calls
 PY
 
-# Explicit --tester opencode and --tester claude:sonnet (both reject --role qc)
+# Explicit --tester opencode (qc role) and --tester claude:sonnet (review role)
 reset_repo
 cat > "$T/models-oc.toml" <<'TOML'
 [routing]
@@ -81,14 +81,14 @@ TOML
 export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
 AGENT_KIT_MODELS="$T/models-oc.toml" "$SOURCE/bin/agent-chain" QCOC2 --brief "$T/brief-m.md" --reviewer deepseek --tester opencode -- agent-agy QCOC2 prompt >"$T/qcoc2.out" 2>"$T/qcoc2.err"
 qcoc2_rc=$?
-qcoc2_ok=$(grep -c $'^agent-opencode\tQCOC2-test\t--role\treview\t' "$T/calls" || true)
+qcoc2_ok=$(grep -c $'^agent-opencode\tQCOC2-test\t--role\tqc\t' "$T/calls" || true)
 
 reset_repo
 export FAKE_CODER_REPORT='- Implement JSON endpoint in app.txt — added endpoint handler in app.txt:1\n'
 "$SOURCE/bin/agent-chain" QCCL1 --brief "$T/brief-m.md" --reviewer deepseek --tester claude:sonnet -- agent-agy QCCL1 prompt >"$T/qccl1.out" 2>"$T/qccl1.err"
 qccl1_rc=$?
 qccl1_ok=$(grep -c $'^agent-claude\tQCCL1-test\t--model\tsonnet\t--role\treview\t' "$T/calls" || true)
-ok "End-to-end tester launch succeeds for opencode (auto + explicit) and claude with valid --role review" "$([[ $qcoc1_rc -eq 0 && $qcoc1_ok -eq 1 && $qcoc2_rc -eq 0 && $qcoc2_ok -eq 1 && $qccl1_rc -eq 0 && $qccl1_ok -eq 1 ]] && echo 1 || echo 0)"
+ok "End-to-end tester launch succeeds for opencode (auto + explicit qc) and claude with valid --role review" "$([[ $qcoc1_rc -eq 0 && $qcoc1_ok -eq 1 && $qcoc2_rc -eq 0 && $qcoc2_ok -eq 1 && $qccl1_rc -eq 0 && $qccl1_ok -eq 1 ]] && echo 1 || echo 0)"
 
 # ==============================================================================
 # 26b. AK-chain-opencode-reviewer: opencode-go first auto route for review/qc and explicit tester
@@ -125,7 +125,7 @@ s = {x['name']: x for x in p['stages']}
 for name in ('code', 'test', 'review'):
     assert s[name]['agent'] == 'opencode' and s[name]['model'] == 'opencode-go/deepseek-v4.1-flash', s[name]
 lines = calls.splitlines()
-for ident, role in (('OCGO1-test', 'review'), ('OCGO1-review', 'review')):
+for ident, role in (('OCGO1-test', 'qc'), ('OCGO1-review', 'review')):
     assert any(line.startswith(f'agent-opencode\t{ident}\t') and f'\t--role\t{role}\t' in line
                and '\t--model\topencode-go/deepseek-v4.1-flash\t' in line for line in lines), (ident, lines)
 assert 'deepseek-ai/deepseek-v4.1-flash-1017' not in calls, calls
@@ -143,9 +143,9 @@ calls = open(sys.argv[2]).read()
 s = {x['name']: x for x in p['stages']}
 assert p['state'] == 'READY', p
 assert s['test']['agent'] == 'opencode' and s['test']['model'] == 'opencode-go/deepseek-v4.1-flash', s['test']
-assert 'agent-opencode\tOCE2-test\t--model\topencode-go/deepseek-v4.1-flash\t--role\treview\t' in calls, calls
+assert 'agent-opencode\tOCE2-test\t--model\topencode-go/deepseek-v4.1-flash\t--role\tqc\t' in calls, calls
 PY
-ok "Explicit --tester opencode:opencode-go launches the resolved model in the review role" "$([[ $oce2_rc -eq 0 && $oce2_ok -eq 1 ]] && echo 1 || echo 0)"
+ok "Explicit --tester opencode:opencode-go launches the resolved model in the qc role" "$([[ $oce2_rc -eq 0 && $oce2_ok -eq 1 ]] && echo 1 || echo 0)"
 
 
 printf 'wall time: %ss\n' "$((SECONDS - SUITE_START))"

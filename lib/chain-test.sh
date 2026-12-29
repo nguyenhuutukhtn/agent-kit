@@ -36,11 +36,6 @@ PYPICKTEST
             fi
         fi
     fi
-    if [[ $t_spec == agy:* || $t_agent == agent-agy || $t_agent == agy ]]; then
-        p_stage test fail --ended now --edge no-shell
-        printf 'route-error\nnone\ntester route %s refused: agy cannot run shell commands headless (use opencode:<key> or codex:<key>)\n' "${t_spec:-$t_agent}" > "$res_file"
-        return 1
-    fi
     t_base=$(resolve_base_branch)
     acc_text=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
     "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
@@ -75,8 +70,8 @@ PYTCMDSTR
         esac
         case $t_spec in
             deepseek) t_args=(agent-deepseek "$ID-test" --role qc --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $t_provider_flags ]] && t_args+=($t_provider_flags); t_args+=("$tprompt") ;;
-            opencode) t_args=(agent-opencode "$ID-test" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
-            opencode:*) t_args=(agent-opencode "$ID-test" --model "${t_spec#opencode:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;
+            opencode) t_args=(agent-opencode "$ID-test" --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
+            opencode:*) t_args=(agent-opencode "$ID-test" --model "${t_spec#opencode:}" --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
             minimax) t_args=(agent-codex "$ID-test" --provider vercel --sandbox read-only --role qc --minutes "$REVIEW_MIN" "$tprompt") ;;
             agy:*) t_args=(agent-agy "$ID-test" --model "${t_spec#agy:}" --role qc --minutes "$REVIEW_MIN"); [[ ${t_spec#agy:} == claude-* ]] && t_args+=(--allow-claude); t_args+=("$tprompt") ;;
             claude:*) t_args=(agent-claude "$ID-test" --model "${t_spec#claude:}" --role review --minutes "$REVIEW_MIN" "$tprompt") ;;

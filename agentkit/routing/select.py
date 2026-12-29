@@ -60,8 +60,15 @@ def coder_family(tool: str, model: str = "", provider: str = "") -> str:
 
 
 def tester_role_for_tool(tool: str) -> str:
-    """Return a --role value accepted by the launcher for the qc/tester stage."""
-    if tool in ("opencode", "claude"):
+    """Return a --role value accepted by the launcher for the qc/tester stage.
+
+    Args:
+        tool: Worker tool name, e.g. ``opencode`` or ``codex``.
+
+    Returns:
+        A role accepted by that worker launcher.
+    """
+    if tool == "claude":
         return "review"
     return "qc"
 

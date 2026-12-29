@@ -5,7 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import safefile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agentkit.shared.verify_heavy import any_heavy
-path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap, passfile, vlog, vlog_rel, parallel, retry_min, serial, runner, detail = sys.argv[1:]
+values = sys.argv[1:]
+path, minutes, log, override, hostlock, label, flaky, phase, registry, lock_class, lock_cap, passfile, vlog, vlog_rel, parallel, retry_min, serial, runner, detail = values[:19]
+reuse = len(values) > 19 and values[19] == '1'
 def tree_files(cwd):
  # HEAD plus content hashes of every modified/untracked file (build/logs churn ignored): the tree a Verify line passed on.
  def git(*a, data=None):
@@ -51,9 +53,19 @@ def covered(line, cwd, changed):
    if t == 'all' or t in scripts or (t == '@self' and k[:5] == 'test/' and k[5:-3] in scripts and k.endswith('.sh')): return True
  return False
 def reusable(line, cwd, now):
- # After a fix round only failed lines and lines covering a changed path rerun; a pass on an unchanged tree is reused.
+ """Return why a passed Verify line is reused, or None when it must run.
+
+ Args:
+  line: Verify command text.
+  cwd: Command working directory.
+  now: Current tree fingerprint mapping.
+
+ Returns:
+  Reuse reason text, or None when the line must run.
+ """
+ # After a fix round or rerun only failed lines and lines covering a changed path rerun; an unchanged tree is reused.
  old = passed.get(cwd + '\0' + line)
- if phase != 'verify-fix' or not old: return None
+ if (phase != 'verify-fix' and not (phase == 'verify' and reuse)) or not old: return None
  changed = sorted(k for k in set(old) | set(now) if old.get(k) != now.get(k))
  if not changed: return 'tree unchanged'
  if 'HEAD' in changed or covered(line, cwd, changed): return None
@@ -131,6 +143,7 @@ with open(log, 'a', encoding='utf-8') as out:
    passed[cwd + '\0' + line] = now; save_pass()
    subprocess.run([sys.executable, os.path.join(os.path.dirname(registry), 'pipeline.py'), 'verify-record', cwd, line], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
    continue
+  if passed.pop(cwd + '\0' + line, None) is not None: save_pass()
   names = failing(r['data'])
   if st == 'timeout': out.write('Verify TIMEOUT %s after %s min\n%s' % (line, mins, tail(r['data'])))
   elif st == 'env': out.write('Verify ENV: %s (command not found or not executable, exit %d)\n%s' % (line, r['code'], tail(r['data'])))

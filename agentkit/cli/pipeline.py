@@ -21,7 +21,7 @@ from agentkit.chain.acceptance import (
     outside_owns_files,
     outside_owns_report_line,
 )
-from agentkit.chain import impact
+from agentkit.chain import diffbase, impact, questions, rerun, tester
 from agentkit.chain.resume import build_resume_cmd, escalate_coder
 from agentkit.chain.stage_plan import (
     PromptTemplateError,
@@ -666,6 +666,79 @@ def _cmd_path_covers(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_brief_snapshot(argv: list[str]) -> int:
+    """Print whether the recorded brief differs from its launch snapshot."""
+    if len(argv) < 3:
+        return 2
+    print(rerun.brief_snapshot_state(argv[1], argv[2]))
+    return 0
+
+
+def _cmd_rerun_effort(argv: list[str]) -> int:
+    """Print shell assignments for the rerun review effort decision."""
+    if len(argv) < 7:
+        return 2
+    effort, given = rerun.resolve_rerun_effort(
+        (argv[1], argv[2], argv[3] == "1"), (argv[4], argv[5], argv[6] == "1")
+    )
+    print("EFFORT=" + shlex.quote(effort))
+    print("EFFORT_GIVEN=" + ("1" if given else "0"))
+    return 0
+
+
+def _cmd_tester_refusal(argv: list[str]) -> int:
+    """Print the tester route refusal message, exiting 1 when refused."""
+    spec = argv[1] if len(argv) > 1 else ""
+    run_test = len(argv) > 2 and argv[2] == "1"
+    message = tester.tester_route_refusal(spec, run_test)
+    if message:
+        print(message)
+        return 1
+    return 0
+
+
+def _load_snapshot(path: str) -> object:
+    """Load one tree snapshot JSON object."""
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _cmd_tester_edits(argv: list[str]) -> int:
+    """Print comma-separated new test files added by the tester."""
+    if len(argv) < 3:
+        return 2
+    workspace = "--workspace" in argv[3:]
+    try:
+        before, after = _load_snapshot(argv[1]), _load_snapshot(argv[2])
+    except (OSError, ValueError):
+        return 2
+    print(", ".join(tester.tester_added_test_files(before, after, workspace_prefixed=workspace)))
+    return 0
+
+
+def _cmd_diff_base(argv: list[str]) -> int:
+    """Print the diff base commit and fallback note for review/quality."""
+    if len(argv) < 3:
+        return 2
+    rebase_ref = argv[3] if len(argv) > 3 else ""
+    test_harness = len(argv) > 4 and argv[4] == "1"
+    allow_local = len(argv) > 5 and argv[5] == "1"
+    try:
+        base, note = diffbase.resolve_diff_base(argv[1], argv[2], rebase_ref, test_harness, allow_local)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(base)
+    print(note)
+    return 0
+
+
+def _cmd_question_wait_cap(_argv: list[str]) -> int:
+    """Print the configured open-question wait cap in seconds."""
+    print(questions.question_wait_cap(os.environ.get("AGENT_CHAIN_OPEN_QUESTION_SECONDS")))
+    return 0
+
+
 _HANDLERS = {
     "init": _cmd_init,
     "stage": _cmd_stage,
@@ -702,6 +775,12 @@ _HANDLERS = {
     "resume-cmd": _cmd_resume_cmd,
     "coder-model-info": _cmd_coder_model_info,
     "path-covers": _cmd_path_covers,
+    "brief-snapshot": _cmd_brief_snapshot,
+    "rerun-effort": _cmd_rerun_effort,
+    "tester-refusal": _cmd_tester_refusal,
+    "tester-edits": _cmd_tester_edits,
+    "diff-base": _cmd_diff_base,
+    "question-wait-cap": _cmd_question_wait_cap,
 }
 
 

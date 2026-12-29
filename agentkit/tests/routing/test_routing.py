@@ -26,7 +26,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(select.coder_family("agy", "gemini-4-hydrogen-high"), "gemini")
         self.assertEqual(select.coder_family("qwen", "x"), "qwen")
         self.assertEqual(select.coder_family("unknown"), "")
-        self.assertEqual(select.tester_role_for_tool("opencode"), "review")
+        self.assertEqual(select.tester_role_for_tool("opencode"), "qc")
         self.assertEqual(select.tester_role_for_tool("claude"), "review")
         self.assertEqual(select.tester_role_for_tool("codex"), "qc")
         self.assertEqual(select.tester_role_for_tool("agy"), "qc")
@@ -72,7 +72,7 @@ class RoutingTest(unittest.TestCase):
             {"launch": "agent-opencode <ID> --role coding --model opencode/foo --minutes 45", "name": "oc", "ask": "yes"},
             role="qc", run_id="T1",
         )
-        self.assertEqual(cand["argv"][cand["argv"].index("--role") + 1], "review")
+        self.assertEqual(cand["argv"][cand["argv"].index("--role") + 1], "qc")
         self.assertEqual(cand["minutes"], 45)
         self.assertTrue(cand["ask"])
         self.assertEqual(cand["spec"], "opencode:opencode/foo")
