@@ -47,7 +47,7 @@ agent_kit_block() {
 <!-- agent-kit -->
 ## Worker callback channel (agent-kit)
 
-If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` with a run ID:
+If you were launched by `agent-codex` / `agent-deepseek` / `agent-qwen` / `agent-claude` / `agent-opencode` with a run ID:
 - Check the inbox only by prefixing a command you already run: `agent-ask <ID> --inbox; <command>` (at the start, before Verify, before the report). New notes = instructions from the PM.
 - Missing information? Run: `agent-ask <ID> "<question>"` and use its answer instead of guessing.
 - After `agent-ask`, keep working on other steps; do not end the run because a question is open.

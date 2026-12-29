@@ -8,7 +8,7 @@ check_ignore_paths = ["docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jso
 [pm]
 pm_dir = "docs"
 briefs_dir = "docs/tasks"
-max_workers = 0
+max_workers = 2 # user 2026-12-29: 1 refactor + 1 feature/fix
 
 [agents]
 allowed = ["codex", "deepseek", "glm", "qwen", "agy", "claude", "opencode"]
@@ -20,7 +20,7 @@ enabled = true
 selftest = true
 
 [chain]
-max_fix_rounds = 2 # trial (user 2026-12-26); recheck after ~5 chains reach round 2
+max_fix_rounds = 2 # user 2026-12-29 wants 3 (continue while BLOCKs drop); validator caps at 2 until AK-fix-triage
 
 [static]
 readability = true

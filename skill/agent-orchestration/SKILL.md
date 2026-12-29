@@ -1,6 +1,6 @@
 ---
 name: agent-orchestration
-description: Launch external worker agents (codex, deepseek, qwen, agy) in any repo with agent-kit, watch them live in VSCode/Cursor, answer their questions and correct them mid-run. Use when delegating a task to a worker agent or monitoring/steering one.
+description: Launch external worker agents (codex, deepseek, opencode, claude, qwen, agy) in any repo with agent-kit, watch them live in VSCode/Cursor, answer their questions and correct them mid-run. Use when delegating a task to a worker agent or monitoring/steering one.
 ---
 
 # Agent orchestration (agent-kit)
@@ -11,20 +11,20 @@ Install tools once: `bash <agent-kit>/install.sh`, then reload editor window.
 
 ## Launch
 
-For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer opencode|deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [--review-effort E] -- <coder command>` in the foreground, then run `agent-chain --wait <ID> --new` in a background shell (coder, Verify, one cross-family review, at most one fix round; summary `build/logs/<ID>.chain.md`, wait exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). For security, state or contract changes, take the first row of `agent-route pick --role review --risk high` (an `agent-opencode` line means `--reviewer opencode`: DeepSeek via deploy.com, no effort knob, no peak ask). Add `--review-effort high` only for Codex or `--reviewer deepseek`. Use `--reviewer deepseek` (official API) only when the pick prints `agent-deepseek`; in its peak window, ask first, then pass `--allow-peak`. For a `Lane: quick` brief, use `--no-review` instead of `--reviewer` and review options: coder and Verify finish with `READY (no review)`, and a later `--replace-reviewer` can escalate it. Run the single launchers below in the background for docs-only S tasks, reviews, and continuing after NEEDS-PM.
+For the chain lane, launch `agent-chain <ID> --detach --brief <path> --reviewer opencode|deepseek|minimax|codex:<model|key>|agy:<model|key>|claude:<model|key> [--review-effort E] -- <coder command>` in the foreground, then run `agent-chain --wait <ID> --new` in a background shell (coder, Verify, one fresh-session review; a different family only for security, money, state or contract changes, at most `chain.max_fix_rounds` fix rounds; summary `build/logs/<ID>.chain.md`, wait exit 0 READY / 6 NEEDS-PM; details in [chain.md](chain.md)). For security, state or contract changes, take the first row of `agent-route pick --role review --risk high` (an `agent-opencode ... --model <id>` line means `--reviewer opencode:<model|key>`; bare `--reviewer opencode` is only for the deploy.com row; no effort knob, no peak ask). Add `--review-effort high` only for Codex or `--reviewer deepseek`. Use `--reviewer deepseek` (official API) only when the pick prints `agent-deepseek`; in its peak window, ask first, then pass `--allow-peak`. For a `Lane: quick` brief, use `--no-review` instead of `--reviewer` and review options: coder and Verify finish with `READY (no review)`, and a later `--replace-reviewer` can escalate it. Run the single launchers below in the background for docs-only S tasks, reviews, and continuing after NEEDS-PM.
 
 ```
 agent-codex    <ID> [--model M] [--effort E] [--minutes N] "<prompt>"   # codex exec --json, defaults gpt-6-luna / low
 agent-deepseek <ID> [--minutes N] "<prompt>"                            # deepcode -x -p; always --minutes 75 (user rule, all roles)
-agent-opencode <ID> [--resume SESSION] [--minutes N] [--role research|review] [--base REF] "<prompt>"        # read-only OpenCode via deploy.com, default 75 min
+agent-opencode <ID> [--resume SESSION] [--minutes N] [--role research|review|coding|qc] [--model M] [--base REF] "<prompt>"        # default role research (read-only), default 75 min
 agent-qwen     <ID> [--minutes N] "<prompt>"                            # qwen -p … stream-json (untested)
 agent-claude   <ID> [--model sonnet|opus] [--effort E] [--minutes N] [--role review|coding] [--resume last|<session-id>] "<prompt>"   # read-only review by default; coding = jailed coder (Claude sandbox fallback); ask the user first
-agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"   # agy -p … stream-json, default gemini-3.8-flash-high; exit 7 = stream interrupted after --auto-resume attempts, resumable
+agent-agy      <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--min-quota N] [--allow-claude] [--preset worktree] [--pnpm] [--edit-only] "<prompt>"   # agy -p … stream-json, default gemini-4-hydrogen-high; exit 7 = stream interrupted after --auto-resume attempts, resumable
 ```
 
 Codex writing workers use the shared jail when available and fall back to native workspace-write; read-only and cache-flag runs use the native sandbox.
 
-`agent-opencode` has no shell, edit or web tools. For a direct review, pass `--base <ref>`: it writes the diff and untracked file list to `build/logs/<ID>.diff` and appends that path to the prompt; never ask it to run `git`. `agent-chain --reviewer opencode` does this itself.
+`agent-opencode` permissions follow the role: `coding` and `qc` can edit and use the shell; `review` gets a jailed shell when `review.shell` is true (default) and cannot edit; `research` has neither. Web fetch is always denied. For a direct review, pass `--base <ref>`: it writes the diff and untracked file list to `build/logs/<ID>.diff` and appends that path to the prompt. `agent-chain --reviewer opencode` does this itself.
 
 `agent-codex` tier names and `--provider` gateway profiles (or `--providers a,b` for launch-time failover): see [resume.md](resume.md). Pass `--role review` for AI code reviews, `--role qc` for writing/running tests, `--role research` for exploration (codex/deepseek); without it the run shows under 💻 Coding in the Office tab. Wrappers append callback footers for `agent-ask <ID> --inbox` and `agent-ask <ID> "<question>"`. Default cap 20 min; watchdog kills stuck runs.
 
@@ -32,11 +32,9 @@ Which model: `agent-route pick --role R --size S|M|L` prints ranked launch lines
 
 ## Detached runs
 
-In an editor panel, detach launch so window reload does not kill worker:
-`mkdir -p build/logs` first (shell may start in fresh clone with no `build/`), then
-`setsid nohup agent-codex … </dev/null >build/logs/<ID>.launch 2>&1 &` (macOS: `nohup … &` then `disown`).
-Read launch line: `until [ -s build/logs/<ID>.launch ]; do sleep 0.2; done; cat build/logs/<ID>.launch` (empty file means wrapper has not printed; reading early looks like failure).
-Detached run sends exit notification and appends `worker exit` to `<ID>.pm` (`worker killed` on watchdog kill). Start `agent-status <ID> --wait` with `run_in_background`: exit 4 -> `agent-answer <ID> "…"` and restart wait; 0 or 1 -> review run; 3 -> decide next step. Dead launcher reports as `stale`.
+Launchers run the worker in its own session by default (`--attached` turns this off), so it survives a window reload or
+a PM reset. Start the launcher with `run_in_background`; it needs no `setsid` or `nohup` wrapper.
+The run sends an exit notification and appends `worker exit` to `<ID>.pm` (`worker killed` on watchdog kill). Start `agent-status <ID> --wait` with `run_in_background`: exit 4 -> `agent-answer <ID> "…"` and restart wait; 0 or 1 -> review run; 3 -> decide next step. Dead launcher reports as `stale`.
 
 ## Watch
 
