@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from typing import IO, TextIO
 
 ATTACHED_ENV = "AGENT_RUN_ATTACHED"
 CHILD_ENV = "AGENT_KIT_WORKER_DETACHED"
+HOLDER_ENV = "AGENT_KIT_WORKER_HOLDER"
 POLL_SECONDS = 0.02
 
 
@@ -110,6 +112,19 @@ def run_detached(argv: Sequence[str], env: Mapping[str, str], poll_seconds: floa
     finally:
         os.close(out_write)
         os.close(error_write)
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def forward_term(_signum: int, _frame: object) -> None:
+        """Forward SIGTERM to the detached child's process group.
+
+        Args:
+            _signum: received signal number.
+            _frame: interrupted stack frame.
+        """
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, forward_term)
     try:
         while process.poll() is None:
             _pump(out_read, sys.stdout)
@@ -119,6 +134,7 @@ def run_detached(argv: Sequence[str], env: Mapping[str, str], poll_seconds: floa
         _pump(error_read, sys.stderr)
         code = process.wait()
     finally:
+        signal.signal(signal.SIGTERM, previous)
         os.close(out_read)
         os.close(error_read)
     return code if code >= 0 else 128 - code

@@ -42,10 +42,13 @@ def main(argv: list[str]) -> int:
         child_env = dict(os.environ)
         child_env[detach.ATTACHED_ENV] = "0"
         child_env[detach.CHILD_ENV] = "1"
+        child_env[detach.HOLDER_ENV] = str(os.getpid())
         command = [sys.executable, "-I", os.path.abspath(__file__), name, self_path, *args]
         return detach.run_detached(command, child_env)
     os.environ[detach.ATTACHED_ENV] = "1" if attached else "0"
     env = dict(os.environ)
+    holder = env.pop(detach.HOLDER_ENV, "")
+    context_pid = int(holder) if detach.is_child() and holder.isdigit() else os.getpid()
     runner = SubprocessRunner(self_path)
 
     def _logs_factory(root: str, safefile: str) -> SafeFileLogs:
@@ -59,6 +62,7 @@ def main(argv: list[str]) -> int:
         self_path=self_path,
         store_factory=FileRunStore,
         logs_factory=_logs_factory,
+        pid=context_pid,
     )
     return registry.create(name, context).main(args)
 
