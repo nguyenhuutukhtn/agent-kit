@@ -265,6 +265,7 @@ class ConfigSchemaTest(unittest.TestCase):
                 "agents.allowed = ['codex', 'deepseek', 'qwen', 'claude']\n",
                 "agents.allowed = ['codex', 'deepseek', 'glm', 'qwen', 'agy', 'claude', 'opencode']\n",
             ),
+            ("pm.max_workers = 0\n", "pm.max_workers = 2\n"),
             ("chain.max_fix_rounds = 1\n", "chain.max_fix_rounds = 2\n"),
             ("quality.enabled = False\n", "quality.enabled = True\n"),
             ("hostlock.selftest = False\n", "hostlock.selftest = True\n"),
