@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 t=$(mktemp -d "${TMPDIR:-/tmp}/all-selftest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
 export TMPDIR="$t"
+# The nested runs are tiny: a private lock directory keeps them from queueing behind another check on this host.
+export AGENT_RUNS_DIR="$t/runs"
+mkdir -p "$AGENT_RUNS_DIR"
 tab=$(printf '\t')
 fail() { echo "FAIL all-selftest: $*" >&2; exit 1; }
 status=0
