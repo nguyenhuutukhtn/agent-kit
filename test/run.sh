@@ -1852,7 +1852,7 @@ ok "agy allow-claude ok runs agy" "$agy_cl_ok_status|$agy_cl_ok_model|$(grep -c 
 AGY_LOW_W="$T/agy-usage-low-w.txt"
 printf "Claude and GPT models\tWeekly Limit Remaining\t15%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%%\t2026-11-06T11:52:21Z\n" >"$AGY_LOW_W"
 agy_recs_before="$(python3 -c 'import json,sys,os; print(len(json.load(open(sys.argv[1])))) if os.path.exists(sys.argv[1]) else print(0)' "$AGY_STATE")"
-(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_W" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-W --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-low-w.out" 2>"$T/agy-cl-low-w.err"); agy_cl_low_w_status=$?
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_W" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-W --allow-claude --min-quota 20 --model claude-opus-5-5-high "p" >"$T/agy-cl-low-w.out" 2>"$T/agy-cl-low-w.err"); agy_cl_low_w_status=$?
 agy_non_usage_seen="$(python3 - "$AGY_STATE" "$agy_recs_before" <<'PY'
 import json, sys
 recs = json.load(open(sys.argv[1], encoding="utf-8"))[int(sys.argv[2]):]
@@ -1864,18 +1864,18 @@ ok "agy allow-claude low weekly blocks" "$agy_cl_low_w_status|$agy_non_usage_see
 
 AGY_LOW_F="$T/agy-usage-low-f.txt"
 printf "Claude and GPT models\tWeekly Limit Remaining\t100%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t19%%\t2026-11-06T11:52:21Z\n" >"$AGY_LOW_F"
-(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-F --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-low-f.out" 2>"$T/agy-cl-low-f.err"); agy_cl_low_f_status=$?
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_LOW_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-LOW-F --allow-claude --min-quota 20 --model claude-opus-5-5-high "p" >"$T/agy-cl-low-f.out" 2>"$T/agy-cl-low-f.err"); agy_cl_low_f_status=$?
 AGY_EXACT_F="$T/agy-usage-exact-f.txt"
 printf "Claude and GPT models\tWeekly Limit Remaining\t100%%\t2026-11-13T06:52:21Z\nClaude and GPT models\tFive Hour Limit Remaining\t20%%\t2026-11-06T11:52:21Z\n" >"$AGY_EXACT_F"
-(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_EXACT_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-EXACT-F --allow-claude --model claude-opus-5-5-high "p" >/dev/null 2>&1); agy_cl_exact_f_status=$?
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_EXACT_F" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-EXACT-F --allow-claude --min-quota 20 --model claude-opus-5-5-high "p" >/dev/null 2>&1); agy_cl_exact_f_status=$?
 ok "agy allow-claude low five-hour blocks" "$agy_cl_low_f_status|$(grep -c 'agent-agy: Claude pool low (weekly=100% five-hour=19%, min=20%): use real Claude' "$T/agy-cl-low-f.err")|$agy_cl_exact_f_status" "4|1|0"
 
 AGY_NO_CL="$T/agy-usage-no-cl.txt"
 printf "Gemini Models\tWeekly Limit Remaining\t99%%\t2026-11-13T05:56:41Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t87%%\t2026-11-13T06:00:15Z\n" >"$AGY_NO_CL"
-(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_NO_CL" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MISS --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-miss.out" 2>"$T/agy-cl-miss.err"); agy_cl_miss_status=$?
+(cd "$REPO" && env AGY_USAGE_FIXTURE="$AGY_NO_CL" PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-MISS --allow-claude --min-quota 20 --model claude-opus-5-5-high "p" >"$T/agy-cl-miss.out" 2>"$T/agy-cl-miss.err"); agy_cl_miss_status=$?
 ok "agy allow-claude missing row blocks" "$agy_cl_miss_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=n/a, min=20%): use real Claude' "$T/agy-cl-miss.err")" "4|1"
 
-(cd "$REPO" && env AGY_USAGE_EXIT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-FAIL --allow-claude --model claude-opus-5-5-high "p" >"$T/agy-cl-fail.out" 2>"$T/agy-cl-fail.err"); agy_cl_fail_status=$?
+(cd "$REPO" && env AGY_USAGE_EXIT=1 PATH="$AGY_BIN:$HERE/bin:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-CL-FAIL --allow-claude --min-quota 20 --model claude-opus-5-5-high "p" >"$T/agy-cl-fail.out" 2>"$T/agy-cl-fail.err"); agy_cl_fail_status=$?
 ok "agy allow-claude usage failure blocks" "$agy_cl_fail_status|$(grep -c 'agent-agy: Claude pool low (weekly=?% five-hour=n/a, min=20%): use real Claude' "$T/agy-cl-fail.err")" "4|1"
 
 AGY_QUOTA_40="$T/agy-usage-40.txt"

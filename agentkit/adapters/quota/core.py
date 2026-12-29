@@ -7,7 +7,7 @@ import importlib.util
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import collect_rows_uncached
@@ -133,6 +133,19 @@ def account_minima(rows: list[QuotaRow], pool: str) -> list[tuple[str, int]]:
     return result
 
 
+def quota_eligible(windows: Sequence[int], floor: int) -> bool:
+    """Report whether an account's quota windows meet the pool floor.
+
+    Args:
+        windows: remaining percentages of the account's quota windows.
+        floor: configured minimum percentage.
+
+    Returns:
+        True when every window is above zero and at least floor.
+    """
+    return bool(windows) and all(value > 0 and value >= floor for value in windows)
+
+
 def gate(rows: list[QuotaRow], pool: str, minimum_percent: int) -> tuple[int, str | None]:
     """Decide whether a pool may run.
 
@@ -149,8 +162,15 @@ def gate(rows: list[QuotaRow], pool: str, minimum_percent: int) -> tuple[int, st
         return 0, None
     if selected and selected[0]["remaining"] == "balance":
         return (0, "-") if selected[0].get("balance_usd", 0.0) >= VERCEL_MIN_USD else (4, None)
-    passing = next((account for account, value in account_minima(rows, pool) if value >= minimum_percent), None)
-    return (0, passing) if passing is not None else (4, None)
+    by_account: dict[str, list[int]] = {}
+    for row in selected:
+        remaining = row["remaining"]
+        if isinstance(remaining, int):
+            by_account.setdefault(row["account"], []).append(remaining)
+    for account, windows in by_account.items():
+        if quota_eligible(windows, minimum_percent):
+            return 0, account
+    return 4, None
 
 
 def display(row: QuotaRow) -> str:
