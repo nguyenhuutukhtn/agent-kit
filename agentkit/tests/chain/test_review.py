@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 
 from agentkit.chain import resume, review
 from agentkit.shared import deps
@@ -29,32 +32,21 @@ class ReviewFlowTest(unittest.TestCase):
         self.root = self._td.name
         cast(Any, deps).configure(brief=BRIEF, config=FakeConfig(), models=FakeModels({}), safefile=FakeSafefile())
 
-    def _log(self, text: str) -> str:
-        logs = os.path.join(self.root, "build", "logs")
-        os.makedirs(logs, exist_ok=True)
-        path = os.path.join(logs, "task-review.log")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        return path
-
     def test_review_session_ignores_stale_log_before_offset(self) -> None:
-        old = "session: old\n"
-        self._log(old)
-        offset = len(old.encode())
-        with open(os.path.join(self.root, "build", "logs", "task-review.log"), "a", encoding="utf-8") as handle:
-            handle.write("session: fresh\n")
-        self.assertEqual(review.review_session(self.root, "task", offset, "deepseek"), "fresh")
-        self.assertEqual(review.review_session(self.root, "task", 0, "deepseek"), "fresh")
-        self.assertEqual(review.review_session(self.root, "task", offset, "opencode"), "")
+        old = b"session: old\n"
+        combined = old + b"session: fresh\n"
+        self.assertEqual(review.review_session(combined, len(old), "deepseek"), "fresh")
+        self.assertEqual(review.review_session(combined, 0, "deepseek"), "fresh")
+        self.assertEqual(review.review_session(combined, len(old), "opencode"), "")
+        self.assertEqual(review.review_session(old, len(old), "deepseek"), "")
+        self.assertFalse(hasattr(review, "os"))
 
     def test_review_session_replaced_log_reads_from_start(self) -> None:
-        self._log("session: fresh\n")
-        self.assertEqual(review.review_session(self.root, "task", 999, "deepseek"), "fresh")
+        self.assertEqual(review.review_session(b"session: fresh\n", 999, "deepseek"), "fresh")
 
     def test_review_session_parses_opencode_events(self) -> None:
-        text = '{"type":"text","sessionID":"abc"}\n{"sessionID":"def"}\n'
-        self._log(text)
-        self.assertEqual(review.review_session(self.root, "task", 0, "opencode:model"), "def")
+        data = b'{"type":"text","sessionID":"abc"}\n{"sessionID":"def"}\n'
+        self.assertEqual(review.review_session(data, 0, "opencode:model"), "def")
 
     def test_start_failure_marker_retries_fresh_only_when_recorded(self) -> None:
         failed = "Execution failed before a session was created.\nFAILED: deepcode start failed (no session created)\n"
@@ -100,6 +92,127 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertEqual(
             resume.build_resume_cmd(base + ["old prompt"], self.root, "task", "new prompt"),
             base + ["--resume", "last", "new prompt"],
+        )
+
+    def test_review_cmd_args_all_reviewers(self) -> None:
+        prompt = "One finding per line"
+        cases = (
+            (
+                review.ReviewCommand("minimax", "task", "low", False, 15, [], prompt),
+                ["agent-codex", "task-review", "--provider", "vercel", "--sandbox", "read-only"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+            (
+                review.ReviewCommand("codex:gpt-6-luna", "task", "low", False, 15, [], prompt),
+                ["agent-codex", "task-review", "--model", "gpt-6-luna", "--sandbox", "read-only"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+            (
+                review.ReviewCommand("codex:gpt-6-luna", "task", "high", True, 15, ["--provider", "gateway"], prompt),
+                ["agent-codex", "task-review", "--model", "gpt-6-luna", "--sandbox", "read-only"],
+                ["--role", "review", "--minutes", "15", "--effort", "high", "--provider", "gateway", prompt],
+            ),
+            (
+                review.ReviewCommand("claude:opus", "task", "low", False, 15, [], prompt),
+                ["agent-claude", "task-review", "--model", "opus"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+            (
+                review.ReviewCommand("agy:gemini-4-argon-medium", "task", "low", False, 15, [], prompt),
+                ["agent-agy", "task-review", "--model", "gemini-4-argon-medium"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+            (
+                review.ReviewCommand("agy:claude-sonnet-4-5", "task", "low", False, 15, [], prompt),
+                ["agent-agy", "task-review", "--model", "claude-sonnet-4-5"],
+                ["--role", "review", "--minutes", "15", "--allow-claude", prompt],
+            ),
+            (
+                review.ReviewCommand("opencode", "task", "low", False, 75, [], prompt),
+                ["agent-opencode", "task-review"],
+                ["--role", "review", "--minutes", "75", prompt],
+            ),
+            (
+                review.ReviewCommand("opencode", "task", "low", False, 15, [], prompt),
+                ["agent-opencode", "task-review"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+            (
+                review.ReviewCommand("opencode:opencode-go", "task", "low", False, 15, [], prompt),
+                ["agent-opencode", "task-review", "--model", "opencode-go"],
+                ["--role", "review", "--minutes", "15", prompt],
+            ),
+        )
+        for launch, head, tail in cases:
+            self.assertEqual(review.review_cmd_args(launch), head + tail, launch.reviewer)
+
+    def test_review_resume_args_all_reviewers(self) -> None:
+        prompt = "Time is up."
+        cases: tuple[tuple[str, str, list[str], str, list[str]], ...] = (
+            (
+                "deepseek",
+                "abc",
+                ["--providers", "default,gateway"],
+                "agent-deepseek",
+                ["--providers", "default,gateway"],
+            ),
+            ("codex:gpt-6-luna", "last", [], "agent-codex", []),
+            ("claude:opus", "last", [], "agent-claude", []),
+            ("agy:gemini-4-argon-medium", "last", [], "agent-agy", []),
+            ("agy:claude-sonnet-4-5", "last", [], "agent-agy", ["--allow-claude"]),
+            ("opencode", "last", [], "agent-opencode", []),
+        )
+        for reviewer, resume_id, provider_flags, binary, extra in cases:
+            expected = [binary, "task-review", "--resume", resume_id, "--minutes", "6", *extra, prompt]
+            self.assertEqual(review.review_resume_args(reviewer, "task", resume_id, provider_flags, prompt), expected)
+
+    def test_reviewer_alias_resolution_and_wrong_tool(self) -> None:
+        env = {"AGENT_KIT_NOW": "2026-11-17T00:00:00+00:00", "AGENT_KIT_MODELS": str(Path(self.root) / "none.toml")}
+        cases = (("codex", "terra", "gpt-6.1-terra"), ("agy", "sonnet-55", "claude-sonnet-5-5-medium"))
+        with mock.patch.dict(os.environ, env):
+            for tool, name, expected in cases:
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = models.resolve_main(["--tool", tool, "--name", name])
+                self.assertEqual((code, stdout.getvalue().strip(), stderr.getvalue()), (0, expected, ""))
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = models.resolve_main(["--tool", "codex", "--name", "deepseek-flash"])
+            self.assertEqual(code, 2)
+            self.assertIn("models: deepseek-flash is a deepseek model, not codex", stderr.getvalue())
+
+    def test_review_py_empty_summary_and_inline_demotion(self) -> None:
+        review_mod = importlib.import_module("review")
+        findings_path = Path(self.root) / "empty.txt"
+        output_path = Path(self.root) / "out.txt"
+        findings_path.write_text("", encoding="utf-8")
+        argv = [
+            "review.py",
+            str(findings_path),
+            str(output_path),
+            "--base",
+            "main",
+            "--label",
+            "AI review",
+            "--reviewer",
+            "codex",
+            "--mode",
+            "summary",
+        ]
+        saved_argv = sys.argv
+        try:
+            sys.argv = argv
+            self.assertEqual(review_mod.main(), 0)
+        finally:
+            sys.argv = saved_argv
+        self.assertEqual(output_path.read_text(encoding="utf-8"), "[AI review · codex] No findings.\n")
+        diff_lines = review_mod.right_side_lines(
+            "diff --git a/file.txt b/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n initial\n+added\n"
+        )
+        self.assertEqual(diff_lines, {"file.txt": {2}})
+        self.assertEqual(
+            review_mod.prefixed("[AI review · codex]", "file.txt:2 — in diff"),
+            "[AI review · codex] file.txt:2 — in diff",
         )
 
 

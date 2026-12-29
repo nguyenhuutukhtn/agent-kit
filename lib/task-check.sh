@@ -123,11 +123,18 @@ check_record_store() { # $1 record path taken before the run $2 cwd $3 base $4 c
     return 0
 }
 
+# Run one clean-merge reuse policy check from agentkit.chain.check_reuse with kit root first on sys.path.
+# Arguments: $1... subcommand and arguments for agentkit.chain.check_reuse
+check_reuse_py() {
+    "$AGENT_KIT_PYTHON" -c 'import runpy, sys; sys.path[0] = sys.argv.pop(1); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' \
+        "$(dirname "$lib")" "agentkit.chain.check_reuse" "$@"
+}
+
 # Selects suites for both merge sides in throwaway detached worktrees; returns 0 when disjoint.
 # Prints the failed condition (c: ...) and returns 1 otherwise. Always removes both worktrees.
 check_merge_suites_disjoint() { # $1 cwd $2 merge-base $3 task commit $4 main commit
     local cwd=$1 merge_base=$2 task_commit=$3 main_commit=$4 merge_directory task_worktree main_worktree
-    local task_output task_line main_output main_line task_names main_names shared
+    local task_output main_output
     merge_directory=$(mktemp -d) || return 2
     task_worktree=$merge_directory/task
     main_worktree=$merge_directory/main
@@ -148,32 +155,7 @@ check_merge_suites_disjoint() { # $1 cwd $2 merge-base $3 task commit $4 main co
         printf 'clean-merge reuse: no (c: test/all.sh failed on the main side)\n'
         return 1
     }
-    task_line=$(printf '%s\n' "$task_output" | grep '^SELECT ' | head -n 1)
-    main_line=$(printf '%s\n' "$main_output" | grep '^SELECT ' | head -n 1)
-    if [[ $task_line == 'SELECT all'* ]]; then
-        printf 'clean-merge reuse: no (c: SELECT all on the task side)\n'
-        return 1
-    fi
-    if [[ $main_line == 'SELECT all'* ]]; then
-        printf 'clean-merge reuse: no (c: SELECT all on the main side)\n'
-        return 1
-    fi
-    if [[ $task_line != 'SELECT '* || $task_line != *'): '* ]]; then
-        printf 'clean-merge reuse: no (c: no valid task-side SELECT line)\n'
-        return 1
-    fi
-    if [[ $main_line != 'SELECT '* || $main_line != *'): '* ]]; then
-        printf 'clean-merge reuse: no (c: no valid main-side SELECT line)\n'
-        return 1
-    fi
-    task_names=$(printf '%s\n' "${task_line#*): }" | tr ' ' '\n' | grep -v '^$' | grep -vE '^(none|static-full)$' | LC_ALL=C sort -u || true)
-    main_names=$(printf '%s\n' "${main_line#*): }" | tr ' ' '\n' | grep -v '^$' | grep -vE '^(none|static-full)$' | LC_ALL=C sort -u || true)
-    shared=$(comm -12 <(printf '%s\n' "$task_names" | grep -v '^$' || true) <(printf '%s\n' "$main_names" | grep -v '^$' || true))
-    if [[ -n $shared ]]; then
-        printf 'clean-merge reuse: no (c: suites selected on both sides: %s)\n' "$(printf '%s' "$shared" | tr '\n' ' ')"
-        return 1
-    fi
-    return 0
+    printf '%s\0%s' "$task_output" "$main_output" | check_reuse_py suites-disjoint
 }
 
 # Clean-merge reuse for `agent-task check`: HEAD merges P1 (task side, checked) with P2 on origin/<base>.
@@ -191,16 +173,9 @@ check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or 
     [[ $marker == pass && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
     merge_status=0
     merge_out=$(git -C "$cwd" merge-tree --write-tree "$p1" "$p2" 2>/dev/null) || merge_status=$?
-    if ((merge_status != 0)); then
-        printf 'clean-merge reuse: no (a: git merge-tree exited %s)\n' "$merge_status"
-        return 1
-    fi
     merge_tree=${merge_out%%$'\n'*}
     head_tree=$(git -C "$cwd" rev-parse 'HEAD^{tree}') || return 1
-    if [[ $merge_tree != "$head_tree" ]]; then
-        printf 'clean-merge reuse: no (a: merge-tree %s differs from HEAD tree %s)\n' "${merge_tree:0:12}" "${head_tree:0:12}"
-        return 1
-    fi
+    check_reuse_py merge-tree "$merge_status" "$merge_tree" "$head_tree" || return 1
     side_base=$(git -C "$cwd" merge-base "$p1" "$p2" 2>/dev/null) || {
         printf 'clean-merge reuse: no (b: no merge-base)\n'
         return 1
@@ -213,11 +188,7 @@ check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or 
         printf 'clean-merge reuse: no (b: main diff failed)\n'
         return 1
     }
-    shared=$(comm -12 <(printf '%s\n' "$task_changed" | grep -v '^$' | LC_ALL=C sort -u || true) <(printf '%s\n' "$main_changed" | grep -v '^$' | LC_ALL=C sort -u || true))
-    if [[ -n $shared ]]; then
-        printf 'clean-merge reuse: no (b: paths changed on both sides: %s)\n' "$(printf '%s' "$shared" | tr '\n' ' ')"
-        return 1
-    fi
+    printf '%s\0%s' "$task_changed" "$main_changed" | check_reuse_py shared-paths || return 1
     ( check_merge_suites_disjoint "$cwd" "$side_base" "$p1" "$p2" ) || return 1
     head_record=$(check_record_path "$cwd" "$base_branch" "$check_cmd") || head_record=
     check_record_store "$head_record" "$cwd" "$base_branch" "$check_cmd" 0

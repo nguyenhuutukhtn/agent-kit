@@ -44,6 +44,10 @@ agentkit/drift.py                 unit orient installed-smoke
 agentkit/chain/impact.py            unit pipeline chain-reviewers chain-workspace
 agentkit/chain/diffbase.py          unit chain-reviewers chain-workspace
 agentkit/chain/rerun.py             unit chain-replace-verify-2
+agentkit/chain/fix.py               unit chain-cli chain-replace-verify-2
+agentkit/chain/review.py            unit chain-reviewers chain-flow
+agentkit/chain/rebase.py            unit chain-rebase
+agentkit/chain/check_reuse.py       unit check-reuse check-reuse-2
 agentkit/chain/tester.py            unit chain-reviewers chain-flow
 agentkit/chain/questions.py         unit chain-flow
 agentkit/tests/chain/*              unit

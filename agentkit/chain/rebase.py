@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Sequence
 
 _CATCH_UP_MARKER = re.compile(r"(?i)^Catch-up:\s*merge")
 _MARKER_RE = re.compile(r"^(?:<{7,}|>{7,})(?: |$)")
 _STRICT_MARKER_RE = re.compile(r"^(<<<<<<< |>>>>>>> )")
-GitRunner = Callable[[list[str]], tuple[int, str]]
 
 
 def rebase_method(catch_up: str, pushed: bool) -> str:
@@ -104,41 +102,23 @@ def merge_in_progress(git_dir: str) -> bool:
     )
 
 
-def _run_git(args: list[str], runner: GitRunner | None) -> tuple[int, str]:
-    if runner is not None:
-        return runner(args)
-    # Base briefs may hold non-UTF-8 bytes; the old shell pipeline passed them through, so never raise here.
-    proc = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
-    return proc.returncode, proc.stdout
-
-
 def other_briefs_text(
-    wd: str,
-    ref: str,
-    files: list[str],
+    entries: Sequence[tuple[str, str]],
     limit: int = 6000,  # old shell prompt cap, kept to bound each brief section in bytes
-    runner: GitRunner | None = None,
 ) -> str:
     """Render base-side brief contents for the conflict resolver prompt.
 
     Args:
-        wd: Worktree path.
-        ref: Base commit or ref.
-        files: Repo-relative brief paths that landed on the base.
-        limit: Maximum bytes read from each brief.
-        runner: Optional git command runner taking arguments after ``git`` and returning
-            ``(returncode, stdout)``; ``None`` uses a subprocess.
+        entries: Sequence of ``(path, content)`` pairs read from the base ref.
+        limit: Maximum bytes kept from each brief section.
 
     Returns:
         Concatenated ``--- <path>`` sections with the base-side brief text.
     """
     chunks: list[str] = []
-    for path in files:
-        rc, stdout = _run_git(["-C", wd, "show", f"{ref}:{path}"], runner)
-        if rc != 0:
-            rc, stdout = _run_git(["-C", wd, "log", "-p", "--format=", "-n", "1", ref, "--", path], runner)
+    for path, content in entries:
         # Shell command substitution removed trailing newlines from each git result.
-        raw = stdout.rstrip("\n").encode("utf-8") if rc == 0 else b""
+        raw = content.rstrip("\n").encode("utf-8")
         # Keep the old shell prompt cap and drop a multibyte tail split by it.
         text = raw[:limit].decode("utf-8", "ignore")
         chunks.append(f"--- {path}\n{text}\n")
@@ -152,6 +132,17 @@ def _read(path: str) -> str:
     except OSError:
         # Missing or unreadable brief content is treated as an empty file.
         return ""
+
+
+def _decode_brief_entries(raw_stdin: bytes) -> list[tuple[str, str]]:
+    parts = raw_stdin.split(b"\0")
+    entries: list[tuple[str, str]] = []
+    for index in range(0, len(parts) - 1, 2):
+        path = parts[index].decode("utf-8", "replace")
+        content = parts[index + 1].decode("utf-8", "replace")
+        if path:
+            entries.append((path, content))
+    return entries
 
 
 def main(argv: list[str]) -> int:
@@ -185,8 +176,8 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "merge-in-progress" and len(args) == 1:
         return 0 if merge_in_progress(args[0]) else 1
-    if command == "others-text" and len(args) >= 2:
-        sys.stdout.write(other_briefs_text(args[0], args[1], args[2:]))
+    if command == "others-text" and not args:
+        sys.stdout.write(other_briefs_text(_decode_brief_entries(sys.stdin.buffer.read())))
         return 0
     return 2
 

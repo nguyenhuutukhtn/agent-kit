@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-from typing import Any, cast
+from collections.abc import Sequence
+from typing import Any, NamedTuple, cast
 
 _START_FAILED = "FAILED: deepcode start failed"
 
@@ -41,31 +41,23 @@ def session_from_text(text: str, reviewer: str) -> str:
     return found
 
 
-def review_session(root: str, ident: str, offset: int, reviewer: str) -> str:
-    """Find a session recorded after a byte offset in the review log.
+def review_session(data: bytes, offset: int, reviewer: str, cap: int = 1024 * 1024) -> str:
+    """Find a session recorded after a byte offset in review log bytes.
 
     Args:
-        root: Repository root holding build/logs.
-        ident: Task id.
-        offset: Log byte size before this review run; a shorter log resets it to 0.
-        reviewer: Reviewer spec.
+        data: Raw review log bytes (or a slice already starting at the current run offset).
+        offset: Log byte size before this review run; a shorter buffer resets it to 0.
+        reviewer: Reviewer spec (deepseek, opencode or opencode:<model>, ...).
+        cap: Maximum bytes inspected from the start offset.
 
     Returns:
         Session id or an empty string.
     """
-    path = os.path.join(root, "build", "logs", ident + "-review.log")
-    try:
-        with open(path, "rb") as handle:
-            if os.fstat(handle.fileno()).st_size < offset:
-                offset = 0  # this run replaced the log, so all of it belongs to the run
-            handle.seek(offset)
-            # Cap the read at 1 MiB: a truncated log only yields a session found in its prefix;
-            # without one the review falls back to a fresh run.
-            data = handle.read(1024 * 1024)
-    except OSError:
-        # A missing or unreadable log has no session, so the caller falls back to a fresh run.
-        data = b""
-    return session_from_text(data.decode("utf-8", "replace"), reviewer)
+    # When the log shrank, this run replaced it, so all bytes belong to the current run.
+    start = 0 if offset < 0 or len(data) < offset else offset
+    # Cap inspection at 1 MiB so oversized logs only inspect their prefix.
+    chunk = data[start : start + cap]
+    return session_from_text(chunk.decode("utf-8", "replace"), reviewer)
 
 
 def has_start_failure(text: str) -> bool:
@@ -111,6 +103,130 @@ def missing_verdict_message(provider_down: bool = False, start_failed: bool = Fa
     return "NEEDS-PM: no reviewer verdict"
 
 
+class ReviewCommand(NamedTuple):
+    """Inputs for building a reviewer wrapper command line."""
+
+    reviewer: str
+    ident: str
+    effort: str
+    effort_given: bool
+    review_minutes: int
+    provider_flags: Sequence[str]
+    prompt: str
+
+
+def review_cmd_args(command: ReviewCommand) -> list[str]:
+    """Build the argv for launching a reviewer wrapper.
+
+    Args:
+        command: Reviewer command parameters (reviewer spec, task id, effort, minutes, flags, prompt).
+
+    Returns:
+        Argv list starting with the wrapper binary name and ending with ``command.prompt``.
+    """
+    reviewer = command.reviewer
+    review_id = f"{command.ident}-review"
+    minutes = str(command.review_minutes)
+    prompt = command.prompt
+    if reviewer == "deepseek":
+        argv = ["agent-deepseek", review_id, "--role", "review", "--effort", command.effort, "--minutes", minutes]
+        argv.extend(command.provider_flags)
+        argv.append(prompt)
+        return argv
+    if reviewer == "opencode":
+        return ["agent-opencode", review_id, "--role", "review", "--minutes", minutes, prompt]
+    if reviewer.startswith("opencode:"):
+        model = reviewer[len("opencode:") :]
+        return ["agent-opencode", review_id, "--model", model, "--role", "review", "--minutes", minutes, prompt]
+    if reviewer == "minimax":
+        return [
+            "agent-codex",
+            review_id,
+            "--provider",
+            "vercel",
+            "--sandbox",
+            "read-only",
+            "--role",
+            "review",
+            "--minutes",
+            minutes,
+            prompt,
+        ]
+    if reviewer.startswith("agy:"):
+        model = reviewer[len("agy:") :]
+        argv = ["agent-agy", review_id, "--model", model, "--role", "review", "--minutes", minutes]
+        if model.startswith("claude-"):
+            argv.append("--allow-claude")
+        argv.append(prompt)
+        return argv
+    if reviewer.startswith("claude:"):
+        model = reviewer[len("claude:") :]
+        return ["agent-claude", review_id, "--model", model, "--role", "review", "--minutes", minutes, prompt]
+    if reviewer.startswith("codex:"):
+        model = reviewer[len("codex:") :]
+        argv = [
+            "agent-codex",
+            review_id,
+            "--model",
+            model,
+            "--sandbox",
+            "read-only",
+            "--role",
+            "review",
+            "--minutes",
+            minutes,
+        ]
+        if command.effort_given:
+            argv.extend(["--effort", command.effort])
+        argv.extend(command.provider_flags)
+        argv.append(prompt)
+        return argv
+    raise ValueError(f"unsupported reviewer: {reviewer}")
+
+
+def review_resume_args(
+    reviewer: str,
+    ident: str,
+    resume_id: str,
+    provider_flags: Sequence[str],
+    prompt: str,
+) -> list[str]:
+    """Build the argv for resuming a reviewer that finished without a verdict.
+
+    Args:
+        reviewer: Normalized reviewer spec.
+        ident: Task identifier (without the ``-review`` suffix).
+        resume_id: Session identifier for deepseek, or ``last`` for other wrappers.
+        provider_flags: Provider CLI flags split into tokens (empty when none).
+        prompt: Verdict-request resume prompt.
+
+    Returns:
+        Argv list starting with the wrapper binary name and ending with ``prompt``.
+    """
+    review_id = f"{ident}-review"
+    if reviewer == "deepseek":
+        argv = ["agent-deepseek", review_id, "--resume", resume_id, "--minutes", "6"]
+        argv.extend(provider_flags)
+        argv.append(prompt)
+        return argv
+    if reviewer == "opencode" or reviewer.startswith("opencode:"):
+        return ["agent-opencode", review_id, "--resume", "last", "--minutes", "6", prompt]
+    if reviewer.startswith("claude:"):
+        return ["agent-claude", review_id, "--resume", "last", "--minutes", "6", prompt]
+    if reviewer.startswith("agy:"):
+        argv = ["agent-agy", review_id, "--resume", "last", "--minutes", "6"]
+        if reviewer[len("agy:") :].startswith("claude-"):
+            argv.append("--allow-claude")
+        argv.append(prompt)
+        return argv
+    if reviewer.startswith("codex:"):
+        argv = ["agent-codex", review_id, "--resume", "last", "--minutes", "6"]
+        argv.extend(provider_flags)
+        argv.append(prompt)
+        return argv
+    return ["agent-codex", review_id, "--resume", "last", "--minutes", "6", prompt]
+
+
 def _read(path: str) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -118,6 +234,56 @@ def _read(path: str) -> str:
     except OSError:
         # Missing or unreadable output has no marker, so the caller treats it as no output.
         return ""
+
+
+def _cmd_session(args: list[str]) -> int:
+    if len(args) != 2:
+        return 2
+    try:
+        offset = int(args[0])
+    except ValueError:
+        return 2
+    print(review_session(sys.stdin.buffer.read(), offset, args[1]))
+    return 0
+
+
+def _cmd_missing_error(args: list[str]) -> int:
+    """Handle the ``missing-error`` CLI subcommand."""
+    if args == ["provider"]:
+        message = missing_verdict_message(provider_down=True)
+    elif args == ["start"]:
+        message = missing_verdict_message(start_failed=True)
+    elif not args:
+        message = missing_verdict_message()
+    else:
+        return 2
+    print(message)
+    return 0
+
+
+def _cmd_review_args(args: list[str]) -> int:
+    """Handle the ``cmd-args`` CLI subcommand."""
+    if len(args) < 5:
+        return 2
+    try:
+        review_minutes = int(args[4])
+    except ValueError:
+        return 2
+    launch = ReviewCommand(args[0], args[1], args[2], args[3] == "1", review_minutes, args[5:], sys.stdin.read())
+    try:
+        built = review_cmd_args(launch)
+    except ValueError:
+        return 2
+    sys.stdout.buffer.write(b"\0".join(item.encode("utf-8") for item in built) + b"\0")
+    return 0
+
+
+def _cmd_resume_args(args: list[str]) -> int:
+    if len(args) < 3:
+        return 2
+    built = review_resume_args(args[0], args[1], args[2], args[3:], sys.stdin.read())
+    sys.stdout.buffer.write(b"\0".join(item.encode("utf-8") for item in built) + b"\0")
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -132,29 +298,18 @@ def main(argv: list[str]) -> int:
     if not argv:
         return 2
     command, args = argv[0], argv[1:]
-    if command == "session" and len(args) == 4:
-        try:
-            offset = int(args[2])
-        except ValueError:
-            return 2
-        print(review_session(args[0], args[1], offset, args[3]))
-        return 0
+    if command == "session":
+        return _cmd_session(args)
     if command == "start-failed" and len(args) == 1:
         return 0 if has_start_failure(_read(args[0])) else 1
     if command == "should-retry" and len(args) == 3:
-        failed = args[2] == "1"
-        return 0 if should_retry_start_failed(args[0], args[1], failed) else 1
-    if command == "missing-error" and len(args) <= 1:
-        if args == ["provider"]:
-            message = missing_verdict_message(provider_down=True)
-        elif args == ["start"]:
-            message = missing_verdict_message(start_failed=True)
-        elif not args:
-            message = missing_verdict_message()
-        else:
-            return 2
-        print(message)
-        return 0
+        return 0 if should_retry_start_failed(args[0], args[1], args[2] == "1") else 1
+    if command == "missing-error":
+        return _cmd_missing_error(args)
+    if command == "cmd-args":
+        return _cmd_review_args(args)
+    if command == "resume-args":
+        return _cmd_resume_args(args)
     return 2
 
 

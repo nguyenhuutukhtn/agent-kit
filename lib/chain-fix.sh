@@ -144,54 +144,34 @@ PYRES
 }
 
 
-# The route resumes the coder. A deepcode start/resume failure there gets exactly one retry, and a
-# final failure states the exit status and the reason instead of a bare "route failed".
-failed_marker() { # $1 = .out byte offset, $2 = .log byte offset, both recorded before the attempt
-    "$AGENT_KIT_PYTHON" - "$ROOT" "$ID" "$1" "$2" <<'PY'
-import os, sys
-root, ident = sys.argv[1], sys.argv[2]
-offsets = {'.out': int(sys.argv[3]), '.log': int(sys.argv[4])}
-found = ''
-# Each file is scanned only from its own offset, so a marker already present before the attempt (an
-# earlier chain run, or an earlier attempt) can never be read as this attempt's reason. A file that
-# shrank was replaced by this attempt, so all of it belongs to the attempt.
-for suffix in ('.out', '.log'):
-    path = os.path.join(root, 'build', 'logs', ident + suffix)
-    try:
-        with open(path, 'rb') as handle:
-            offset = offsets[suffix]
-            if os.fstat(handle.fileno()).st_size < offset:
-                offset = 0
-            data = handle.read(1024 * 1024)
-    except OSError:
-        continue
-    position = 0
-    for raw in data.splitlines(keepends=True):
-        start, end = position, position + len(raw)
-        position = end
-        # .out is rewritten rather than appended, so the offset can fall inside a fresh line; that line
-        # belongs to this attempt. A line ending exactly at the offset does not.
-        if not (start >= offset or start < offset < end):
-            continue
-        line = raw.decode('utf-8', 'replace')
-        if line.startswith('FAILED: '):
-            found = ' '.join(line[len('FAILED: '):].split())
-    if found:
-        break
-print(found[:160])
-PY
+# Extract any FAILED: marker written to .out or .log after the pre-attempt byte offsets.
+# Globals: ROOT (read), ID (read)
+# Arguments: $1 .out byte offset, $2 .log byte offset
+failed_marker() {
+    local out_offset=$1 log_offset=$2 out_path log_path out_size=0 log_size=0 out_length=0 log_length=0
+    out_path=$ROOT/build/logs/$ID.out
+    log_path=$ROOT/build/logs/$ID.log
+    # Compare against real file sizes so a >1 MiB offset never looks like a truncated file.
+    [[ -f $out_path ]] && out_size=$(wc -c < "$out_path" 2>/dev/null | tr -d ' ')
+    [[ -f $log_path ]] && log_size=$(wc -c < "$log_path" 2>/dev/null | tr -d ' ')
+    # Cap each read at 1 MiB so oversized logs stay bounded.
+    (( out_size > 1048576 )) && out_length=1048576 || out_length=$out_size
+    (( log_size > 1048576 )) && log_length=1048576 || log_length=$log_size
+    {
+        if [[ $out_length -gt 0 ]]; then head -c "$out_length" "$out_path" 2>/dev/null; fi
+        if [[ $log_length -gt 0 ]]; then head -c "$log_length" "$log_path" 2>/dev/null; fi
+    } | chain_py fix failed-marker "$out_length" "$out_offset" "$out_size" "$log_length" "$log_offset" "$log_size"
 }
 
+# Print the last non-blank line of route command output, normalized and capped.
+# Arguments: $1 path to captured route output file
 route_last_line() {
-    "$AGENT_KIT_PYTHON" - "$1" <<'PY'
-import sys
-try:
-    with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
-        lines = [' '.join(line.split()) for line in handle.read().splitlines() if line.strip()]
-except OSError:
-    lines = []
-print((lines[-1] if lines else 'no output')[:160])
-PY
+    local output_path=$1
+    if [[ -f $output_path ]]; then
+        chain_py fix route-last-line < "$output_path"
+    else
+        printf 'no output\n'
+    fi
 }
 
 log_size() { # $1 = file name under build/logs; a missing file is size 0
