@@ -1,123 +1,142 @@
 # agent-kit
 
-**A control plane for running a team of AI coding agents.** One PM agent plans the work, routes each task to the
-cheapest model likely to finish it, runs the code through verification and a review by a *different* model family,
-and records what every run cost and how good it was. That evidence decides the next routing choice.
+**A control plane for running a team of AI coding agents on real repositories.** One PM agent writes task briefs,
+routes each task to a model, runs the code through a fixed chain of verification and fresh-session review, and
+records what every run cost and whether it closed clean. For a developer or small team that wants several coding
+agents working on the same codebase with a written evidence trail; not a hosted service.
 
-<!-- Demo GIF goes here: PM launches a task -> worker tab opens -> cross-family review -> PR. -->
+<!-- DEMO-GIF: a PM launches a task, a worker tab opens, review sends a fix round, the PR opens. -->
 
-## Why
+## Metrics
 
-Coding agents are cheap to start and expensive to trust. Running several of them in practice raises four problems:
+All numbers below come from [docs/metrics.md](docs/metrics.md), recomputed from the
+[scorecard](docs/scorecard.jsonl) for records dated up to `2026-12-28` with the fixed cutoff command given there.
+The [token log](docs/token_log.md) is the per-task ledger behind the scorecard.
 
-- **Cost.** Subscriptions, pay-per-use APIs and token plans have different prices and quota windows. Picking a
-  model by habit wastes the cheap quota and burns the expensive one.
-- **Quality.** A model reviewing its own family's code tends to miss the same mistakes. Tests written by the same
-  worker can pass without checking anything.
-- **Safety.** A worker with shell access and network access can read credentials and send them out.
-- **Visibility.** Background agents fail silently, loop, or stop to ask a question nobody sees.
+| Metric | Value |
+| --- | --- |
+| Tasks closed | 182 |
+| Date range | 2026-11-10 to 2026-12-28 |
+| Worker runs | 768 |
+| Distinct model names | 15 (31 runs had no model name) |
+| Closed pass / fix | 146 (80.2%) / 36 (19.8%) |
+| Prompt tokens | 1,657,218,352 |
+| Cached share | 91.2% (1,511,386,083 cached tokens) |
+| Output tokens | 20,982,511 |
 
-agent-kit treats model choice as a measurement problem and the worker as untrusted code.
+The published PM state is the evidence for the loop: [scorecard](docs/scorecard.jsonl),
+[token log](docs/token_log.md), [task briefs](docs/tasks), [status](docs/STATUS.md) and
+[reports](docs/reports).
 
-## How it works
+## The loop
 
 ```mermaid
 flowchart LR
-    U[User / product owner] --> PM[PM agent<br/>Claude Code]
-    PM -->|self-contained brief| R[agent-route<br/>model registry]
-    R -->|cheapest fit by role,<br/>size, risk, quota| C[agent-chain]
-    subgraph C[agent-chain]
-        direction LR
-        W[Coder worker<br/>sandboxed] --> V[Verify<br/>brief checks]
-        V --> X[Cross-family<br/>review]
-        X -->|precise findings| F[One routed fix]
-    end
-    C -->|READY / NEEDS-PM| PM
-    PM -->|verdict| PR[GitHub PR /<br/>GitLab MR]
-    PM -->|agent-task close| S[(Scorecard<br/>cost + outcome)]
-    S --> R
+    B[Brief] --> R[Route]
+    R --> C[code]
+    C --> V[verify]
+    V --> T[test]
+    V --> RV[review]
+    RV -. quality.enabled .-> Q[quality]
+    T --> J[join]
+    RV --> J
+    Q --> J
+    J -->|precise BLOCK findings| F[fix]
+    F --> V
+    J -->|PASS| K[check]
+    K --> PR[pr]
+    J -->|FAIL or NEEDS-PM| VD[verdict]
+    PR --> VD
+    VD --> S[scorecard]
+    S --> L[routing and brief rules]
+    L --> B
 ```
 
-1. **Brief.** The PM writes a self-contained task brief with owned paths, acceptance checks and Verify commands.
-   A linter flags briefs that should be split before launch.
-2. **Route.** `agent-route pick --role coding --size M` reads the model registry (`share/models.toml`) and returns
-   the first model that fits the role, task size, risk level, remaining quota and cost class.
-3. **Chain.** `agent-chain` runs the coder, re-runs the brief's Verify commands, sends the diff to a reviewer from
-   another model family, and routes at most one round of precise findings back to the worker.
-4. **Verdict.** The PM reads the chain summary and the evidence, never the worker's report alone, and opens the PR.
-5. **Measure.** `agent-task close` records tokens, cache hit rate, wall time and outcome (pass or needed a fix) per
-   model. Routing order and per-model token caps are tuned from this record.
+The chain stages are the ones in [docs/chain.md](docs/chain.md): `code`, `verify`, `test`, `review`, optional
+`quality`, `join`, `check`, `pr`.
 
-## Highlights
+- **Brief and route.** The PM writes a self-contained brief with owned paths, checks and Verify commands, then
+  `agent-route pick` chooses a model from the registry in [share/models.toml](share/models.toml) by role, size,
+  risk, quota and cost class.
+- **Code and verify.** A worker edits the task worktree; `verify` reruns the brief's Verify commands. `test` runs a
+  separate tester for `Size: M`/`L` or `Risk: high` briefs and is skipped for simple `Size: S` tasks.
+- **Review and fix.** `review` runs in a fresh session that does not share the coder's context. A different model
+  family is required only for security, money, state and contract changes and for the wave-end `quality` review.
+  Precise `BLOCK` findings go back to the worker as a fix round; `chain.max_fix_rounds` sets the limit (default 1,
+  allowed 1-2, [docs/config.md](docs/config.md)). Quality is opt-in per repository and runs a fresh-session
+  reviewer.
+- **Verdict, scorecard, rules.** The PM reads the chain summary and the evidence, gives the verdict and opens the
+  PR or Draft MR. `agent-task close` records tokens and the pass/fix result in the scorecard; routing order and
+  brief rules are adjusted from that record.
 
-**Evaluation-driven routing**
-- Model registry with roles, families, cost classes, quota pools, effort and wall-clock caps per task size.
-- Cross-family review is enforced: the reviewer must come from a different model family than the coder.
-- Every run ends with one normalized `usage:` line (requests, prompt, cached, output, reasoning tokens) across
-  all providers, so cost and quality are comparable between models.
-- Used on its own development: 110 tasks scored across 14 models, each with cost, outcome and lessons for the
-  next brief.
+## Quickstart (5 minutes)
 
-**Workers as untrusted code**
-- Writing workers run in a shared filesystem jail (it does not isolate the network; loopback sockets work for tests). `agent-codex` uses Codex's native sandbox with no network by default; a repo can opt a mode in via `sandbox.loopback_modes`, which gives that mode full network including outbound (not loopback-only).
-- Network checks (for example a browser test) must be approved by the PM first. Approval snapshots every pinned
-  file with a SHA-256 manifest; the worker can only run the snapshot, in a scrubbed environment.
-- PM-side tools refuse symlinks and hardlinks planted in log directories; logs are redacted before display.
-- Wall-clock caps, loop watchdog and orphan-process cleanup for every run.
+Requirements: bash 3.2 or newer, git, `uv`, and Python 3.11 or newer (`install.sh` builds an isolated release
+venv with `uv`, and asks `uv` for Python 3.11+ when the system Python is older). `gh` or `glab` is needed only to
+open PRs/MRs. Real workers need an installed agent CLI (Codex, DeepSeek/DeepCode, Claude Code, Antigravity/Gemini,
+OpenCode, Qwen or GLM) and its credentials or quota; the fake run below needs none. See
+[docs/install.md](docs/install.md).
 
-**Live supervision**
-- A VS Code / Cursor panel opens for each run and streams the worker's session.
-- Two-way callback channel: a worker asks with `agent-ask`, the PM answers or corrects it mid-run with
-  `agent-tell`, and a stopped run resumes with its session intact.
-- A 3D "office" view and a mobile plugin show running agents, quota and pending questions.
-
-**Delivery**
-- Task branches, worktrees, GitHub PRs and GitLab Draft MRs, including one task that spans several repositories.
-- CI failures are summarized and routed back to the worker once before the PM steps in.
-
-**Engineering**
-- Bash 3.2 compatible (stock macOS) and Linux; Python 3 and plain JavaScript, no framework.
-- 50+ test suites using real recorded agent sessions as fixtures; the PM mutation-checks worker-written tests.
-
-## Supported agents
-
-| Launcher | Agent | Typical use |
-| --- | --- | --- |
-| `agent-codex` | OpenAI Codex CLI | coding, review |
-| `agent-deepseek` | DeepSeek (DeepCode CLI) | economical coding, cross-model review |
-| `agent-agy` | Google Antigravity CLI (Gemini) | small coding tasks, docs review |
-| `agent-claude` | Claude Code | review, coding |
-| `agent-qwen`, `agent-glm`, `agent-opencode` | Qwen, GLM, OpenCode | content work, auxiliary review |
-
-Any OpenAI-compatible endpoint can be added as a provider profile; its key reaches the worker through the
-environment only, never through argv or logs.
-
-## Quick start
-
-Requirements: bash, git, Python 3, and at least one of the agent CLIs above. `gh` or `glab` for PRs.
-
-```bash
-bash install.sh              # CLIs to ~/.local/bin, editor extension, PM skills
-cd your-repo && agent-kit init
-agent-fake DEMO-1            # 15-second fake worker, no quota: watch the panel open
-agent-route pick --role coding --size S
+```sh
+cd agent-kit                  # a clone of this repository
+bash install.sh               # immutable release under $AGENT_KIT_HOME, wrappers in ~/.local/bin
+export PATH="$HOME/.local/bin:$PATH"
+cd /path/to/your-repo         # any git repository
+agent-kit init                # adds the callback block to AGENTS.md and build/logs/ to .gitignore
+agent-fake DEMO-1             # ~15 s fake worker run, no model quota or account
+agent-status DEMO-1           # prints the finished run record
 ```
 
-Then start a Claude Code session in the repository and ask it to act as PM.
+The installer also links the PM skills and copies the VS Code/Cursor extension, so in an open editor window the
+fake run opens its panel; the terminal shows the run ID, log path and exit status either way.
 
-## Documentation
+## Safety model
 
-- [Command reference](docs/commands.md)
-- [Repository configuration](docs/config.md)
-- [PM process](skill/pm-core/SKILL.md) and [worker orchestration](skill/agent-orchestration/SKILL.md)
-- [Model scorecard](skill/pm-core/models.md): per-task evidence behind the routing order
+Statements here are backed by [docs/config.md](docs/config.md).
 
-## Tests
+- **Shared filesystem jail.** Writing workers that request it use a bubblewrap jail: Codex writing workers without
+  cache flags, DeepSeek/GLM, Qwen, agy file-token accounts, opencode review shells and jailed Claude/codex runs.
+  The jail keeps Git metadata and host toolchains read-only; the worker can read the run registry but write only
+  its own temporary run directory.
+- **Network stays open in the shared jail.** The bwrap jails do not unshare the network, so agy, opencode,
+  DeepSeek, Qwen, GLM and jailed Claude/codex runs share the host network and outbound is open. Loopback sockets
+  work for tests; this is not a network sandbox.
+- **Codex native sandbox.** Codex writing workers use the shared jail with full access when available and fall
+  back to the native workspace-write sandbox; read-only and cache-flag runs use the native sandbox, which blocks
+  network access by default. A repository can opt a cache mode in via `sandbox.loopback_modes`; that opens full
+  network including outbound, not loopback-only.
+- **What is not jailed.** Unjailed `agent-agy` runs get no `agy --sandbox`; they rely on the command allow-list
+  and can write anywhere the user can. `agent-claude` review is read-only git and `agent-ask`; `agent-claude` coding
+  uses the jail when available and falls back to Claude Code's own sandbox otherwise (including off Linux;
+  loopback there is not verified). OpenCode edit/webfetch are denied and its review shell fails closed if the jail
+  cannot start.
+- **Network checks.** A worker cannot open a browser or run a network check on its own. The PM approves a declared
+  `sandbox.net_checks` command; approval snapshots every pinned file with a SHA-256 manifest and the worker can
+  only ask `agent-netcheck` to run that snapshot in a scrubbed environment. Approved code can still read absolute
+  paths the user can read, so the PM reviews pinned files and residual risks.
+- **Log and state handling.** PM-side state and log writes use no-follow descriptors, so planted symlinks and
+  hardlinks in log directories are refused; worker secrets reach the worker through the environment, never argv
+  or logs.
 
-```bash
-bash test/all.sh             # AGENT_TEST_JOBS=N to change parallelism (default 2)
-```
+## Limits and roadmap
 
-## Status
+Current limits:
 
-Personal project, used daily to build itself and other repositories. Interfaces may change.
+- Single-user tool: one PM session on a local checkout and local run registry; no hosted service or multi-user
+  isolation.
+- Interfaces may change: CLI flags, configuration keys and record layouts are not yet a stable public API.
+- Tested hosts are Linux and stock macOS (bash 3.2); Windows is not supported.
+- Third-party agent CLIs, their flags and their quota windows change often, so provider adapters need upkeep.
+- The sandbox limits filesystem writes, not network access; unjailed `agent-agy` runs can write anywhere the user
+  can, and the metrics are observational with no control group.
+
+Roadmap, by outcome:
+
+- A faster full test gate: slow end-to-end suites are replaced by unit tests that cover the same scenarios, with a
+  few smoke runs kept per flow.
+- Per-model concurrency limits stop parallel chains from oversubscribing a quota pool.
+- Branch naming becomes configurable per repository for ticket and feature conventions.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
