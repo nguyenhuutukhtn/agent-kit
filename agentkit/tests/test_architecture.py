@@ -187,16 +187,28 @@ class TestFixtures(unittest.TestCase):
         self.assertIn("bin/agent-x::f = 121", fails[0])
 
     def test_new_heredoc_fails(self):
-        _write(self.root, "bin/agent-x", "#!/bin/bash\npython3 - <<'PY'\nprint(1)\nPY\n")
+        _write(
+            self.root,
+            "bin/agent-x",
+            "#!/bin/bash\n\"$AGENT_KIT_PYTHON\" - <<'PY'\nprint(1)\nPY\ncat <<EOF\nhi\nEOF\n",
+        )
         base = _base()
         base["heredocs"] = {"bin/agent-x": 1}
         self.assertEqual(_run(self.root, base)[0], [])
-        _write(self.root, "bin/agent-x", "#!/bin/bash\npython3 - <<'PY'\nprint(1)\nPY\npython3 <<EOF\nEOF\n")
+        _write(
+            self.root,
+            "bin/agent-x",
+            "#!/bin/bash\n\"$AGENT_KIT_PYTHON\" - <<'PY'\nprint(1)\nPY\npython3 - <<-EOF\nEOF\ncat <<EOF\nhi\nEOF\n",
+        )
         fails, _ = _run(self.root, base)
         self.assertIn("bin/agent-x = 2, limit 0, baseline 1", fails[0])
 
     def test_new_heredoc_absent_from_baseline_fails(self):
-        _write(self.root, "bin/agent-x", "#!/bin/bash\npython3 - <<'PY'\nprint(1)\nPY\n")
+        _write(
+            self.root,
+            "bin/agent-x",
+            "#!/bin/bash\n\"$AGENT_KIT_PYTHON\" - <<'PY'\nprint(1)\nPY\ncat <<EOF\nhi\nEOF\n",
+        )
         fails, _ = _run(self.root, _base())
         self.assertEqual(len(fails), 1)
         self.assertIn("heredocs: bin/agent-x = 1, limit 0, baseline none (new offender)", fails[0])
