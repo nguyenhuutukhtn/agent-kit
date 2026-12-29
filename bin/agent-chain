@@ -278,6 +278,7 @@ if [[ $RERUN == 1 ]]; then
         RERUN_BRIEF_SNAPSHOT=1
         RERUN_BRIEF_NOTE='brief: re-snapshot (changed since launch)'
     elif [[ $BRIEF_STATE == unchanged || -f $SNAPSHOT_BRIEF ]]; then
+        [[ $BRIEF_STATE == unchanged ]] || echo "agent-chain: warning: cannot re-read brief $BRIEF; using the launch snapshot" >&2
         BRIEF=$SNAPSHOT_BRIEF
     fi
 fi
