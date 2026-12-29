@@ -41,6 +41,7 @@ from agentkit.chain.state import (
     record_lock,
     record_pr,
     reset_from,
+    start_pr,
     set_pool_wait,
     tree_hash,
     read_pipeline,
@@ -50,6 +51,7 @@ from agentkit.chain.state import (
     write_check_cache,
 )
 from agentkit.chain.tester_smoke import tester_smoke
+from agentkit.chain import timings
 from agentkit.routing.select import coder_family, pick_stage_route
 from agentkit.shared.deps import resolve_coder_model_key
 from agentkit.shared import deps
@@ -65,12 +67,83 @@ def _cmd_init(argv: list[str]) -> int:
     return 0
 
 
+def _stage_status(record: dict[str, Any] | None, name: str) -> str | None:
+    """Return one stage's status from a pipeline record."""
+    if record is None:
+        return None
+    for item in cast(list[Any], record.get("stages") or []):
+        if isinstance(item, dict) and cast(dict[str, Any], item).get("name") == name:
+            value = cast(dict[str, Any], item).get("status")
+            return str(value) if value is not None else None
+    return None
+
+
+def _record_stage_timing(
+    ident: str,
+    stage_name: str,
+    kwargs: dict[str, Any],
+    after: dict[str, Any],
+    before: dict[str, Any] | None = None,
+) -> None:
+    """Append one timing row for a terminal stage update.
+
+    Args:
+        ident: Task identifier.
+        stage_name: Updated stage name.
+        kwargs: Stage update keyword arguments including status.
+        after: Pipeline record after the update.
+        before: Pipeline record before the update, used to skip rerun-only rows.
+    """
+    status = str(kwargs.get("status") or "")
+    terminal = ("pass", "fail", "skipped", "pm-fixed")
+    if status not in terminal and (status != "held" or kwargs.get("ended") in (None, "MISSING")):
+        return
+    edge = str(kwargs.get("edge") or "")
+    if stage_name == "code" and edge in ("rebase-resolved", "rebase-conflict", "rebase-blocked", "gate-rerun"):
+        return
+    if stage_name == "code" and edge == "acceptance-gate" and _stage_status(before, "code") in (
+        "pass",
+        "pm-fixed",
+        "fail",
+        "skipped",
+    ):
+        return
+    stage: dict[str, Any] = {}
+    for item in cast(list[Any], after.get("stages") or []):
+        if isinstance(item, dict) and cast(dict[str, Any], item).get("name") == stage_name:
+            stage = cast(dict[str, Any], item)
+            break
+    display = stage_name
+    note = edge
+    if status == "skipped":
+        note = edge or "skipped"
+    if stage_name == "code":
+        raw_rounds = after.get("fix_rounds")
+        fix_rounds = int(raw_rounds) if isinstance(raw_rounds, int) else 0
+        fix_edge = edge.startswith("fix-") or edge in ("tester-fail", "route-failed", "fix-failed")
+        if fix_edge or (fix_rounds > 0 and edge not in ("pass", "not-in-stages", "pm-commits")):
+            display = "fix"
+            note = (f"round {fix_rounds} " if fix_rounds else "") + (edge or "fix")
+    if status == "skipped" or edge == "check-reuse":
+        row = timings.make_row(display, note="reused" if edge == "check-reuse" else note, seconds=0.0)
+        timings.append_timing(ident, row)
+        return
+    started: object = stage.get("started")
+    ended: object = stage.get("ended")
+    if not started:
+        started = ended
+    if not ended:
+        ended = timings.now_iso()
+    timings.append_timing(ident, timings.make_row(display, start=started, end=ended, note=note))
+
+
 def _cmd_stage(argv: list[str]) -> int:
+    """Update one pipeline stage and record its timing row."""
     # stage ID STAGE STATUS [--agent A] [--model M] [--account ACC] [--started now|null|V]
     #   [--ended now|null|V] [--inc-attempt] [--edge E] [--question Q] [--state S]
     #   [--fix-rounds N] [--tree T]
     ident, stage_name, status = argv[1], argv[2], argv[3]
-    kwargs: dict = {"status": status}
+    kwargs: dict[str, Any] = {"status": status}
     i = 4
     while i < len(argv):
         flag = argv[i]
@@ -84,7 +157,9 @@ def _cmd_stage(argv: list[str]) -> int:
             i += 2
         else:
             return 2
-    update_stage(ident, stage_name, **kwargs)
+    before = read_pipeline(ident)
+    updated = update_stage(ident, stage_name, **kwargs)
+    _record_stage_timing(ident, stage_name, kwargs, updated, before)
     return 0
 
 
@@ -99,6 +174,59 @@ def _cmd_top(argv: list[str]) -> int:
         kwargs[key] = None if val == "__NULL__" else val
         i += 2
     update_top(ident, **kwargs)
+    return 0
+
+
+def _cmd_timing_add(argv: list[str]) -> int:
+    """Append an explicit timing row, optionally zero-second for skipped stages."""
+    ident, stage = argv[1], argv[2]
+    start: str | None = None
+    end: str | None = None
+    note = ""
+    zero = False
+    i = 3
+    while i < len(argv):
+        flag = argv[i]
+        if flag == "--zero":
+            zero = True
+            i += 1
+        elif flag in ("--start", "--end", "--note") and i + 1 < len(argv):
+            value = argv[i + 1] or None
+            if flag == "--start":
+                start = value
+            elif flag == "--end":
+                end = value
+            else:
+                note = argv[i + 1]
+            i += 2
+        else:
+            return 2
+    row = timings.make_row(
+        stage,
+        start=None if zero else start,
+        end=None if zero else end,
+        note=note,
+        seconds=0.0 if zero else None,
+    )
+    timings.append_timing(ident, row)
+    return 0
+
+
+def _cmd_timing_now(_argv: list[str]) -> int:
+    print(timings.now_iso())
+    return 0
+
+
+def _cmd_timing_table(argv: list[str]) -> int:
+    ident = argv[1]
+    end = argv[3] if len(argv) > 3 and argv[2] == "--end" else None
+    print(timings.render_report(ident, end=end), end="")
+    return 0
+
+
+def _cmd_pr_start(argv: list[str]) -> int:
+    # pr-start ID  (records the pr stage start when agent-task pr begins)
+    start_pr(argv[1])
     return 0
 
 
@@ -542,6 +670,10 @@ _HANDLERS = {
     "init": _cmd_init,
     "stage": _cmd_stage,
     "top": _cmd_top,
+    "timing-add": _cmd_timing_add,
+    "timing-now": _cmd_timing_now,
+    "timing-table": _cmd_timing_table,
+    "pr-start": _cmd_pr_start,
     "pr-result": _cmd_pr_result,
     "pool-wait": _cmd_pool_wait,
     "reset-from": _cmd_reset_from,

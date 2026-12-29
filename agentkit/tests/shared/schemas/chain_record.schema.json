@@ -45,7 +45,8 @@
     "root": {"title":"Root","type":"string"},
     "roots": {"items":{"type":"string"},"title":"Roots","type":"array"},
     "started": {"title":"Started","type":"string"},
-    "state": {"title":"State","type":"string"}
+    "state": {"title":"State","type":"string"},
+    "timings": {"anyOf":[{"items":{},"type":"array"},{"type":"null"}],"default":null,"title":"Timings"}
   },
   "required": ["id","repo","root","roots","logs_root","pid","pid_start","pool","owns","owns_raw","brief","started","state","phase"],
   "title": "ChainRecord",

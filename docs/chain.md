@@ -51,6 +51,7 @@ Every transition atomically writes `<registry>/chains/<ID>.pipeline.json` (where
 - Pool queue wait: `status: "pending"` with `edge: "pool-wait"`.
 - Atomic persistence: each update writes to a sibling temporary file under a per-ID lock and swaps it with `os.replace`, so concurrent readers always observe valid JSON.
 - Existing artifacts (`build/logs/<ID>.chain.md`, `<registry>/chains/<ID>.json`) remain unchanged. `--wait` exit codes: `0` READY, `2` usage error, `3` timeout (`--minutes`), `4` question, `5` review over target, `6` NEEDS-PM, `7` unknown ID (`no such chain <ID>` on stderr after the registration grace `AGENT_CHAIN_WAIT_REGISTER_SECONDS`). Detached checks (`agent-task check <ID> --detach [--pr]`, record `<runs>/checks/<ID>.json` with state running|pass|fail|died) are also watched by `--wait <ID>` and `--wait --all` (a check that was running or finished in the last 30s, or starts later); a check wakes the wait with exit `0` pass, `8` fail, `9` died (a running record with a dead pid), printing `<ID> check <state>`, `log: <path>` and `pr: <url>` when `--pr` opened one. The "no waiter" reminder counts only chains changed in the last 24 h.
+- Stage timings: `<registry>/chains/<ID>.json` carries an additive `timings` list of `{stage, start, end, seconds, note}` rows; skipped and reused stages are recorded with `0` seconds, and reruns or reviewer replacements append rows without dropping earlier ones. `build/logs/<ID>.chain.md` ends with a `## Timings` table (`| stage | start | end | seconds | note |`) and a total wall-time line.
 - `agent-chain --wait --all [--new]` watches every non-terminal chain of the current repo, including chains launched after it started, and wakes on the first state change (READY, NEEDS-PM, question, review over target), printing one line per chain. Only chains started or changed within the 30s before the wait began (or after) are watched; older READY/NEEDS-PM records are left to the Stop hook. Unlike multi-ID `--wait` (0 only when all are READY), `--all` exits 0 as soon as any watched chain is READY, to wake the PM on the first finished chain; other states keep their usual exit codes, and no chains to watch exits 2. After every launch and every wake, run `agent-chain --wait --all --new` in the background. The `Stop` hook `claude-pm-wait.sh` reminds the PM of running or NEEDS-PM/HELD chains while no `agent-chain --wait` is alive for the repo (never blocks).
 
 ## HELD (Worker Questions)
@@ -191,6 +192,21 @@ on `Size: M`/`L` or `Risk: high` briefs. `agent-brief lint` warns (`warn: Consum
 - `check` runs `agent-task check <ID>`, which records a pass keyed by repo + base merge-base + the content the tree would commit (see `repo.check` in `docs/config.md`). Coder changes are uncommitted at this point, so the record matches once exactly that tree is committed: the PM's manual `agent-task check` and `agent-task pr` then print `check reused (<HEAD short>, <date>)` instead of rerunning. A rerun of `check` on a clean HEAD reuses the same record (edge `check-reuse`). A failed single-repo `agent-task check` (manual or `--force`; workspace checks do not record) also deletes `<ID>.check.json`, so the chain cache cannot return an older pass. Workspace check and pr never record or reuse.
 - Check scope rules: (1) a failing test file listed in `repo.known_reds` is printed `KNOWN-RED <path>` and does not fail check only when the `test` step (`STEP test FAIL`) is the only failing step and every failure is a listed `FAIL <path>`; any other failing step, a killed/timed-out check or an unlisted red fails. (2) A brief with `Parent:` (`-fix`/`-part`) runs check with `AGENT_TASK_BASE` = the merge-base with the parent task branch (its HEAD before the sub-task), so changed-test selection covers only the sub-task diff; `agent-task check <ID> --full` (run before `agent-task pr`) keeps the `origin/<Base>` merge-base, and a passing record on the same tree counts. (3) For `Parent:` sub-tasks the check stage is scoped, so `agent-task check <ID> --full` must pass before `agent-task pr` (`pr` refuses otherwise). (4) A passing Verify line equal to `repo.typecheck` on the current tree makes check print `typecheck ok (reused)`.
 - A rerun on the same uncommitted tree uses `<registry>/chains/<ID>.check.json`: a pass for the same repo, tree hash and HEAD(s) is reused with `edge: "check-reuse"` and the same `check reused (...)` line; a failed result, a new commit or any tree change reruns `agent-task check <ID>`.
+
+## Stage Timings & Summary
+
+Every chain stage records its start and end time in the chain record (`<registry>/chains/<ID>.json`, field `timings`):
+`code`, `rebase`, `gate`, `verify` (including reruns), `test`, `review`, `quality`, `fix` rounds, `join`, `check` and
+`pr`, whose start is recorded when `agent-task pr` begins and whose row refreshes the report table when it finishes.
+Skipped or reused stages (for example `check` cache reuse) are stored with `0` seconds and a note; reruns and
+`--replace-reviewer` append rows and never drop earlier rows. `build/logs/<ID>.chain.md` renders them as a `##
+Timings` table (`| stage | start | end | seconds | note |`) followed by a total wall-time line.
+
+`agent-chain --timings [--since <hours>] [--json]` prints one row per chain started in the window (default 24 hours)
+with seconds per stage group (`code`, `verify`, `review`, `fix`, `test/quality`, `check`, `other`, `total`), then a
+`median` row. Chains without timing rows are listed with `-` values and do not error. Group mapping: `rebase`, `gate`,
+`join` and `pr` count as `other`; `test` and `quality` share `test/quality`, and fix rounds count as `fix`. `--json`
+outputs the same rows and median as JSON (`rows` and `median`, with `chain` plus the same column keys).
 
 ## Rerun & Crash Recovery
 
