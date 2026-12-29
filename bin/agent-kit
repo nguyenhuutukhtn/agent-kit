@@ -150,6 +150,8 @@ if [[ "${1:-}" == "orient" ]]; then
         now=$(awk '/^## Now[[:space:]]*$/ {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' "$pm_dir/STATUS.md" 2>/dev/null) && printf '%s\n' "$now" || echo 'unavailable: Now section'
     else echo 'unavailable: STATUS.md'; fi
     agentkit_module "$KIT_ROOT" agentkit.drift orient 2>/dev/null || true
+    orient_runs=$(agentkit_module "$KIT_ROOT" agentkit.snapshot.orient_runs 2>/dev/null) || orient_runs=
+    [[ -z $orient_runs ]] || printf '%s\n' "$orient_runs"
     printf '== git ==\n'
     if [[ $("$AGENT_KIT_PYTHON" "$LIB/config.py" --root --mode 2>/dev/null) == workspace ]]; then
         if ws_root=$("$AGENT_KIT_PYTHON" "$LIB/config.py" --root 2>/dev/null) && ws_repos=$("$AGENT_KIT_PYTHON" "$LIB/config.py" --workspace-repos 2>/dev/null); then

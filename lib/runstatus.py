@@ -109,6 +109,183 @@ def line(record):
     return result
 
 
+SESSION_LOGS = ("claude", "codex", "agy", "opencode")
+SESSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _log_path(record):
+    """Log path from the record, or the conventional build/logs path, or empty."""
+    log = record.get("log")
+    cwd, ident = record.get("cwd"), record.get("id")
+    if isinstance(log, str) and log:
+        if not os.path.isabs(log) and isinstance(cwd, str) and cwd:
+            return os.path.join(cwd, log)
+        return log
+    if isinstance(cwd, str) and cwd and isinstance(ident, str) and ID_RE.match(ident):
+        return os.path.join(cwd, "build", "logs", ident + ".log")
+    return ""
+
+
+def _log_stat(record):
+    """Regular-file stat of the run log, refusing symlinks and non-files."""
+    path = _log_path(record)
+    if not path:
+        return None
+    try:
+        metadata = os.lstat(path)
+    except OSError:
+        return None
+    return metadata if stat.S_ISREG(metadata.st_mode) else None
+
+
+def _read_log(record):
+    """Regular run log text (up to 4 MiB), or empty on any read error."""
+    metadata = _log_stat(record)
+    if metadata is None:
+        return ""
+    try:
+        descriptor = os.open(_log_path(record), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as handle:
+            data = handle.read(4 * 1024 * 1024)
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+def _valid_session(value):
+    return value if isinstance(value, str) and SESSION_RE.match(value) else ""
+
+
+def _json_event(line):
+    try:
+        raw = json.loads(line)
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _log_session(tool, text):
+    """Session id in a worker log for the known stream-json forms."""
+    last = ""
+    for line in text.splitlines():
+        if line.lstrip().startswith("--- agent-run resume "):
+            last = ""
+            continue
+        event = _json_event(line)
+        if event is None:
+            continue
+        if tool == "claude":
+            kind = event.get("type")
+            if kind == "result" or (kind == "system" and event.get("subtype") == "init"):
+                last = _valid_session(event.get("session_id")) or last
+        elif tool == "codex":
+            if event.get("type") == "thread.started":
+                last = _valid_session(event.get("thread_id")) or last
+        elif tool == "agy":
+            result = event.get("result")
+            step = event.get("step_update")
+            cid = result.get("conversation_id") if isinstance(result, dict) else None
+            if cid is None:
+                cid = event.get("conversation_id")
+            if cid is None and isinstance(step, dict):
+                cid = step.get("conversation_id")
+            last = _valid_session(cid) or last
+        elif tool == "opencode":
+            last = _valid_session(event.get("sessionID")) or last
+    return last
+
+
+def session_details(record):
+    """Tool name and session id for a resume line when the tool has a known form.
+
+    Args:
+        record: run record dictionary.
+
+    Returns:
+        Tuple of (tool, session id); both empty when the tool or id is unknown.
+    """
+    tool = record.get("agent")
+    if not isinstance(tool, str) or not tool:
+        launcher = record.get("launcher")
+        tool = launcher[6:] if isinstance(launcher, str) and launcher.startswith("agent-") else ""
+    if tool not in SESSION_LOGS:
+        return "", ""
+    for key in ("session_id", "sessionId", "session"):
+        session = _valid_session(record.get(key))
+        if session:
+            return tool, session
+    session = _log_session(tool, _read_log(record))
+    return (tool, session) if session else ("", "")
+
+
+def log_idle_seconds(record, now=None):
+    """Seconds since the run log was last modified, or None when unknown.
+
+    Args:
+        record: run record dictionary.
+        now: current Unix time; None reads the clock.
+
+    Returns:
+        Non-negative elapsed seconds, or None when no log or record timestamp exists.
+    """
+    metadata = _log_stat(record)
+    mtime = metadata.st_mtime if metadata is not None else None
+    if mtime is None:
+        ident = record.get("id")
+        if isinstance(ident, str) and ID_RE.match(ident):
+            try:
+                mtime = os.stat(os.path.join(_runs_dir(), ident + ".run.json")).st_mtime
+            except OSError:
+                mtime = None
+    if mtime is None:
+        return None
+    return max(0.0, (time.time() if now is None else now) - mtime)
+
+
+def dead_lines(record):
+    """agent-wait lines for a dead run with no result, plus its resume command when known.
+
+    Args:
+        record: run record dictionary.
+
+    Returns:
+        One or two output lines (the dead line and an optional resume line).
+    """
+    ident = record.get("id")
+    metadata = _log_stat(record)
+    mtime = metadata.st_mtime if metadata is not None else None
+    if mtime is None:
+        seconds = log_idle_seconds(record)
+        mtime = time.time() - seconds if seconds is not None else None
+    stamp = time.strftime("%H:%M", time.localtime(mtime)) if mtime is not None else "--:--"
+    lines = ["%s dead (no result, log idle since %s)" % (ident, stamp)]
+    tool, session = session_details(record)
+    if tool and session:
+        lines.append("resume: agent-%s %s --resume %s" % (tool, ident, session))
+    return lines
+
+
+def wait_state(record):
+    """agent-wait terminal state: derive() plus stale when the recorded pids are gone.
+
+    Args:
+        record: run record dictionary.
+
+    Returns:
+        Derived state string, with dead recorded pids reported as stale.
+    """
+    state = derive(record)
+    if state == "running" and record.get("status") == "running":
+        runner = record.get("runner")
+        try:
+            runner = int(float(runner)) if not isinstance(runner, bool) and runner is not None else 0
+        except (TypeError, ValueError, OverflowError):
+            runner = 0
+        if not _pid_alive(record.get("holder")) and runner <= 0 and not _pid_alive(record.get("pid")):
+            return "stale"
+    return state
+
+
 def read_record(run_id):
     if not ID_RE.match(run_id):
         return None

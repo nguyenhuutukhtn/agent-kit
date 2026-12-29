@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,37 @@ class SharedProcsTest(unittest.TestCase):
         with mock.patch.object(procs.psutil, "Process") as process:
             process.return_value.cwd.side_effect = psutil.AccessDenied(123)
             self.assertIsNone(procs.cwd(123))
+
+    def test_signal_tree_signals_root_before_child(self) -> None:
+        marker = os.path.join(self.tmp.name, "finished")
+        script = os.path.join(self.tmp.name, "worker.sh")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write('sleep 30\nprintf finished > "$1"\nexit 0\n')
+        root = subprocess.Popen(
+            ["/bin/sh", script, marker],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.addCleanup(self._stop, root)
+        self.addCleanup(procs.terminate_tree, root.pid, grace=0.5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not procs.tree(root.pid):
+            time.sleep(0.01)
+        children = [(pid, procs.identity(pid)) for pid in procs.tree(root.pid)]
+        self.assertTrue(children, "worker did not start its sleep child")
+        self.assertTrue(procs.signal_tree(root.pid))
+        self.assertEqual(root.wait(timeout=5), -signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and any(
+            expected is not None and procs.is_alive(pid, expected[1]) for pid, expected in children
+        ):
+            time.sleep(0.01)
+        for pid, expected in children:
+            assert expected is not None
+            self.assertFalse(procs.is_alive(pid, expected[1]))
+        self.assertFalse(os.path.exists(marker))
 
     def test_children_tree_and_terminate_tree(self) -> None:
         """children/tree expose descendants; terminate_tree removes a grandchild too."""

@@ -81,6 +81,10 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 
 Codex writing workers without cache flags, DeepSeek/GLM, Qwen, and agy writing workers on file-token accounts request the shared jail. Jailed agy runs have full permissions; the default keyring account and other unjailed agy runs use the allow-list. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
 
+Worker launchers detach into a new session by default, so the worker keeps running and writes its final record
+after the calling shell or PM session ends. Pass `--attached` or set `AGENT_RUN_ATTACHED=1` to keep the worker in
+the caller's foreground session; `run.json` records the boolean `attached` field for every launcher run.
+
 
 Claude hooks installed by `agent-kit install-hooks` support these guard settings:
 

@@ -9,3 +9,8 @@ usage: agent-wait <ID>... [--minutes N]
 $ agent-wait unknown flag
 exit 2
 usage: agent-wait <ID>... [--minutes N]
+
+$ agent-wait dead run
+exit 1
+DEAD dead (no result, log idle since <HH:MM>)
+resume: agent-claude DEAD --resume contract-session

@@ -263,7 +263,7 @@ else:
         finally:
             if p.poll() is None: p.kill(); p.wait()
         reset()
-        p=launch('KILL', {})
+        p=launch('KILL', {}, ('--attached',))
         try:
             until(lambda:(base/'started1').exists() and (runs/'KILL.run.json').exists())
             p.kill(); p.wait()

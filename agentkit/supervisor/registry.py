@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass
 from typing import Protocol, cast
 
-_EXTRA_TYPES: dict[str, type] = {"account": str, "edit_only": bool, "pnpm": bool, "preset": str}
+_EXTRA_TYPES: dict[str, type] = {"account": str, "attached": bool, "edit_only": bool, "pnpm": bool, "preset": str}
 
 
 def record_extra_fragment(value: str) -> str:

@@ -9,11 +9,13 @@ Exit codes: 2 usage / bad flag, 3 not in agents.allowed or a build/logs write fa
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Callable, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from agentkit.ports.worker import CAPTURE, DEVNULL
 from agentkit.shared.run_record import RunRecord
@@ -42,6 +44,31 @@ _FOOTER = (
 def footer(run_id):
     """Callback-channel text appended to every worker prompt."""
     return _FOOTER.format(id=run_id)
+
+
+def record_extra(env: Mapping[str, str], extra: Mapping[str, object] | None = None) -> str:
+    """AGENT_RUN_RECORD_EXTRA JSON with the attached flag merged into adapter fields.
+
+    Args:
+        env: worker environment mapping; AGENT_RUN_ATTACHED=1 marks attached mode.
+        extra: adapter-specific mapping to merge over any existing record extra.
+
+    Returns:
+        JSON object text for AGENT_RUN_RECORD_EXTRA.
+    """
+    mapping: dict[str, Any] = {}
+    raw = env.get("AGENT_RUN_RECORD_EXTRA")
+    if raw:
+        try:
+            existing: object = json.loads(raw)
+        except ValueError:
+            existing = None
+        if isinstance(existing, dict):
+            mapping.update(cast("dict[str, Any]", existing))
+    if extra:
+        mapping.update(extra)
+    mapping["attached"] = env.get("AGENT_RUN_ATTACHED") == "1"
+    return json.dumps(mapping, ensure_ascii=True, separators=(",", ":"))
 
 
 def last_session(log_text):
@@ -118,8 +145,8 @@ class Row:
     """One registry row: an adapter class plus the values that make it this worker."""
     adapter: type
     agent: str
-    env: tuple = ()           # (name, value) exported before anything runs
-    preset: tuple = ()        # args inserted after <ID>
+    env: tuple[tuple[str, str], ...] = ()  # (name, value) exported before anything runs
+    preset: tuple[str, ...] = ()            # args inserted after <ID>
     gate_first: bool = False  # root + agents.allowed before parsing the flags
     relaunch: Optional[str] = None  # command a failover attempt re-runs (default: the wrapper itself)
 
@@ -184,7 +211,15 @@ class WorkerProvider:
             self.finished()
 
     def _main(self, args):
-        self.env.update(dict(self.row.env))
+        """Run the fixed worker flow after attaching the record-extra environment.
+
+        Args:
+            args: launcher arguments after the executable name.
+        """
+        env = cast("dict[str, str]", self.env)
+        row = cast(Row, self.row)
+        env.update(dict(row.env))
+        env["AGENT_RUN_RECORD_EXTRA"] = record_extra(cast("Mapping[str, str]", env))
         if self.row.gate_first:
             self.resolve_root()
             self.allow_gate()

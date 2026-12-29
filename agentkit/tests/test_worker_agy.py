@@ -273,6 +273,7 @@ class RunFlow(Case):
             json.loads(env["AGENT_RUN_RECORD_EXTRA"]),
             {
                 "account": "default",
+                "attached": False,
                 "edit_only": False,
                 "pnpm": False,
                 "preset": "",

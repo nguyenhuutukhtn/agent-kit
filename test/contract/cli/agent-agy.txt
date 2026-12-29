@@ -9,3 +9,7 @@ bin/agent-agy: line N: 1: usage: agent-agy <ID> [--account NAME|auto] [--account
 $ agent-agy unknown flag
 exit 2
 no prompt
+
+$ agent-agy --attached
+exit 2
+no prompt

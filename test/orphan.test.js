@@ -29,7 +29,7 @@ function makeFixture(dir) {
   const detachedWorker = path.join(dir, 'background-worker');
   const registryWorker = path.join(dir, 'registry-worker');
   for (const name of [worker, detachedWorker, registryWorker]) {
-    fs.writeFileSync(name, '#!/usr/bin/env bash\necho "$$" >"$1/$3.pid"\nsleep "$2" & echo "$!" >"$1/$3-desc.pid"\nwait\n');
+    fs.writeFileSync(name, '#!/usr/bin/env bash\nsleep "$2" & echo "$!" >"$1/$3-desc.pid"\nwait\n');
     fs.chmodSync(name, 0o755);
   }
   fs.writeFileSync(script, `#!/usr/bin/env bash

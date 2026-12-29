@@ -278,6 +278,22 @@ test('closed run passes closed', () => {
   } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('run.json attached boolean from detached workers keeps extension stale state', () => {
+  const root = tmp(); const prior = process.env.AGENT_RUNS_DIR; process.env.AGENT_RUNS_DIR = root;
+  try {
+    const live = make(root, 'QC-LIVE', 'running', { attached: false, pid: process.pid, runner: process.pid });
+    const dead = make(root, 'QC-DEAD', 'running', { attached: true, pid: 99999999, runner: 99999999 });
+    fs.writeFileSync(path.join(live.dir, 'QC-LIVE.log'), '');
+    fs.writeFileSync(path.join(dead.dir, 'QC-DEAD.log'), '');
+    const rs = require('../extension/runstate.js');
+    const seen = Object.fromEntries(rs.readRuns().map((run) => [run.id, run.status]));
+    assert.strictEqual(seen['QC-LIVE'], 'running');
+    assert.strictEqual(seen['QC-DEAD'], 'stale');
+    assert.strictEqual(rs.state(Object.assign({}, live.run, { attached: true })).status, 'running');
+    assert.strictEqual(rs.state(Object.assign({}, dead.run, { attached: false })).status, 'stale');
+  } finally { if (prior === undefined) delete process.env.AGENT_RUNS_DIR; else process.env.AGENT_RUNS_DIR = prior; fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('agy tail yields progress and a fresh formatter on each pass', () => {
   const rs = require('../extension/runstate.js');
   const text = [

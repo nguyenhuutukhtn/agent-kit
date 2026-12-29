@@ -15,9 +15,30 @@ root = pathlib.Path(os.environ['TEST_ROOT'])
 wait = os.environ['TEST_WAIT']
 env = dict(os.environ, AGENT_WAIT_POLL_SECONDS='0.05', AGENT_CHAIN_WAIT_POLL_SECONDS='0.05', AGENT_WAIT_REGISTER_SECONDS='1', AGENT_KIT_LIB=os.environ['TEST_LIB'])
 
-def write(ident, **fields):
-    record = dict(id=ident, cwd=str(root), **fields)
+logs = root / 'build' / 'logs'
+logs.mkdir(parents=True)
+LOG_MTIME = 1700000000
+
+def write(ident, log_text='wip\n', **fields):
+    log = logs / (ident + '.log')
+    log.write_text(log_text)
+    os.utime(log, (LOG_MTIME, LOG_MTIME))
+    record = dict(id=ident, cwd=str(root), log=str(log), **fields)
     (runs / (ident + '.run.json')).write_text(json.dumps(record))
+
+def stamp():
+    return time.strftime('%H:%M', time.localtime(LOG_MTIME))
+
+def dead(ident, *extra):
+    lines = [ident + ' dead (no result, log idle since ' + stamp() + ')']
+    lines.extend(extra)
+    return '\n'.join(lines) + '\n'
+
+def dead_case(ident, log_text, record, resume=None):
+    write(ident, log_text=log_text, status='running', pid=999999999, runner=999999999, **record)
+    extra = ['resume: ' + resume] if resume else []
+    r = run(ident, timeout=5)
+    assert r.returncode == 1 and r.stdout == dead(ident, *extra), (ident, r.returncode, r.stdout, r.stderr)
 
 def run(*args, timeout=10):
     return subprocess.run([wait, *args], env=env, capture_output=True, text=True, timeout=timeout)
@@ -38,7 +59,7 @@ try:
     time.sleep(0.15)
     assert p.poll() is None, 'agent-wait returned before the worker exited'
     out, err = p.communicate(timeout=10)
-    assert p.returncode == 0 and out == 'SLEEP stale\n', (p.returncode, out, err)
+    assert p.returncode == 1 and out == dead('SLEEP'), (p.returncode, out, err)
     assert time.monotonic() - began >= 0.3, 'agent-wait did not wait for the sleeping run'
 finally:
     if sleeper.poll() is None:
@@ -51,13 +72,30 @@ assert r.returncode == 124 and time.monotonic() - began < 5, (r.returncode, r.st
 
 write('GONE', status='running', pid=999999999, runner=999999999)
 r = run('GONE', timeout=5)
-assert r.returncode == 0 and r.stdout == 'GONE stale\n', (r.returncode, r.stdout, r.stderr)
+assert r.returncode == 1 and r.stdout == dead('GONE'), (r.returncode, r.stdout, r.stderr)
 write('PIDONLY', status='running', pid=999999999)
 r = run('PIDONLY', timeout=5)
-assert r.returncode == 0 and r.stdout == 'PIDONLY stale\n', (r.returncode, r.stdout, r.stderr)
+assert r.returncode == 1 and r.stdout == dead('PIDONLY'), (r.returncode, r.stdout, r.stderr)
 write('DEADHOLDER', status='running', holder=999999999, pid=999999999)
 r = run('DEADHOLDER', timeout=5)
-assert r.returncode == 0 and r.stdout == 'DEADHOLDER stale\n', (r.returncode, r.stdout, r.stderr)
+assert r.returncode == 1 and r.stdout == dead('DEADHOLDER'), (r.returncode, r.stdout, r.stderr)
+
+# One dead-run log fixture per observed session-id form; deepseek and qwen have no resume line.
+dead_case('RES-CLAUDE', '{"type":"system","subtype":"init","session_id":"claude-sess-1"}\n',
+          record={'agent': 'claude'}, resume='agent-claude RES-CLAUDE --resume claude-sess-1')
+dead_case('RES-CODEX', '{"type":"thread.started","thread_id":"thread-abc"}\n',
+          record={'agent': 'codex'}, resume='agent-codex RES-CODEX --resume thread-abc')
+dead_case('RES-AGY', '{"event":"step_update","step_update":{"conversation_id":"11111111-2222-3333-4444-555555555555"}}\n',
+          record={'agent': 'agy'}, resume='agent-agy RES-AGY --resume 11111111-2222-3333-4444-555555555555')
+dead_case('RES-OPENCODE', '{"type":"text","sessionID":"ses-123","part":{"text":"hi"}}\n',
+          record={'agent': 'opencode'}, resume='agent-opencode RES-OPENCODE --resume ses-123')
+dead_case('RES-CLAUDE-REC', 'plain\n', record={'agent': 'claude', 'session_id': 'claude-record-2'},
+          resume='agent-claude RES-CLAUDE-REC --resume claude-record-2')
+dead_case('RES-DEEPSEEK', 'session: ds-1\n', record={'agent': 'deepseek', 'session': 'ds-1'})
+dead_case('RES-QWEN', 'plain\n', record={'agent': 'qwen'})
+r = run('DONE', 'RES-CLAUDE', timeout=5)
+assert r.returncode == 1 and r.stdout == 'DONE exit 0\n' + dead(
+    'RES-CLAUDE', 'resume: agent-claude RES-CLAUDE --resume claude-sess-1'), (r.returncode, r.stdout, r.stderr)
 
 chains = runs / 'chains'; chains.mkdir()
 (chains / 'CHAIN.json').write_text(json.dumps(dict(id='CHAIN', state='READY', root=str(root), logs_root=str(root))))

@@ -9,3 +9,7 @@ bin/agent-qwen: line N: 1: usage: agent-qwen <ID> [--model M] [--minutes N] "<pr
 $ agent-qwen unknown flag
 exit 2
 no prompt
+
+$ agent-qwen --attached
+exit 2
+no prompt

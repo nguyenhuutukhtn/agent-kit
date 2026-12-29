@@ -9,7 +9,6 @@ worker base supplies the typed ports and helpers.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shutil
@@ -494,7 +493,11 @@ class AgyProvider(TypedWorker):
         return args
 
     def _agent_run_env(self, o: AgyArgs) -> dict[str, str]:
-        extra = json.dumps({"account": self.account, "edit_only": o.edit_only, "pnpm": o.pnpm, "preset": o.preset})
+        """Build the agent-run environment with holder, verdict and record extras."""
+        extra = base.record_extra(
+            self.env,
+            {"account": self.account, "edit_only": o.edit_only, "pnpm": o.pnpm, "preset": o.preset},
+        )
         env = dict(self.env)
         env.update(
             {

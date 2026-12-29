@@ -4,6 +4,7 @@
     "account": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Account"},
     "agent": {"title":"Agent","type":"string"},
     "agentId": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Agentid"},
+    "attached": {"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null,"title":"Attached"},
     "brief": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Brief"},
     "capMinutes": {"anyOf":[{"type":"integer"},{"type":"null"}],"default":null,"title":"Capminutes"},
     "closed": {"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"title":"Closed"},

@@ -12,7 +12,7 @@ from agentkit.shared import records
 
 # Always present (contract snapshot), then the optional fields launchers and agent-run add.
 CORE_FIELDS = ("agent", "capMinutes", "cwd", "ended", "id", "log", "pid", "runner", "started", "status")
-OPTIONAL_FIELDS = ("launcher", "model", "effort", "provider", "role", "usage", "session", "release")
+OPTIONAL_FIELDS = ("launcher", "model", "effort", "provider", "role", "usage", "session", "release", "attached")
 # What a resume without explicit flags carries over from the first run.
 CARRY_FIELDS = ("model", "effort", "capMinutes", "provider")
 

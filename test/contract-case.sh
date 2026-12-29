@@ -25,5 +25,5 @@ export FAKE_CODER_REPORT='- Add greeting output — implemented in app.txt:1\n- 
 mkdir -p "$OUT"
 cp "$AGENT_RUNS_DIR"/chains/S1.pipeline.json "$OUT"/ || exit 1
 # run.json of a finished worker run (fake worker: a plain command under agent-run)
-"$SOURCE/bin/agent-run" CT -- bash -c 'echo hi' >/dev/null 2>&1 || exit 1
+AGENT_RUN_RECORD_EXTRA='{"attached":false}' "$SOURCE/bin/agent-run" CT -- bash -c 'echo hi' >/dev/null 2>&1 || exit 1
 cp "$AGENT_RUNS_DIR"/CT.run.json "$OUT"/ || exit 1

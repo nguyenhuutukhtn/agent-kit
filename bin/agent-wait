@@ -135,6 +135,7 @@ while pending_chains:
         time.sleep(poll)
 
 run_final = {}
+dead_runs = set()
 pending_runs = list(run_ids)
 while pending_runs:
     for ident in list(pending_runs):
@@ -143,16 +144,12 @@ while pending_runs:
             run_final[ident] = ident + ' gone'
             pending_runs.remove(ident)
             continue
-        state = runstatus.derive(record)
-        if state == 'running' and record.get('status') == 'running':
-            runner = record.get('runner')
-            try:
-                runner = int(float(runner)) if not isinstance(runner, bool) and runner is not None else 0
-            except (TypeError, ValueError, OverflowError):
-                runner = 0
-            if not runstatus._pid_alive(record.get('holder')) and runner <= 0 and not runstatus._pid_alive(record.get('pid')):
-                state = 'stale'
-        if state != 'running':
+        state = runstatus.wait_state(record)
+        if state == 'stale':
+            run_final[ident] = '\n'.join(runstatus.dead_lines(record))
+            dead_runs.add(ident)
+            pending_runs.remove(ident)
+        elif state != 'running':
             run_final[ident] = ident + ' ' + state
             pending_runs.remove(ident)
     if not pending_runs:
@@ -171,5 +168,5 @@ for ident in ids:
     else:
         print(run_final[ident])
 
-raise SystemExit(0)
+raise SystemExit(1 if dead_runs else 0)
 PY
