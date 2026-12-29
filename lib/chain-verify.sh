@@ -13,8 +13,9 @@ verify() {
 }
 
 run_acceptance_gate() {
+    local gate_start; gate_start=$(timing_now)
     if [[ ${CAP_CONTINUED:-0} == 1 ]]; then
-        CAP_CONTINUED=0; echo 'Acceptance gate skipped: worker hit its cap; Verify judges the tree' >> "$LOG"; return
+        CAP_CONTINUED=0; echo 'Acceptance gate skipped: worker hit its cap; Verify judges the tree' >> "$LOG"; timing_add gate --zero --note skipped; return
     fi
     local reason GATE_WORKTREE=$WORKTREE
     # Workspace Owns are workspace-relative; the outside-Owns check only applies to a single repo.
@@ -24,10 +25,12 @@ run_acceptance_gate() {
     if [[ $rc -ne 0 ]]; then
         [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."
         echo "Acceptance gate failed: $reason" >> "$LOG"
+        timing_add gate --start "$gate_start" --note fail
         p_stage code fail --ended now --edge acceptance-gate --tree "${CURRENT_TREE_HASH:-__NULL__}"
         STATE="NEEDS-PM: acceptance gate: $reason"
         finish
     fi
+    timing_add gate --start "$gate_start" --note pass
 }
 
 run_verify_stage() { # $1 = phase (verify|verify-fix), $2 = snapshot_path, $3 = save_checkpoint_mode (optional)

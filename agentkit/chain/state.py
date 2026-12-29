@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from typing import Any, cast
 
+from agentkit.chain import timings
 from agentkit.shared import deps
 from agentkit.shared.lock import locked
 
@@ -114,7 +115,13 @@ def make_record(ident: str, state: str = "running", fix_rounds: int = 0, tree: s
     return record
 
 
-def read_pipeline(ident: str, directory: str | None = None) -> dict | None:
+def read_pipeline(ident: str, directory: str | None = None) -> dict[str, Any] | None:
+    """Read the pipeline record, or None when missing or malformed.
+
+    Args:
+        ident: Task identifier.
+        directory: Optional directory holding the pipeline record.
+    """
     try:
         with open(pipeline_path(ident, directory=directory), encoding="utf-8") as handle:
             data = json.load(handle)
@@ -143,9 +150,18 @@ def _ensure_stages(record: dict) -> dict:
 
 
 def init_pipeline(ident: str, state: str = "running", fix_rounds: int = 0, tree: str | None = None,
-                  quality_enabled: bool = False) -> dict:
+                  quality_enabled: bool = False) -> dict[str, Any]:
+    """Create or reset the pipeline record, preserving recorded optional stages.
+
+    Args:
+        ident: Task identifier.
+        state: Initial pipeline state.
+        fix_rounds: Number of fix rounds already used.
+        tree: Optional current tree hash.
+        quality_enabled: Whether the quality stage is enabled.
+    """
     with record_lock(ident):
-        existing = cast(dict[str, Any], read_pipeline(ident) or {})
+        existing = read_pipeline(ident) or {}
         record = cast(dict[str, Any], make_record(ident, state=state, fix_rounds=fix_rounds, tree=tree, quality_enabled=quality_enabled))
         stages = cast(list[dict[str, Any]], record["stages"])
         for item in cast(list[Any], existing.get("stages") or []):
@@ -299,17 +315,41 @@ def update_top(ident: str, *, state=_UNSET, fix_rounds=_UNSET, tree=_UNSET, head
         return record
 
 
-def record_pr(ident: str, status: str, text: str = "") -> dict | None:
-    """`agent-task pr` outcome on the pr stage: pass + url, or fail + reason. No-op without a pipeline record."""
+def start_pr(ident: str) -> dict[str, Any] | None:
+    """Mark the pr stage running with its start time; no-op without a pipeline record.
+
+    Args:
+        ident: Task identifier.
+    """
+    record = read_pipeline(ident)
+    if record is None:
+        return None
+    return update_stage(ident, "pr", status="running", started="now", ended=None, edge="start")
+
+
+def record_pr(ident: str, status: str, text: str = "") -> dict[str, Any] | None:
+    """`agent-task pr` outcome on the pr stage: pass + url, or fail + reason. No-op without a pipeline record.
+
+    Args:
+        ident: Task identifier.
+        status: Stage outcome, pass or fail.
+        text: PR url on pass or failure reason on fail.
+    """
     record = read_pipeline(ident)
     if record is None:
         return None
     now = now_iso()
-    prior = next((s for s in record["stages"] if s.get("name") == "pr"), {})
-    return update_stage(
-        ident, "pr", status=status, started=prior.get("started") or now, ended=now,
+    stages = cast(list[dict[str, Any]], record["stages"])
+    prior = next((s for s in stages if s.get("name") == "pr"), cast(dict[str, Any], {}))
+    started = str(prior.get("started") or now)
+    updated = update_stage(
+        ident, "pr", status=status, started=started, ended=now,
         url=text if status == "pass" else None, reason=text if status == "fail" else None,
     )
+    row = timings.make_row("pr", start=started, end=now, note=status)
+    timings.append_timing(ident, row, directory=chains_dir())
+    timings.refresh_chain_report(ident, directory=chains_dir())
+    return updated
 
 
 def set_pool_wait(ident: str, stage_name: str, agent: str | None = None, model: str | None = None, account: str | None = None) -> dict:
@@ -703,6 +743,7 @@ __all__ = [
     'chains_dir',
     'pipeline_path',
     'record_pr',
+    'start_pr',
     'check_cache_path',
     'record_lock',
     'now_iso',
