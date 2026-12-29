@@ -1,5 +1,14 @@
 # agent-chain module: shared helpers. Sourced by bin/agent-chain; defines functions only, sets no traps or shell options.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
+# Run one pure helper module from agentkit.chain with the kit root first on sys.path.
+# Arguments: $1 module name (rebase|review), $2... arguments for that module's CLI
+chain_py() {
+    local module=$1
+    shift
+    # Not `python -m`: that puts cwd first, so a worktree with its own agentkit/ would shadow this kit's modules.
+    "$AGENT_KIT_PYTHON" -c 'import runpy, sys; sys.path[0] = sys.argv.pop(1); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' \
+        "$(dirname "$LIB")" "agentkit.chain.$module" "$@"
+}
 validate_spec() {
     local flag_name=$1 spec=$2
     case $spec in

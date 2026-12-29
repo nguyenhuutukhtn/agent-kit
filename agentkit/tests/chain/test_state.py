@@ -119,6 +119,18 @@ class StateTest(unittest.TestCase):
             handle.write("A")
         self.assertIsNone(state.held_question("H1"))
 
+    def test_question_state_shell_assignments(self):
+        root = os.path.join(self.root, "shell-root")
+        os.makedirs(os.path.join(root, "build", "logs"), exist_ok=True)
+        with open(os.path.join(root, "build", "logs", "Q1.ask"), "w", encoding="utf-8") as handle:
+            handle.write("Which storage backend?\n")
+        from typing import Any, cast
+        data = cast(Any, state.question_state)(root, "Q1")
+        shell = state.question_state_shell(cast(dict[str, Any], data))
+        self.assertIn("QS_UNANSWERED=1", shell)
+        self.assertIn("QS_QUESTION='Which storage backend?'", shell)
+        self.assertIn("QS_INBOX_LINES=", shell)
+
     def test_tree_hash(self):
         a = {"files": {"b": "2", "a": "1"}}
         b = {"files": {"a": "1", "b": "2"}}

@@ -253,6 +253,42 @@ provider_env() {
     else printf '[model.deepseek-flash]\nproviders = ["default", "gateway"]\n' > "$AGENT_KIT_MODELS"; fi
     rm -f "$AGENT_KIT_CACHE/provider-health.json"
 }
+# Run each named case in its own child process with a fresh repo; print child output and count failures.
+# Globals: T (read/write), SOURCE (read), failed (write)
+# Arguments: $1 suite script, $2 child marker env name, $3 max parallel jobs, $4... case patterns
+run_cases_parallel() {
+    local suite=$1 child_marker=$2 jobs=$3
+    shift 3
+    local -a cases=("$@")
+    local total=${#cases[@]} launched=0 active=0 case_index case_name case_log case_rc changed
+    local -a active_indexes=() still=()
+    while (( launched < total || active > 0 )); do
+        while (( launched < total && active < jobs )); do
+            case_index=$launched; case_name=${cases[$case_index]}; case_log="$T/case-$case_index.out"
+            (
+                env CHAIN_CASE="$case_name" "$child_marker=1" bash "$suite" >"$case_log" 2>&1
+                echo $? >"$T/case-$case_index.rc"
+            ) &
+            active_indexes+=("$case_index")
+            launched=$((launched + 1)); active=$((active + 1))
+        done
+        changed=0
+        still=()
+        for case_index in ${active_indexes[@]+"${active_indexes[@]}"}; do
+            if [[ -f "$T/case-$case_index.rc" ]]; then
+                cat "$T/case-$case_index.out"
+                case_rc=$(cat "$T/case-$case_index.rc")
+                [[ $case_rc == 0 ]] || failed=$((failed + 1))
+                active=$((active - 1)); changed=1
+            else
+                still+=("$case_index")
+            fi
+        done
+        active_indexes=(${still[@]+"${still[@]}"})
+        (( changed == 1 )) || sleep 0.05
+    done
+    wait
+}
 # CHAIN_CASE=<glob>: run only the cases whose check names match it (e.g. CHAIN_CASE='*stop chain*').
 _unit_hits=0
 _now_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }

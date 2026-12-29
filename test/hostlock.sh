@@ -182,14 +182,16 @@ source "$T/fixture.sh"
 cd "$T/repo" || exit 1
 printf '## Decisions\nSigned choice\n\n## Verify\n\n```sh\n: make; touch "$T/verify-ran"\n```\n' >brief.md
 reset
-rm -f "$T/verify-ran"
-lock x other holder 6 &
+rm -f "$T/verify-ran" "$T/release"
+# Hold the lock until the chain has exited: a fixed hold ends before Verify starts on a busy host.
+lock x other holder "0; until [[ -e '$T/release' ]]; do sleep 0.1; done" &
 waitfor "$T/order"
 AGENT_CHAIN_LOCK_WAIT_SECONDS=1 agent-chain task --brief brief.md --reviewer deepseek --verify-minutes 1 -- agent-agy task prompt >/dev/null 2>&1
 code=$?
 check "chain exits NEEDS-PM on lock-wait cap" "$code" 6
 check "chain state is verify blocked" "$(grep -m1 '^State:' build/logs/task.chain.md)" "State: NEEDS-PM: verify blocked: host lock held by holder"
 check "chain did not run Verify" "$([[ -e $T/verify-ran ]] && echo ran || echo no)" no
+touch "$T/release"
 wait
 
 # bounded CMD...: run in background, kill after 10 s (exit 124), else pass the exit code through

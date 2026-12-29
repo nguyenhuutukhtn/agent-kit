@@ -30,6 +30,16 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(resume.parse_tester_verdict("VERDICT: FIX\n"), "none")
         self.assertEqual(resume.parse_tester_verdict("nothing"), "none")
 
+    def test_parse_findings_design_and_missing(self):
+        self.assertEqual(resume.parse_findings("DESIGN: decide\n"), ([], True, False))
+        self.assertTrue(resume.parse_findings("- DESIGN: decide\n")[1])
+        found, design, missing = resume.parse_findings(
+            "- `src/x.tsx:25` — fix it\n- `src/y.ts:3` — fix too\nMISSING: no report\n"
+        )
+        self.assertEqual(found, ["src/x.tsx:25 — fix it", "src/y.ts:3 — fix too"])
+        self.assertFalse(design)
+        self.assertTrue(missing)
+
     def test_escalate_coder(self):
         data = {
             "routing": {"coding_high": ["claude-hi", "claude-lo", "agy-hi", "noeffort-hi", "noeffort-lo"]},
