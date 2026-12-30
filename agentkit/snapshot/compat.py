@@ -35,6 +35,29 @@ class CloseModule(Protocol):
         ...
 
 
+class ConfigModule(Protocol):
+    """Subset of ``lib/config.py`` used to locate PM files."""
+
+    ConfigError: type[Exception]
+
+    def workspace_header(self, path: str) -> bool:
+        """Return whether a config file declares ``[workspace]``.
+
+        Args:
+            path: path to ``.agent-kit.toml``.
+        """
+        ...
+
+    def load(self, root: str, mode: str) -> dict[str, Any]:
+        """Return effective config values for ``root``.
+
+        Args:
+            root: repository or workspace root.
+            mode: ``repo`` or ``workspace``.
+        """
+        ...
+
+
 class RedactModule(Protocol):
     """Subset of ``lib/redact.py`` used by snapshot presentation."""
 
@@ -115,6 +138,7 @@ _ensure_lib_on_path()
 
 chain_registry = cast(ChainRegistryModule, importlib.import_module("chain_registry"))
 close = cast(CloseModule, importlib.import_module("close"))
+config = cast(ConfigModule, importlib.import_module("config"))
 redact = cast(RedactModule, importlib.import_module("redact"))
 runstatus = cast(RunStatusModule, importlib.import_module("runstatus"))
 safefile = cast(SafeFileModule, importlib.import_module("safefile"))

@@ -171,7 +171,7 @@ def check_output_report(host: LintHost, text: str) -> None:
     if not output:
         return
     task_id = host.args.id or os.path.splitext(os.path.basename(host.args.brief))[0]
-    own = re.compile(r"(?<![\w./-])docs/reports/" + re.escape(task_id) + r"\.md(?![\w-])")
+    own = re.compile(r"(?<![\w./-])(?:docs|build)/reports/" + re.escape(task_id) + r"\.md(?![\w-])")
     for item in re.split(r"^(?=\d+[.)]\s)", output, flags=re.M):
         match = re.match(r"(\d+)[.)]\s+(.*)", item, re.S)
         if match and (re.match(r"Report\b", match.group(2)) or own.search(match.group(2))):

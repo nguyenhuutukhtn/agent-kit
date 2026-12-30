@@ -9,7 +9,7 @@ import os
 import re
 from typing import Any, cast
 
-from agentkit.snapshot.compat import chain_registry, redact, safefile
+from agentkit.snapshot.compat import chain_registry, config, redact, safefile
 
 ID = re.compile(r"^[A-Za-z0-9._-]+$")
 RUNS = os.environ.get("AGENT_RUNS_DIR") or os.path.expanduser("~/.agent-runs")
@@ -53,6 +53,59 @@ def inside(root: object, path: object) -> bool:
         return os.path.commonpath((real_root, real_path)) == real_root
     except (OSError, ValueError, TypeError):
         return False
+
+
+def pm_paths(root: str) -> tuple[str, list[str]]:
+    """Return the configured PM directory and the directories PM files may be read from.
+
+    Args:
+        root: repository or workspace root.
+
+    Returns:
+        ``(pm_dir, bases)``; ``bases`` is ``root`` plus any PM or briefs directory configured outside it.
+    """
+    try:
+        mode = "workspace" if config.workspace_header(os.path.join(root, ".agent-kit.toml")) else "repo"
+        values = config.load(root, mode)
+        pm_dir, briefs_dir = str(values["pm.pm_dir"]), str(values["pm.briefs_dir"])
+    except (config.ConfigError, OSError, ValueError):
+        # Unreadable config: keep the default in-repo layout, so snapshots of such repos still work.
+        pm_dir = briefs_dir = os.path.join(root, "docs")
+    prefix = os.path.join(os.path.normpath(root), "")
+    return pm_dir, [root] + [path for path in (pm_dir, briefs_dir) if not os.path.join(path, "").startswith(prefix)]
+
+
+def contained(bases: list[str], path: object) -> bool:
+    """Return True when ``path`` lies within one of ``bases``.
+
+    Args:
+        bases: allowed directories from :func:`pm_paths`.
+        path: candidate path.
+    """
+    return any(inside(base, path) for base in bases)
+
+
+def report_paths(root: str, ident: str, archived: bool = True) -> list[str]:
+    """Return existing report files for ``ident``, newest location first.
+
+    Args:
+        root: repository or workspace root.
+        ident: validated chain identifier.
+        archived: also look under ``<pm_dir>/archive/reports``.
+
+    Returns:
+        Contained files; an external PM directory also has the worker's ``build/reports`` copy.
+    """
+    pm_dir, bases = pm_paths(root)
+    name = ident + ".md"
+    paths = [os.path.join(pm_dir, "reports", name)]
+    # pm_paths lists pm_dir after root only for an external hub; its in-progress report is still in the repo's
+    # build/reports, so that copy is read before the closed ones.
+    if pm_dir in bases[1:]:
+        paths.insert(0, os.path.join(root, "build", "reports", name))
+    if archived:
+        paths.append(os.path.join(pm_dir, "archive", "reports", name))
+    return [path for path in paths if contained(bases, path) and os.path.isfile(path)]
 
 
 def chain_end(record: dict[str, Any]) -> str | None:
