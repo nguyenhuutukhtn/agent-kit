@@ -103,7 +103,9 @@
 - Tests near secrets must use temporary environment files and clear every asserted key. A full suite can otherwise
   load a developer's real environment and leak it.
 - For delete or rename briefs, grep every affected basename across all file types and directories, including tests,
-  fixtures, scripts, and docs. Extension-limited searches miss stale references.
+  fixtures, scripts, and docs. Extension-limited searches miss stale references. Exclude history records
+  (`docs/reports/`, `docs/HISTORY.md`) from that grep: they are not live references, and editing them trips the
+  mass-edit gate (AK-test-prune-b, 2026-12-30).
 - Put prerequisite availability checks before downstream diagnosis. Confirm the input or service exists before
   blaming its consumer.
 - The PM runs `agent-brief lint <ID>` before launch to catch a wrong Base, a missing `Owns` parent, a stale
