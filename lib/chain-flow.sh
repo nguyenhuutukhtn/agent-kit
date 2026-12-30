@@ -87,7 +87,7 @@ pm_fix = sys.argv[3] and not (sys.argv[3].startswith(('NEEDS-PM: verify failed: 
 print('pm-fix' if pm_fix else 'coder-failed' if entry.get('coder_failed') is True else 'same' if entry['tree'] == current else 'post-fix' if entry.get('fix_ran') is True else 'changed')
 PYCHECK
     ) || { echo 'agent-chain: cannot read review checkpoint' >&2; exit 2; }
-    if [[ $TREE_MODE == coder-failed ]] && ! "$AGENT_KIT_PYTHON" -c 'import json,sys; e=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); sys.exit(0 if str(e.get("coder_exit")) != "124" or e.get("coder_changed_tree") is True or e["tree"] != c else 1)' "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
+    if [[ $TREE_MODE == coder-failed ]] && ! chain_py rerun replace-cap-allowed "$PRIVATE/entry.json" "$PRIVATE/current.json"; then
         echo 'agent-chain: coder hit its cap and left the tree unchanged; nothing to verify' >&2; exit 2
     fi
     case $TREE_MODE in
@@ -362,11 +362,8 @@ PYCODECMD
             fi
             p_stage code fail --ended now --edge "exit-$CODER_EXIT"
         fi
-        if [[ $CODER_EXIT -eq 7 ]]; then
-            STATE='NEEDS-PM: coder interrupted (resume)'
-            finish
-        elif [[ $CODER_EXIT -ne 0 ]]; then
-            STATE="NEEDS-PM: coder exit $CODER_EXIT"
+        if [[ $CODER_EXIT -ne 0 ]]; then
+            STATE=$(chain_py fix coder-failure-state "$CODER_EXIT")
             finish
         fi
         tree "$PRIVATE/coded.json" || true

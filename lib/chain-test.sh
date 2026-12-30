@@ -88,7 +88,7 @@ PYTCMDSTR
         esac
         printf -v t_cmd_str '%q ' "${t_args[@]}"
     fi
-    t_log_offset=$(chain_py review log-offset "$ROOT/build/logs/$ID-test.log") || t_log_offset=0
+    t_log_offset=$(log_byte_offset "$ROOT/build/logs/$ID-test.log") || t_log_offset=0
     capture_launch "$PRIVATE/test.launch" "${t_args[@]}" || true
     t_exit=$CAPTURE_EXIT
     cat "$CAPTURE_OUT" "$CAPTURE_ERROR" >>"$PRIVATE/test.log"
@@ -98,7 +98,11 @@ PYTCMDSTR
         t_verdict=${t_verdict:-none}
     fi
     t_nostart_error=
-    if [[ $t_verdict == none ]] && chain_py review nostart "$t_exit" "$TEST_OUT" "$ROOT/build/logs/$ID-test.log" "$t_log_offset" "$CAPTURE_OUT" "$CAPTURE_ERROR" "$t_spec"; then
+    local t_out_exists=0 t_stdout_nonempty=0 t_stderr_nonempty=0
+    [[ -e $TEST_OUT || -L $TEST_OUT ]] && t_out_exists=1
+    [[ -s $CAPTURE_OUT ]] && t_stdout_nonempty=1
+    [[ -s $CAPTURE_ERROR ]] && t_stderr_nonempty=1
+    if [[ $t_verdict == none ]] && log_bytes_after "$ROOT/build/logs/$ID-test.log" "$t_log_offset" | chain_py review nostart "$t_exit" "$t_out_exists" "$t_spec" "$t_stdout_nonempty" "$t_stderr_nonempty"; then
         cat "$CAPTURE_OUT" "$CAPTURE_ERROR" | redact_to_log "$ID-test.launch.log" || true
         t_nostart_first=$(head -n 1 "$CAPTURE_ERROR" 2>/dev/null || true)
         t_nostart_first=$(redact_line "$t_nostart_first")

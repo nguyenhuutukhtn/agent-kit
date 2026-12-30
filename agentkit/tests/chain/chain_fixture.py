@@ -141,6 +141,7 @@ esac
                 "AGENT_RUNS_DIR": str(self.runs),
                 "AGENT_KIT_CACHE": str(self.root / "cache"),
                 "AGENT_KIT_MODELS": str(self.root / "no-override.toml"),
+                "AGENT_KIT_NOW": "2026-11-26T11:00:00Z",
                 "AGENT_KIT_JAIL": "off",
                 "AGENT_NOTIFY": "0",
                 "AGENT_KIT_NO_ADDENDUM": "1",

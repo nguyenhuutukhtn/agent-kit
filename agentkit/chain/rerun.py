@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import sys
+
 DEFAULT_EFFORT = "low"
 
 
@@ -49,4 +52,48 @@ def resolve_rerun_effort(restored: tuple[str, str, bool], cli: tuple[str, str, b
     return restored_effort or DEFAULT_EFFORT, bool(restored_effort_given)
 
 
-__all__ = ["DEFAULT_EFFORT", "brief_snapshot_state", "resolve_rerun_effort"]
+def replace_capped_coder_allowed(coder_exit: object, coder_changed_tree: object, tree_matches: bool) -> bool:
+    """Tell whether ``--replace-reviewer`` may proceed after a failed coder stage.
+
+    Args:
+        coder_exit: Recorded ``coder_exit`` value from the chain entry (int or string).
+        coder_changed_tree: Recorded ``coder_changed_tree`` flag from the chain entry.
+        tree_matches: True when the current tree matches the recorded checkpoint tree.
+
+    Returns:
+        False only when the coder hit exit 124 without changing the tree itself and the tree is still unchanged.
+    """
+    return str(coder_exit) != "124" or coder_changed_tree is True or not tree_matches
+
+
+def main(argv: list[str]) -> int:
+    """Run one rerun/replace policy query for the shell chain modules.
+
+    Args:
+        argv: Subcommand and its arguments.
+
+    Returns:
+        Process exit code; 0 means true, 1 false, 2 usage error.
+    """
+    if len(argv) == 3 and argv[0] == "replace-cap-allowed":
+        try:
+            with open(argv[1], encoding="utf-8") as entry_handle:
+                entry = json.load(entry_handle)
+            with open(argv[2], encoding="utf-8") as current_handle:
+                current = json.load(current_handle)
+        except (OSError, ValueError):
+            return 2
+        allowed = replace_capped_coder_allowed(
+            entry.get("coder_exit"),
+            entry.get("coder_changed_tree"),
+            entry.get("tree") == current,
+        )
+        return 0 if allowed else 1
+    return 2
+
+
+__all__ = ["DEFAULT_EFFORT", "brief_snapshot_state", "replace_capped_coder_allowed", "resolve_rerun_effort"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

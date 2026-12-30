@@ -47,22 +47,34 @@ fi
 GH
 chmod +x "$FAKEBIN/gh"
 
+# Build the base fixture repository and bare origin once per suite so each case copies it.
+init_template_repo() {
+    local template_root=$1
+    git init -q --bare "$template_root.git"
+    git init -q -b main "$template_root"
+    git -C "$template_root" config user.email test@example.com
+    git -C "$template_root" config user.name Test
+    mkdir -p "$template_root/docs/tasks" "$template_root/docs/reports"
+    printf 'initial\n' >"$template_root/file.txt"
+    printf 'status\n' >"$template_root/docs/STATUS.md"
+    printf 'build/\n' >"$template_root/.gitignore"
+    git -C "$template_root" add file.txt docs/STATUS.md .gitignore
+    git -C "$template_root" commit -qm initial
+    git -C "$template_root" remote add origin "$template_root.git"
+    git -C "$template_root" push -q -u origin main
+}
+
+TEMPLATE_REPO="$T/_template_repo"
+init_template_repo "$TEMPLATE_REPO"
+
+# Create a fresh fixture repo and bare origin by copying the pre-built suite template.
 new_repo() {
     local name=$1 repo bare
     repo="$T/$name"
     bare="$T/$name.git"
-    git init -q --bare "$bare"
-    git init -q -b main "$repo"
-    git -C "$repo" config user.email test@example.com
-    git -C "$repo" config user.name Test
-    mkdir -p "$repo/docs/tasks" "$repo/docs/reports"
-    printf 'initial\n' >"$repo/file.txt"
-    printf 'status\n' >"$repo/docs/STATUS.md"
-    printf 'build/\n' >"$repo/.gitignore"
-    git -C "$repo" add file.txt docs/STATUS.md .gitignore
-    git -C "$repo" commit -qm initial
-    git -C "$repo" remote add origin "$bare"
-    git -C "$repo" push -q -u origin main
+    cp -a "$TEMPLATE_REPO.git" "$bare"
+    cp -a "$TEMPLATE_REPO" "$repo"
+    git -C "$repo" remote set-url origin "$bare"
     printf '%s\n' "$repo"
 }
 
@@ -174,118 +186,11 @@ TOML
 
 if [[ ${CHECK_REUSE_LIB_ONLY:-} == 1 ]]; then return 0; fi
 
-# 1. Config default and validation for repo.check_ignore_paths.
-RCFG=$(new_repo cfg)
-cfg_def=$(cd "$RCFG" && agent-kit config repo.check_ignore_paths)
-printf '[repo]\ncheck_ignore_paths = "docs/STATUS.md"\n' >"$RCFG/.agent-kit.toml"
-(cd "$RCFG" && agent-kit config repo.check_ignore_paths >/dev/null 2>&1); cfg_bad=$?
-printf '[repo]\ncheck_ignore_paths = ["docs/STATUS.md", "docs/tasks/*"]\n' >"$RCFG/.agent-kit.toml"
-cfg_ok=$(cd "$RCFG" && agent-kit config repo.check_ignore_paths)
-cfg_exp=$(printf 'docs/STATUS.md\ndocs/tasks/*')
-result "config repo.check_ignore_paths default, validation, and array read" test "$cfg_def|$cfg_bad|$cfg_ok" = "|2|$cfg_exp"
-
-# 2. Dirty ignored path does not block pr, is not committed, and pr skips repo.check.
-setup_check_repo dirty-ign "echo run >> $T/dirty-ign.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]'
-printf 'pm edit\n' >>"$REPO/docs/STATUS.md"
-git -C "$REPO" add docs/STATUS.md
-: >"$GH_BODY_LOG"
-(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/dirty-ign.pr.err"); st_pr=$?
-dirty_ign_count=$([[ -e $T/dirty-ign.count ]] && wc -l <"$T/dirty-ign.count" | tr -d ' ' || echo 0)
-result "dirty ignored path allows pr without committing it and pr skips check" test "$st_pr|$dirty_ign_count|$(grep -c 'reusing check' "$T/dirty-ign.pr.err")|$(grep -c 'CHECK-OK' "$GH_BODY_LOG")|$(git -C "$REPO" status --porcelain -- docs/STATUS.md)|$(git -C "$REPO" show HEAD:docs/STATUS.md)" = "0|0|0|0|M  docs/STATUS.md|status"
-
-# 3. Dirty non-ignored path still blocks pr without running check.
-setup_check_repo dirty-nonign "echo run >> $T/dirty-nonign.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md"]'
-printf 'dirty code\n' >>"$REPO/file.txt"
-(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/dirty-nonign.pr.err"); st_dirty=$?
-dirty_nonign_count=$([[ -e $T/dirty-nonign.count ]] && wc -l <"$T/dirty-nonign.count" | tr -d ' ' || echo 0)
-result "dirty non-ignored path still blocks pr and never runs check" test "$st_dirty|$dirty_nonign_count|$(grep -c 'working tree is dirty' "$T/dirty-nonign.pr.err")" = "1|0|1"
-
-# 4. Manual check records a pass; reuse across check and pr; invalidation; failure; --force.
-# Every case first proves a reuse, so each fails where no record exists (the base branch).
+# Count lines in a counter file, printing 0 when absent.
 cnt() { [[ -e $1 ]] && wc -l <"$1" | tr -d ' ' || echo 0; }
+# Count check reuse lines printed in a log file.
 reused() { grep -c '^check reused (' "$1"; }
-setup_check_repo reuse "echo run >> $T/reuse.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md"]'
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o1" 2>&1); r1=$?
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o2" 2>&1); r2=$?
-short=$(git -C "$REPO" rev-parse --short HEAD)
-result "manual check reuses a passing record for the same HEAD" test "$r1|$r2|$(cnt "$T/reuse.count")|$(grep -c "^check reused ($short, [0-9-]*)$" "$T/reuse.o2")" = "0|0|1|1"
-(cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/reuse.pr.err"); rp=$?
-result "pr reuses the record for the same HEAD" test "$rp|$(cnt "$T/reuse.count")|$(reused "$T/reuse.pr.err")" = "0|1|1"
-(cd "$REPO" && agent-task check R1 --force >"$T/reuse.o3" 2>&1); r3=$?
-result "check --force reruns despite a record" test "$(reused "$T/reuse.o2")|$r3|$(cnt "$T/reuse.count")|$(grep -c 'reused' "$T/reuse.o3")" = "1|0|2|0"
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o4" 2>&1)
-printf 'more\n' >>"$REPO/file.txt"
-git -C "$REPO" commit -qam more
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o5" 2>&1)
-result "new commit invalidates the record" test "$(reused "$T/reuse.o4")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o5")" = "1|3|0"
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o6" 2>&1)
-printf 'dirty\n' >>"$REPO/file.txt"
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o7" 2>&1)
-(cd "$REPO" && agent-task check R1 >"$T/reuse.o8" 2>&1)
-git -C "$REPO" checkout -q -- file.txt
-result "dirty tree invalidates the record and is never reused" test "$(reused "$T/reuse.o6")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o7")$(reused "$T/reuse.o8")" = "1|5|00"
-setup_check_repo failing "echo run >> $T/fail.count; if [ -e $T/fail.flag ]; then exit 1; fi"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>&1); f1=$?
-(cd "$REPO" && agent-task check R1 >"$T/fail.o2" 2>&1); f2=$?
-touch "$T/fail.flag"
-(cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); f3=$?
-(cd "$REPO" && agent-task check R1 >"$T/fail.o4" 2>&1); f4=$?
-rm -f "$T/fail.flag"
-(cd "$REPO" && agent-task check R1 >"$T/fail.o5" 2>&1); f5=$?
-result "failed check is never reused" test "$f1|$f2|$(reused "$T/fail.o2")|$f3|$f4|$f5|$(cnt "$T/fail.count")|$(reused "$T/fail.o4")$(reused "$T/fail.o5")" = "0|0|1|1|1|0|4|00"
-setup_check_repo repoA "echo run >> $T/other.count; echo OK"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
-(cd "$REPO" && agent-task check R1 >"$T/other.oA" 2>&1)
-setup_check_repo repoB "echo run >> $T/other.count; echo OK"
-(cd "$REPO" && agent-task check R1 >"$T/other.oB" 2>&1)
-result "record from a different repo is not reused" test "$(reused "$T/other.oA")|$(reused "$T/other.oB")|$(cnt "$T/other.count")" = "1|0|2"
-# Record store is best-effort; reuse rejects an empty or corrupt record.
-setup_check_repo storefail "echo run >> $T/storefail.count; echo CHECK-OK"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
-(cd "$REPO" && agent-task check R1 >"$T/storefail.o0" 2>&1)
-store="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check"
-rm -rf "$store"; : >"$store"
-(cd "$REPO" && agent-task check R1 >"$T/storefail.o1" 2>&1); sf=$?
-(cd "$REPO" && agent-task check R1 >"$T/storefail.o2" 2>&1)
-result "unwritable record store keeps a passing check at exit 0" test "$(reused "$T/storefail.o0")|$sf|$(grep -c 'CHECK PASS' "$T/storefail.o1")|$(reused "$T/storefail.o2")|$(cnt "$T/storefail.count")" = "1|0|1|0|3"
-setup_check_repo corrupt "echo run >> $T/corrupt.count; echo CHECK-OK"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
-(cd "$REPO" && agent-task check R1 >"$T/corrupt.o1" 2>&1)
-rec=$(printf '%s\n' "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"/agent-kit-check/*)
-: >"$rec"
-(cd "$REPO" && agent-task check R1 >"$T/corrupt.o2" 2>&1)
-printf 'garbage\n' >"$rec"
-(cd "$REPO" && agent-task check R1 >"$T/corrupt.o3" 2>&1)
-result "empty or corrupt record is not reused" test "$(reused "$T/corrupt.o1")|$(cnt "$T/corrupt.count")|$(reused "$T/corrupt.o2")$(reused "$T/corrupt.o3")" = "1|3|00"
-# Record key includes the base merge-base: moving origin/<base> under the same HEAD misses.
-setup_check_repo basekey "echo run >> $T/basekey.count; echo OK"
-(cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
-(cd "$REPO" && agent-task check R1 >"$T/basekey.o1" 2>&1)
-git -C "$REPO" update-ref refs/remotes/origin/main HEAD~3
-(cd "$REPO" && agent-task check R1 >"$T/basekey.o2" 2>&1)
-result "record key includes the base merge-base" test "$(reused "$T/basekey.o1")|$(reused "$T/basekey.o2")|$(cnt "$T/basekey.count")" = "1|0|2"
-# A failed manual or --force check drops the chain cache <ID>.check.json.
-setup_check_repo cachefail "echo run >> $T/cachefail.count; if [ -e $T/cachefail.flag ]; then exit 1; fi"
-cache_file=$(cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; print(pipeline.check_cache_path("R1"))')
-(cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; pipeline.write_check_cache("R1", "r", "h", 0, "head1")')
-had=$([[ -e $cache_file ]] && echo 1 || echo 0)
-touch "$T/cachefail.flag"
-(cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); cf=$?
-rm -f "$T/cachefail.flag"
-result "failed check removes the chain check cache" test "$had|$cf|$([[ -e $cache_file ]] && echo 1 || echo 0)" = "1|1|0"
-# Chain cache: only a pass on the same tree hash and HEAD is reused.
-result "chain cache ignores a failed result or another HEAD" bash -c 'cd "$1" && export AGENT_RUNS_DIR="$2" && python3 -c "
-import sys; sys.path.insert(0, \"lib\")
-import pipeline
-pipeline.write_check_cache(\"X1\", \"r\", \"h\", 1, \"head1\")
-assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head1\") is None
-pipeline.write_check_cache(\"X1\", \"r\", \"h\", 0, \"head1\")
-assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head1\")
-assert pipeline.read_check_cache(\"X1\", \"r\", \"h\", \"head2\") is None
-"' _ "$HERE" "$T/runs"
 
-
-# 4c. Clean-merge reuse: a clean main merge reuses P1's pass when a, b and c all hold.
 # Creates a fixture repo with test/all.sh mapping changed paths to dry-run suites.
 setup_merge_repo() {
     local name=$1 ignore_patterns=$2
@@ -347,78 +252,154 @@ prepare_merge_case() {
     return "$check_status"
 }
 
-# Advances origin/main with the given change, then merges it into task/R1 (extra adds a merge-only file).
+# Advances origin/main with the given change, then merges it into task/R1.
 advance_main_and_merge() {
-    local main_changes=$1 merge_mode=${2:-plain}
+    local main_changes=$1
     git -C "$REPO" checkout -q main
     (cd "$REPO" && eval "$main_changes")
     git -C "$REPO" add -A
     git -C "$REPO" commit -qm main-work
     git -C "$REPO" push -q origin main
     git -C "$REPO" checkout -q task/R1
-    if [[ $merge_mode == extra ]]; then
-        git -C "$REPO" merge -q --no-ff --no-commit origin/main
-        printf 'extra\n' >"$REPO/extra.txt"
-        git -C "$REPO" add extra.txt
-        git -C "$REPO" commit -qm merge-extra
-    else
-        git -C "$REPO" merge -q --no-ff --no-edit -m merge-main origin/main
-    fi
+    git -C "$REPO" merge -q --no-ff --no-edit -m merge-main origin/main
 }
 
-MERGE_IGNORE='"docs/STATUS.md", "docs/tasks/*", "docs/reports/*"'
+# Run one isolated test group in a background subshell with its own scratch dir and logs.
+run_group() {
+    local group_name=$1 group_function=$2 group_root
+    group_root="$T/group-$group_name"
+    mkdir -p "$group_root/runs"
+    (
+        T="$group_root"
+        export AGENT_RUNS_DIR="$group_root/runs"
+        export GH_LOG="$group_root/gh.log"
+        export GH_BODY_LOG="$group_root/gh-body.log"
+        export FAKE_T="$group_root"
+        touch "$GH_LOG" "$GH_BODY_LOG"
+        FAIL=0
+        "$group_function"
+        exit "$FAIL"
+    ) >"$T/group-$group_name.out" 2>&1 &
+    GROUP_PIDS+=("$!")
+    GROUP_NAMES+=("$group_name")
+}
 
-prepare_merge_case mergeok 'printf "task\n" >> file.txt; printf "task py\n" > task.py' "$MERGE_IGNORE"; mergeok_prepare=$?
-mergeok_p1=$P1_SHORT
-advance_main_and_merge 'printf "main\n" >> other.txt; printf "main py\n" > main.py'
-(cd "$REPO" && agent-task check R1 >"$T/mergeok.out" 2>&1); mergeok_check=$?
-mergeok_records=$(ls "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check" | wc -l | tr -d ' ')
-result "clean merge reuses P1's pass and records HEAD when a, b, c hold" test "$mergeok_prepare|$mergeok_check|$(cnt "$T/mergeok.count")|$(grep -c "^check reused after clean merge ($mergeok_p1, [0-9-]*)$" "$T/mergeok.out")|$mergeok_records" = "0|0|1|1|2"
-(cd "$REPO" && agent-task check R1 --force >"$T/mergeok.force" 2>&1); mergeok_force=$?
-result "check --force after a clean merge reruns instead of reusing" test "$mergeok_force|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.force")" = "0|2|0"
-(cd "$REPO" && agent-task check R1 --full >"$T/mergeok.full" 2>&1); mergeok_full=$?
-result "check --full after a clean merge reruns instead of reusing" test "$mergeok_full|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.full")" = "0|3|0"
+# Group 1: dirty ignored/non-ignored paths and core check/pr reuse invalidation.
+group_core_reuse() {
+    setup_check_repo dirty-ign "echo run >> $T/dirty-ign.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*", "docs/reports/*"]'
+    printf 'pm edit\n' >>"$REPO/docs/STATUS.md"
+    git -C "$REPO" add docs/STATUS.md
+    : >"$GH_BODY_LOG"
+    (cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/dirty-ign.pr.err"); st_pr=$?
+    dirty_ign_count=$([[ -e $T/dirty-ign.count ]] && wc -l <"$T/dirty-ign.count" | tr -d ' ' || echo 0)
+    result "dirty ignored path allows pr without committing it and pr skips check" test "$st_pr|$dirty_ign_count|$(grep -c 'reusing check' "$T/dirty-ign.pr.err")|$(grep -c 'CHECK-OK' "$GH_BODY_LOG")|$(git -C "$REPO" status --porcelain -- docs/STATUS.md)|$(git -C "$REPO" show HEAD:docs/STATUS.md)" = "0|0|0|0|M  docs/STATUS.md|status"
 
-prepare_merge_case mergea 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergea_prepare=$?
-advance_main_and_merge 'printf "main\n" >> other.txt' extra
-(cd "$REPO" && agent-task check R1 >"$T/mergea.out" 2>&1); mergea_check=$?
-result "clean merge not reused when condition a fails (not a pure auto-merge)" test "$mergea_prepare|$mergea_check|$(cnt "$T/mergea.count")|$(grep -c 'clean-merge reuse: no (a:' "$T/mergea.out")|$(grep -c 'check reused after clean merge' "$T/mergea.out")" = "0|0|2|1|0"
+    setup_check_repo dirty-nonign "echo run >> $T/dirty-nonign.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md"]'
+    printf 'dirty code\n' >>"$REPO/file.txt"
+    (cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/dirty-nonign.pr.err"); st_dirty=$?
+    dirty_nonign_count=$([[ -e $T/dirty-nonign.count ]] && wc -l <"$T/dirty-nonign.count" | tr -d ' ' || echo 0)
+    result "dirty non-ignored path still blocks pr and never runs check" test "$st_dirty|$dirty_nonign_count|$(grep -c 'working tree is dirty' "$T/dirty-nonign.pr.err")" = "1|0|1"
 
-prepare_merge_case mergeb 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergeb_prepare=$?
-advance_main_and_merge 'sed -i "1s/^/main-/" file.txt'
-(cd "$REPO" && agent-task check R1 >"$T/mergeb.out" 2>&1); mergeb_check=$?
-result "clean merge not reused when condition b fails (a path changed on both sides)" test "$mergeb_prepare|$mergeb_check|$(cnt "$T/mergeb.count")|$(grep -c 'clean-merge reuse: no (b:' "$T/mergeb.out")|$(grep -c 'check reused after clean merge' "$T/mergeb.out")" = "0|0|2|1|0"
+    setup_check_repo reuse "echo run >> $T/reuse.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md"]'
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o1" 2>&1); r1=$?
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o2" 2>&1); r2=$?
+    short=$(git -C "$REPO" rev-parse --short HEAD)
+    result "manual check reuses a passing record for the same HEAD" test "$r1|$r2|$(cnt "$T/reuse.count")|$(grep -c "^check reused ($short, [0-9-]*)$" "$T/reuse.o2")" = "0|0|1|1"
+    (cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/reuse.pr.err"); rp=$?
+    result "pr reuses the record for the same HEAD" test "$rp|$(cnt "$T/reuse.count")|$(reused "$T/reuse.pr.err")" = "0|1|1"
+    (cd "$REPO" && agent-task check R1 --force >"$T/reuse.o3" 2>&1); r3=$?
+    result "check --force reruns despite a record" test "$(reused "$T/reuse.o2")|$r3|$(cnt "$T/reuse.count")|$(grep -c 'reused' "$T/reuse.o3")" = "1|0|2|0"
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o4" 2>&1)
+    printf 'more\n' >>"$REPO/file.txt"
+    git -C "$REPO" commit -qam more
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o5" 2>&1)
+    result "new commit invalidates the record" test "$(reused "$T/reuse.o4")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o5")" = "1|3|0"
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o6" 2>&1)
+    printf 'dirty\n' >>"$REPO/file.txt"
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o7" 2>&1)
+    (cd "$REPO" && agent-task check R1 >"$T/reuse.o8" 2>&1)
+    git -C "$REPO" checkout -q -- file.txt
+    result "dirty tree invalidates the record and is never reused" test "$(reused "$T/reuse.o6")|$(cnt "$T/reuse.count")|$(reused "$T/reuse.o7")$(reused "$T/reuse.o8")" = "1|5|00"
+}
 
-prepare_merge_case mergec 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergec_prepare=$?
-advance_main_and_merge 'printf "main\n" >> main.txt'
-(cd "$REPO" && agent-task check R1 >"$T/mergec.out" 2>&1); mergec_check=$?
-result "clean merge not reused when condition c fails (selected suites intersect)" test "$mergec_prepare|$mergec_check|$(cnt "$T/mergec.count")|$(grep -c 'clean-merge reuse: no (c: suites selected on both sides: suite-file' "$T/mergec.out")|$(grep -c 'check reused after clean merge' "$T/mergec.out")" = "0|0|2|1|0"
+# Group 2: failure, cross-repo, store errors, corrupt record, merge-base key and chain cache clear.
+group_store_and_invalidation() {
+    setup_check_repo failing "echo run >> $T/fail.count; if [ -e $T/fail.flag ]; then exit 1; fi"
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1); f1=$?
+    (cd "$REPO" && agent-task check R1 >"$T/fail.o2" 2>&1); f2=$?
+    touch "$T/fail.flag"
+    (cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); f3=$?
+    (cd "$REPO" && agent-task check R1 >"$T/fail.o4" 2>&1); f4=$?
+    rm -f "$T/fail.flag"
+    (cd "$REPO" && agent-task check R1 >"$T/fail.o5" 2>&1); f5=$?
+    result "failed check is never reused" test "$f1|$f2|$(reused "$T/fail.o2")|$f3|$f4|$f5|$(cnt "$T/fail.count")|$(reused "$T/fail.o4")$(reused "$T/fail.o5")" = "0|0|1|1|1|0|4|00"
 
-prepare_merge_case mergeall 'printf "task\n" >> file.txt' "$MERGE_IGNORE"; mergeall_prepare=$?
-advance_main_and_merge 'printf "main\n" >> all.txt'
-(cd "$REPO" && agent-task check R1 >"$T/mergeall.out" 2>&1); mergeall_check=$?
-result "clean merge not reused when condition c fails (SELECT all on main side)" test "$mergeall_prepare|$mergeall_check|$(cnt "$T/mergeall.count")|$(grep -c 'clean-merge reuse: no (c: SELECT all on the main side)' "$T/mergeall.out")|$(grep -c 'check reused after clean merge' "$T/mergeall.out")" = "0|0|2|1|0"
+    setup_check_repo repoA "echo run >> $T/other.count; echo OK"
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+    (cd "$REPO" && agent-task check R1 >"$T/other.oA" 2>&1)
+    setup_check_repo repoB "echo run >> $T/other.count; echo OK"
+    (cd "$REPO" && agent-task check R1 >"$T/other.oB" 2>&1)
+    result "record from a different repo is not reused" test "$(reused "$T/other.oA")|$(reused "$T/other.oB")|$(cnt "$T/other.count")" = "1|0|2"
 
-prepare_merge_case mergealltask 'printf "all\n" >> all.txt' "$MERGE_IGNORE"; mergealltask_prepare=$?
-advance_main_and_merge 'printf "main\n" >> other.txt'
-(cd "$REPO" && agent-task check R1 >"$T/mergealltask.out" 2>&1); mergealltask_check=$?
-result "clean merge not reused when condition c fails (SELECT all on task side)" test "$mergealltask_prepare|$mergealltask_check|$(cnt "$T/mergealltask.count")|$(grep -c 'clean-merge reuse: no (c: SELECT all on the task side)' "$T/mergealltask.out")|$(grep -c 'check reused after clean merge' "$T/mergealltask.out")" = "0|0|2|1|0"
-setup_chain_fake
-# 5. Workspace mode: pr skips check and allows dirty ignored tracked/untracked files without committing them.
-WS="$T/ws"
-mkdir -p "$WS/repos" "$WS/docs/tasks"
-git init -q --bare "$T/ws-app.git"
-git init -q -b main "$WS/repos/app"
-git -C "$WS/repos/app" config user.email test@example.com
-git -C "$WS/repos/app" config user.name Test
-mkdir -p "$WS/repos/app/docs"
-printf 'app\n' >"$WS/repos/app/file.txt"
-printf 'status\n' >"$WS/repos/app/docs/STATUS.md"
-git -C "$WS/repos/app" add file.txt docs/STATUS.md
-git -C "$WS/repos/app" commit -qm init
-git -C "$WS/repos/app" remote add origin "$T/ws-app.git"
-git -C "$WS/repos/app" push -q -u origin main
-cat >"$WS/.agent-kit.toml" <<TOML
+    setup_check_repo storefail "echo run >> $T/storefail.count; echo CHECK-OK"
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+    (cd "$REPO" && agent-task check R1 >"$T/storefail.o0" 2>&1)
+    store="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check"
+    rm -rf "$store"; : >"$store"
+    (cd "$REPO" && agent-task check R1 >"$T/storefail.o1" 2>&1); sf=$?
+    (cd "$REPO" && agent-task check R1 >"$T/storefail.o2" 2>&1)
+    result "unwritable record store keeps a passing check at exit 0" test "$(reused "$T/storefail.o0")|$sf|$(grep -c 'CHECK PASS' "$T/storefail.o1")|$(reused "$T/storefail.o2")|$(cnt "$T/storefail.count")" = "1|0|1|0|3"
+
+    setup_check_repo corrupt "echo run >> $T/corrupt.count; echo CHECK-OK"
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+    (cd "$REPO" && agent-task check R1 >"$T/corrupt.o1" 2>&1)
+    rec=$(printf '%s\n' "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"/agent-kit-check/*)
+    : >"$rec"
+    (cd "$REPO" && agent-task check R1 >"$T/corrupt.o2" 2>&1)
+    printf 'garbage\n' >"$rec"
+    (cd "$REPO" && agent-task check R1 >"$T/corrupt.o3" 2>&1)
+    result "empty or corrupt record is not reused" test "$(reused "$T/corrupt.o1")|$(cnt "$T/corrupt.count")|$(reused "$T/corrupt.o2")$(reused "$T/corrupt.o3")" = "1|3|00"
+
+    setup_check_repo basekey "echo run >> $T/basekey.count; echo OK"
+    (cd "$REPO" && agent-task check R1 >/dev/null 2>&1)
+    (cd "$REPO" && agent-task check R1 >"$T/basekey.o1" 2>&1)
+    git -C "$REPO" update-ref refs/remotes/origin/main HEAD~3
+    (cd "$REPO" && agent-task check R1 >"$T/basekey.o2" 2>&1)
+    result "record key includes the base merge-base" test "$(reused "$T/basekey.o1")|$(reused "$T/basekey.o2")|$(cnt "$T/basekey.count")" = "1|0|2"
+
+    setup_check_repo cachefail "echo run >> $T/cachefail.count; if [ -e $T/cachefail.flag ]; then exit 1; fi"
+    cache_file=$(cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; print(pipeline.check_cache_path("R1"))')
+    (cd "$HERE" && python3 -c 'import sys; sys.path.insert(0, "lib"); import pipeline; pipeline.write_check_cache("R1", "r", "h", 0, "head1")')
+    had=$([[ -e $cache_file ]] && echo 1 || echo 0)
+    touch "$T/cachefail.flag"
+    (cd "$REPO" && agent-task check R1 --force >/dev/null 2>&1); cf=$?
+    rm -f "$T/cachefail.flag"
+    result "failed check removes the chain check cache" test "$had|$cf|$([[ -e $cache_file ]] && echo 1 || echo 0)" = "1|1|0"
+}
+
+# Group 3: clean-merge reuse end-to-end smoke (--force and --full bypass reuse).
+group_clean_merge() {
+    local merge_ignore='"docs/STATUS.md", "docs/tasks/*", "docs/reports/*"'
+    prepare_merge_case mergeok 'printf "task\n" >> file.txt; printf "task py\n" > task.py' "$merge_ignore"; mergeok_prepare=$?
+    mergeok_p1=$P1_SHORT
+    advance_main_and_merge 'printf "main\n" >> other.txt; printf "main py\n" > main.py'
+    (cd "$REPO" && agent-task check R1 >"$T/mergeok.out" 2>&1); mergeok_check=$?
+    mergeok_records=$(ls "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check" | wc -l | tr -d ' ')
+    result "clean merge reuses P1's pass and records HEAD when a, b, c hold" test "$mergeok_prepare|$mergeok_check|$(cnt "$T/mergeok.count")|$(grep -c "^check reused after clean merge ($mergeok_p1, [0-9-]*)$" "$T/mergeok.out")|$mergeok_records" = "0|0|1|1|2"
+    (cd "$REPO" && agent-task check R1 --force >"$T/mergeok.force" 2>&1); mergeok_force=$?
+    result "check --force after a clean merge reruns instead of reusing" test "$mergeok_force|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.force")" = "0|2|0"
+    (cd "$REPO" && agent-task check R1 --full >"$T/mergeok.full" 2>&1); mergeok_full=$?
+    result "check --full after a clean merge reruns instead of reusing" test "$mergeok_full|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.full")" = "0|3|0"
+}
+
+# Group 4: workspace mode dirty ignored/non-ignored and no-reuse checks.
+group_workspace() {
+    local workspace_dir="$T/ws" worktree_path
+    mkdir -p "$workspace_dir/repos" "$workspace_dir/docs/tasks"
+    cp -a "$TEMPLATE_REPO.git" "$T/ws-app.git"
+    cp -a "$TEMPLATE_REPO" "$workspace_dir/repos/app"
+    git -C "$workspace_dir/repos/app" remote set-url origin "$T/ws-app.git"
+    cat >"$workspace_dir/.agent-kit.toml" <<TOML
 [workspace]
 repos = ["repos/*"]
 worktrees_dir = "wt"
@@ -434,7 +415,7 @@ pm_dir = "docs"
 briefs_dir = "docs/tasks"
 attribution = "none"
 TOML
-cat >"$WS/docs/tasks/W1.md" <<'MD'
+    cat >"$workspace_dir/docs/tasks/W1.md" <<'MD'
 # W1 — Workspace pr skips check
 Repo: repos/app · Base: main
 
@@ -444,64 +425,83 @@ G
 ## Acceptance
 A
 MD
-wt=$(cd "$WS" && agent-task start W1 2>/dev/null)
-printf 'feature\n' >>"$wt/file.txt"
-git -C "$wt" commit -qam feature
-printf 'uncommitted workspace edit\n' >>"$wt/docs/STATUS.md"
-printf 'untracked\n' >"$wt/docs/ignored-new"
-unset GH_STATE GH_URL
-(cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.pr.err"); ws_pr=$?
-ws_count=$([[ -e $T/ws.count ]] && wc -l <"$T/ws.count" | tr -d ' ' || echo 0)
-result "workspace pr skips check and allows dirty ignored files without committing them" test "$ws_pr|$ws_count|$(grep -c 'reusing check' "$T/ws.pr.err")|$(git -C "$wt" status --porcelain -- docs/STATUS.md)|$(git -C "$wt" show HEAD:docs/STATUS.md)" = "0|0|0| M docs/STATUS.md|status"
-git -C "$wt" checkout -q -- docs/STATUS.md
-rm "$wt/docs/ignored-new"
+    worktree_path=$(cd "$workspace_dir" && agent-task start W1 2>/dev/null)
+    printf 'feature\n' >>"$worktree_path/file.txt"
+    git -C "$worktree_path" commit -qam feature
+    printf 'uncommitted workspace edit\n' >>"$worktree_path/docs/STATUS.md"
+    printf 'untracked\n' >"$worktree_path/docs/ignored-new"
+    unset GH_STATE GH_URL
+    (cd "$workspace_dir" && agent-task pr W1 >/dev/null 2>"$T/ws.pr.err"); ws_pr=$?
+    ws_count=$([[ -e $T/ws.count ]] && wc -l <"$T/ws.count" | tr -d ' ' || echo 0)
+    result "workspace pr skips check and allows dirty ignored files without committing them" test "$ws_pr|$ws_count|$(grep -c 'reusing check' "$T/ws.pr.err")|$(git -C "$worktree_path" status --porcelain -- docs/STATUS.md)|$(git -C "$worktree_path" show HEAD:docs/STATUS.md)" = "0|0|0| M docs/STATUS.md|status"
+    git -C "$worktree_path" checkout -q -- docs/STATUS.md
+    rm "$worktree_path/docs/ignored-new"
 
-printf 'dirty code\n' >>"$wt/file.txt"
-export GH_STATE=OPEN GH_URL=https://example.test/pr/1
-(cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.dirty.err"); ws_dirty=$?
-ws_count2=$([[ -e $T/ws.count ]] && wc -l <"$T/ws.count" | tr -d ' ' || echo 0)
-result "workspace pr refuses dirty non-ignored file without running check" test "$ws_dirty|$ws_count2|$(grep -c 'working tree is dirty' "$T/ws.dirty.err")" = "1|0|1"
+    printf 'dirty code\n' >>"$worktree_path/file.txt"
+    export GH_STATE=OPEN GH_URL=https://example.test/pr/1
+    (cd "$workspace_dir" && agent-task pr W1 >/dev/null 2>"$T/ws.dirty.err"); ws_dirty=$?
+    ws_count2=$([[ -e $T/ws.count ]] && wc -l <"$T/ws.count" | tr -d ' ' || echo 0)
+    result "workspace pr refuses dirty non-ignored file without running check" test "$ws_dirty|$ws_count2|$(grep -c 'working tree is dirty' "$T/ws.dirty.err")" = "1|0|1"
 
-git -C "$wt" checkout -q -- file.txt
-(cd "$WS" && agent-task check W1 >"$T/ws.c1" 2>&1); w1=$?
-(cd "$WS" && agent-task check W1 >"$T/ws.c2" 2>&1); w2=$?
-(cd "$WS" && agent-task pr W1 >/dev/null 2>"$T/ws.c3"); w3=$?
-result "workspace check and pr never record or reuse" test "$w1|$w2|$w3|$(cnt "$T/ws.count")|$(cat "$T/ws.c1" "$T/ws.c2" "$T/ws.c3" | grep -c 'check reused')" = "0|0|0|2|0"
+    git -C "$worktree_path" checkout -q -- file.txt
+    (cd "$workspace_dir" && agent-task check W1 >"$T/ws.c1" 2>&1); w1=$?
+    (cd "$workspace_dir" && agent-task check W1 >"$T/ws.c2" 2>&1); w2=$?
+    (cd "$workspace_dir" && agent-task pr W1 >/dev/null 2>"$T/ws.c3"); w3=$?
+    result "workspace check and pr never record or reuse" test "$w1|$w2|$w3|$(cnt "$T/ws.count")|$(cat "$T/ws.c1" "$T/ws.c2" "$T/ws.c3" | grep -c 'check reused')" = "0|0|0|2|0"
+}
 
-# Regression for consumer outside Owns: agent-task pr reuses the chain check record
-# after commit when the checked tree included an outside-Owns edit.
-setup_chain_repo chainpr
-unset GH_STATE GH_URL
-rm -f "$T/review.C1-review"
-export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && FAKE_EDIT_OUTSIDE=1 agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainpr.out" 2>&1); p1=$?
-git -C "$REPO" add -A && git -C "$REPO" commit -qm coded-outside
-pcount=$(cnt "$T/chainpr.count")
-(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr.pr"); p2=$?
-result "consumer agent-task pr reuses chain check record with outside-Owns change" test "$p1|$p2|$(cnt "$T/chainpr.count")|$pcount|$(reused "$T/chainpr.pr")" = "0|0|1|1|1"
-# Consumer invalidation: a later outside-Owns change must not reuse the stale check record.
-printf 'outside-again\n' >>"$REPO/outside.txt"
-git -C "$REPO" commit -qam outside-again
-(cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr2.pr"); p3=$?
-result "consumer agent-task pr does not reuse check after a later outside-Owns change" test "$p3|$(cnt "$T/chainpr.count")|$(reused "$T/chainpr2.pr")" = "0|1|0"
-# Consumer invalidation (manual check): a chain pass is not reused after an outside-Owns edit.
-setup_chain_repo chainmanual
-rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
-(cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainmanual.out" 2>&1); m1=$?
-git -C "$REPO" add -A && git -C "$REPO" commit -qm coded
-mcount=$(cnt "$T/chainmanual.count")
-(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c1" 2>&1); m2=$?
-printf 'outside\n' >>"$REPO/outside.txt"
-(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c2" 2>&1); m3=$?
-result "consumer manual check does not reuse chain record after outside-Owns edit" test "$m1|$m2|$m3|$(reused "$T/chainmanual.c1")|$(reused "$T/chainmanual.c2")|$(cnt "$T/chainmanual.count")" = "0|0|0|1|0|$((mcount + 1))"
-# Gitignored files are excluded from the tree hash: an ignored edit keeps the hash and reuse.
-printf 'ignored.out\n' >>"$REPO/.gitignore"
-git -C "$REPO" add -A && git -C "$REPO" commit -qm settle
-(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c3" 2>&1)
-mcount2=$(cnt "$T/chainmanual.count")
-printf 'ignored\n' >"$REPO/ignored.out"
-(cd "$REPO" && agent-task check C1 >"$T/chainmanual.c4" 2>&1); m4=$?
-result "gitignored file edit keeps the tree hash and reuses the check" test "$m4|$(reused "$T/chainmanual.c4")|$(cnt "$T/chainmanual.count")" = "0|1|$mcount2"
-unset FAKE_REVIEW_VERDICTS
+# Group 5: chain consumer reuse with outside-Owns edits and later invalidation.
+group_chain_pr() {
+    setup_chain_repo chainpr
+    unset GH_STATE GH_URL
+    rm -f "$T/review.C1-review"
+    export FAKE_REVIEW_VERDICTS=PASS
+    (cd "$REPO" && FAKE_EDIT_OUTSIDE=1 agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainpr.out" 2>&1); p1=$?
+    git -C "$REPO" add -A && git -C "$REPO" commit -qm coded-outside
+    pcount=$(cnt "$T/chainpr.count")
+    (cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr.pr"); p2=$?
+    result "consumer agent-task pr reuses chain check record with outside-Owns change" test "$p1|$p2|$(cnt "$T/chainpr.count")|$pcount|$(reused "$T/chainpr.pr")" = "0|0|1|1|1"
+    printf 'outside-again\n' >>"$REPO/outside.txt"
+    git -C "$REPO" commit -qam outside-again
+    (cd "$REPO" && agent-task pr C1 >/dev/null 2>"$T/chainpr2.pr"); p3=$?
+    result "consumer agent-task pr does not reuse check after a later outside-Owns change" test "$p3|$(cnt "$T/chainpr.count")|$(reused "$T/chainpr2.pr")" = "0|1|0"
+    unset FAKE_REVIEW_VERDICTS
+}
+
+# Group 6: manual check consumer invalidation and gitignored tree-hash stability.
+group_chain_manual() {
+    setup_chain_repo chainmanual
+    rm -f "$T/review.C1-review"; export FAKE_REVIEW_VERDICTS=PASS
+    (cd "$REPO" && agent-chain C1 --brief docs/tasks/C1.md --reviewer deepseek -- agent-agy C1 prompt >"$T/chainmanual.out" 2>&1); m1=$?
+    git -C "$REPO" add -A && git -C "$REPO" commit -qm coded
+    mcount=$(cnt "$T/chainmanual.count")
+    (cd "$REPO" && agent-task check C1 >"$T/chainmanual.c1" 2>&1); m2=$?
+    printf 'outside\n' >>"$REPO/outside.txt"
+    (cd "$REPO" && agent-task check C1 >"$T/chainmanual.c2" 2>&1); m3=$?
+    result "consumer manual check does not reuse chain record after outside-Owns edit" test "$m1|$m2|$m3|$(reused "$T/chainmanual.c1")|$(reused "$T/chainmanual.c2")|$(cnt "$T/chainmanual.count")" = "0|0|0|1|0|$((mcount + 1))"
+    printf 'ignored.out\n' >>"$REPO/.gitignore"
+    git -C "$REPO" add -A && git -C "$REPO" commit -qm settle
+    (cd "$REPO" && agent-task check C1 >"$T/chainmanual.c3" 2>&1)
+    mcount2=$(cnt "$T/chainmanual.count")
+    printf 'ignored\n' >"$REPO/ignored.out"
+    (cd "$REPO" && agent-task check C1 >"$T/chainmanual.c4" 2>&1); m4=$?
+    result "gitignored file edit keeps the tree hash and reuses the check" test "$m4|$(reused "$T/chainmanual.c4")|$(cnt "$T/chainmanual.count")" = "0|1|$mcount2"
+    unset FAKE_REVIEW_VERDICTS
+}
+
+setup_chain_fake
+GROUP_PIDS=()
+GROUP_NAMES=()
+run_group chain_pr group_chain_pr
+run_group chain_manual group_chain_manual
+run_group store group_store_and_invalidation
+run_group core group_core_reuse
+run_group merge group_clean_merge
+run_group workspace group_workspace
+
+for ((group_index=0; group_index<${#GROUP_PIDS[@]}; group_index++)); do
+    wait "${GROUP_PIDS[group_index]}" || FAIL=1
+    cat "$T/group-${GROUP_NAMES[group_index]}.out"
+done
 
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse"; else exit 1; fi

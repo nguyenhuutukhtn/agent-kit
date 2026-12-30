@@ -423,14 +423,12 @@ PYTFIX
                     if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
                     if [[ $ROUTE_STATUS -ne 0 ]]; then
                         ROUTE_REASON="$(route_reason)"
-                        case $ROUTE_REASON in
-                            'deepcode start failed'*|'deepcode resume failed'*)
-                                printf 'Fix start failed; retrying route\n' >>"$LOG"
-                                route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
-                                if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
-                                if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
-                                ;;
-                        esac
+                        if chain_py fix should-retry-route "$ROUTE_REASON"; then
+                            printf 'Fix start failed; retrying route\n' >>"$LOG"
+                            route_attempt "$PRIVATE/route.out"; ROUTE_STATUS=$?
+                            if [[ $ROUTE_STATUS -eq 124 ]] && cap_continue "$FIX_FP"; then ROUTE_STATUS=0; fi
+                            if [[ $ROUTE_STATUS -ne 0 ]]; then ROUTE_REASON="$(route_reason)"; fi
+                        fi
                     fi
                     if [[ $ROUTE_STATUS -ne 0 ]]; then
                         p_stage code fail --ended now --edge route-failed
@@ -439,7 +437,7 @@ PYTFIX
                     if [[ ${CAP_CONTINUED:-0} == 1 ]]; then FIX_ST=0; else
                         WAIT_OUT=$(agent-status "$ID" --wait 2>&1); FIX_ST=$?
                         printf '%s\n' "$WAIT_OUT" >>"$LOG"
-                        if [[ $FIX_ST -eq 124 ]] || [[ $FIX_ST -eq 1 && $(printf '%s\n' "$WAIT_OUT" | head -n1) == "$ID exit 124"* ]]; then
+                        if printf '%s\n' "$WAIT_OUT" | chain_py fix is-cap-exit "$FIX_ST" "$ID"; then
                             cap_continue "$FIX_FP" && FIX_ST=0
                         fi
                     fi

@@ -96,6 +96,29 @@ capture_launch() {
     return "$CAPTURE_EXIT"
 }
 
+# Print a regular log file's byte size, or 0 when it is missing or not regular.
+# Arguments: $1 log file path
+# Outputs: byte offset used to ignore earlier output for the same id
+log_byte_offset() {
+    local path=$1 size=0
+    [[ -f $path ]] || { printf '0'; return 0; }
+    size=$(wc -c < "$path" 2>/dev/null | tr -d ' ') || size=0
+    printf '%s' "$size"
+}
+
+# Print up to 1 MiB of a log file after a byte offset, resetting a replaced shorter log.
+# Arguments: $1 log file path, $2 byte offset recorded before the run
+# Outputs: the current run's log bytes
+log_bytes_after() {
+    local path=$1 offset=$2 size=0
+    [[ -f $path ]] || return 0
+    size=$(wc -c < "$path" 2>/dev/null | tr -d ' ') || size=0
+    # A shorter log means this run replaced it, so read from byte 0.
+    (( size < offset )) && offset=0
+    # Cap the read at 1 MiB so oversized logs only inspect their prefix.
+    tail -c +"$((offset + 1))" "$path" 2>/dev/null | head -c 1048576 || true
+}
+
 # Write stdin to a build/logs file with secrets redacted through lib/redact.py.
 # Globals: LIB (read)
 # Arguments: $1 repo-relative output path
