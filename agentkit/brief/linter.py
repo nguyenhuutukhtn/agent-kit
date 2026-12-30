@@ -136,6 +136,7 @@ class Linter:
             return self.report()
         checks.check_tester(self, text)
         checks.check_owns(self, text)
+        checks.check_owns_map_rows(self)
         checks.check_read_only(self, text)
         verify_checks.check_verify(self, text)
         checks.check_output_report(self, text)
