@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, cast
@@ -58,6 +59,62 @@ def review_session(data: bytes, offset: int, reviewer: str, cap: int = 1024 * 10
     # Cap inspection at 1 MiB so oversized logs only inspect their prefix.
     chunk = data[start : start + cap]
     return session_from_text(chunk.decode("utf-8", "replace"), reviewer)
+
+
+_QUOTA_CLAUDE_LOW = re.compile(
+    r"^agent-agy: Claude pool low \(weekly=[^(),]+ five-hour=[^(),]+, min=[0-9]{1,3}%\): use real Claude$"
+)
+_QUOTA_PICK_LINE = re.compile(
+    r"^[a-z0-9][a-z0-9-]*: (?:gemini|argon|claude) weekly (?:[0-9]{1,3}|\?)% five-hour (?:[0-9]{1,3}%|n/a)$"
+)
+_QUOTA_UNAVAILABLE = re.compile(r"^[a-z0-9][a-z0-9-]*: quota unavailable$")
+
+
+def quota_refusal(exit_code: int, stderr_text: str) -> bool:
+    """Tell whether an agent-agy launch refused before the model started for quota.
+
+    Args:
+        exit_code: Launcher process exit code; only 4 can be a quota refusal.
+        stderr_text: Launcher stderr captured separately from stdout.
+
+    Returns:
+        True when an exact Claude-pool-low or account-pick refusal line is present.
+    """
+    if exit_code != 4:
+        return False
+    for raw_line in stderr_text.splitlines():
+        line = raw_line.rstrip("\r")
+        if _QUOTA_CLAUDE_LOW.match(line) or _QUOTA_PICK_LINE.match(line) or _QUOTA_UNAVAILABLE.match(line):
+            return True
+    return False
+
+
+def nostart_run(
+    exit_code: int,
+    out_exists: bool,
+    log_state: tuple[bytes, int],
+    launch_output: tuple[str, str],
+    reviewer: str,
+) -> bool:
+    """Tell whether a launched reviewer or tester never started.
+
+    Args:
+        exit_code: Launcher process exit code.
+        out_exists: True when the expected result file path exists.
+        log_state: Worker log bytes and byte offset recorded before the launch.
+        launch_output: Captured launcher stdout and stderr for this launch.
+        reviewer: Reviewer or tester spec used to parse session ids.
+
+    Returns:
+        True for a non-zero exit with no result file, no new session id, empty stdout
+        and non-empty stderr.
+    """
+    if exit_code == 0 or out_exists:
+        return False
+    if review_session(log_state[0], log_state[1], reviewer):
+        return False
+    stdout_text, stderr_text = launch_output
+    return stdout_text == "" and stderr_text != ""
 
 
 def has_start_failure(text: str) -> bool:
@@ -227,13 +284,8 @@ def review_resume_args(
     return ["agent-codex", review_id, "--resume", "last", "--minutes", "6", prompt]
 
 
-def _read(path: str) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
-        # Missing or unreadable output has no marker, so the caller treats it as no output.
-        return ""
+def _stdin_text() -> str:
+    return sys.stdin.buffer.read().decode("utf-8", "replace")
 
 
 def _cmd_session(args: list[str]) -> int:
@@ -245,6 +297,52 @@ def _cmd_session(args: list[str]) -> int:
         return 2
     print(review_session(sys.stdin.buffer.read(), offset, args[1]))
     return 0
+
+
+def _cmd_quota(args: list[str]) -> int:
+    """Read launcher stderr from stdin and query quota refusal.
+
+    Args:
+        args: Exit code argument from the launcher.
+
+    Returns:
+        Process exit code; 2 for bad usage.
+    """
+    if len(args) != 1:
+        return 2
+    try:
+        exit_code = int(args[0])
+    except ValueError:
+        return 2
+    return 0 if quota_refusal(exit_code, _stdin_text()) else 1
+
+
+def _cmd_nostart(args: list[str]) -> int:
+    """Read worker log bytes from stdin and query nostart detection.
+
+    Args:
+        args: Exit code, result exists flag, reviewer spec, stdout non-empty flag,
+            stderr non-empty flag.
+
+    Returns:
+        Process exit code; 2 for bad usage.
+    """
+    if len(args) != 5:
+        return 2
+    try:
+        exit_code = int(args[0])
+    except ValueError:
+        return 2
+    stdout_text = "x" if args[3] == "1" else ""
+    stderr_text = "x" if args[4] == "1" else ""
+    started = nostart_run(
+        exit_code,
+        args[1] == "1",
+        (sys.stdin.buffer.read(), 0),
+        (stdout_text, stderr_text),
+        args[2],
+    )
+    return 0 if started else 1
 
 
 def _cmd_missing_error(args: list[str]) -> int:
@@ -300,8 +398,12 @@ def main(argv: list[str]) -> int:
     command, args = argv[0], argv[1:]
     if command == "session":
         return _cmd_session(args)
-    if command == "start-failed" and len(args) == 1:
-        return 0 if has_start_failure(_read(args[0])) else 1
+    if command == "quota":
+        return _cmd_quota(args)
+    if command == "nostart":
+        return _cmd_nostart(args)
+    if command == "start-failed" and not args:
+        return 0 if has_start_failure(_stdin_text()) else 1
     if command == "should-retry" and len(args) == 3:
         return 0 if should_retry_start_failed(args[0], args[1], args[2] == "1") else 1
     if command == "missing-error":

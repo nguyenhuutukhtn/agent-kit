@@ -231,7 +231,7 @@ out=$(lint_repo NO_REASON); ok "split requires reason" "$(has "$out" 'Split acce
 base_brief WRONG_LANE 'Size: M · Split: accepted - reason' "$nested_do"
 out=$(lint_repo WRONG_LANE); ok "split requires quick" "$(has "$out" 'Split acceptance requires Lane: quick and a reason')|$(status_of "$out")" 'yes|1'
 
-owns10_annotated='`src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `README.md`, `src/keep.ts`, `src/local-only.ts`, `src/brand-new.ts` (only if x) `(only if x)` (`src/optional.ts` only if x)'
+owns10_annotated='`src/app.ts`, `src/a.ts`, `src/b.ts`, `src/features/inner.ts`, `pkg/file.ts`, `sub/index.ts`, `README.md`, `src/keep.ts`, `src/local-only.ts`, `src/brand-new.ts` (only if x) `(only if x)` (only to call a moved helper)'
 base_brief OWNS_ANNOTATED "Size: M · Owns: $owns10_annotated" '## Verify
 
 ```sh
@@ -1387,6 +1387,18 @@ rule_brief RULE_MISS '1. The feature works.' 'bash test/alpha.sh'
 out=$(lint_repo RULE_MISS); ok "lint warns listing missing mapped suites capped at 5" "$(has "$out" 'warn: Verify: Owns lib/mapped.py')|$(has "$out" 'bash test/beta.sh')|$(has "$out" 'bash test/eps.sh')|$(has "$out" 'bash test/eta.sh')|$(has "$out" '(+1 more)')|$(status_of "$out")" 'yes|yes|yes|no|yes|0'
 rule_brief RULE_OTHER '1. Keep the format of docs/reports/OTHER_TASK.md unchanged.' 'bash test/alpha.sh'
 out=$(lint_repo RULE_OTHER); ok "lint ignores an Output item naming another task's report" "$(has "$out" 'item 1 is about')" 'no'
+base_brief RULE_NOROW 'Owns: `lib/mapped.py`, `lib/fresh.py` (new)' '## Verify
+
+```sh
+true
+```'
+out=$(lint_repo RULE_NOROW); ok "lint warns when an Owns path has no suite-map row" "$(has "$out" 'warn: Owns: lib/fresh.py has no test/suite-map.txt row; the check will run every suite')|$(has "$out" 'warn: Owns: lib/mapped.py has no test/suite-map.txt row')|$(status_of "$out")" 'yes|no|0'
+base_brief RULE_MAPPEDROW 'Owns: `lib/mapped.py`' '## Verify
+
+```sh
+true
+```'
+out=$(lint_repo RULE_MAPPEDROW); ok "lint is quiet when every Owns path has a suite-map row" "$(has "$out" 'has no test/suite-map.txt row')" 'no'
 printf 'lib/none.py none\nlib/*.py alpha\n' >>"$R/test/suite-map.txt"; printf 'x\n' >"$R/lib/none.py"
 base_brief RULE_NONE 'Owns: `lib/none.py`' "## Verify
 

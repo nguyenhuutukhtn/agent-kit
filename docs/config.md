@@ -601,6 +601,10 @@ clock cap in seconds, so lifecycle tests can exercise the soft cap note and the 
 `agent-route pick` reports the selected `order`.
 `agent-route pick` uses percentage floors from `[quota_floor]` in the model registry: the shipped default is 10% and Codex is 0%.
 Override individual pools in your registry; `--min-quota N` overrides all floors for one pick. A pool at 0% is exhausted.
+`agent-agy` takes both its account pick (`--account-min`) and Claude guard (`--min-quota`) thresholds from the
+`[quota_floor]` value of the model's pool (`agy-gemini` for Gemini/Argon, `agy-claude` for Claude) when those flags are
+not given; a pool without a value keeps 30% and 20%, and `[quota_floor].default` is not used by `agent-agy`. A window
+is eligible only when it is at least the floor and above 0%, so floor 0 accepts 1% and refuses 0%; explicit flags win.
 
 `agent-quota` reads Claude's five-hour and weekly usage via a live read per account every 10 min when the token is valid (`AGENT_KIT_CLAUDE_ACCOUNTS`, `AGENT_KIT_CLAUDE_USAGE_URL`), otherwise falling back to the last statusline cache; rate limits are cached per account in `claude-rate.<hash>.json` snapshots (with legacy `claude-rate.json` retained for the default config directory) and values are kept with age until the window resets. Vercel credits come from the AI Gateway using the `vercel` provider profile and are cached for 600 seconds in `vercel-credits.json`. OpenCode Go reads its 5h (`rolling`), weekly and monthly usage from `https://opencode.ai/inference/go/v1/usage` with the `opencode-go` API key in `~/.local/share/opencode/auth.json` (`AGENT_KIT_OPENCODE_AUTH`, `AGENT_KIT_OPENCODE_GO_USAGE_URL` override the path and URL) and caches it for 600 seconds in `opencode-go-usage.json`; when the source is unreachable or credentials are missing the pool is `n/a`. All three cache files live under `AGENT_KIT_CACHE`, defaulting to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit`. `AGENT_KIT_VERCEL_CREDITS_URL` overrides the credits URL. The Vercel gate and `agent-route pick` require a balance of at least $0.20. DeepSeek, GLM, luna-relay, and muse remain `n/a`.
 

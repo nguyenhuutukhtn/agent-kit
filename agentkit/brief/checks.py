@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import posixpath
 import re
@@ -16,7 +17,7 @@ from agentkit.brief.markdown import (
     unfenced,
     unwrap_backticks,
 )
-from agentkit.brief.owns import counted_owns, owns_paths_with_new
+from agentkit.brief.owns import counted_owns, owns_backtick_paths, owns_paths_with_new
 from agentkit.brief.shell import parse_read_only_token
 from agentkit.shared.paths import covers, overlap
 
@@ -193,6 +194,15 @@ def _collect_rule_suites(root: str, fields: list[str], self_suite: re.Match[str]
             suites.append(suite)
 
 
+def _suite_map_lines(root: str) -> list[str] | None:
+    """Return ``test/suite-map.txt`` lines under ``root``, or ``None`` when absent."""
+    try:
+        with open(os.path.join(root, "test", "suite-map.txt"), encoding="utf-8") as handle:
+            return handle.read().splitlines()
+    except (OSError, UnicodeError):
+        return None
+
+
 def mapped_suites(root: str, path: str) -> list[str]:
     """Return named suites that ``test/suite-map.txt`` under ``root`` maps to ``path``.
 
@@ -204,10 +214,8 @@ def mapped_suites(root: str, path: str) -> list[str]:
         Ordered list of existing suite basenames.
     """
     suites: list[str] = []
-    try:
-        with open(os.path.join(root, "test", "suite-map.txt"), encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except (OSError, UnicodeError):
+    lines = _suite_map_lines(root)
+    if lines is None:
         return suites
     explicit = not any(char in path for char in "*?[") and "." in path.rsplit("/", 1)[-1]
     self_suite = re.fullmatch(r"test/([\w.-]+)\.sh", path) if explicit else None
@@ -465,6 +473,10 @@ def check_owns(host: LintHost, text: str) -> None:
         return
     owns = owns_paths_with_new(segment)
     host.owns = [path for path, _ in owns]
+    parsed = set(host.owns)
+    for path in owns_backtick_paths(segment):
+        if path not in parsed:
+            host.error("Owns", f"{path} is missing from the parsed Owns paths")
     if not host.owns:
         host.warn("Owns", "Owns not checked (no backticked paths)")
         return
@@ -483,6 +495,37 @@ def check_owns(host: LintHost, text: str) -> None:
             and not (is_new and host.has_existing_ancestor_dir(path, allow_root=True))
         ):
             host.warn("Owns", f"{path} will be created")
+
+
+def check_owns_map_rows(host: LintHost) -> None:
+    """Warn when an Owns path has no matching ``test/suite-map.txt`` row.
+
+    Args:
+        host: linter instance with ``owns`` already populated.
+    """
+    for path in host.owns:
+        explicit = not any(char in path for char in "*?[") and "." in path.rsplit("/", 1)[-1]
+        has_map = False
+        matched = False
+        for index, candidate in host.stripped_forms(path):
+            repo = host.repo_rel[index]
+            root = os.path.join(host.args.root, repo) if repo else host.args.root
+            lines = _suite_map_lines(root)
+            if lines is None:
+                continue
+            has_map = True
+            for line in lines:
+                fields = line.split("#", 1)[0].split()
+                if len(fields) < 2:
+                    continue
+                rule = fields[0]
+                if fnmatch.fnmatchcase(candidate, rule) or (not explicit and overlap(candidate, rule)):
+                    matched = True
+                    break
+            if matched:
+                break
+        if has_map and not matched:
+            host.warn("Owns", f"{path} has no test/suite-map.txt row; the check will run every suite")
 
 
 def _read_disk_file(full: str, replace_errors: bool) -> str | None:

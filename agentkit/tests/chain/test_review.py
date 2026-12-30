@@ -68,6 +68,26 @@ class ReviewFlowTest(unittest.TestCase):
             "NEEDS-PM: no reviewer verdict (reviewer start failed)",
         )
 
+    def test_quota_refusal_matches_exact_lines_only(self) -> None:
+        claude_low = "agent-agy: Claude pool low (weekly=15% five-hour=100%, min=20%): use real Claude\n"
+        self.assertTrue(review.quota_refusal(4, claude_low))
+        self.assertTrue(review.quota_refusal(4, "default: claude weekly 0% five-hour 100%\n"))
+        self.assertTrue(review.quota_refusal(4, "acc5: quota unavailable\n"))
+        self.assertFalse(review.quota_refusal(1, claude_low))
+        self.assertFalse(review.quota_refusal(4, "the Claude pool low warning was ignored\n"))
+        self.assertFalse(review.quota_refusal(4, "default: claude weekly 0% five-hour 100% extra\n"))
+
+    def test_nostart_requires_no_output_no_session_and_stderr_only(self) -> None:
+        old = b"session: old\n"
+        offset = len(old)
+        self.assertTrue(review.nostart_run(1, False, (old, offset), ("", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(0, False, (old, offset), ("", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(1, False, (old, offset), ("stdout\n", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(1, False, (old, offset), ("", ""), "deepseek"))
+        self.assertFalse(review.nostart_run(1, True, (old, offset), ("", "refused\n"), "deepseek"))
+        fresh = old + b"session: fresh\n"
+        self.assertFalse(review.nostart_run(124, False, (fresh, offset), ("", "timed out\n"), "deepseek"))
+
     def test_provider_flags_and_resume_keep_providers(self) -> None:
         data = {
             "routing": {"review": ["deepseek-flash"]},

@@ -107,6 +107,12 @@ non-usage line, and a verdict word outside the stage's set counts as none.
 - `DESIGN:` findings or imprecise `FIX` verdicts immediately end in `NEEDS-PM`.
 - Scope guard: when the diff touches more than `chain.mass_edit_limit` (default 5) files outside Owns, the acceptance gate ends the chain `NEEDS-PM` right after the coder stage, naming the count and the first 10 paths, even with an `Outside Owns:` line. The brief header `Mass-edit: allowed — <reason>` lifts the limit; at or below it the `Outside Owns:` line rule is unchanged. Record legacy lint/format/type debt in tool config (ruff `per-file-ignores`, format `exclude`, `basedpyright-baseline.json`), never by editing legacy files. `agent-brief lint` warns when Input/Output mention `noqa`, `--fix`, `ruff format` or "legacy files" with a lint/format tool and no such config pattern. The arch guard fails when those config entries grow versus the base branch unless the brief header has `Ratchet: raise allowed — <reason>`.
 - Review severity: the reviewer (every route) writes one finding per line as `path:line — BLOCK|SHOULD|NOTE: <fix>` and may inspect the whole diff. BLOCK = wrong behaviour, security, broken contract, a brief Output item not met, or a regression; SHOULD/NOTE = everything else (pre-existing issues, improvements outside the brief). Only BLOCK findings make the verdict `FIX` and start a fix round, and the fix prompt carries only them; SHOULD/NOTE from every round are deduplicated into the summary (`Follow-ups (not blocking):`) and `agent-task pr` copies them into the PR body under "Follow-ups (not blocking)". A finding line without a level (old format) counts as BLOCK and the summary says so. When the fix-round cap is spent with BLOCKs left, the chain ends `NEEDS-PM: BLOCK after N fix rounds` with a table (finding, level, round first seen). Each review records the diff size against the base and the BLOCK count; before a fix round the chain ends `NEEDS-PM: fix rounds diverging` when the diff grew more than `chain.diverge_growth_pct` (default 30) over the previous round or the BLOCK count did not drop, and the summary shows a table of round, diff lines, BLOCK count and findings by file.
+- `Review attempts` end labels: `quota` for an agent-agy exit 4 with its `Claude pool low (...)` or account-pick
+  refusal line (the chain picks the next allowed route under the same high-risk `--not-family` rule; none left
+  ends `NEEDS-PM: no reviewer: quota (<routes tried>)`), `nostart` for a non-zero launcher exit with no output
+  file, no new session id and only stderr (redacted `build/logs/<ID>-<stage>.launch.log`, named in the state and
+  attempt row, never resumed; the tester follows the same rule), and `cap` for a started run hitting its limit.
+  At review start the previous `build/logs/<ID>-review.log` is rotated (existing helper) and `review_log_offset` reads the rotated state, so a run that produced no review cannot serve an older file's verdict.
 - Round 2 on review `FIX` after a review-`FIX` round 1 (when `chain.max_fix_rounds = 2`) runs only if:
   1. findings are precise with no `DESIGN:` finding,
   2. the finding count is strictly fewer than round 1, and
@@ -145,7 +151,8 @@ chain. The measured changed-line count is recorded as `diff_lines` on the `quali
 
 ### Tier 2 (`quality`)
 
-Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an Impact section (plain `Impact:`, bold `**Impact:**` / `**Impact**:`, or markdown heading `## Impact`); otherwise the verdict is `MISSING` and the chain ends in `NEEDS-PM`.
+Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an Impact section (plain `Impact:`, bold `**Impact:**` / `**Impact**:`, or markdown heading `## Impact`).
+A `MISSING` verdict (or no output) retries the next `review` route once, still `--not-family <coder-family>`, then ends in `NEEDS-PM: quality produced no verdict (build/logs/<ID>-quality.log)`; it never passes silently.
 
 When `quality.enabled = true` and `review` ran, the changed-line count (projected from the measured diff) selects the
 stage:

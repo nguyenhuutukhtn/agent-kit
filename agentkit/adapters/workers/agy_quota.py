@@ -9,6 +9,9 @@ import re
 import tempfile
 from typing import Any, cast
 
+from agentkit.adapters.quota.common import as_dict
+from agentkit.adapters.quota.core import RegistryLoadError, load_registry, quota_eligible
+
 REQUIRED_WEEKLY = {
     "gemini": [("Gemini Models", "weekly")],
     "argon": [("Gemini Models", "weekly"), ("Gemini 4 Argon", "weekly")],
@@ -59,6 +62,16 @@ def parse_usage(raw: str) -> tuple[str, bool]:
 
 
 def quota_eval(raw: str, pool: str, minimum: int) -> str:
+    """Evaluate one account's raw quota table for a pool and floor.
+
+    Args:
+        raw: tab-separated output of `agy -p /usage`.
+        pool: model pool name.
+        minimum: minimum percentage per window, ignoring floor when zero.
+
+    Returns:
+        Pipe-separated eligibility, reset, five-hour, weekly, low flag, and display text.
+    """
     weekly_needed = REQUIRED_WEEKLY[pool]
     five_key = FIVE_KEY[pool]
     rows: dict[tuple[str, str], tuple[int, str]] = {}
@@ -78,16 +91,14 @@ def quota_eval(raw: str, pool: str, minimum: int) -> str:
         rows[(parts[0], kind)] = (int(percent), parts[3])
     present = [key for key in weekly_needed if key in rows]
     missing = len(present) != len(weekly_needed)
-    values = [rows[key][0] for key in present]
     weekly_rows = [rows[key][0] for key in present if key[1] == "weekly"]
-    weekly: int | str = min(weekly_rows) if weekly_rows else "?"
     five = rows[five_key][0] if five_key in rows else 100
+    values = [*weekly_rows, five]
+    weekly: int | str = min(weekly_rows) if weekly_rows else "?"
     display = str(five) + "%" if five_key in rows else "n/a"
-    if five_key in rows:
-        values.append(five)
     resets = [rows[key][1] for key in present if key[1] == "weekly"]
     low = 1 if values and min(values) < 5 else 0
-    eligible = 0 if missing else int(all(value >= minimum for value in values))
+    eligible = 0 if missing else int(quota_eligible(values, minimum))
     return "|".join(
         [
             str(eligible),
@@ -98,6 +109,26 @@ def quota_eval(raw: str, pool: str, minimum: int) -> str:
             display,
         ]
     )
+
+
+def pool_floor(model: str) -> int | None:
+    """Return the registry quota floor for the model's agy pool.
+
+    Args:
+        model: agy model id.
+
+    Returns:
+        The [quota_floor] value for the pool, or None when absent or the registry is unreadable.
+    """
+    try:
+        floors = as_dict(load_registry().get("quota_floor"))
+    except RegistryLoadError:
+        return None
+    if floors is None:
+        return None
+    key = "agy-claude" if model_pool(model) == "claude" else "agy-gemini"
+    value = floors.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def parse_model_slugs(raw: str) -> list[str]:

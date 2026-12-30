@@ -64,6 +64,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("chain-fix-scope", "bash test/chain-fix-scope.sh"),
     ("chain-severity", "bash test/chain-severity.sh"),
     ("chain-reviewers", "bash test/chain-reviewers.sh"),
+    ("chain-quality", "bash test/chain-quality.sh"),
     ("chain-guard-metadata", "bash test/chain-guard-metadata.sh"),
     ("chain-opencode", "bash test/chain-opencode.sh"),
     ("chain-workspace", "bash test/chain-workspace.sh"),

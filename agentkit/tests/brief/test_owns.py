@@ -15,9 +15,31 @@ class TestOwnsParsing(unittest.TestCase):
         self.assertEqual(owns.brace_expand("lib/{only}.py"), ["lib/{only}.py"])
         self.assertEqual(owns.brace_expand("lib/{a,}.py"), ["lib/{a,}.py"])
 
-    def test_owns_tokens_ignores_parenthetical_annotations(self) -> None:
-        value = "`lib/a.py` (uses `ignored.py`), `agentkit/brief/` (new module)"
-        self.assertEqual(owns.owns_tokens(value), ["lib/a.py", "agentkit/brief/"])
+    def test_owns_tokens_includes_parenthetical_backticks_and_ignores_prose(self) -> None:
+        value = "`lib/a.py` (uses `ignored.py`), `agentkit/brief/` (new module) (only to call a moved helper)"
+        self.assertEqual(owns.owns_tokens(value), ["lib/a.py", "ignored.py", "agentkit/brief/"])
+
+    def test_owns_paths_includes_backticked_paths_inside_parentheses(self) -> None:
+        value = (
+            "chain stage modules (`lib/chain-verify.sh`, `lib/chain-flow.sh`, `lib/chain-loop.sh`, "
+            "`lib/chain-test.sh`, `lib/chain-tree.sh`, `lib/chain-fix.sh`, `lib/chain-review.sh`, "
+            "`lib/chain-common.sh`), `lib/verify.py`, `bin/agent-chain`, ..."
+        )
+        self.assertEqual(
+            owns.owns_paths(value),
+            [
+                "lib/chain-verify.sh",
+                "lib/chain-flow.sh",
+                "lib/chain-loop.sh",
+                "lib/chain-test.sh",
+                "lib/chain-tree.sh",
+                "lib/chain-fix.sh",
+                "lib/chain-review.sh",
+                "lib/chain-common.sh",
+                "lib/verify.py",
+                "bin/agent-chain",
+            ],
+        )
 
     def test_owns_paths_and_new_markers(self) -> None:
         value = "`lib/{a,b}.py` (new files), `agentkit/brief/**`, `lib/a.py`"

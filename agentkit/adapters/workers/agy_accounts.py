@@ -9,7 +9,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from agentkit.adapters.workers import agy_quota
+from agentkit.adapters.workers import agy_args, agy_quota
+from agentkit.adapters.workers.agy_args import AgyArgs
+from agentkit.adapters.workers.base import Exit
 from agentkit.adapters.workers.contract import Runner
 from agentkit.ports.worker import CAPTURE, DEVNULL, INHERIT, ProcessResult
 
@@ -35,6 +37,30 @@ class AccountConfig:
     kit_lib: str
     clock: Any
     err: Callable[[str], None]
+
+
+def resolve_account_min(o: AgyArgs, error: Callable[[str], None]) -> int:
+    """Apply the registry pool floor to unset thresholds and validate the account-min value.
+
+    Args:
+        o: parsed agy arguments; min_quota and account-min fields are updated when not set.
+        error: error printer.
+
+    Returns:
+        The effective account-min percentage.
+    """
+    if not o.account_min_set or not o.min_quota_set:
+        floor = agy_quota.pool_floor(o.model)
+        if floor is not None:
+            if not o.account_min_set:
+                o.account_min_raw = str(floor)
+            if not o.min_quota_set:
+                o.min_quota_raw = str(floor)
+                o.min_quota = floor
+    if not agy_args.ACCOUNT_MIN_RE.fullmatch(o.account_min_raw) or int(o.account_min_raw) > 100:
+        error(f"agent-agy: invalid account-min: {o.account_min_raw}")
+        raise Exit(2)
+    return int(o.account_min_raw)
 
 
 class Accounts:

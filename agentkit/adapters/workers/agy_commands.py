@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 
+from agentkit.adapters.quota.core import quota_eligible
 from agentkit.adapters.workers import agy_args
 from agentkit.adapters.workers.agy_accounts import Accounts
 from agentkit.adapters.workers.agy_args import USAGE
@@ -169,6 +170,16 @@ class Commands:
             raise Exit(2)
 
     def check_claude(self, account: str, model: str, min_quota: int) -> None:
+        """Refuse a Claude model when either Claude quota window is unusable.
+
+        Args:
+            account: selected agy account.
+            model: model id requested.
+            min_quota: minimum percentage from the pool floor or explicit flag.
+
+        Raises:
+            Exit: code 4 when the Claude pool is low or unreadable.
+        """
         if not model.startswith("claude-"):
             return
         if self.accounts.ready(account):
@@ -181,7 +192,7 @@ class Commands:
         display = parts[2] if len(parts) > 2 and parts[2] else "n/a"
         low = weekly == "?" or five == "?"
         if not low:
-            low = int(weekly) < min_quota or int(five) < min_quota
+            low = not quota_eligible([int(weekly), int(five)], min_quota)
         if low:
             self.cfg.err(
                 f"agent-agy: Claude pool low (weekly={weekly}% five-hour={display}, min={min_quota}%): use real Claude"
