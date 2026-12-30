@@ -20,7 +20,7 @@ enabled = true
 selftest = true
 
 [chain]
-max_fix_rounds = 2 # user 2026-12-29 wants 3 (continue while BLOCKs drop); validator caps at 2 until AK-fix-triage
+max_fix_rounds = 3 # user 2026-12-29/30: up to 3 rounds while the BLOCK count drops (AK-fix-triage)
 
 [static]
 readability = true
