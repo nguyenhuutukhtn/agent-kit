@@ -6,7 +6,7 @@
 # Globals:
 #   ID, ROOT, WORKTREE, PRIVATE, LIB, LOG, OUT, BRIEF, MULTI, REVIEWER, AUTO_REVIEWER, REPLACE,
 #   RERUN, WORKSPACE_BASE, ENTRY_BASE, REBASE_REF, EFFORT, REVIEW_TARGET, REVIEW_MIN, DECISIONS,
-#   CURRENT_TREE_HASH (read); REVIEW_ERROR, REVIEW_TREE_ERR, VERDICT, BASE_BRANCH, BASE,
+#   CURRENT_TREE_HASH (read); REVIEW_ERROR, REVIEW_TREE_ERROR, VERDICT, BASE_BRANCH, BASE,
 #   IMPACT_TEXT, IMPACT_PROMPT_FILE (written).
 # Arguments:
 #   None.
@@ -17,7 +17,7 @@
 #   0 when a PASS or FIX verdict is recorded; 1 on route, base, template, tree, or verdict errors.
 run_review() {
 REVIEW_ERROR=
-REVIEW_TREE_ERR=
+REVIEW_TREE_ERROR=
 VERDICT=none
 local r_use_pick=0 r_pick_json="" r_pick_ask=0 r_pick_name="" r_pick_note="" r_pick_min=""
 local review_min_default=$REVIEW_MIN
@@ -38,8 +38,16 @@ close_review_if_verdict() {
 # Check the tree guard after a reviewer launch, keeping its two error messages.
 review_check_tree() {
     check_tree; local ts=$?
-    if [[ $ts -eq 2 ]]; then REVIEW_TREE_ERR='NEEDS-PM: cannot read tree'; return 1; fi
-    if [[ $ts -ne 0 ]]; then REVIEW_TREE_ERR='NEEDS-PM: reviewer changed the tree'; return 1; fi
+    if [[ $ts -eq 2 ]]; then
+        chain_transition '{"stage":"review","event":"error","cause":"tree-changed","detail":"cannot read tree"}'
+        REVIEW_TREE_ERROR=$TR_STATE
+        return 1
+    fi
+    if [[ $ts -ne 0 ]]; then
+        chain_transition '{"stage":"review","event":"error","cause":"tree-changed","detail":"changed"}'
+        REVIEW_TREE_ERROR=$TR_STATE
+        return 1
+    fi
     return 0
 }
 # Read the reviewer provider from its run record and probe provider health.
@@ -53,9 +61,12 @@ PYPROVIDER
 )
     if "$AGENT_KIT_PYTHON" "$LIB/provider.py" status --name "$REVIEW_PROVIDER"; then REVIEW_DOWN=0; else REVIEW_DOWN=$?; fi
 }
-if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { REVIEW_ERROR='NEEDS-PM: cannot read base branch'; p_stage review fail --ended now --edge review-error; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
+if [[ $REPLACE == 1 || $RERUN == 1 ]]; then BASE_BRANCH=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$PRIVATE/entry.json") || { chain_transition '{"stage":"review","event":"error","cause":"cannot-read-base"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }; elif [[ -n $WORKSPACE_BASE ]]; then BASE_BRANCH=$WORKSPACE_BASE; else BASE_BRANCH=$ENTRY_BASE; fi
 DIFF_BASE_OUT=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" diff-base "$WORKTREE" "$BASE_BRANCH" "${REBASE_REF:-}" "$([[ ${TEST_HELD_HARNESS:-0} == 1 ]] && echo 1 || echo 0)" 0 2>"$PRIVATE/diff-base.err") || {
-    REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1
+    chain_transition '{"stage":"review","event":"error","cause":"cannot-determine-base"}'
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
+    return 1
 }
 BASE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '1p')
 DIFF_BASE_NOTE=$(printf '%s\n' "$DIFF_BASE_OUT" | sed -n '2p')
@@ -110,8 +121,9 @@ if os.path.lexists(path):
     raise SystemExit(1)
 PYROTATE
 then
-    REVIEW_ERROR='NEEDS-PM: cannot rotate review log'
-    p_stage review fail --ended now --edge review-error
+    chain_transition '{"stage":"review","event":"error","cause":"cannot-rotate-log"}'
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
     return 1
 fi
 while true; do
@@ -126,12 +138,9 @@ if [[ $AUTO_REVIEWER == 1 ]]; then
     for r_ex in ${r_excluded[@]+"${r_excluded[@]}"}; do r_pick_cmd+=(--exclude "$r_ex"); done
     r_pick_json=$("${r_pick_cmd[@]}" 2>>"$LOG") || r_pick_json=""
     if [[ -z $r_pick_json ]]; then
-        if [[ $r_review_retry == 1 ]]; then
-            REVIEW_ERROR="NEEDS-PM: no reviewer: quota ($r_tried)"
-        else
-            REVIEW_ERROR='NEEDS-PM: no review route available'
-        fi
-        p_stage review fail --ended now --edge no-route
+        chain_transition "$(printf '{"stage":"review","event":"error","cause":"no-route","quota_exhausted":%s,"tried":%s}' "$([[ $r_review_retry == 1 ]] && echo true || echo false)" "$(json_string "$r_tried")")"
+        REVIEW_ERROR=$TR_STATE
+        p_stage review fail --ended now --edge "$TR_EDGE"
         return 1
     fi
     eval "$("$AGENT_KIT_PYTHON" - "$r_pick_json" "$PRIVATE/review.argv.json" <<'PYPICKREV'
@@ -155,8 +164,9 @@ PYPICKREV
     fi
     if [[ $r_pick_ask == 1 ]]; then
         if ! wait_for_ask_approval review "$REVIEWER_AGENT" "$REVIEWER_MODEL" "$REVIEWER_ACCOUNT" "$r_pick_name" "$r_pick_note"; then
-            REVIEW_ERROR='NEEDS-PM: route pick declined for review'
-            p_stage review fail --ended now --edge ask-declined
+            chain_transition '{"stage":"review","event":"error","cause":"ask-declined"}'
+            REVIEW_ERROR=$TR_STATE
+            p_stage review fail --ended now --edge "$TR_EDGE"
             return 1
         fi
     fi
@@ -173,12 +183,12 @@ for r in json.load(open(sys.argv[1])):
  if note: print(note, file=sys.stderr)
  print('review worktree %s (%s), git diff %s and untracked files' % (wt,base,base))
 PYREV
-    ) || { REVIEW_ERROR='NEEDS-PM: cannot determine review base'; p_stage review fail --ended now --edge review-error; return 1; }
+    ) || { chain_transition '{"stage":"review","event":"error","cause":"cannot-determine-base"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
     REVIEW_SOURCE=$MULTI_SOURCE
 elif [[ -n $WORKSPACE_BASE ]]; then printf -v REVIEW_WORKTREE '%q' "$WORKTREE"; REVIEW_SOURCE="in $REVIEW_WORKTREE, $REVIEW_SOURCE"; fi
 if [[ $REVIEWER == agy:* || $REVIEWER == claude:* || $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then
     if [[ $MULTI == True ]]; then
-        "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" "$LIB" <<'PYDIFF' 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
+        "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$BASE_BRANCH" "$LIB" <<'PYDIFF' 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { chain_transition '{"stage":"review","event":"error","cause":"cannot-write-diff"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
 import json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[3])))
 from agentkit.chain.diffbase import resolve_diff_base
@@ -190,7 +200,7 @@ for r in json.load(open(sys.argv[1])):
  print('\nUntracked files:'); subprocess.run(['git','ls-files','--others','--exclude-standard'],cwd=wt,check=True)
 PYDIFF
     else
-      ( cd "$WORKTREE" && git diff --no-color --no-ext-diff --no-textconv "$BASE" && printf '\nUntracked files:\n' && git ls-files --others --exclude-standard ) 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { REVIEW_ERROR='NEEDS-PM: cannot write review diff'; p_stage review fail --ended now --edge review-error; return 1; }
+      ( cd "$WORKTREE" && git diff --no-color --no-ext-diff --no-textconv "$BASE" && printf '\nUntracked files:\n' && git ls-files --others --exclude-standard ) 2>>"$LOG" | safe_write "$ID-review.diff" 2>>"$LOG" || { chain_transition '{"stage":"review","event":"error","cause":"cannot-write-diff"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
     fi
     printf -v REVIEW_DIFF '%q' "$ROOT/build/logs/$ID-review.diff"
     if [[ $MULTI == True ]]; then
@@ -228,8 +238,9 @@ with open(sys.argv[8], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)
 PYREVCTX
 if ! render_and_save_prompt review "$PRIVATE/review.prompt" "$PRIVATE/review.ctx.json"; then
-    REVIEW_ERROR="NEEDS-PM: $TPL_ERR"
-    p_stage review fail --ended now --edge template-error
+    chain_transition "$(printf '{"stage":"review","event":"error","cause":"template-error","detail":%s}' "$(json_string "$TPL_ERR")")"
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
     return 1
 fi
 PROMPT=$(cat "$PRIVATE/review.prompt")
@@ -252,7 +263,7 @@ else
     while IFS= read -r -d '' review_arg; do REVIEW_ARGS+=("$review_arg"); done < <(
         printf '%s' "$PROMPT" | chain_py review cmd-args "$REVIEWER" "$ID" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" $REVIEW_PROVIDER_FLAGS
     )
-    (( ${#REVIEW_ARGS[@]} > 0 )) || { REVIEW_ERROR='NEEDS-PM: invalid reviewer command'; p_stage review fail --ended now --edge review-error; return 1; }
+    (( ${#REVIEW_ARGS[@]} > 0 )) || { chain_transition '{"stage":"review","event":"error","cause":"invalid-cmd"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
     printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 fi
 # A review run only counts sessions it recorded itself: the log survives earlier chain runs for
@@ -264,14 +275,14 @@ review_session() {
     log_bytes_after "$ROOT/build/logs/$ID-review.log" "$1" | chain_py review session 0 "$REVIEWER"
 }
 if [[ -e $OUT || -L $OUT ]]; then
-    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
+    "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { chain_transition '{"stage":"review","event":"error","cause":"no-verdict"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
 fi
 REVIEW_LOG_OFFSET=$(log_byte_offset "$ROOT/build/logs/$ID-review.log") || REVIEW_LOG_OFFSET=0
-REVIEW_STARTED=$("$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { REVIEW_ERROR='NEEDS-PM: cannot record review'; p_stage review fail --ended now --edge review-error; return 1; }
+REVIEW_STARTED=$("$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { chain_transition '{"stage":"review","event":"error","cause":"cannot-record-review"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
 REVIEW_ACTIVE=1
 TIMER_DELAY=${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-$((REVIEW_TARGET * 60))}
 if [[ -n ${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-} ]]; then
-    "$AGENT_KIT_PYTHON" -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { REVIEW_ERROR='NEEDS-PM: invalid review target timer'; p_stage review fail --ended now --edge review-error; return 1; }
+    "$AGENT_KIT_PYTHON" -c 'import math,sys; x=float(sys.argv[1]); sys.exit(not math.isfinite(x) or x <= 0)' "$TIMER_DELAY" 2>/dev/null || { chain_transition '{"stage":"review","event":"error","cause":"invalid-timer"}'; REVIEW_ERROR=$TR_STATE; p_stage review fail --ended now --edge "$TR_EDGE"; return 1; }
 fi
 "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-timer "$ID" "$$" "$REVIEW_STARTED" "$TIMER_DELAY" & TIMER_PID=$!
 capture_launch "$PRIVATE/review.launch" "${REVIEW_ARGS[@]}" || true
@@ -287,8 +298,9 @@ if [[ -f $CAPTURE_ERROR ]] && chain_py review quota "$REVIEW_EXIT" < "$CAPTURE_E
         r_review_retry=1
         continue
     fi
-    REVIEW_ERROR="NEEDS-PM: no reviewer: quota ($r_tried)"
-    p_stage review fail --ended now --edge no-verdict
+    chain_transition "$(printf '{"stage":"review","event":"error","cause":"quota","tried":%s}' "$(json_string "$r_tried")")"
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
     return 1
 fi
 local r_out_exists=0 r_stdout_nonempty=0 r_stderr_nonempty=0
@@ -302,8 +314,9 @@ if log_bytes_after "$ROOT/build/logs/$ID-review.log" "$REVIEW_LOG_OFFSET" | chai
     "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" "nostart build/logs/$ID-review.launch.log" none || true
     REVIEW_ACTIVE=0
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
-    REVIEW_ERROR="NEEDS-PM: no reviewer verdict (nostart: $r_first_error; launch log build/logs/$ID-review.launch.log)"
-    p_stage review fail --ended now --edge no-verdict
+    chain_transition "$(printf '{"stage":"review","event":"error","cause":"nostart","detail":%s,"launch_log":"build/logs/%s-review.launch.log"}' "$(json_string "$r_first_error")" "$ID")"
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
     return 1
 fi
 close_review_if_verdict
@@ -326,7 +339,7 @@ if [[ $VERDICT == none ]]; then
             close_review_if_verdict
             if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
             VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-            if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error provider); fi
+            if [[ $VERDICT == none ]]; then chain_transition '{"stage":"review","event":"error","cause":"no-verdict","provider_down":true}'; REVIEW_ERROR=$TR_STATE; fi
         fi
     fi
     if [[ -z $REVIEW_ERROR && $REVIEWER == deepseek ]]; then
@@ -342,7 +355,7 @@ if [[ $VERDICT == none ]]; then
                 close_review_if_verdict
                 if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
                 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-                if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error start); fi
+                if [[ $VERDICT == none ]]; then chain_transition '{"stage":"review","event":"error","cause":"no-verdict","start_failed":true}'; REVIEW_ERROR=$TR_STATE; fi
             fi
         fi
     fi
@@ -366,7 +379,7 @@ if [[ $VERDICT == none ]]; then
                 close_review_if_verdict
                 if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
                 VERDICT=$(verdict); VERDICT=${VERDICT:-none}
-                if [[ $VERDICT == none ]]; then REVIEW_ERROR=$(chain_py review missing-error provider); fi
+                if [[ $VERDICT == none ]]; then chain_transition '{"stage":"review","event":"error","cause":"no-verdict","provider_down":true}'; REVIEW_ERROR=$TR_STATE; fi
             fi
         fi
     fi
@@ -381,14 +394,16 @@ if [[ -n $REVIEW_ERROR ]]; then
     return 1
 fi
 if [[ $VERDICT == none ]]; then
-    REVIEW_ERROR=$(chain_py review missing-error)
-    p_stage review fail --ended now --edge no-verdict
+    chain_transition '{"stage":"review","event":"error","cause":"no-verdict"}'
+    REVIEW_ERROR=$TR_STATE
+    p_stage review fail --ended now --edge "$TR_EDGE"
     return 1
 fi
-if [[ $VERDICT == PASS ]]; then
-    p_stage review pass --ended now --edge verdict-pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
+chain_transition "$(printf '{"stage":"review","event":"result","verdict":%s}' "$(json_string "$VERDICT")")"
+if [[ $TR_EDGE == verdict-pass ]]; then
+    p_stage review pass --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
 else
-    p_stage review fail --ended now --edge verdict-fix --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    p_stage review fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
 fi
 return 0
 done

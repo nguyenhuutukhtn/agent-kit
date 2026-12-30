@@ -309,3 +309,90 @@ Merge conflicts take the same coder-resolve / `NEEDS-PM` path; a merge is never 
 `bin/agent-chain` keeps argument parsing, globals, the EXIT trap and module sourcing, then calls `chain_flow_start` and `chain_flow_loop`. Stage code lives in sourced modules (functions only, no traps or shell options), resolved from the repo `lib/` next to the bin, else `AGENT_KIT_LIB`/the installed lib: `lib/chain-common.sh` (shared helpers, prompts, `finish`), `chain-verify.sh` (Verify, acceptance gate), `chain-tree.sh` (tree and checkpoints), `chain-fix.sh` (coder runs, fix routing), `chain-rebase.sh`, `chain-test.sh`, `chain-review.sh`, `chain-quality.sh`, `chain-flow.sh` (sequencing up to the fork/join loop), `chain-loop.sh` (fork/join, fix rounds, check, final rebase).
 
 Test fixtures: `test/installed-layout.sh` (`fake_installed_layout <home> [<source>]`) lays out a fake install exactly like `install.sh` (bin, lib, agentkit without tests, share, hooks); suites that fake the installed layout use it instead of hand copies, and `test/installed-smoke.sh` runs the real `install.sh` into a temp HOME, imports every installed module and runs `--help` of every `bin/agent-*`.
+
+## Transition table
+
+All chain stage transitions, edge names, and terminal state texts live in `agentkit/chain/transitions.py` (stdlib-only, no I/O, no subprocess), reached from `lib/chain-*.sh` through `agentkit/cli/pipeline.py` (`"$AGENT_KIT_PYTHON" "$LIB/pipeline.py" transition <event.json>`). The CLI reads the JSON event, resolves the current pipeline record when `id` is present, calls `next_stage(record, event)`, and prints one JSON line `{"edge": str, "next": [str], "terminal": bool, "state": str|null}` (exit `0` ok, `2` bad event). Bash writes the event file with `printf`, invokes `chain_transition`, and branches only on `TR_EDGE`, `TR_NEXT`, and `TR_TERMINAL`—never on `READY`, `NEEDS-PM`, or `HELD` text.
+
+To add a stage or transition edge in one place:
+
+1. Declare any new stage name in `agentkit/chain/state.py` (`STAGES` / `STAGES_WITH_QUALITY`) and `agentkit/chain/transitions.py`.
+2. Add the handler branch, its `(<from>, <to>, <edge>, <summary>)` row in `TRANSITION_ROWS`, and any new template in `NEEDS_PM_REASONS` inside `agentkit/chain/transitions.py`.
+3. Add the matching `` - `NEEDS-PM: ...` `` bullet under `## NEEDS-PM reasons` below (verified in both directions against `NEEDS_PM_REASONS` by `agentkit/tests/chain/test_transitions.py`).
+4. Add a table-driven test row for the new edge in `agentkit/tests/chain/test_transitions.py` and wire the shell call site in `lib/chain-*.sh` to pass the stage event.
+
+## NEEDS-PM reasons
+
+- `NEEDS-PM: <template_error>`
+- `NEEDS-PM: acceptance gate: <reason>`
+- `NEEDS-PM: BLOCK after <N> fix rounds`
+- `NEEDS-PM: cannot add the catch-up note to the coder prompt`
+- `NEEDS-PM: cannot build escalated fix command`
+- `NEEDS-PM: cannot build round 3 fix command`
+- `NEEDS-PM: cannot commit the catch-up merge`
+- `NEEDS-PM: cannot determine review base`
+- `NEEDS-PM: cannot measure quality diff: <detail>`
+- `NEEDS-PM: cannot read base branch`
+- `NEEDS-PM: cannot read quality checklist`
+- `NEEDS-PM: cannot read tree`
+- `NEEDS-PM: cannot record review`
+- `NEEDS-PM: cannot rotate review log`
+- `NEEDS-PM: cannot save fix state`
+- `NEEDS-PM: cannot save review state`
+- `NEEDS-PM: cannot save Verify evidence`
+- `NEEDS-PM: cannot write review diff`
+- `NEEDS-PM: catch-up merge failed (see chain log)`
+- `NEEDS-PM: chain died`
+- `NEEDS-PM: chain died in <stages>`
+- `NEEDS-PM: check failed (exit <exit>)`
+- `NEEDS-PM: coder exit <exit>`
+- `NEEDS-PM: coder interrupted (resume)`
+- `NEEDS-PM: design finding`
+- `NEEDS-PM: escalated coder exit <exit>`
+- `NEEDS-PM: fix failed`
+- `NEEDS-PM: fix rounds diverging`
+- `NEEDS-PM: fix snapshot failed`
+- `NEEDS-PM: fix-pick triage failed`
+- `NEEDS-PM: FIX after <N> fix rounds`
+- `NEEDS-PM: FIX after one fix round`
+- `NEEDS-PM: FIX findings did not decrease (<current> vs <previous>)`
+- `NEEDS-PM: FIX without precise findings`
+- `NEEDS-PM: harness: <reason>`
+- `NEEDS-PM: invalid escalation pick`
+- `NEEDS-PM: invalid review target timer`
+- `NEEDS-PM: invalid reviewer command`
+- `NEEDS-PM: merge in progress in <path>; commit or abort it`
+- `NEEDS-PM: no coder available for round <N>`
+- `NEEDS-PM: no coding route available`
+- `NEEDS-PM: no higher coder available for round 2`
+- `NEEDS-PM: no qc route available`
+- `NEEDS-PM: no quality route available`
+- `NEEDS-PM: no quality verdict (reviewer output, VERDICT line and Impact section required)`
+- `NEEDS-PM: no review route available`
+- `NEEDS-PM: no reviewer verdict`
+- `NEEDS-PM: no reviewer verdict (nostart: <detail>; launch log build/logs/<id>-review.launch.log)`
+- `NEEDS-PM: no reviewer verdict (provider down)`
+- `NEEDS-PM: no reviewer verdict (reviewer start failed)`
+- `NEEDS-PM: no reviewer: quota (<routes>)`
+- `NEEDS-PM: no tester verdict`
+- `NEEDS-PM: no tester verdict (nostart: <detail>; launch log build/logs/<id>-test.launch.log)`
+- `NEEDS-PM: quality BLOCK in check`
+- `NEEDS-PM: quality produced no verdict (build/logs/<id>-quality.log)`
+- `NEEDS-PM: quality reviewer changed the tree`
+- `NEEDS-PM: quality tier 1 failed: <cause>`
+- `NEEDS-PM: rebase blocked: <reason>`
+- `NEEDS-PM: rebase conflict: <files> (<reason>; branch left as before the rebase)`
+- `NEEDS-PM: rebase conflict: <files> (catch-up merge left in progress in <path>; resolve and commit it)`
+- `NEEDS-PM: review input missing`
+- `NEEDS-PM: reviewer changed the tree`
+- `NEEDS-PM: route failed`
+- `NEEDS-PM: route failed (exit <exit>: <reason>)`
+- `NEEDS-PM: route pick declined for <stage>`
+- `NEEDS-PM: stopped by agent-stop`
+- `NEEDS-PM: tester FAIL after <N> fix rounds`
+- `NEEDS-PM: tester FAIL after one fix round`
+- `NEEDS-PM: tester stage failed`
+- `NEEDS-PM: unanswered question`
+- `NEEDS-PM: verify <kind>: <cmd><detail>`
+- `NEEDS-PM: verify <kind> after fix: <cmd><detail>`
+- `NEEDS-PM: worker ended with an open question`
