@@ -32,7 +32,7 @@ def brace_expand(path: str) -> list[str]:
 
 
 def owns_tokens(value: str) -> list[str]:
-    """Extract backticked tokens outside parenthetical annotations.
+    """Extract backticked Owns tokens in source order.
 
     Args:
         value: raw ``Owns:`` header segment value.
@@ -52,17 +52,11 @@ def owns_tokens_with_new(value: str) -> list[tuple[str, bool]]:
     Returns:
         List of ``(token, is_new)`` pairs in source order.
     """
-    depth = 0
     ordered: list[tuple[str, bool]] = []
-    for match in re.finditer(r"`([^`\n]+)`|([()])", value):
-        if match.group(1) is not None:
-            if depth == 0:
-                tail = value[match.end() :]
-                annotation = re.match(r"\s*\(\s*new[^)]*\)", tail, re.I)
-                ordered.append((match.group(1), bool(annotation)))
-            continue
-        depth += 1 if match.group(2) == "(" else -1
-        depth = max(depth, 0)
+    for match in re.finditer(r"`([^`\n]+)`", value):
+        tail = value[match.end() :]
+        annotation = re.match(r"\s*\(\s*new[^)]*\)", tail, re.I)
+        ordered.append((match.group(1), bool(annotation)))
     return ordered
 
 
@@ -77,6 +71,19 @@ def _normalise_owns_token(token: str) -> str:
     return cleaned
 
 
+def _expand_owns_token(token: str) -> list[str]:
+    """Return normalised, brace-expanded paths for one backticked Owns token."""
+    cleaned = _normalise_owns_token(token)
+    if not cleaned:
+        return []
+    expanded_paths: list[str] = []
+    for expanded in brace_expand(cleaned):
+        expanded = expanded.rstrip("/")
+        if expanded and expanded not in expanded_paths:
+            expanded_paths.append(expanded)
+    return expanded_paths
+
+
 def owns_paths_with_new(value: str) -> list[tuple[str, bool]]:
     """Return expanded Owns paths paired with whether each carried a ``(new...)`` marker.
 
@@ -88,13 +95,7 @@ def owns_paths_with_new(value: str) -> list[tuple[str, bool]]:
     """
     paths: list[tuple[str, bool]] = []
     for token, is_new in owns_tokens_with_new(value):
-        cleaned = _normalise_owns_token(token)
-        if not cleaned:
-            continue
-        for expanded in brace_expand(cleaned):
-            expanded = expanded.rstrip("/")
-            if not expanded:
-                continue
+        for expanded in _expand_owns_token(token):
             existing = next((i for i, (path, _) in enumerate(paths) if path == expanded), None)
             if existing is None:
                 paths.append((expanded, is_new))
@@ -114,12 +115,25 @@ def owns_paths(value: str) -> list[str]:
     """
     paths: list[str] = []
     for token in owns_tokens(value):
-        cleaned = _normalise_owns_token(token)
-        if not cleaned:
-            continue
-        for expanded in brace_expand(cleaned):
-            expanded = expanded.rstrip("/")
-            if expanded and expanded not in paths:
+        for expanded in _expand_owns_token(token):
+            if expanded not in paths:
+                paths.append(expanded)
+    return paths
+
+
+def owns_backtick_paths(value: str) -> list[str]:
+    """Return expanded paths for every backticked token in an Owns value, ignoring parentheses.
+
+    Args:
+        value: raw ``Owns:`` header segment value.
+
+    Returns:
+        Ordered list of expanded repo-relative paths or glob patterns.
+    """
+    paths: list[str] = []
+    for match in re.finditer(r"`([^`\n]+)`", value):
+        for expanded in _expand_owns_token(match.group(1)):
+            if expanded not in paths:
                 paths.append(expanded)
     return paths
 
