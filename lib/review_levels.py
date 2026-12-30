@@ -126,6 +126,27 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def drop_picked(private: str, picked_lines: list[str]) -> None:
+    """Remove picked non-BLOCK findings from ``rl.seen`` so fixed items leave follow-ups.
+
+    Args:
+        private: Review-level state directory containing ``rl.seen``.
+        picked_lines: Finding lines sent into the fix round.
+    """
+    picked = {line.strip() for line in picked_lines if line.strip()}
+    if not picked:
+        return
+    seen_path = _path(private, "rl.seen")
+    kept = []
+    for line in _read_lines(seen_path):
+        parts = line.split("\t", 2)
+        if len(parts) >= 3 and parts[0] != "BLOCK" and parts[2] in picked:
+            continue
+        kept.append(line)
+    with open(seen_path, "w", encoding="utf-8") as handle:
+        handle.writelines(line + "\n" for line in kept)
+
+
 def summary(private: str, state: str) -> str:
     out: list[str] = []
     if os.path.exists(_path(private, "rl.unlev")):
@@ -148,6 +169,14 @@ def summary(private: str, state: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    """CLI entry point for ``review_levels.py``.
+
+    Args:
+        argv: Command-line arguments including the script path.
+
+    Returns:
+        Exit status code (0 on success, 1 on non-diverging check, 2 on bad usage).
+    """
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "classify" and len(argv) == 8:
         print(classify(argv[2], int(argv[3]), argv[4], argv[5], argv[6], argv[7], sys.stdin.read()))
@@ -161,7 +190,10 @@ def main(argv: list[str]) -> int:
     if cmd == "summary" and len(argv) == 4:
         sys.stdout.write(summary(argv[2], argv[3]))
         return 0
-    print("usage: review_levels.py classify|diverge|summary ...", file=sys.stderr)
+    if cmd == "drop-picked" and len(argv) == 4:
+        drop_picked(argv[2], _read_lines(argv[3]))
+        return 0
+    print("usage: review_levels.py classify|diverge|summary|drop-picked ...", file=sys.stderr)
     return 2
 
 

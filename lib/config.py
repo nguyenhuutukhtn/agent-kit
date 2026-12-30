@@ -17,7 +17,6 @@ import tempfile
 from typing import cast
 
 
-
 def shipped_share_file(relative: str) -> "str | None":
     """First existing shipped `share/<relative>` file (checkout, AGENT_KIT_SHARE, user install, AGENT_KIT_LIB)."""
     candidates = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "share", relative)]
@@ -62,7 +61,8 @@ KEYS = {
     "review.target_minutes": ("int", 10, 1, None, "expected positive integer"),
     "review.cap_minutes": ("int", 0, 0, None, "expected nonnegative integer"),
     "review.shell": ("bool", True),
-    "chain.max_fix_rounds": ("int", 1, 1, 2, "expected 1..2"),
+    "chain.max_fix_rounds": ("int", 1, 1, 3, "expected 1..3"),
+    "chain.fix_scope": ("enum", "in-scope", ("block", "in-scope")),
     "chain.catch_up": ("enum", "auto", ("auto", "merge", "rebase", "off")),
     "verify.max_suites": ("int", 4, 1, None, "expected positive integer"),
     "verify.parallel": ("int", 3, 1, None, "expected positive integer"),

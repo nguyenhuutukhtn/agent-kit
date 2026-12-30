@@ -55,6 +55,7 @@ case "$1" in
     case "$2" in
       pm.max_workers) echo "${MAX_WORKERS:-0}" ;;
       chain.max_fix_rounds) echo "${MAX_FIX_ROUNDS:-1}" ;;
+      chain.fix_scope) echo "${FIX_SCOPE:-in-scope}" ;;
       chain.catch_up) echo "${CATCH_UP:-auto}" ;;
       chain.diverge_growth_pct) echo "${DIVERGE_PCT:-30}" ;;
       review.shell) echo "${REVIEW_SHELL:-false}" ;;

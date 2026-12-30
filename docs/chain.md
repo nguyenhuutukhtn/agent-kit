@@ -95,25 +95,26 @@ non-usage line, and a verdict word outside the stage's set counts as none.
 - Configured in `.agent-kit.toml` under `[chain]`:
   ```toml
   [chain]
-  max_fix_rounds = 1 # default 1; allowed 1..2
+  max_fix_rounds = 1 # default 1; allowed 1..3
+  fix_scope = "in-scope" # default "in-scope"; "block" sends only BLOCK findings to fix rounds
   diverge_growth_pct = 30 # default 30; fix rounds diverge when the diff grows more than this percent
   mass_edit_limit = 5 # default 5; files allowed outside Owns before the acceptance gate stops the chain
   ```
-  Values outside `1..2` or non-integers are rejected with `<file>:<line>: chain.max_fix_rounds: expected 1..2`.
+  Values outside `1..3` or non-integers are rejected with `<file>:<line>: chain.max_fix_rounds: expected 1..3`.
 - Tester `FAIL` consumes a fix round: the coder receives `build/logs/<ID>-test.out`, then `verify`, `test`, and `review` rerun.
   - With `max_fix_rounds = 1`, a tester-only `FAIL` that remains after round 1 ends in `NEEDS-PM: tester FAIL after one fix round`.
   - With `max_fix_rounds = 2`, a tester `FAIL` after round 1 (or a review `FIX` after a tester-only round 1 that had no prior review findings) skips the findings-count comparison and runs round 2 with the next-higher coding model (passing `build/logs/<ID>-test.out` and any precise review findings); if tester `FAIL` persists after round 2, the chain ends in `NEEDS-PM: tester FAIL after 2 fix rounds`.
 - Review `FIX` with precise `path:line — <fix>` findings consumes a fix round: `verify` and `review` rerun (and `test` reruns if the tree changed).
 - `DESIGN:` findings or imprecise `FIX` verdicts immediately end in `NEEDS-PM`.
 - Scope guard: when the diff touches more than `chain.mass_edit_limit` (default 5) files outside Owns, the acceptance gate ends the chain `NEEDS-PM` right after the coder stage, naming the count and the first 10 paths, even with an `Outside Owns:` line. The brief header `Mass-edit: allowed — <reason>` lifts the limit; at or below it the `Outside Owns:` line rule is unchanged. Record legacy lint/format/type debt in tool config (ruff `per-file-ignores`, format `exclude`, `basedpyright-baseline.json`), never by editing legacy files. `agent-brief lint` warns when Input/Output mention `noqa`, `--fix`, `ruff format` or "legacy files" with a lint/format tool and no such config pattern. The arch guard fails when those config entries grow versus the base branch unless the brief header has `Ratchet: raise allowed — <reason>`.
-- Review severity: the reviewer (every route) writes one finding per line as `path:line — BLOCK|SHOULD|NOTE: <fix>` and may inspect the whole diff. BLOCK = wrong behaviour, security, broken contract, a brief Output item not met, or a regression; SHOULD/NOTE = everything else (pre-existing issues, improvements outside the brief). Only BLOCK findings make the verdict `FIX` and start a fix round, and the fix prompt carries only them; SHOULD/NOTE from every round are deduplicated into the summary (`Follow-ups (not blocking):`) and `agent-task pr` copies them into the PR body under "Follow-ups (not blocking)". A finding line without a level (old format) counts as BLOCK and the summary says so. When the fix-round cap is spent with BLOCKs left, the chain ends `NEEDS-PM: BLOCK after N fix rounds` with a table (finding, level, round first seen). Each review records the diff size against the base and the BLOCK count; before a fix round the chain ends `NEEDS-PM: fix rounds diverging` when the diff grew more than `chain.diverge_growth_pct` (default 30) over the previous round or the BLOCK count did not drop, and the summary shows a table of round, diff lines, BLOCK count and findings by file.
+- Review severity: the reviewer (every route) writes one finding per line as `path:line — BLOCK|SHOULD|NOTE: <fix>` and may inspect the whole diff. BLOCK = wrong behaviour, security, broken contract, a brief Output item not met, or a regression; SHOULD/NOTE = everything else (pre-existing issues, improvements outside the brief). Only BLOCK findings make the verdict `FIX` and start a fix round. With `chain.fix_scope = "in-scope"` (default), the fix prompt carries all BLOCKs plus SHOULD/NOTE inside the brief's `Owns` within ± 20 lines of the diff hunks (`"block"` sends BLOCKs only); `build/logs/<ID>.fix-pick.txt` replaces the whole pick (BLOCKs included) with exact `path:N — LEVEL: text` lines, logging and ignoring unmatched lines. Leftover SHOULD/NOTE are deduplicated into the summary (`Follow-ups (not blocking):`) and `agent-task pr` copies them into the PR body under "Follow-ups (not blocking)". A finding line without a level (old format) counts as BLOCK and the summary says so. When the fix-round cap is spent with BLOCKs left, the chain ends `NEEDS-PM: BLOCK after N fix rounds` with a table (finding, level, round first seen). Each review records the diff size against the base and the BLOCK count; before a fix round the chain ends `NEEDS-PM: fix rounds diverging` when the diff grew more than `chain.diverge_growth_pct` (default 30) over the previous round or the BLOCK count did not drop, and the summary shows a table of round, diff lines, BLOCK count and findings by file.
 - `Review attempts` end labels: `quota` for an agent-agy exit 4 with its `Claude pool low (...)` or account-pick
   refusal line (the chain picks the next allowed route under the same high-risk `--not-family` rule; none left
   ends `NEEDS-PM: no reviewer: quota (<routes tried>)`), `nostart` for a non-zero launcher exit with no output
   file, no new session id and only stderr (redacted `build/logs/<ID>-<stage>.launch.log`, named in the state and
   attempt row, never resumed; the tester follows the same rule), and `cap` for a started run hitting its limit.
   At review start the previous `build/logs/<ID>-review.log` is rotated (existing helper) and `review_log_offset` reads the rotated state, so a run that produced no review cannot serve an older file's verdict.
-- Round 2 on review `FIX` after a review-`FIX` round 1 (when `chain.max_fix_rounds = 2`) runs only if:
+- Rounds 2..3 on review `FIX` after a review-`FIX` round (when `chain.max_fix_rounds` is 2 or 3; round 3 reuses the round-2 coder when no higher tier exists) run only if:
   1. findings are precise with no `DESIGN:` finding,
   2. the finding count is strictly fewer than round 1, and
   3. a next-higher active, non-ask-first coding model exists in `routing.coding_high`.
@@ -270,7 +271,7 @@ call site against the changed definition (a broken caller is BLOCK with its `pat
   picks each stage's agent at stage start via `agent-route pick` (`coding` for `code`, `qc` for `test`, `review` for `review`) using the brief's `Size` and `Risk`, and records `agent`, `model`, and `account` per stage in `pipeline.json`.
 - For `Risk: high`, the `review` pick excludes the coder's family (`--not-family <coder_family>`); for `Risk: low`, the family may match.
 - If a picked route has `ask=yes` (expensive tier or peak window), the stage enters `status: "held"` with the pick and approval question; the chain stays alive without blocking other chains, and launches the stage once `agent-answer <ID> ...` arrives.
-- When `chain.max_fix_rounds = 2`, fix round 2 escalates one tier above round 1.
+- When `chain.max_fix_rounds` is 2 or 3, fix round 2 escalates one tier above round 1 (round 3 escalates if a higher tier exists, else reuses round 2).
 - A picked `opencode` row launches its resolved model with `agent-opencode ... --model <id>` in the review role for both `review` and `qc`; it never falls back to deploy.com.
 - Explicit `--reviewer`, `--tester`, and coder commands still take precedence and preserve existing behaviour.
 

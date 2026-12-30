@@ -68,15 +68,15 @@ b2top_rc=$?
 b2top_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$AGENT_RUNS_DIR/chains/B2TOP.pipeline.json")
 ok "max_fix_rounds=2: no higher coder above codex-sol -> NEEDS-PM" "$([[ $b2top_rc -eq 6 && "$b2top_state" == "NEEDS-PM: no higher coder available for round 2" ]] && echo 1 || echo 0)"
 
-# 10e. Invalid chain.max_fix_rounds (3 and x) rejected with exact diagnostic
+# 10e. Invalid chain.max_fix_rounds (4 and x) rejected with exact diagnostic
 reset_repo
 REPO_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$T/repo")
-for bad in '3' '"x"' 'x'; do
+for bad in '4' '"x"' 'x'; do
     printf '[chain]\nmax_fix_rounds = %s\n' "$bad" > .agent-kit.toml
     "$SOURCE/bin/agent-chain" BADCFG --brief "$T/brief-s.md" --reviewer deepseek -- agent-agy BADCFG prompt >"$T/bad.out" 2>"$T/bad.err"
     brc=$?
     berr=$(cat "$T/bad.err")
-    ok "chain.max_fix_rounds = $bad rejected with file:line diagnostic" "$([[ $brc -eq 2 && "$berr" == *"$REPO_REAL/.agent-kit.toml:2: chain.max_fix_rounds: expected 1..2"* ]] && echo 1 || echo 0)"
+    ok "chain.max_fix_rounds = $bad rejected with file:line diagnostic" "$([[ $brc -eq 2 && "$berr" == *"$REPO_REAL/.agent-kit.toml:2: chain.max_fix_rounds: expected 1..3"* ]] && echo 1 || echo 0)"
 done
 
 
