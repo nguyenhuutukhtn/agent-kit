@@ -19,7 +19,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from agentkit.adapters.workers import agy_args, agy_mcp, agy_prompt, agy_quota, agy_record, agy_state, base
-from agentkit.adapters.workers.agy_accounts import AccountConfig, Accounts, ProcRunner
+from agentkit.adapters.workers.agy_accounts import AccountConfig, Accounts, ProcRunner, resolve_account_min
 from agentkit.adapters.workers.agy_args import USAGE, AgyArgs
 from agentkit.adapters.workers.agy_commands import CommandConfig, Commands
 from agentkit.adapters.workers.base import Context, Exit, Row
@@ -334,12 +334,10 @@ class AgyProvider(TypedWorker):
             o.minutes = int(carried_cap)
 
     def _select_account(self, o: AgyArgs) -> None:
+        """Select the account and resolve the effective pool floor thresholds."""
         if not o.account_mode:
             o.account_mode = "default" if self.accounts.names() == [DEFAULT_ACCOUNT] else "auto"
-        if not agy_args.ACCOUNT_MIN_RE.fullmatch(o.account_min_raw) or int(o.account_min_raw) > 100:
-            self.err(f"agent-agy: invalid account-min: {o.account_min_raw}")
-            raise Exit(2)
-        o.account_min = int(o.account_min_raw)
+        o.account_min = resolve_account_min(o, self.err)
         self.account_min = o.account_min
         mode = o.account_mode
         if mode not in ("auto", "default"):

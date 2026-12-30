@@ -48,6 +48,7 @@ class AgyArgs:
     minutes_set: bool = False
     min_quota_raw: str = DEFAULT_MIN_QUOTA
     min_quota: int = 20
+    min_quota_set: bool = False
     auto_resume_raw: str = DEFAULT_AUTO_RESUME
     auto_resume: int = 2
     role: str = ""
@@ -55,6 +56,7 @@ class AgyArgs:
     account_mode: str = ""
     account_min_raw: str = DEFAULT_ACCOUNT_MIN
     account_min: int = 30
+    account_min_set: bool = False
     allow_claude: bool = False
     edit_only: bool = False
     pnpm: bool = False
@@ -89,7 +91,7 @@ VALUE_FLAGS = {
     "--model": ("model", "model_set"),
     "--effort": ("effort", "effort_set"),
     "--minutes": ("minutes_raw", "minutes_set"),
-    "--min-quota": ("min_quota_raw", None),
+    "--min-quota": ("min_quota_raw", "min_quota_set"),
     "--auto-resume": ("auto_resume_raw", None),
     "--role": ("role", None),
     "--resume": ("resume", None),
@@ -98,6 +100,7 @@ VALUE_FLAGS = {
 
 
 def _parse_flag(o: AgyArgs, rest: list[str], err: Callable[[str], None]) -> list[str]:
+    """Consume one flag from rest into o and return the remaining arguments."""
     flag = rest[0]
     if flag in BOOL_FLAGS:
         setattr(o, BOOL_FLAGS[flag], True)
@@ -109,6 +112,8 @@ def _parse_flag(o: AgyArgs, rest: list[str], err: Callable[[str], None]) -> list
         if not value:
             raise Exit(2)
         setattr(o, "account_mode" if flag == "--account" else "account_min_raw", value)
+        if flag == "--account-min":
+            o.account_min_set = True
         return rest[2:]
     if len(rest) < 2 or not rest[1]:
         err(f"missing value for {flag}")

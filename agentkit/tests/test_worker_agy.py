@@ -427,7 +427,10 @@ class RunFlow(Case):
                 0, quota_row + b"Claude and GPT models\tFive Hour Limit Remaining\t100%\tz\n"
             ),
         )
-        self.assertEqual(self.h.launch("agy", "ID1", "--allow-claude", "--model", "claude-opus-5-5-high", "p"), 4)
+        self.assertEqual(
+            self.h.launch("agy", "ID1", "--allow-claude", "--min-quota", "20", "--model", "claude-opus-5-5-high", "p"),
+            4,
+        )
         self.assertIn("Claude pool low (weekly=15% five-hour=100%, min=20%)", self.h.err.getvalue())
         self.reset_io()
         del self.h.env["AGENT_AGY_NO_MODEL_CHECK"]
