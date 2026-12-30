@@ -5,6 +5,14 @@ export AGENT_KIT_JAIL=off
 set -uo pipefail
 export AGENT_NOTIFY=0  # agent-run notifies on exit; tests never fire real desktop notifications
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REAL_GO_BIN=$(python3 -c 'import glob, os, shutil
+real_home = os.environ.get("AGENT_REAL_HOME") or os.path.expanduser("~")
+mise_data = os.environ.get("MISE_DATA_DIR") or os.path.join(real_home, ".local", "share", "mise")
+cands = sorted(glob.glob(os.path.join(mise_data, "installs", "go", "*", "bin", "go")), reverse=True)
+p = shutil.which("go")
+if p and "/mise/shims/" not in p: cands.append(p)
+cands += ["/usr/local/go/bin/go", "/usr/bin/go"]
+print(next((c for c in cands if os.path.isfile(c) and os.access(c, os.X_OK)), ""))')
 export PATH="$HERE/bin:$PATH"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 FAIL=0
@@ -248,11 +256,62 @@ ln -s "$T/elsewhere" "$REPO/build/go-cache" 2>/dev/null || { mkdir -p "$REPO/bui
 (cd "$REPO" && env "${COMMON[@]}" PATH="$FAKE/pnpm-dir:$FAKE:$HERE/bin:/usr/bin:/bin" /bin/bash "$HERE/bin/agent-codex" CACHE-SYM --go prompt >"$T/sym.out" 2>&1); sym=$?
 ok "symlink cache refused" "$sym" 2
 mkdir -p "$REPO/service"
-printf '#!/usr/bin/env bash\nprintf warm-go >>"%s"\n' "$T/warm.log" >"$FAKE/go-dir/go"
+cat >"$FAKE/go-dir/go" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == env && "\$2" == GOMODCACHE ]]; then echo "\$GO_CACHE"; exit 0; fi
+if [[ "\$1" == mod && "\$2" == download ]]; then printf warm-go >>"$T/warm.log"; exit 0; fi
+exit 0
+SH
 chmod +x "$FAKE/go-dir/go"
 (cd "$REPO" && env "${COMMON[@]}" /bin/bash "$HERE/bin/agent-kit" warm go service >"$T/warm.out" 2>&1); warm=$?
 ok "warm go succeeds" "$warm" 0
 ok "warm go directory" "$(cat "$T/warm.log")" warm-go
+ok "no hardcoded private host in agent-kit" "$(grep -c company-a "$HERE/bin/agent-kit" || true)" 0
+if [[ -n "$REAL_GO_BIN" ]]; then
+    GO_REAL_DIR="$(dirname "$REAL_GO_BIN")"
+    GO_HOST_CACHE="$T/go-host-cache"
+    GO_XDG_CACHE="$T/go-xdg-cache"
+    GO_JAIL_CACHE="$GO_XDG_CACHE/agent-kit-jail/go-mod"
+    mkdir -p "$REPO/go-priv" "$REPO/go-missing" "$T/go-home"
+    python3 - "$GO_HOST_CACHE" "$REPO/go-priv" "$REPO/go-missing" <<'PYGOFIX'
+import json, os, sys, zipfile
+host_cache, priv_dir, missing_dir = sys.argv[1:]
+dl = os.path.join(host_cache, "cache", "download", "private.invalid", "org", "dep", "@v")
+os.makedirs(dl, exist_ok=True)
+with open(os.path.join(dl, "v1.0.0.info"), "w", encoding="utf-8") as handle:
+    json.dump({"Version": "v1.0.0", "Time": "2026-01-01T00:00:00Z"}, handle)
+mod_text = "module private.invalid/org/dep\n\ngo 1.21\n"
+with open(os.path.join(dl, "v1.0.0.mod"), "w", encoding="utf-8") as handle:
+    handle.write(mod_text)
+with zipfile.ZipFile(os.path.join(dl, "v1.0.0.zip"), "w") as archive:
+    archive.writestr("private.invalid/org/dep@v1.0.0/go.mod", mod_text)
+    archive.writestr("private.invalid/org/dep@v1.0.0/dep.go", 'package dep\nfunc Hi() string { return "ok" }\n')
+with open(os.path.join(priv_dir, "go.mod"), "w", encoding="utf-8") as handle:
+    handle.write("module example.invalid/app\n\ngo 1.21\n\nrequire private.invalid/org/dep v1.0.0\n")
+with open(os.path.join(priv_dir, "main.go"), "w", encoding="utf-8") as handle:
+    handle.write('package main\nimport "private.invalid/org/dep"\nfunc main() { _ = dep.Hi() }\n')
+with open(os.path.join(missing_dir, "go.mod"), "w", encoding="utf-8") as handle:
+    handle.write("module example.invalid/miss\n\ngo 1.21\n\nrequire private.invalid/org/missing v1.2.3\n")
+PYGOFIX
+    (cd "$REPO" && env PATH="$GO_REAL_DIR:$HERE/bin:/usr/bin:/bin" HOME="$T/go-home" XDG_CACHE_HOME="$GO_XDG_CACHE" GOMODCACHE="$GO_HOST_CACHE" GOCACHE="$T/go-host-build" GOPRIVATE="private.invalid/*" AGENT_KIT_GO_WARM_PUBLIC_PROXY=off /bin/bash "$HERE/bin/agent-kit" warm go go-priv >"$T/warm-priv.out" 2>"$T/warm-priv.err"); warm_priv=$?
+    ok "warm go private dep from host cache" "$warm_priv" 0
+    priv_json=$(cd "$REPO/go-priv" && env -u GOPRIVATE PATH="$GO_REAL_DIR:/usr/bin:/bin" HOME="$T/go-home" GOMODCACHE="$GO_JAIL_CACHE" GOCACHE="$T/go-jail-build" GOPROXY="file://$GO_JAIL_CACHE/cache/download" GONOSUMDB="private.invalid/*" GONOPROXY="" GOFLAGS="-mod=mod" GOSUMDB=off "$REAL_GO_BIN" mod download -json 2>"$T/warm-priv-dl.err")
+    priv_paths_ok=$(python3 - "$GO_JAIL_CACHE" "$priv_json" <<'PYCHECK'
+import json, os, sys
+jail_cache, raw = sys.argv[1], sys.argv[2]
+record = json.loads(raw)
+ok = all(record.get(k, "").startswith(jail_cache + os.sep) and os.path.isfile(record[k]) for k in ("Zip", "GoMod", "Info"))
+print("yes" if ok else "no")
+PYCHECK
+    )
+    ok "warm go jail cache holds zip/mod/info" "$priv_paths_ok" yes
+    (cd "$REPO/go-priv" && env -u GOPRIVATE PATH="$GO_REAL_DIR:/usr/bin:/bin" HOME="$T/go-home" GOMODCACHE="$GO_JAIL_CACHE" GOCACHE="$T/go-jail-build" GOPROXY="file://$GO_JAIL_CACHE/cache/download" GONOSUMDB="private.invalid/*" GONOPROXY="" GOFLAGS="-mod=mod" GOSUMDB=off "$REAL_GO_BIN" build ./... >"$T/warm-priv-build.out" 2>&1); priv_build=$?
+    ok "offline go build succeeds with warmed jail cache" "$priv_build" 0
+    (cd "$REPO" && env PATH="$GO_REAL_DIR:$HERE/bin:/usr/bin:/bin" HOME="$T/go-home" XDG_CACHE_HOME="$GO_XDG_CACHE" GOMODCACHE="$GO_HOST_CACHE" GOCACHE="$T/go-host-build" GOPRIVATE="private.invalid/*" AGENT_KIT_GO_WARM_PUBLIC_PROXY=off /bin/bash "$HERE/bin/agent-kit" warm go go-missing >"$T/warm-miss.out" 2>"$T/warm-miss.err"); warm_miss=$?
+    ok "warm go missing private dep fails" "$([[ $warm_miss -ne 0 ]] && echo nonzero || echo zero)" nonzero
+    ok "warm go missing names module@version" "$(grep -c 'private.invalid/org/missing@v1.2.3' "$T/warm-miss.err" || true)" 1
+    chmod -R u+w "$GO_JAIL_CACHE" 2>/dev/null || true
+fi
 (cd "$REPO" && touch service/pnpm-lock.yaml service/pnpm-workspace.yaml service/.npmrc)
 (cd "$REPO" && env "${COMMON[@]}" /bin/bash "$HERE/bin/agent-kit" warm pnpm service >"$T/warm-pnpm.out" 2>&1); warm_pnpm=$?
 pnpm_tmp=$(cat "$PNPM_CWD_LOG")

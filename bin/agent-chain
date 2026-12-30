@@ -245,7 +245,7 @@ import sys
 args = sys.argv[1:]
 tool, rest = args[0], args[2:]
 no_value = {
-    'agent-agy': {'--allow-claude', '--edit-only', '--pnpm'},
+    'agent-agy': {'--allow-claude', '--edit-only', '--go', '--pnpm'},
     'agent-codex': {'--gradle', '--go', '--pnpm', '--flutter', '--npm'},
 }.get(tool, set())
 i = 0

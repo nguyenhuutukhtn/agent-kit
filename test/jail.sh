@@ -6,9 +6,13 @@ mkdir -p "$SOURCE/build"
 T=$(mktemp -d "$SOURCE/build/jail-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_NO_ADDENDUM=1
+unset AGENT_KIT_JAIL_AGY_HOME AGENT_AGY_ACCOUNTS_DIR
 export XDG_CACHE_HOME="$HOME/.cache" XDG_RUNTIME_DIR="$T/runtime"
-mkdir -p "$HOME/.ssh/exposed" "$HOME/.config/gh" "$HOME/.config/agent-kit/providers" "$HOME/.config/agent-kit/agy-accounts" "$HOME/.npm" "$HOME/.gradle/caches" "$HOME/.cache/pip" "$T/runtime" "$T/repo" "$T/bin" "$AGENT_RUNS_DIR"
+mkdir -p "$HOME/.ssh/exposed" "$HOME/.config/gh" "$HOME/.config/git" "$HOME/.config/agent-kit/providers" "$HOME/.config/agent-kit/agy-accounts" "$HOME/.npm" "$HOME/.gradle/caches" "$HOME/.cache/pip" "$T/runtime" "$T/repo" "$T/bin" "$AGENT_RUNS_DIR"
 printf secret > "$HOME/.ssh/exposed/key"
+printf secret > "$HOME/.netrc"
+printf '[user]\n\tname = Host User\n\temail = host@example.invalid\n[credential]\n\thelper = store\n[include]\n\tpath = /tmp/should-not-include\n[url "ssh://git@private.invalid/"]\n\tinsteadOf = https://private.invalid/\n' > "$HOME/.gitconfig"
+printf '[credential]\n\thelper = osxkeychain\n' > "$HOME/.config/git/config"
 printf secret > "$HOME/.config/agent-kit/providers/example.json"
 printf secret > "$HOME/.config/agent-kit/agy-accounts/example.json"
 printf host > "$HOME/.npm/host-cache"
@@ -146,6 +150,39 @@ assert idx('--tmpfs', home+'/.gemini/antigravity-cli')
 PYAGYMOUNT
 }
 name=jail-agy-mount-config; check agy_mount_config_test
+# Verify jail argv clears host credentials, masks host gitconfig/ssh/netrc, and generates safe gitconfig.
+credential_boundary_argv_test() {
+    env SSH_AUTH_SOCK=/tmp/fake-ssh.sock GIT_ASKPASS=/bin/fake-askpass SSH_ASKPASS=/bin/fake-ssh-askpass \
+        GITHUB_TOKEN=gh_secret GITLAB_TOKEN=gl_secret GH_TOKEN=gh_tok FOO_SECRET=topsecret \
+        python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$HOME" <<'PYCREDARGV'
+import json, os, subprocess, sys
+source, root, runs, home = sys.argv[1:]
+args = json.loads(subprocess.check_output(
+    [sys.executable, source + '/lib/jail.py', 'argv', '--root', root, '--runs', runs, '--launcher', 'agent-agy']
+))
+assert '--clearenv' in args, args
+joined = '\n'.join(args)
+for forbidden in ('SSH_AUTH_SOCK', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GH_TOKEN', 'FOO_SECRET', 'topsecret', 'gh_secret', 'gl_secret'):
+    assert forbidden not in joined, (forbidden, args)
+def has(*parts):
+    return any(args[i:i + len(parts)] == list(parts) for i in range(len(args)))
+assert has('--tmpfs', home + '/.ssh')
+assert has('--ro-bind', '/dev/null', home + '/.netrc')
+assert has('--ro-bind', '/dev/null', home + '/.gitconfig')
+assert has('--tmpfs', home + '/.config/git')
+assert not has('--ro-bind', home + '/.gitconfig', home + '/.gitconfig')
+assert not has('--ro-bind', home + '/.config/git', home + '/.config/git')
+generated = runs + '/tmp/jail-probe/gitconfig'
+assert has('--setenv', 'GIT_CONFIG_GLOBAL', generated)
+assert has('--setenv', 'GIT_CONFIG_NOSYSTEM', '1')
+with open(generated, encoding='utf-8') as handle:
+    content = handle.read()
+assert 'directory = *' in content, content
+for bad in ('credential', 'include', 'insteadOf'):
+    assert bad not in content, (bad, content)
+PYCREDARGV
+}
+name=jail-credential-boundary-argv; check credential_boundary_argv_test
 reason=$(python3 "$SOURCE/lib/jail.py" probe 2>&1); probe_status=$?
 if [[ $probe_status != 0 ]]; then
     for name in jail-write-root jail-write-outside jail-secrets-hidden jail-git-hooks-ro jail-tmp-and-socket jail-kill jail-reexposure jail-provider-socket jail-private-caches jail-runs-readonly jail-agy-account; do echo "skip $name: $reason"; done
@@ -172,6 +209,29 @@ PYAGYRUN
         [[ $? == 0 && -f "$accounts/one/written" ]]
     }
     name=jail-agy-account; check agy_mount_test
+    # Verify inside a live agy jail that secret env vars, host ssh/netrc/gitconfig, and git credential keys are absent.
+    credential_boundary_live_test() {
+        env SSH_AUTH_SOCK=/tmp/fake-ssh.sock GIT_ASKPASS=/bin/fake-askpass SSH_ASKPASS=/bin/fake-ssh-askpass \
+            GITHUB_TOKEN=gh_secret GITLAB_TOKEN=gl_secret GH_TOKEN=gh_tok FOO_SECRET=topsecret \
+            python3 - "$SOURCE" "$T/repo" "$AGENT_RUNS_DIR" "$HOME" <<'PYCREDLIVE'
+import json, os, subprocess, sys
+source, root, runs, home = sys.argv[1:]
+args = json.loads(subprocess.check_output(
+    [sys.executable, source + '/lib/jail.py', 'argv', '--root', root, '--runs', runs, '--launcher', 'agent-agy']
+))
+check_script = (
+    'for v in SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GITHUB_TOKEN GITLAB_TOKEN GH_TOKEN FOO_SECRET; do '
+    '  eval "val=\\${$v-}" ; [ -z "$val" ] || { echo "LEAK:$v"; exit 1; }; '
+    'done; '
+    'test ! -s "$1/.netrc" && test ! -s "$1/.gitconfig" && test -z "$(ls -A "$1/.ssh")" && test -z "$(ls -A "$1/.config/git")" || exit 2; '
+    'cfg="$(git config --show-origin --list)" || exit 3; '
+    'printf "%s\\n" "$cfg" | grep -Eiq "credential\\.|include\\.|insteadOf" && { echo "BADGIT:$cfg"; exit 4; }; '
+    'printf "%s\\n" "$cfg" | grep -q "safe\\.directory=\\*" || { echo "NOSAFE:$cfg"; exit 5; }'
+)
+os.execvp(args[0], args + ['--', '/bin/sh', '-c', check_script, 'sh', home])
+PYCREDLIVE
+    }
+    name=jail-credential-boundary-live; check credential_boundary_live_test
     root_test() { jailed /bin/sh -c 'echo yes > root-write' && [[ -f root-write ]]; }
     name=jail-write-root; check root_test
     # Check the host view too, so a private mount cannot hide an outside write.
