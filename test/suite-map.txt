@@ -53,7 +53,7 @@ agentkit/chain/questions.py         unit chain-flow
 agentkit/tests/chain/*              unit
 agentkit/brief/*                    unit brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
 agentkit/snapshot/*                 unit snapshot agy-status run contract detach installed-smoke
-agentkit/public/*                   unit public-sync contract installed-smoke
+agentkit/public/*                   unit public-sync public-guard contract installed-smoke
 agentkit/tests/brief/*              unit
 agentkit/tests/snapshot/*           unit
 agentkit/tests/public/*             unit
@@ -85,7 +85,7 @@ bin/agent-codex                     addendum cache codex-proxy jail-wrappers pro
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap worker-consumers contract installed-smoke
 bin/agent-fake                      forge contract installed-smoke
 bin/agent-glm                       run worker-consumers contract installed-smoke
-bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover public-sync run snapshot task-ws tokencap tracker static contract detach installed-smoke
+bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover public-sync public-guard run snapshot task-ws tokencap tracker static contract detach installed-smoke
 bin/agent-netcheck                  run contract installed-smoke
 bin/agent-notify                    run contract installed-smoke
 bin/agent-opencode opencode chain-guard-metadata contract installed-smoke
@@ -116,9 +116,9 @@ lib/ci.py ci contract installed-smoke
 lib/claude_procs.py                 agy-status node run contract installed-smoke
 lib/close.py close agy-status snapshot contract installed-smoke
 lib/codex_proxy.py                  codex-proxy contract installed-smoke
-lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse check-reuse-2 ci forge gitlab models provider-failover run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback installed-smoke static
+lib/config.py                       addendum all-selftest chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 check-reuse check-reuse-2 ci forge gitlab models provider-failover public-guard run task-ws tokencap tracker config parallel-acceptance check-scope chain-severity contract codex-loopback installed-smoke static
 lib/flutter-sdk.sh                  cache contract installed-smoke
-lib/forge-github.sh forge prcomments ci check-reuse check-reuse-2 contract installed-smoke
+lib/forge-github.sh forge prcomments ci check-reuse check-reuse-2 public-guard contract installed-smoke
 lib/forge-gitlab.sh gitlab contract installed-smoke
 lib/verify.py                       chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock installed-smoke
 lib/verify_run.py                   chain-cli chain-verify-output chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-rebase chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 pipeline pipeline-auto pipeline-escalate pipeline-fix-budget pipeline-fix-rounds pipeline-gate pipeline-hold pipeline-policy pipeline-quality-gate pipeline-quality-levels pipeline-quality-tier1 pipeline-route pipeline-stages pipeline-tester-launch pipeline-tester-smoke agy-interrupt parallel-acceptance wait check-scope chain-severity hostlock installed-smoke
@@ -126,7 +126,7 @@ lib/hostlock.py                     chain-verify-output agy-interrupt chain-admi
 lib/jail.py                         jail-wrappers run contract installed-smoke
 lib/ledger.py                       close run contract installed-smoke
 lib/models.py                       addendum chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 models opencode provider-failover quota contract installed-smoke
-lib/prcomments.py prcomments contract installed-smoke
+lib/prcomments.py prcomments public-guard contract installed-smoke
 lib/provider.py                     chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 close opencode provider-failover run contract installed-smoke
 lib/python.sh                       unit installed-smoke contract pm-guard
 lib/quota.py                        agy-accounts models paseo-quota quota statusline contract installed-smoke
@@ -143,7 +143,7 @@ lib/task-ci.sh ci tracker contract installed-smoke
 lib/task-close.sh close contract installed-smoke
 lib/task-common.sh                  status-archive run prcomments ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-reuse-2 check-scope chain-severity contract installed-smoke
 lib/task-done.sh                    status-archive forge gitlab task-ws tracker contract installed-smoke
-lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse check-reuse-2 chain-rebase check-scope chain-severity contract installed-smoke
+lib/task-pr.sh                      forge gitlab task-ws tracker check-reuse check-reuse-2 chain-rebase check-scope chain-severity public-guard contract installed-smoke
 lib/task-start.sh                   run ci forge task-ws gitlab brief-lint bugbrief tracker close check-reuse check-reuse-2 contract installed-smoke
 lib/task-ws.sh task-ws forge gitlab check-reuse check-reuse-2 run chain-severity contract installed-smoke
 lib/tokencap.py tokencap contract installed-smoke

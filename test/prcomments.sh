@@ -143,4 +143,61 @@ grep -q 'comments T: fix=2 routed=0 done=0 pm=3 outdated=1' "$tmp/out"
 "$root/bin/agent-task" comments T --fix --run wrapper-X > "$tmp/out"
 grep -qx wrapper-X "$tmp/routes"
 grep -q 'routed 2 to wrapper-X' "$tmp/out"
+# Regression: real public-guard blocks agent-task comments --done before any gh call.
+pg="$tmp/pg"
+pg_repo="$pg/repo"
+mkdir -p "$pg/bin" "$pg_repo/build/logs" "$pg/guard"
+cat > "$pg/guard/identity.json" <<'EOF'
+{"name":"pub","email":"pub@example.com","allowed_identities":[{"name":"pub","email":"pub@example.com"}],"non_private_mailmap_emails":[],"allowed_home_names":["user"],"allowed_email_domains":["example.com"],"allowed_gitleaks_secrets":[]}
+EOF
+: > "$pg/guard/mailmap"
+printf 'regex:(?i)acme-corp==>client-a\n' > "$pg/guard/replacements.txt"
+printf 'private/\n' > "$pg/guard/dropped-paths.txt"
+pg_gitleaks=""
+if [[ -n ${AGENT_KIT_GITLEAKS:-} && -x ${AGENT_KIT_GITLEAKS} ]]; then
+  pg_gitleaks="$AGENT_KIT_GITLEAKS"
+elif [[ -x "$root/build/public-sync/gitleaks" ]]; then
+  pg_gitleaks="$root/build/public-sync/gitleaks"
+elif [[ -x "$HOME/.config/agent-kit/public-guard/gitleaks" ]]; then
+  pg_gitleaks="$HOME/.config/agent-kit/public-guard/gitleaks"
+else
+  pg_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)
+  if [[ -n $pg_common ]]; then
+    [[ $pg_common == /* ]] || pg_common="$root/$pg_common"
+    pg_candidate="$(cd "$pg_common/.." 2>/dev/null && pwd)/build/public-sync/gitleaks"
+    [[ -x $pg_candidate ]] && pg_gitleaks="$pg_candidate"
+  fi
+fi
+[[ -n $pg_gitleaks ]] || { echo "missing pinned gitleaks v8.24.3" >&2; exit 1; }
+: > "$pg/gh.log"
+cat > "$pg/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PG_GH_LOG"
+exit 99
+EOF
+real_git=$(command -v git)
+cat > "$pg/bin/git" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == rev-parse && "\${2:-}" == HEAD ]]; then echo "acme-corp123456789"; exit 0; fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$pg/bin/gh" "$pg/bin/git"
+(
+  cd "$pg_repo"
+  git init -q -b main
+  git config user.name pub
+  git config user.email pub@example.com
+  git config commit.gpgsign false
+  printf '[public]\nguard = true\n' > .agent-kit.toml
+  git add .agent-kit.toml
+  git commit -qm init
+)
+set +e
+(cd "$pg_repo" && PATH="$root/bin:$pg/bin:$PATH" AGENT_KIT_PUBLIC_GUARD_DIR="$pg/guard" AGENT_KIT_GITLEAKS="$pg_gitleaks" PG_GH_LOG="$pg/gh.log" "$root/bin/agent-task" comments T --done) > "$pg/out" 2>&1
+status=$?
+set -e
+[[ $status -ne 0 ]]
+grep -q 'pr-comment-reply:.*private-pattern' "$pg/out"
+! grep -Fqi 'acme-corp' "$pg/out"
+[[ ! -s "$pg/gh.log" ]]
 echo 'prcomments tests passed'  

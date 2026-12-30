@@ -230,6 +230,13 @@ if [[ "${1:-}" == "public-sync" ]]; then
     agentkit_module "$K" agentkit.public.cli "$@"
     exit $?
 fi
+if [[ "${1:-}" == "public-guard" ]]; then
+    shift
+    K=$KIT_ROOT
+    [[ -d "$K/agentkit" ]] || K="${AGENT_KIT_HOME:-$HOME/.local/share/agent-kit}"
+    agentkit_module "$K" agentkit.public.guard_cli "$@"
+    exit $?
+fi
 if [[ "${1:-}" == "pm-usage" ]]; then
     shift
     pm_dir=$("$AGENT_KIT_PYTHON" "$LIB/config.py" pm.pm_dir 2>/dev/null) || { echo "agent-kit pm-usage: pm.pm_dir not configured" >&2; exit 2; }
@@ -522,7 +529,7 @@ if [[ "${1:-}" == "install-user" ]]; then
     fi
     exit 0
 fi
-[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | static [--base REF] [--files P...] [--full] [--json] | public-sync build|scan <out-dir> | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
+[[ "${1:-}" == "init" ]] || { echo "usage: agent-kit orient [--size S|M|L] | snapshot [--detail ID|--quota|--answer ID] | models [--json] [--role R] [--all] | init [--workspace] | root [--mode|--both] | workspace repos | config <section.key>|--dump | static [--base REF] [--files P...] [--full] [--json] | public-sync build|scan <out-dir> | public-guard install|check | approve-check <name> | warm go|pnpm|flutter|npm <dir> | install-user [--claude-md P] | install-hooks [--sample|--remove-sample] [--settings P] | install-hooks --codex [--hooks-file P]"; exit 2; }
 shift
 MAKE_WORKSPACE=0
 if [[ "${1:-}" == --workspace ]]; then MAKE_WORKSPACE=1; shift; fi

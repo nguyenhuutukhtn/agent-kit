@@ -86,6 +86,7 @@ EXPECTED_DEFAULT_DUMP = (
     "tracker.retest_transition = \n"
     "tracker.deploy_check = \n"
     "tracker.deploy_env = \n"
+    "public.guard = False\n"
 )
 
 

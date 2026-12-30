@@ -78,6 +78,7 @@ pm.pm_dir and pm.briefs_dir print as absolute paths.
 | quality.literal_count | 5 | Tier 1 SHOULD finding when a string literal newly added on the diff repeats more than this count. |
 | quality.exclude_paths | [...] | `fnmatch` globs ignored by quality diff measurement and tier 1 (shipped defaults skip generated files, lockfiles, state docs, reports and test fixtures). |
 | quality.checklist | "" | Optional checklist path relative to the repo root; empty uses `<pm_dir>/prompts/quality-checklist.md` (default `docs/prompts/quality-checklist.md`) when present, else the shipped checklist. |
+| public.guard | false | Opt-in switch for the private-data guard (`agent-kit public-guard`) on git commits, pushes, and outward GitHub text. |
 
 
 Codex writing workers without cache flags, DeepSeek/GLM, Qwen, and agy writing workers on file-token accounts request the shared jail. Jailed agy runs have full permissions; the default keyring account and other unjailed agy runs use the allow-list. The default agy account is unjailed and is not a credential boundary. The jail keeps Git metadata and host toolchains read-only. Go, npm, pnpm, Gradle, and pip use private stores under `${XDG_CACHE_HOME:-~/.cache}/agent-kit-jail`; these are separate from host build caches. The worker can read the run registry, but can write only its own temporary run directory. Jail-enabled records include `jail` and `jailReason`.
