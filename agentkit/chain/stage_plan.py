@@ -31,6 +31,7 @@ KNOWN_PLACEHOLDERS = {
     "fix_instructions",
     "verify_lines",
     "checklist",
+    "report",
 }
 
 
@@ -162,6 +163,21 @@ def resolve_pm_dir(root: str) -> str:
     return "docs"
 
 
+def report_rel(root: str, ident: str) -> str:
+    """Return the report path relative to the task tree: ``<pm_dir>/reports``, or ``build/reports`` when external.
+
+    Args:
+        root: root whose config names ``pm.pm_dir``.
+        ident: task identifier.
+    """
+    real_root = os.path.realpath(root)
+    rel = os.path.relpath(os.path.realpath(os.path.join(real_root, resolve_pm_dir(root))), real_root)
+    # A worker cannot write outside its tree, so an external PM hub gets the report through build/reports.
+    if rel == ".." or rel.startswith(".." + os.sep):
+        rel = "build"
+    return os.path.normpath(os.path.join(rel, "reports", ident + ".md"))
+
+
 def find_prompt_template(stage: str, root: str) -> Path:
     if stage not in PROMPT_STAGES:
         raise PromptTemplateError(f"unknown prompt stage: {stage}")
@@ -209,6 +225,7 @@ __all__ = [
     'should_run_test',
     'stage_plan',
     'resolve_pm_dir',
+    'report_rel',
     'find_prompt_template',
     'render_prompt',
 ]

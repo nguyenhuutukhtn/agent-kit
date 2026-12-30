@@ -108,11 +108,7 @@ ARRAY_KEYS = {key for key, spec in KEYS.items() if spec[0] == "array"}
 BOOL_KEYS = {key for key, spec in KEYS.items() if spec[0] == "bool"}
 ENUMS = {key: set(spec[2]) for key, spec in KEYS.items() if spec[0] == "enum"}
 ROUTING_ROLES = ("coding", "review", "research", "qc")
-ROUTING_KEYS = {
-    role + suffix
-    for role in ROUTING_ROLES
-    for suffix in ("", "_high", "_S", "_M", "_L")
-}
+ROUTING_KEYS = {role + suffix for role in ROUTING_ROLES for suffix in ("", "_high", "_S", "_M", "_L")}
 SECTION = re.compile(r"^\[([A-Za-z0-9_-]+)\]$")
 ASSIGN = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$")
 CHECK_NAME = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
@@ -508,14 +504,18 @@ def workspace_repos(root: str, values: dict) -> list[str]:
 
 
 def effective_paths(values: dict, root: str) -> dict:
-    pm_dir = values["pm.pm_dir"]
-    if not os.path.isabs(pm_dir):
-        pm_dir = os.path.join(root, pm_dir)
-    values["pm.pm_dir"] = os.path.normpath(pm_dir)
-    briefs_dir = values["pm.briefs_dir"] or os.path.join(pm_dir, "tasks")
-    if not os.path.isabs(briefs_dir):
-        briefs_dir = os.path.join(root, briefs_dir)
-    values["pm.briefs_dir"] = os.path.normpath(briefs_dir)
+    """Resolve the PM paths to absolute ones, after the user's repos.toml entry.
+
+    Args:
+        values: config values, updated in place.
+        root: repository or workspace root.
+    """
+    if os.path.lexists(os.path.expanduser("~/.config/agent-kit/repos.toml")):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from agentkit.shared import user_config
+        user_config.apply(values, root, ConfigError)
+    pm_dir = values["pm.pm_dir"] = os.path.normpath(os.path.join(root, values["pm.pm_dir"]))
+    values["pm.briefs_dir"] = os.path.normpath(os.path.join(root, values["pm.briefs_dir"] or os.path.join(pm_dir, "tasks")))
     return values
 
 
