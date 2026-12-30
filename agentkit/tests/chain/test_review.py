@@ -76,6 +76,37 @@ class ReviewFlowTest(unittest.TestCase):
             "NEEDS-PM: no reviewer verdict (reviewer start failed)",
         )
 
+    def test_quota_refusal_matches_exact_lines_only(self) -> None:
+        claude_low = "agent-agy: Claude pool low (weekly=15% five-hour=100%, min=20%): use real Claude\n"
+        self.assertTrue(review.quota_refusal(4, claude_low))
+        self.assertTrue(review.quota_refusal(4, "default: claude weekly 0% five-hour 100%\n"))
+        self.assertTrue(review.quota_refusal(4, "acc5: quota unavailable\n"))
+        self.assertFalse(review.quota_refusal(1, claude_low))
+        self.assertFalse(review.quota_refusal(4, "the Claude pool low warning was ignored\n"))
+        self.assertFalse(review.quota_refusal(4, "default: claude weekly 0% five-hour 100% extra\n"))
+
+    def test_nostart_requires_no_output_no_session_and_stderr_only(self) -> None:
+        logs = os.path.join(self.root, "build", "logs")
+        os.makedirs(logs, exist_ok=True)
+        log_path = os.path.join(logs, "task-review.log")
+        out_path = os.path.join(logs, "task-review.out")
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write("session: old\n")
+        offset = review.log_offset(log_path)
+        self.assertEqual(offset, len("session: old\n"))
+        self.assertEqual(review.log_offset(os.path.join(logs, "missing.log")), 0)
+        self.assertTrue(review.nostart_run(1, out_path, (log_path, offset), ("", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(0, out_path, (log_path, offset), ("", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(1, out_path, (log_path, offset), ("stdout\n", "refused\n"), "deepseek"))
+        self.assertFalse(review.nostart_run(1, out_path, (log_path, offset), ("", ""), "deepseek"))
+        with open(out_path, "w", encoding="utf-8") as handle:
+            handle.write("VERDICT: PASS\n")
+        self.assertFalse(review.nostart_run(1, out_path, (log_path, offset), ("", "refused\n"), "deepseek"))
+        os.unlink(out_path)
+        with open(log_path, "a", encoding="utf-8") as handle:
+            handle.write("session: fresh\n")
+        self.assertFalse(review.nostart_run(124, out_path, (log_path, offset), ("", "timed out\n"), "deepseek"))
+
     def test_provider_flags_and_resume_keep_providers(self) -> None:
         data = {
             "routing": {"review": ["deepseek-flash"]},
