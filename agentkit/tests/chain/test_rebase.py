@@ -71,37 +71,24 @@ class RebasePolicyTest(unittest.TestCase):
                 os.rmdir(path) if name.startswith("rebase") else os.unlink(path)
 
     def test_other_briefs_text_reads_base_brief(self) -> None:
-        calls: list[list[str]] = []
-
-        def runner(args: list[str]) -> tuple[int, str]:
-            calls.append(args)
-            if args[2] == "show" and args[3].endswith(":docs/tasks/other.md"):
-                return 0, "# OTHER-BRIEF-MARKER-4242\n"
-            if args[2] == "show":
-                return 1, ""
-            if args[2] == "log":
-                return 0, "removed brief text\n"
-            return 2, ""
-
         text = rebase.other_briefs_text(
-            "/repo", "BASE", ["docs/tasks/other.md", "docs/tasks/removed.md"], runner=runner
+            [
+                ("docs/tasks/other.md", "# OTHER-BRIEF-MARKER-4242\n"),
+                ("docs/tasks/removed.md", "removed brief text\n\n"),
+            ]
         )
         self.assertIn("--- docs/tasks/other.md\n# OTHER-BRIEF-MARKER-4242\n", text)
         self.assertIn("--- docs/tasks/removed.md\nremoved brief text\n", text)
         self.assertNotIn("removed brief text\n\n", text)
-        self.assertEqual(calls[0], ["-C", "/repo", "show", "BASE:docs/tasks/other.md"])
-        self.assertEqual(calls[1], ["-C", "/repo", "show", "BASE:docs/tasks/removed.md"])
-        self.assertEqual(
-            calls[2], ["-C", "/repo", "log", "-p", "--format=", "-n", "1", "BASE", "--", "docs/tasks/removed.md"]
-        )
+        self.assertFalse(hasattr(rebase, "subprocess"))
 
     def test_other_briefs_text_caps_bytes_per_brief(self) -> None:
         brief = "a" + "é" * 4000
-        text = rebase.other_briefs_text("/repo", "BASE", ["docs/tasks/other.md"], runner=lambda args: (0, brief))
+        text = rebase.other_briefs_text([("docs/tasks/other.md", brief)])
         body = text[len("--- docs/tasks/other.md\n") : -1]
         self.assertLessEqual(len(body.encode("utf-8")), 6000)
         self.assertEqual(body, "a" + "é" * 2999)
-        tiny = rebase.other_briefs_text("/repo", "BASE", ["x"], limit=3, runner=lambda args: (0, "ééé"))
+        tiny = rebase.other_briefs_text([("x", "ééé")], limit=3)
         self.assertEqual(tiny, "--- x\né\n")
 
 

@@ -281,6 +281,59 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertEqual(repo_result.returncode, 0, repo_result.stderr)
         self.assertEqual(repo_result.stdout, expected_repo)
 
+    def test_check_ignore_paths_default_validation_and_array(self) -> None:
+        """repo.check_ignore_paths defaults to empty, rejects non-array, and prints array items."""
+        default = self._run("repo.check_ignore_paths")
+        self.assertEqual((default.returncode, default.stdout), (0, ""))
+        self._write_config('[repo]\ncheck_ignore_paths = "docs/STATUS.md"\n')
+        bad = self._run("repo.check_ignore_paths")
+        self.assertEqual(bad.returncode, 2)
+        self._write_config('[repo]\ncheck_ignore_paths = ["docs/STATUS.md", "docs/tasks/*"]\n')
+        good = self._run("repo.check_ignore_paths")
+        self.assertEqual((good.returncode, good.stdout), (0, "docs/STATUS.md\ndocs/tasks/*\n"))
+
+    def test_max_workers_range_and_type(self) -> None:
+        """pm.max_workers defaults to 0, accepts integers >= 0, and rejects strings."""
+        self.assertEqual(self._run("pm.max_workers").stdout.strip(), "0")
+        for value in ("2", "0", "3"):
+            self._write_config(f"[pm]\nmax_workers = {value}\n")
+            result = self._run("pm.max_workers")
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, value))
+        self._write_config('[pm]\nmax_workers = "two"\n')
+        self.assertEqual(self._run("pm.max_workers").returncode, 2)
+
+    def test_invalid_enum_and_unknown_cli_key_exit_2(self) -> None:
+        """Invalid enum values and unknown queried keys exit 2 and name the key."""
+        self._write_config('[review]\npost = "loud"\n')
+        invalid = self._run("review.post")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn("review.post", invalid.stderr)
+        os.unlink(self.config_path)
+        unknown = self._run("repo.foo")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("repo.foo", unknown.stderr)
+
+    def test_unescaped_interior_quotes_rejected(self) -> None:
+        """Unescaped interior quotes in string and array values exit 2 naming the key."""
+        self._write_config('[repo]\nbase_branch = "main" "develop"\n')
+        string_result = self._run("repo.base_branch")
+        self.assertEqual(string_result.returncode, 2)
+        self.assertIn("base_branch", string_result.stderr)
+        self._write_config('[agents]\nallowed = ["codex" "claude"]\n')
+        array_result = self._run("agents.allowed")
+        self.assertEqual(array_result.returncode, 2)
+        self.assertIn("allowed", array_result.stderr)
+
+    def test_pr_body_enum_values(self) -> None:
+        """pr.body defaults to short, accepts full, and rejects invalid enum values."""
+        self.assertEqual(self._run("pr.body").stdout.strip(), "short")
+        self._write_config('[pr]\nbody = "full"\n')
+        self.assertEqual(self._run("pr.body").stdout.strip(), "full")
+        self._write_config('[pr]\nbody = "verbose"\n')
+        bad = self._run("pr.body")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("pr.body", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

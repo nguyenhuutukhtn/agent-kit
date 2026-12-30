@@ -172,6 +172,19 @@ commit_catchup_merge() { # after Verify passed
     CATCHUP_PENDING=0
 }
 
+# Read base-side brief contents with git and render sections via agentkit.chain.rebase.
+# Arguments: $1 worktree path, $2 base ref, $3... repo-relative brief paths
+rebase_others_text() {
+    local worktree=$1 base_ref=$2 brief_path content
+    shift 2
+    (( $# > 0 )) || return 0
+    for brief_path in "$@"; do
+        # Fall back to the last patch when a landed brief was removed on the base branch.
+        content=$(git -C "$worktree" show "$base_ref:$brief_path" 2>/dev/null || git -C "$worktree" log -p --format= -n 1 "$base_ref" -- "$brief_path" 2>/dev/null || true)
+        printf '%s\0%s\0' "$brief_path" "$content"
+    done | chain_py rebase others-text
+}
+
 run_rebase_stage() {
     local wd=${WORKTREE:-$ROOT} ref behind rounds=0 f
     local -a unmerged=()
@@ -189,7 +202,7 @@ run_rebase_stage() {
     REBASE_WIP=$REBASE_ORIG
     # The base-side briefs come from the original branch and base, before the rebase moves HEAD.
     REBASE_OTHERS=$(git -C "$wd" log --format= --name-only "HEAD..$ref" -- docs/tasks 2>/dev/null | sort -u | paste -sd' ')
-    REBASE_OTHERS_TEXT=$(chain_py rebase others-text "$wd" "$ref" $REBASE_OTHERS)
+    REBASE_OTHERS_TEXT=$(rebase_others_text "$wd" "$ref" $REBASE_OTHERS)
     REBASE_INDEX=$(git -C "$wd" write-tree 2>>"$LOG") || rebase_block 'cannot save the index'
     if [[ -n $(git -C "$wd" status --porcelain 2>/dev/null) ]]; then
         if ! { git -C "$wd" add -A >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify -m "$REBASE_WIP_MSG" >>"$LOG" 2>&1; }; then

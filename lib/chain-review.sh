@@ -24,13 +24,6 @@ local review_min_default=$REVIEW_MIN
 local r_tried="" r_review_retry=0 r_first_error=""
 local -a r_excluded
 r_excluded=()
-# A review run only counts sessions it recorded itself: the log survives earlier chain runs for
-# the same ID, and an old session ID must never be resumed (issue #114).
-# Read a session id recorded after this attempt's review log offset.
-# Arguments: $1 byte offset recorded before the review run
-review_session() {
-    chain_py review session "$ROOT" "$ID" "$1" "$REVIEWER"
-}
 # Print this run's PASS/FIX verdict when its result file exists.
 verdict() { [[ -f $OUT ]] && "$AGENT_KIT_PYTHON" "$LIB/quality.py" verdict PASS,FIX "$OUT"; }
 # Close the active review attempt as verdict when a result file holds one.
@@ -255,21 +248,25 @@ else
      deepseek) REVIEW_PROVIDER_FLAGS=$("$AGENT_KIT_PYTHON" "$LIB/models.py" provider-flags --tool deepseek) || exit 2 ;;
      codex:*) REVIEW_PROVIDER_FLAGS=$("$AGENT_KIT_PYTHON" "$LIB/models.py" provider-flags --tool codex --model "${REVIEWER#codex:}") || exit 2 ;;
     esac
-    case $REVIEWER in
-     deepseek) REVIEW_ARGS=(agent-deepseek "$ID-review" --role review --effort "$EFFORT" --minutes "$REVIEW_MIN"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
-     opencode) REVIEW_ARGS=(agent-opencode "$ID-review" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
-     opencode:*) REVIEW_ARGS=(agent-opencode "$ID-review" --model "${REVIEWER#opencode:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
-     minimax) REVIEW_ARGS=(agent-codex "$ID-review" --provider vercel --sandbox read-only --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
-     agy:*) REVIEW_ARGS=(agent-agy "$ID-review" --model "${REVIEWER#agy:}" --role review --minutes "$REVIEW_MIN"); [[ ${REVIEWER#agy:} == claude-* ]] && REVIEW_ARGS+=(--allow-claude); REVIEW_ARGS+=("$PROMPT") ;;
-     claude:*) REVIEW_ARGS=(agent-claude "$ID-review" --model "${REVIEWER#claude:}" --role review --minutes "$REVIEW_MIN" "$PROMPT") ;;
-     codex:*) REVIEW_ARGS=(agent-codex "$ID-review" --model "${REVIEWER#codex:}" --sandbox read-only --role review --minutes "$REVIEW_MIN"); [[ $EFFORT_GIVEN == 1 ]] && REVIEW_ARGS+=(--effort "$EFFORT"); [[ -n $REVIEW_PROVIDER_FLAGS ]] && REVIEW_ARGS+=($REVIEW_PROVIDER_FLAGS); REVIEW_ARGS+=("$PROMPT") ;;
-    esac
+    REVIEW_ARGS=()
+    while IFS= read -r -d '' review_arg; do REVIEW_ARGS+=("$review_arg"); done < <(
+        printf '%s' "$PROMPT" | chain_py review cmd-args "$REVIEWER" "$ID" "$EFFORT" "$EFFORT_GIVEN" "$REVIEW_MIN" $REVIEW_PROVIDER_FLAGS
+    )
+    (( ${#REVIEW_ARGS[@]} > 0 )) || { REVIEW_ERROR='NEEDS-PM: invalid reviewer command'; p_stage review fail --ended now --edge review-error; return 1; }
     printf -v REVIEW_CMD '%q ' "${REVIEW_ARGS[@]}"
 fi
+# A review run only counts sessions it recorded itself: the log survives earlier chain runs for
+# the same ID, and an old session ID must never be resumed (issue #114).
+# Read the current run's slice of the review log and extract its last session id.
+# Globals: ROOT (read), ID (read), REVIEWER (read)
+# Arguments: $1 byte offset recorded before the review run
+review_session() {
+    log_bytes_after "$ROOT/build/logs/$ID-review.log" "$1" | chain_py review session 0 "$REVIEWER"
+}
 if [[ -e $OUT || -L $OUT ]]; then
     "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID-review.out" || { REVIEW_ERROR='NEEDS-PM: no reviewer verdict'; p_stage review fail --ended now --edge no-verdict; return 1; }
 fi
-REVIEW_LOG_OFFSET=$(chain_py review log-offset "$ROOT/build/logs/$ID-review.log") || REVIEW_LOG_OFFSET=0
+REVIEW_LOG_OFFSET=$(log_byte_offset "$ROOT/build/logs/$ID-review.log") || REVIEW_LOG_OFFSET=0
 REVIEW_STARTED=$("$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-start "$ID" "$REVIEWER" "$REVIEW_TARGET" "$REVIEW_MIN" "$EFFORT") || { REVIEW_ERROR='NEEDS-PM: cannot record review'; p_stage review fail --ended now --edge review-error; return 1; }
 REVIEW_ACTIVE=1
 TIMER_DELAY=${AGENT_CHAIN_REVIEW_TARGET_SECONDS:-$((REVIEW_TARGET * 60))}
@@ -280,7 +277,7 @@ fi
 capture_launch "$PRIVATE/review.launch" "${REVIEW_ARGS[@]}" || true
 REVIEW_EXIT=$CAPTURE_EXIT
 cat "$CAPTURE_OUT" "$CAPTURE_ERROR" >>"$LOG"
-if chain_py review quota "$REVIEW_EXIT" "$CAPTURE_ERROR"; then
+if [[ -f $CAPTURE_ERROR ]] && chain_py review quota "$REVIEW_EXIT" < "$CAPTURE_ERROR"; then
     "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" review-end "$ID" quota none || true
     REVIEW_ACTIVE=0
     if [[ -n ${TIMER_PID:-} ]]; then kill "$TIMER_PID" 2>/dev/null || true; wait "$TIMER_PID" 2>/dev/null || true; TIMER_PID=; fi
@@ -294,7 +291,11 @@ if chain_py review quota "$REVIEW_EXIT" "$CAPTURE_ERROR"; then
     p_stage review fail --ended now --edge no-verdict
     return 1
 fi
-if chain_py review nostart "$REVIEW_EXIT" "$OUT" "$ROOT/build/logs/$ID-review.log" "$REVIEW_LOG_OFFSET" "$CAPTURE_OUT" "$CAPTURE_ERROR" "$REVIEWER"; then
+local r_out_exists=0 r_stdout_nonempty=0 r_stderr_nonempty=0
+[[ -e $OUT || -L $OUT ]] && r_out_exists=1
+[[ -s $CAPTURE_OUT ]] && r_stdout_nonempty=1
+[[ -s $CAPTURE_ERROR ]] && r_stderr_nonempty=1
+if log_bytes_after "$ROOT/build/logs/$ID-review.log" "$REVIEW_LOG_OFFSET" | chain_py review nostart "$REVIEW_EXIT" "$r_out_exists" "$REVIEWER" "$r_stdout_nonempty" "$r_stderr_nonempty"; then
     cat "$CAPTURE_OUT" "$CAPTURE_ERROR" | redact_to_log "$ID-review.launch.log" || true
     r_first_error=$(head -n 1 "$CAPTURE_ERROR" 2>/dev/null || true)
     r_first_error=$(redact_line "$r_first_error")
@@ -334,7 +335,7 @@ if [[ $VERDICT == none ]]; then
             # Only a recorded start failure is retried. No session without that marker means deepcode
             # ran and simply produced no verdict, so a second fresh run would just burn another call.
             START_FAILED=0
-            [[ -f $OUT ]] && chain_py review start-failed "$OUT" && START_FAILED=1
+            if [[ -f $OUT ]] && chain_py review start-failed < "$OUT"; then START_FAILED=1; fi
             if chain_py review should-retry "$VERDICT" "$RESUME" "$START_FAILED"; then
                 printf 'Reviewer start failed; retrying fresh\n' >>"$LOG"
                 "${REVIEW_ARGS[@]}" >>"$LOG" 2>&1 || true
@@ -349,21 +350,11 @@ if [[ $VERDICT == none ]]; then
     if [[ -z $RESUME ]]; then RESUME=$(review_session "$REVIEW_LOG_OFFSET"); fi
     if [[ -z $REVIEW_ERROR && $VERDICT == none && -n $RESUME ]]; then
         RESUME_PROMPT='Time is up. Stop exploring; do not read more files. Write your findings from what you already read in the required format, last line exactly `VERDICT: PASS` or `VERDICT: FIX`.'
-        if [[ $REVIEWER == deepseek ]]; then
-            RESUME_ARGS=(agent-deepseek "$ID-review" --resume "$RESUME" --minutes 6)
-            [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
-            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then agent-opencode "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == claude:* ]]; then agent-claude "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == agy:* ]]; then
-            RESUME_ARGS=(agent-agy "$ID-review" --resume last --minutes 6)
-            [[ ${REVIEWER#agy:} == claude-* ]] && RESUME_ARGS+=(--allow-claude)
-            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        elif [[ $REVIEWER == codex:* ]]; then
-            RESUME_ARGS=(agent-codex "$ID-review" --resume last --minutes 6)
-            [[ -n $REVIEW_PROVIDER_FLAGS ]] && RESUME_ARGS+=($REVIEW_PROVIDER_FLAGS)
-            "${RESUME_ARGS[@]}" "$RESUME_PROMPT" >>"$LOG" 2>&1 || true
-        else agent-codex "$ID-review" --resume last --minutes 6 "$RESUME_PROMPT" >>"$LOG" 2>&1 || true; fi
+        RESUME_ARGS=()
+        while IFS= read -r -d '' resume_arg; do RESUME_ARGS+=("$resume_arg"); done < <(
+            printf '%s' "$RESUME_PROMPT" | chain_py review resume-args "$REVIEWER" "$ID" "$RESUME" $REVIEW_PROVIDER_FLAGS
+        )
+        ${RESUME_ARGS[@]+"${RESUME_ARGS[@]}"} >>"$LOG" 2>&1 || true
         close_review_if_verdict
         if ! review_check_tree; then p_stage review fail --ended now --edge tree-changed; return 1; fi
         VERDICT=$(verdict); VERDICT=${VERDICT:-none}

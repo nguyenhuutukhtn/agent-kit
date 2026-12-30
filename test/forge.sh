@@ -39,20 +39,34 @@ sys.exit(0 if r.returncode != 0 else 1)
 PY
 }
 
+# Build the default main-branch template repo once so every new_repo call copies it.
+init_main_template() {
+    local template_root=$1
+    git init -q --bare "$template_root.git" && git init -q -b main "$template_root"
+    git -C "$template_root" config user.email test@example.com && git -C "$template_root" config user.name Test
+    printf 'initial\n' >"$template_root/file.txt" && printf 'build/\n' >"$template_root/.gitignore"
+    git -C "$template_root" add file.txt .gitignore && git -C "$template_root" commit -qm initial
+    git -C "$template_root" remote add origin "$template_root.git" && git -C "$template_root" push -q -u origin main
+}
+
+TEMPLATE_MAIN="$T/_template_main"
+init_main_template "$TEMPLATE_MAIN"
+
+# Create a fresh fixture repo by copying the pre-built template; rename branch when base != main.
 new_repo() {
     local name=$1 base=${2:-main} repo bare
     repo="$T/$name"
     bare="$T/$name.git"
-    git init -q --bare "$bare"
-    git init -q -b "$base" "$repo"
-    git -C "$repo" config user.email test@example.com
-    git -C "$repo" config user.name Test
-    printf 'initial\n' >"$repo/file.txt"
-    printf 'build/\n' >"$repo/.gitignore"
-    git -C "$repo" add file.txt .gitignore
-    git -C "$repo" commit -qm initial
-    git -C "$repo" remote add origin "$bare"
-    git -C "$repo" push -q -u origin "$base"
+    mkdir -p "$(dirname "$repo")"
+    cp -a "$TEMPLATE_MAIN.git" "$bare"
+    cp -a "$TEMPLATE_MAIN" "$repo"
+    git -C "$repo" remote set-url origin "$bare"
+    if [[ $base != main ]]; then
+        git -C "$repo" branch -m main "$base"
+        git -C "$repo" push -q -u origin "$base"
+        git -C "$bare" symbolic-ref HEAD "refs/heads/$base"
+        git -C "$repo" push -q origin --delete main
+    fi
     printf '%s\n' "$repo"
 }
 
@@ -99,30 +113,46 @@ fi
 GH
 chmod +x "$FAKEBIN/gh"
 
-# 1. Defaults.
-R1=$(new_repo defaults)
-defaults=$(cd "$R1" && {
-    agent-kit config repo.base_branch
-    agent-kit config repo.branch_prefix
-    agent-kit config pm.briefs_dir
-    agent-kit config agents.allowed
-})
-expected=$(printf 'main\ntask/\n%s/docs/tasks\ncodex\ndeepseek\nqwen\nclaude' "$R1")
-result "config defaults and four allowed agents" test "$defaults" = "$expected"
+# Check fixtures: independent repos keep counters outside each working tree.
+check_fixture() {
+    local name=$1 command=$2 attribution_setting=${3:-none}
+    CHECK_REPO=$(new_repo "$name")
+    CHECK_PM="$T/$name-pm"; mkdir -p "$CHECK_PM/tasks"
+    printf '# C1 — Check\n\n## Goal\nG\n' >"$CHECK_PM/tasks/C1.md"
+    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n\n[pr]\nbody = "full"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
+    git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
+    git -C "$CHECK_REPO" switch -qc task/C1
+}
 
-# Worktree worker limit validation.
-RMW=$(new_repo max-workers)
-mw_default=$(cd "$RMW" && agent-kit config pm.max_workers)
-printf '[pm]\nmax_workers = 2\n' >"$RMW/.agent-kit.toml"
-mw_two=$(cd "$RMW" && agent-kit config pm.max_workers)
-printf '[pm]\nmax_workers = 0\n' >"$RMW/.agent-kit.toml"
-(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_zero=$?
-printf '[pm]\nmax_workers = 3\n' >"$RMW/.agent-kit.toml"
-(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_three=$?
-printf '[pm]\nmax_workers = "two"\n' >"$RMW/.agent-kit.toml"
-(cd "$RMW" && agent-kit config pm.max_workers >/dev/null 2>&1); mw_word=$?
-result "config max_workers default 0 and range >= 0" test "$mw_default:$mw_two:$mw_zero:$mw_three:$mw_word" = "0:2:0:0:2"
+# Create absolute or relative symlinks for install layout checks.
+make_links() {
+    local home=$1 mode=$2
+    mkdir -p "$home/.local/bin"
+    local f rel
+    for f in agent-kit agent-task agent-review agent-run; do
+        if [[ $mode == absolute ]]; then
+            ln -s "$HERE/bin/$f" "$home/.local/bin/$f"
+        else
+            rel=$(python3 - "$HERE/bin/$f" "$home/.local/bin" <<'PY'
+import os, sys
+print(os.path.relpath(sys.argv[1], sys.argv[2]))
+PY
+)
+            ln -s "$rel" "$home/.local/bin/$f"
+        fi
+    done
+}
 
+# Launch one isolated forge test group in a background subshell.
+run_forge_group() {
+    local slot="$T/group-$1" callback=$2
+    mkdir -p "$slot/runs" && : >"$slot/gh.log" && : >"$slot/gh-body.log" && : >"$slot/gh-input.log"
+    ( T="$slot" AGENT_RUNS_DIR="$slot/runs" GH_LOG="$slot/gh.log" GH_BODY_LOG="$slot/gh-body.log" GH_INPUT_LOG="$slot/gh-input.log" FAIL=0; export AGENT_RUNS_DIR GH_LOG GH_BODY_LOG GH_INPUT_LOG; "$callback"; exit "$FAIL" ) >"$slot.out" 2>&1 &
+    GROUP_PIDS+=("$!"); GROUP_NAMES+=("$1")
+}
+
+# Group 1: standard worktree start, check, done, read-only cache, dirty and unmerged refusals.
+group_worktree_core() {
 # Worktree start while main is on another task with a tracked edit.
 RWT=$(new_repo wt-start)
 mkdir -p "$RWT/docs/tasks"
@@ -210,7 +240,10 @@ wt_unmerged=0
 (export GH_STATE=OPEN; cd "$RWN" && agent-task done N1 >"$T/wt-unmerged.out" 2>"$T/wt-unmerged.err") || wt_unmerged=$?
 unmerged_ok() { [[ $wt_unmerged == 1 && -d $WN_PATH ]] && git -C "$RWN" show-ref --verify --quiet refs/heads/task/N1; }
 result "done worktree refuses unmerged" unmerged_ok
+}
 
+# Group 2: symlinked parent worktree, non-standard worktrees, and PR chain log warning.
+group_worktree_extra() {
 # Resolve task worktrees canonically when the main checkout is reached through a symlink.
 RSL_REAL="$T/symlinked-parent-real"; RSL_LINK="$T/symlinked-parent-link"
 mkdir -p "$RSL_REAL"; ln -s "$RSL_REAL" "$RSL_LINK"
@@ -316,16 +349,10 @@ grep -q 'warning: build/logs/P1.chain.md missing' "$T/pr-chain.err"
 mkdir -p "$RPR/build/logs"; : >"$RPR/build/logs/P1.chain.md"
 (cd "$RPR" && agent-task pr P1 >"$T/pr-chain2.out" 2>"$T/pr-chain2.err"); pr_chain2_status=$?
 result "pr no warning with chain log" test "$pr_chain2_status:$(grep -c 'warning: build/logs/P1.chain.md missing' "$T/pr-chain2.err" || true)" = "0:0"
+}
 
-# 2. Invalid enum and unknown key.
-R2=$(new_repo invalid)
-printf '[review]\npost = "loud"\n' >"$R2/.agent-kit.toml"
-(cd "$R2" && agent-kit config review.post >"$T/invalid.out" 2>"$T/invalid.err"); invalid_status=$?
-rm "$R2/.agent-kit.toml"
-(cd "$R2" && agent-kit config repo.foo >"$T/unknown.out" 2>"$T/unknown.err"); unknown_status=$?
-invalid_ok() { [[ $invalid_status == 2 && $unknown_status == 2 ]] && grep -q review.post "$T/invalid.err" && grep -q repo.foo "$T/unknown.err"; }
-result "invalid value and unknown key exit 2 with key" invalid_ok
-
+# Part 3a: branch/prefix config and start dry-run plans.
+part_start_dryrun_plans() {
 # 3. Configured base branch and prefix.
 R3=$(new_repo branch develop)
 printf '[repo]\nbase_branch = "develop"\nbranch_prefix = "feat/"\n' >"$R3/.agent-kit.toml"
@@ -396,7 +423,10 @@ dry_usage_ok() {
     grep -q "usage: agent-task" "$T/dry-ws.err"
 }
 result "start dry-run usage errors" dry_usage_ok
+}
 
+# Part 3b: worktree dry-run and pre-created branch refusal hints.
+part_start_branch_hints() {
 RDWT=$(new_repo dryrun-wt)
 mkdir -p "$RDWT/docs/tasks"; printf '[pm]\nmax_workers = 2\n' >"$RDWT/.agent-kit.toml"
 printf '# DWT1 — WT\n\n## Goal\nG\n' >"$RDWT/docs/tasks/DWT1.md"
@@ -452,7 +482,13 @@ ec_onbranch_ok() {
     [[ $ec_onbranch_status == 1 && $(cat "$T/start-ec-onbranch.err") == "$expected_ec_onbranch_err" ]]
 }
 result "start on branch with commits hint" ec_onbranch_ok
+}
 
+# Group 3: run both start/dry-run parts in one worker.
+group_start_and_dryrun() { part_start_dryrun_plans; part_start_branch_hints; }
+
+# Group 4: external brief, PR body caps, check formatting and heavy lock gating.
+group_check_and_caps() {
 # 4/5. External brief, pr skips check, check sets AGENT_TASK_BASE, and attribution none.
 R4=$(new_repo external)
 PM="$T/external-pm"; mkdir -p "$PM/tasks"
@@ -476,17 +512,6 @@ external_ok() { [[ $start_external == 0 && $before == "$after" && $pr_external =
 body_ok() { [[ $pr_ran_check == no && $check_external == 0 && -e "$T/r4-check-ran" ]] && ! grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG" && grep -q CHECK-OK "$R4/build/logs/E1.check.txt" && grep -q "BASE=$fork_point" "$R4/build/logs/E1.check.txt" && ! grep -q "BASE=$origin_tip" "$R4/build/logs/E1.check.txt"; }
 result "outside brief is neither committed nor removed and supplies Goal" external_ok
 result "PR skips check and honors attribution none while check sets AGENT_TASK_BASE" body_ok
-
-# Check fixtures: independent repos keep counters outside each working tree.
-check_fixture() {
-    local name=$1 command=$2 attribution_setting=${3:-none}
-    CHECK_REPO=$(new_repo "$name")
-    CHECK_PM="$T/$name-pm"; mkdir -p "$CHECK_PM/tasks"
-    printf '# C1 — Check\n\n## Goal\nG\n' >"$CHECK_PM/tasks/C1.md"
-    printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n\n[pr]\nbody = "full"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
-    git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
-    git -C "$CHECK_REPO" switch -qc task/C1
-}
 
 check_fixture skip-fail "touch $T/skip-fail.ran; echo SHOULD-NOT-RUN; exit 1" default
 : >"$GH_BODY_LOG"
@@ -559,18 +584,27 @@ red_ok() {
 }
 result "check prints only red names in order and verbose restores all output" red_ok
 
+# Gate-file lock holder avoids a fixed sleep while proving check queues on the heavy lock.
 check_fixture heavy "touch $T/check-heavy-started"
-python3 "$HERE/lib/hostlock.py" run heavy -- bash -c "touch '$T/heavy-held'; sleep 2" & heavy_holder=$!
+python3 "$HERE/lib/hostlock.py" run heavy -- bash -c "touch '$T/heavy-held'; while [[ ! -e '$T/heavy-release' ]]; do sleep 0.05; done" & heavy_holder=$!
 heavy_tries=0
-while [[ ! -e $T/heavy-held && $heavy_tries -lt 50 ]]; do sleep 0.1; heavy_tries=$((heavy_tries + 1)); done
-if [[ ! -e $T/heavy-held ]]; then kill "$heavy_holder" 2>/dev/null || true; wait "$heavy_holder" 2>/dev/null || true; echo 'FAIL check waits for heavy lock (holder did not start)'; exit 1; fi
+while [[ ! -e $T/heavy-held && $heavy_tries -lt 100 ]]; do sleep 0.05; heavy_tries=$((heavy_tries + 1)); done
+if [[ ! -e $T/heavy-held ]]; then kill "$heavy_holder" 2>/dev/null || true; wait "$heavy_holder" 2>/dev/null || true; echo 'FAIL check waits for heavy lock (holder did not start)'; FAIL=1; return; fi
 (cd "$CHECK_REPO" && agent-task check C1 >"$T/heavy-check.out" 2>&1) & heavy_check=$!
-sleep 0.5
+heavy_queue_tries=0
+while [[ $heavy_queue_tries -lt 100 ]]; do
+    if [[ -d "$AGENT_RUNS_DIR/locks/heavy.queue" ]] && ls "$AGENT_RUNS_DIR/locks/heavy.queue"/* >/dev/null 2>&1; then break; fi
+    sleep 0.05; heavy_queue_tries=$((heavy_queue_tries + 1))
+done
 heavy_waited=0; [[ ! -e $T/check-heavy-started ]] && heavy_waited=1
+: >"$T/heavy-release"
 wait "$heavy_holder"; heavy_holder_status=$?
 wait "$heavy_check"; heavy_status=$?
-result "check waits for heavy lock" test "$heavy_waited|$heavy_holder_status|$heavy_status|$([[ -e $T/check-heavy-started ]] && echo yes)" = '1|0|0|yes' 
+result "check waits for heavy lock" test "$heavy_waited|$heavy_holder_status|$heavy_status|$([[ -e $T/check-heavy-started ]] && echo yes)" = '1|0|0|yes'
+}
 
+# Part 5a: remaining check skip/refusal variants and missing base.
+part_check_skip_variants() {
 check_fixture newcommit "echo run >> $T/newcommit.count"
 (cd "$CHECK_REPO" && agent-task check C1 >/dev/null)
 printf 'new\n' >"$CHECK_REPO/new"; git -C "$CHECK_REPO" add new; git -C "$CHECK_REPO" commit -qm new
@@ -629,7 +663,10 @@ export AGENT_TASK_BASE=sentinel
 unset AGENT_TASK_BASE
 missing_base_ok() { [[ $check_missing_base == 0 ]] && grep -q '^BASE=$' "$R4M/build/logs/E2.check.txt" && ! grep -q sentinel "$R4M/build/logs/E2.check.txt"; }
 result "missing repo base leaves AGENT_TASK_BASE unset" missing_base_ok
+}
 
+# Part 5b: done notices, corrupt user-turn, inline review and briefs_dir lookup.
+part_done_and_review() {
 # 6. Done refuses before merge and removes branch after merge.
 R6=$(new_repo done)
 mkdir -p "$R6/docs/tasks"; printf '# T1 — Done\n\n## Goal\nG\n' >"$R6/docs/tasks/T1.md"
@@ -651,7 +688,8 @@ R6C=$(new_repo corruptdone)
 mkdir -p "$R6C/docs/tasks"; printf '# C1 — Corrupt notice\n\n## Goal\nG\n' >"$R6C/docs/tasks/C1.md"
 (cd "$R6C" && agent-task start C1 >/dev/null)
 git -C "$R6C" switch -q main; git -C "$R6C" merge -q --no-ff task/C1 -m merge; git -C "$R6C" push -q origin main
-printf '{corrupt user turn\n' >"$AGENT_RUNS_DIR/user-turn.json"
+# Write an intentionally malformed JSON object (octal \173 avoids an unmatched brace in shell parsing).
+printf '\173corrupt user turn\n' >"$AGENT_RUNS_DIR/user-turn.json"
 cp "$AGENT_RUNS_DIR/user-turn.json" "$T/corrupt-before.json"
 (cd "$R6C" && agent-task done C1 >"$T/corrupt-done.out" 2>"$T/corrupt-done.err"); corrupt_done=$?
 cmp -s "$T/corrupt-before.json" "$AGENT_RUNS_DIR/user-turn.json"; corrupt_same=$?
@@ -687,11 +725,17 @@ result "review post none prints locally without calling gh" none_ok
 R8=$(new_repo runbrief)
 mkdir -p "$R8/pm/tasks"; printf '# T9\n\n## Goal\nConfigured\n' >"$R8/pm/tasks/T9.md"
 printf '[pm]\nbriefs_dir = "pm/tasks"\n' >"$R8/.agent-kit.toml"
-export AGENT_RUNS_DIR="$T/runs"; mkdir -p "$AGENT_RUNS_DIR"
+mkdir -p "$AGENT_RUNS_DIR"
 (cd "$R8" && agent-run T9 -- true >/dev/null)
 brief=$(python3 -c "import json; print(json.load(open('$AGENT_RUNS_DIR/T9.run.json'))['brief'])")
 result "agent-run registry uses configured briefs_dir" test "$brief" = "$R8/build/logs/T9.brief.md"
+}
 
+# Group 5: run check skip variants and done/review checks in one worker.
+group_check_done_review() { part_check_skip_variants; part_done_and_review; }
+
+# Part 6a: PR update/retry/body/regen/code_delta and relative findings path.
+part_pr_lifecycle() {
 # 10. A second `pr` still works after the first one removed the brief from the branch.
 R10=$(new_repo prtwice)
 mkdir -p "$R10/docs/tasks"; printf '# P1 — Twice\n\n## Goal\nG1\n' >"$R10/docs/tasks/P1.md"
@@ -771,15 +815,6 @@ unset GH_STATE GH_URL
 deltadelta_ok() { [[ $start16 == 0 && $pr16 == 0 ]] && grep -q DELTA "$GH_BODY_LOG" && grep -q 'code_delta failed' "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && grep -q '^pr create' "$GH_LOG"; }
 result "code_delta failure before push" deltadelta_ok
 
-# 17. Unescaped interior quotes are rejected (strings and arrays).
-R17=$(new_repo quotes)
-printf '[repo]\nbase_branch = "main" "develop"\n' >"$R17/.agent-kit.toml"
-(cd "$R17" && agent-kit config repo.base_branch >/dev/null 2>"$T/quote-string.err"); quote_string=$?
-printf '[agents]\nallowed = ["codex" "claude"]\n' >"$R17/.agent-kit.toml"
-(cd "$R17" && agent-kit config agents.allowed >/dev/null 2>"$T/quote-array.err"); quote_array=$?
-quote_ok() { [[ $quote_string == 2 && $quote_array == 2 ]] && grep -q base_branch "$T/quote-string.err" && grep -q allowed "$T/quote-array.err"; }
-result "interior quote rejected" quote_ok
-
 # 18. A relative findings path given from a subdirectory is resolved before cd.
 R18=$(new_repo reviewrel)
 printf '[review]\npost = "none"\nlabel = "AI review"\n' >"$R18/.agent-kit.toml"
@@ -788,32 +823,11 @@ mkdir -p "$R18/sub"; printf 'file.txt:1 — relative finding\n' >"$R18/sub/findi
 (cd "$R18/sub" && agent-review 12 findings.txt --reviewer codex >"$T/reviewrel.out" 2>"$T/reviewrel.err"); reviewrel=$?
 reviewrel_ok() { [[ $reviewrel == 0 ]] && grep -q '^\[AI review · codex\] file.txt:1' "$T/reviewrel.out"; }
 result "review relative findings path from subdir" reviewrel_ok
-
-# 19. Empty findings in summary mode still get the contract prefix.
-: >"$T/empty-findings.txt"
-python3 "$HERE/lib/review.py" "$T/empty-findings.txt" "$T/empty-review.out" --base main --label "AI review" --reviewer codex --mode summary
-empty_ok() { [[ "$(cat "$T/empty-review.out")" == '[AI review · codex] No findings.' ]]; }
-result "empty summary findings body" empty_ok
-
-# 20/21. Copied/absolute-symlink and relative-symlink installs both find lib/.
-make_links() { # HOME absolute|relative prefix-for-message
-    local home=$1 mode=$2
-    mkdir -p "$home/.local/bin"
-    local f rel
-    for f in agent-kit agent-task agent-review agent-run; do
-        if [[ $mode == absolute ]]; then
-            ln -s "$HERE/bin/$f" "$home/.local/bin/$f"
-        else
-            rel=$(python3 - "$HERE/bin/$f" "$home/.local/bin" <<'PY'
-import os, sys
-print(os.path.relpath(sys.argv[1], sys.argv[2]))
-PY
-)
-            ln -s "$rel" "$home/.local/bin/$f"
-        fi
-    done
 }
 
+# Part 6b: symlink installs, outside-git refusal, unignored build, and cyclic symlink guard.
+part_symlinks_and_unignored() {
+# 20/21. Copied/absolute-symlink and relative-symlink installs both find lib/.
 H20="$T/home-abs"; make_links "$H20" absolute
 R20=$(new_repo symlinkabs)
 printf '[review]\npost = "none"\n' >"$R20/.agent-kit.toml"
@@ -889,17 +903,10 @@ cycle_ok() {
     bounded_nonzero 5 bash "$T/cycle-resolver.sh"
 }
 result "cyclic symlink hop limit" cycle_ok
+}
 
-# 25. pr.body config validation and short PR body mode.
-RPB=$(new_repo prbody-cfg)
-pb_default=$(cd "$RPB" && agent-kit config pr.body)
-printf '[pr]\nbody = "full"\n' >"$RPB/.agent-kit.toml"
-pb_full=$(cd "$RPB" && agent-kit config pr.body)
-printf '[pr]\nbody = "verbose"\n' >"$RPB/.agent-kit.toml"
-(cd "$RPB" && agent-kit config pr.body >"$T/pb-bad.out" 2>"$T/pb-bad.err"); pb_bad=$?
-pb_cfg_ok() { [[ $pb_default == short && $pb_full == full && $pb_bad == 2 ]] && grep -q 'pr.body' "$T/pb-bad.err"; }
-result "config pr.body default, full, and invalid value" pb_cfg_ok
-
+# Part 6c: short PR body pass and fail modes.
+part_short_pr_body() {
 # Short body skips repo.check, includes worker report (>5 changes, usage line, risks), chain log, default attribution.
 RS1=$(new_repo short-pass)
 mkdir -p "$RS1/docs/tasks"
@@ -1018,8 +1025,12 @@ short_fail_ok() {
     ! grep -Fq 'Claude Code' "$body"
 }
 result "short PR body skips failing check, attribution none, symlink report omitted" short_fail_ok
+}
 
+# Part 6d: short PR body trimming on update and forge_pr_body helpers.
+part_short_pr_update_and_forge_body() {
 # Short body trims long worker text to <= 200 chars, omits none risks, and still skips check on update.
+RS2="$T/short-fail"
 cat >"$RS2/.agent-kit.toml" <<TOML
 [repo]
 check = "touch $T/sh2b-check-ran; echo mystery boom; exit 3"
@@ -1070,6 +1081,29 @@ bash -c 'source "$1/lib/forge-github.sh"; forge_pr_body task/T1' _ "$HERE" >"$T/
 body_none_rc=$?
 forge_body_none_ok() { [[ $body_none_rc != 0 && $(cat "$T/forge-body-none.err") == "no pull requests found for branch" ]]; }
 result "forge_pr_body reports a missing PR" forge_body_none_ok
+}
+
+# Group 6: run PR lifecycle, symlink, short PR body and forge_pr_body parts in one worker.
+group_pr_and_install() {
+    part_pr_lifecycle
+    part_symlinks_and_unignored
+    part_short_pr_body
+    part_short_pr_update_and_forge_body
+}
+
+GROUP_PIDS=()
+GROUP_NAMES=()
+run_forge_group pr_install group_pr_and_install
+run_forge_group check_done group_check_done_review
+run_forge_group check_caps group_check_and_caps
+run_forge_group start_dry group_start_and_dryrun
+run_forge_group wt_extra group_worktree_extra
+run_forge_group wt_core group_worktree_core
+
+for ((group_index=0; group_index<${#GROUP_PIDS[@]}; group_index++)); do
+    wait "${GROUP_PIDS[group_index]}" || FAIL=1
+    cat "$T/group-${GROUP_NAMES[group_index]}.out"
+done
 
 result "forge suite does not leak temp user turns" test "$(real_user_turn_temp_leaks)" = "0"
 
