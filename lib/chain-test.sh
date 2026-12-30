@@ -15,7 +15,8 @@ run_tester() { # $1 = result file path
     if [[ $AUTO_TESTER == 1 ]]; then
         t_pick_json=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route qc "$BRIEF_SIZE" "$BRIEF_RISK" "$ID-test" 2>>"$PRIVATE/test.log") || t_pick_json=""
         if [[ -z $t_pick_json ]]; then
-            p_stage test fail --ended now --edge no-route
+            chain_transition '{"stage":"test","event":"no-route"}'
+            p_stage test fail --ended now --edge "$TR_EDGE"
             printf 'route-error\nnone\nno qc route available\n' > "$res_file"
             return 1
         fi
@@ -36,7 +37,8 @@ PYPICKTEST
         t_use_pick=1
         if [[ $t_pick_ask == 1 ]]; then
             if ! wait_for_ask_approval test "$t_agent" "$t_model" "$t_account" "$t_pick_name" "$t_pick_note"; then
-                p_stage test fail --ended now --edge ask-declined
+                chain_transition '{"stage":"test","event":"ask-declined"}'
+                p_stage test fail --ended now --edge "$TR_EDGE"
                 printf 'declined\nnone\nroute pick declined for test\n' > "$res_file"
                 return 1
             fi
@@ -51,7 +53,8 @@ with open(sys.argv[6], 'w', encoding='utf-8') as f:
     json.dump(ctx, f)
 PYTESTCTX
     if ! render_and_save_prompt test "$PRIVATE/test.prompt" "$PRIVATE/test.ctx.json"; then
-        p_stage test fail --ended now --edge template-error
+        chain_transition '{"stage":"test","event":"template-error"}'
+        p_stage test fail --ended now --edge "$TR_EDGE"
         printf 'template-error\nnone\n%s\n' "$TPL_ERR" > "$res_file"
         return 1
     fi
@@ -102,18 +105,19 @@ PYTCMDSTR
     [[ -e $TEST_OUT || -L $TEST_OUT ]] && t_out_exists=1
     [[ -s $CAPTURE_OUT ]] && t_stdout_nonempty=1
     [[ -s $CAPTURE_ERROR ]] && t_stderr_nonempty=1
+    local t_nostart_flag=false
     if [[ $t_verdict == none ]] && log_bytes_after "$ROOT/build/logs/$ID-test.log" "$t_log_offset" | chain_py review nostart "$t_exit" "$t_out_exists" "$t_spec" "$t_stdout_nonempty" "$t_stderr_nonempty"; then
         cat "$CAPTURE_OUT" "$CAPTURE_ERROR" | redact_to_log "$ID-test.launch.log" || true
         t_nostart_first=$(head -n 1 "$CAPTURE_ERROR" 2>/dev/null || true)
         t_nostart_first=$(redact_line "$t_nostart_first")
-        t_nostart_error="NEEDS-PM: no tester verdict (nostart: $t_nostart_first; launch log build/logs/$ID-test.launch.log)"
+        t_nostart_error="no tester verdict (nostart: $t_nostart_first; launch log build/logs/$ID-test.launch.log)"
+        t_nostart_flag=true
     fi
+    chain_transition "$(printf '{"stage":"test","event":"result","verdict":%s,"nostart":%s}' "$(json_string "$t_verdict")" "$t_nostart_flag")"
     if [[ $t_verdict == PASS ]]; then
-        p_stage test pass --ended now --edge verdict-pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
-    elif [[ $t_verdict == FAIL ]]; then
-        p_stage test fail --ended now --edge verdict-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
+        p_stage test pass --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     else
-        p_stage test fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}"
+        p_stage test fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
     fi
     if [[ -n $t_nostart_error ]]; then
         printf 'route-error\n%s\n%s\n' "$t_cmd_str" "$t_nostart_error" > "$res_file"

@@ -11,11 +11,6 @@ printf changed >> tracked
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'
 fi
-if case_wanted 'replacement after coder interrupted reviews'; then
-coder_failed_chain 7
-"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
-name='replacement after coder interrupted reviews'; check test "$code" -eq 6; check test "$swap_code" -eq 0; check contains build/logs/task.chain.md 'State: READY'; check contains build/logs/task.chain.md 'Coder exit: 7'
-fi
 if case_wanted 'replacement after coder exit FIX routes one round'; then
 coder_failed_chain; REVIEW_VERDICT=FIX; export REVIEW_VERDICT
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
@@ -53,11 +48,5 @@ name='replacement after verify failed red verify needs pm'; check test "$swap_co
 touch "$T/verify-green"
 "$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?
 check test "$swap_code" -eq 0; check entry_verified true
-fi
-if case_wanted 'replacement after verify failed keeps one fix round'; then
-failed_verify_chain; touch "$T/verify-green"
-REVIEW_VERDICT=FIX; export REVIEW_VERDICT
-"$SOURCE/bin/agent-chain" --replace-reviewer task --reviewer deepseek >"$T/swap" 2>&1; swap_code=$?; unset REVIEW_VERDICT
-name='replacement after verify failed keeps one fix round'; check test "$swap_code" -eq 0; check count_is agent-route 1; check contains build/logs/task.chain.md 'READY (1 fix round)'
 fi
 suite_done

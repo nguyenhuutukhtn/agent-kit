@@ -21,7 +21,7 @@ from agentkit.chain.acceptance import (
     outside_owns_files,
     outside_owns_report_line,
 )
-from agentkit.chain import diffbase, impact, questions, rerun, tester
+from agentkit.chain import diffbase, impact, questions, rerun, tester, transition_cli
 from agentkit.chain.resume import build_resume_cmd, escalate_coder
 from agentkit.chain.stage_plan import (
     PromptTemplateError,
@@ -781,6 +781,7 @@ _HANDLERS = {
     "tester-edits": _cmd_tester_edits,
     "diff-base": _cmd_diff_base,
     "question-wait-cap": _cmd_question_wait_cap,
+    "transition": transition_cli.cmd_transition,
 }
 
 

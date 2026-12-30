@@ -28,8 +28,9 @@ run_acceptance_gate() {
         [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."
         echo "Acceptance gate failed: $reason" >> "$LOG"
         timing_add gate --start "$gate_start" --note fail
-        p_stage code fail --ended now --edge acceptance-gate --tree "${CURRENT_TREE_HASH:-__NULL__}"
-        STATE="NEEDS-PM: acceptance gate: $reason"
+        chain_transition "$(printf '{"stage":"gate","event":"result","passed":false,"reason":%s}' "$(json_string "$reason")")"
+        p_stage code fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
+        STATE=$TR_STATE
         finish
     fi
     timing_add gate --start "$gate_start" --note pass
@@ -41,32 +42,52 @@ run_verify_stage() { # $1 = phase (verify|verify-fix), $2 = snapshot_path, $3 = 
     "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$vphase" || true
     if "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID.verify-fail.txt" > "$PRIVATE/verify-fail.prev" 2>/dev/null; then "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" remove "$ID.verify-fail.txt" >/dev/null 2>&1 || true; else rm -f "$PRIVATE/verify-fail.prev"; fi
     FAILED=$(verify "$vphase"); VERIFY_STATUS=$?
-    local vdetail="" vkind=failed
-    [[ ! -s $PRIVATE/verify-detail ]] || vdetail=" ($(cat "$PRIVATE/verify-detail"))"
-    case $VERIFY_STATUS in 3) vkind=blocked ;; 4) vkind=timeout ;; 5) vkind=env ;; esac
-    safe_write "$ID.chain.log" < "$LOG" || { p_stage verify fail --ended now; STATE='NEEDS-PM: cannot save Verify evidence'; finish; }
+    local vdetail=""
+    [[ ! -s $PRIVATE/verify-detail ]] || vdetail=$(cat "$PRIVATE/verify-detail")
+    if ! safe_write "$ID.chain.log" < "$LOG"; then
+        chain_transition '{"stage":"verify","event":"result","status":0,"infra_error":"cannot save Verify evidence"}'
+        p_stage verify fail --ended now
+        STATE=$TR_STATE
+        finish
+    fi
     if [[ -n $cp_mode ]]; then
         ENTRY_BASE=$WORKSPACE_BASE
-        [[ -n $ENTRY_BASE ]] || ENTRY_BASE=$(agent-kit config repo.base_branch) || { p_stage verify fail --ended now; STATE='NEEDS-PM: cannot read base branch'; finish; }
+        if [[ -z $ENTRY_BASE ]] && ! ENTRY_BASE=$(agent-kit config repo.base_branch); then
+            chain_transition '{"stage":"verify","event":"result","status":0,"infra_error":"cannot read base branch"}'
+            p_stage verify fail --ended now
+            STATE=$TR_STATE
+            finish
+        fi
         local actual_mode=$cp_mode
         [[ $VERIFY_STATUS == 0 ]] || actual_mode=failed-checkpoint
-        tree "$snap_path" "$actual_mode" || { p_stage verify fail --ended now; if [[ $VERIFY_STATUS != 0 ]]; then STATE="NEEDS-PM: verify $vkind: $FAILED$vdetail"; else STATE='NEEDS-PM: cannot save review state'; fi; finish; }
+        if ! tree "$snap_path" "$actual_mode"; then
+            chain_transition "$(printf '{"stage":"verify","event":"result","status":%s,"phase":%s,"failed":%s,"detail":%s,"infra_error":"cannot save review state"}' "$VERIFY_STATUS" "$(json_string "$vphase")" "$(json_string "$FAILED")" "$(json_string "$vdetail")")"
+            p_stage verify fail --ended now
+            STATE=$TR_STATE
+            finish
+        fi
     else
-        tree "$snap_path" || { p_stage verify fail --ended now; STATE='NEEDS-PM: cannot save review state'; finish; }
+        if ! tree "$snap_path"; then
+            chain_transition '{"stage":"verify","event":"result","status":0,"infra_error":"cannot save review state"}'
+            p_stage verify fail --ended now
+            STATE=$TR_STATE
+            finish
+        fi
     fi
     CURRENT_TREE_HASH=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" tree-hash "$snap_path") || CURRENT_TREE_HASH=
-    if [[ $VERIFY_STATUS != 0 ]]; then
+    chain_transition "$(printf '{"stage":"verify","event":"result","status":%s,"phase":%s,"failed":%s,"detail":%s}' "$VERIFY_STATUS" "$(json_string "$vphase")" "$(json_string "$FAILED")" "$(json_string "$vdetail")")"
+    if [[ $TR_TERMINAL == 1 ]]; then
         # The fix worker and the PM see the same failing test lines the report names.
-        p_stage verify fail --ended now --edge verify-fail --tree "${CURRENT_TREE_HASH:-__NULL__}"
-        if [[ $VERIFY_STATUS != 3 && $vphase == verify-fix ]]; then
-            STATE="NEEDS-PM: verify $vkind after fix: $FAILED$vdetail"
-        else
-            STATE="NEEDS-PM: verify $vkind: $FAILED$vdetail"
-        fi
+        p_stage verify fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
+        STATE=$TR_STATE
         finish
     fi
     if [[ -z $cp_mode ]]; then
-        refresh_checkpoint "$snap_path" verified verify "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT" || { STATE='NEEDS-PM: cannot save review state'; finish; }
+        if ! refresh_checkpoint "$snap_path" verified verify "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT"; then
+            chain_transition '{"stage":"verify","event":"result","status":0,"infra_error":"cannot save review state"}'
+            STATE=$TR_STATE
+            finish
+        fi
     fi
-    p_stage verify pass --ended now --edge pass --tree "${CURRENT_TREE_HASH:-__NULL__}"
+    p_stage verify pass --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}"
 }
