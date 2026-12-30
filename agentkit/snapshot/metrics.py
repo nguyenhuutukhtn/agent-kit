@@ -77,7 +77,7 @@ def chain_timing(record: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def chain_cost(record: dict[str, Any]) -> str | None:
-    """Extract the latest redacted cost cell for ``record`` from ``docs/token_log.md``.
+    """Extract the latest redacted cost cell for ``record`` from ``<pm_dir>/token_log.md``.
 
     Args:
         record: chain record dictionary.
@@ -89,8 +89,9 @@ def chain_cost(record: dict[str, Any]) -> str | None:
     root = record.get("logs_root") or record.get("repo") or record.get("root")
     if not isinstance(root, str):
         return None
-    path = os.path.join(root, "docs", "token_log.md")
-    if not snapshot_io.inside(root, path):
+    pm_dir, bases = snapshot_io.pm_paths(root)
+    path = os.path.join(pm_dir, "token_log.md")
+    if not snapshot_io.contained(bases, path):
         return None
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:

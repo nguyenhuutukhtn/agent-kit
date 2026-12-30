@@ -184,16 +184,41 @@ commit_catchup_merge() { # after Verify passed
 }
 
 # Read base-side brief contents with git and render sections via agentkit.chain.rebase.
-# Arguments: $1 worktree path, $2 base ref, $3... repo-relative brief paths
+# Arguments: $1 worktree path, $2 base ref, $3... brief paths: repo-relative (read with git) or absolute hub files (read directly)
 rebase_others_text() {
     local worktree=$1 base_ref=$2 brief_path content
     shift 2
     (( $# > 0 )) || return 0
     for brief_path in "$@"; do
         # Fall back to the last patch when a landed brief was removed on the base branch.
-        content=$(git -C "$worktree" show "$base_ref:$brief_path" 2>/dev/null || git -C "$worktree" log -p --format= -n 1 "$base_ref" -- "$brief_path" 2>/dev/null || true)
+        if [[ $brief_path == /* ]]; then content=$(cat -- "$brief_path" 2>/dev/null || true)  # hub brief, outside the repo
+        else content=$(git -C "$worktree" show "$base_ref:$brief_path" 2>/dev/null || git -C "$worktree" log -p --format= -n 1 "$base_ref" -- "$brief_path" 2>/dev/null || true); fi
         printf '%s\0%s\0' "$brief_path" "$content"
     done | chain_py rebase others-text
+}
+
+# Print the briefs of tasks that landed on the base, one per line (space-free names, as the caller splits words).
+# A briefs dir inside the repo: repo-relative paths changed in HEAD..ref. An external hub has no history here:
+# absolute paths of briefs (open or archived) whose task id appears in a base commit message.
+# Arguments: $1 worktree path, $2 base ref
+rebase_other_briefs() {
+    local wd=$1 ref=$2 root briefs pm subjects f id
+    root=$(cd "$ROOT" && pwd -P)
+    briefs=$(cd "$ROOT" && "$AGENT_KIT_PYTHON" "$LIB/config.py" pm.briefs_dir 2>/dev/null) || briefs=
+    briefs=${briefs:-$root/docs/tasks}
+    [[ $briefs == /* ]] || briefs=$root/$briefs
+    if [[ $briefs == "$root"/* || $briefs == "$ROOT"/* ]]; then
+        briefs=${briefs#"$root"/}
+        git -C "$wd" log --format= --name-only "HEAD..$ref" -- "${briefs#"$ROOT"/}" 2>/dev/null | sort -u
+        return 0
+    fi
+    pm=$(cd "$ROOT" && "$AGENT_KIT_PYTHON" "$LIB/config.py" pm.pm_dir 2>/dev/null) || pm=
+    subjects=$(git -C "$wd" log --format=%B "HEAD..$ref" 2>/dev/null)
+    for f in "$briefs"/*.md ${pm:+"$pm"/archive/tasks/*.md}; do
+        [[ -f $f && $f != *[[:space:]]* ]] || continue
+        id=${f##*/}; id=${id%.md}
+        if grep -qE "(^|[^A-Za-z0-9_-])${id//./\\.}($|[^A-Za-z0-9_-])" <<<"$subjects"; then printf '%s\n' "$f"; fi
+    done
 }
 
 run_rebase_stage() {
@@ -217,7 +242,7 @@ run_rebase_stage() {
     REBASE_ORIG=$(git -C "$wd" rev-parse HEAD) || rebase_block 'cannot read HEAD'
     REBASE_WIP=$REBASE_ORIG
     # The base-side briefs come from the original branch and base, before the rebase moves HEAD.
-    REBASE_OTHERS=$(git -C "$wd" log --format= --name-only "HEAD..$ref" -- docs/tasks 2>/dev/null | sort -u | paste -sd' ')
+    REBASE_OTHERS=$(rebase_other_briefs "$wd" "$ref" | paste -sd' ')
     REBASE_OTHERS_TEXT=$(rebase_others_text "$wd" "$ref" $REBASE_OTHERS)
     REBASE_INDEX=$(git -C "$wd" write-tree 2>>"$LOG") || rebase_block 'cannot save the index'
     if [[ -n $(git -C "$wd" status --porcelain 2>/dev/null) ]]; then

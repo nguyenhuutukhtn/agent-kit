@@ -57,6 +57,12 @@ def shipped_file(relative: str) -> Path | None:
 
 
 def checklist_text(root: str, values: dict | None = None) -> str:
+    """Return the review checklist: ``quality.checklist``, the PM dir's copy, else the shipped one.
+
+    Args:
+        root: repository root.
+        values: resolved ``quality.*`` values; loaded from ``root`` when None.
+    """
     values = values or quality_values(root)
     configured = str(values.get("checklist") or "").strip()
     if configured:
@@ -73,10 +79,9 @@ def checklist_text(root: str, values: dict | None = None) -> str:
         pm_dir = str(full.get("pm.pm_dir") or "docs").strip() or "docs"
     except Exception:
         pass
-    for candidate in (Path(root) / pm_dir / "prompts" / "quality-checklist.md",
-                      Path(root) / "docs" / "prompts" / "quality-checklist.md"):
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
+    candidate = Path(root) / pm_dir / "prompts" / "quality-checklist.md"
+    if candidate.is_file():
+        return candidate.read_text(encoding="utf-8")
     shipped = shipped_file("prompts/quality-checklist.md")
     if shipped is not None:
         return shipped.read_text(encoding="utf-8")

@@ -64,10 +64,11 @@ def brief_file(record: dict[str, Any]) -> str | None:
     ident = str(record.get("id") or "")
     root = _record_root(record)
     paths = [record["brief"]] if isinstance(record.get("brief"), str) else []
+    pm_dir, bases = snapshot_io.pm_paths(root) if root else ("", [])
     if root and snapshot_io.ID.fullmatch(ident):
-        paths.append(os.path.join(root, "docs", "archive", "tasks", ident + ".md"))
+        paths.append(os.path.join(pm_dir, "archive", "tasks", ident + ".md"))
     for path in paths:
-        if path.endswith(".md") and snapshot_io.inside(root, path) and os.path.isfile(path):
+        if path.endswith(".md") and snapshot_io.contained(bases, path) and os.path.isfile(path):
             try:
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     return redact.redact(handle.read(65536), limit=None)
@@ -277,7 +278,9 @@ def find_links(record: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def report_file(record: dict[str, Any]) -> str | None:
-    """Read and redact the chain's report from ``docs/reports`` or ``docs/archive/reports``.
+    """Read and redact the chain's report from ``<pm_dir>/reports`` or ``<pm_dir>/archive/reports``.
+
+    An external ``pm.pm_dir`` is preceded by the worker's ``build/reports`` copy.
 
     Args:
         record: chain record dictionary.
@@ -289,17 +292,12 @@ def report_file(record: dict[str, Any]) -> str | None:
     root = _record_root(record)
     if not root or not snapshot_io.ID.fullmatch(ident):
         return None
-    for rel in (
-        os.path.join("docs", "reports", ident + ".md"),
-        os.path.join("docs", "archive", "reports", ident + ".md"),
-    ):
-        path = os.path.join(root, rel)
-        if snapshot_io.inside(root, path) and os.path.isfile(path):
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    return redact.redact(handle.read(65536), limit=None)
-            except OSError:
-                return None
+    for path in snapshot_io.report_paths(root, ident):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                return redact.redact(handle.read(65536), limit=None)
+        except OSError:
+            return None
     return None
 
 
@@ -350,9 +348,9 @@ def _strip_title_prefix(line: str, ident: str) -> str:
     return re.sub(r"^" + re.escape(ident) + r"\s*[\u2014\u2013:-]+\s*", "", heading)
 
 
-def _title_from_briefs(briefs: list[str], root: str | None, ident: str) -> str | None:
+def _title_from_briefs(briefs: list[str], bases: list[str], ident: str) -> str | None:
     for brief in briefs:
-        if not brief.endswith(".md") or not snapshot_io.inside(root, brief) or not os.path.isfile(brief):
+        if not brief.endswith(".md") or not snapshot_io.contained(bases, brief) or not os.path.isfile(brief):
             continue
         with open(brief, encoding="utf-8", errors="replace") as handle:
             line = _strip_title_prefix(handle.readline(), ident)
@@ -362,8 +360,7 @@ def _title_from_briefs(briefs: list[str], root: str | None, ident: str) -> str |
 
 
 def _title_from_report(root: str, ident: str) -> str | None:
-    report = os.path.join(root, "docs", "reports", ident + ".md")
-    if snapshot_io.inside(root, report) and os.path.isfile(report):
+    for report in snapshot_io.report_paths(root, ident, archived=False):
         with open(report, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 if line.startswith("Changed:"):
@@ -384,10 +381,11 @@ def chain_title(record: dict[str, Any]) -> str | None:
     brief = record.get("brief")
     root = _record_root(record)
     briefs = [brief] if isinstance(brief, str) else []
+    pm_dir, bases = snapshot_io.pm_paths(root) if root else ("", [])
     if root:
-        briefs.append(os.path.join(root, "docs", "archive", "tasks", ident + ".md"))
+        briefs.append(os.path.join(pm_dir, "archive", "tasks", ident + ".md"))
     try:
-        found = _title_from_briefs(briefs, root, ident)
+        found = _title_from_briefs(briefs, bases, ident)
         if found:
             return found
         if root:

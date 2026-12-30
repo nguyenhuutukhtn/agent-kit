@@ -101,6 +101,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("config", "bash test/config.sh"),
     ("parallel-acceptance", "bash test/parallel-acceptance.sh"),
     ("orient", "bash test/orient.sh"),
+    ("pm-readers", "bash test/pm-readers.sh"),
     ("provider-failover", "bash test/provider-failover.sh"),
     ("opencode", "bash test/opencode.sh"),
     ("quota", "bash test/quota.sh"),
