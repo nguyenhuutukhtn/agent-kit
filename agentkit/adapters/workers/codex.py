@@ -22,6 +22,7 @@ from agentkit.adapters.workers.base import Context, Exit, Options, Row
 from agentkit.adapters.workers.codex_state import last_thread_id
 from agentkit.adapters.workers.typed import TypedWorker
 from agentkit.ports.worker import CAPTURE, DEVNULL, STDOUT, LogFiles, ProcessResult, StateStore
+from agentkit.shared import go_env
 
 LABEL = "agent-codex"
 ID_RE = re.compile(r"[A-Za-z0-9._-]+")
@@ -475,6 +476,11 @@ class CodexProvider(TypedWorker):
         self.private_dir = private
 
     def configure_provider(self, o: Options) -> None:
+        """Configure the Codex provider profile, proxy limits, and base CLI flags.
+
+        Args:
+            o: Parsed Codex worker options.
+        """
         if o.provider == "default":
             o.provider = ""
         name = o.provider or "default"
@@ -500,6 +506,7 @@ class CodexProvider(TypedWorker):
             self.sandbox,
             "-o",
             os.path.join(self.private_dir, "result.out"),
+            *codex_cache.shell_env_policy_args(),
         ]
         if o.provider:
             self.append_provider_args(o.provider, provider_base, context_limit)
@@ -615,6 +622,14 @@ class CodexProvider(TypedWorker):
         return mode in self.loopback_modes.splitlines()
 
     def codex_footer(self, run_id: str) -> str:
+        """Compose the Codex prompt footer with offline cache instructions.
+
+        Args:
+            run_id: Worker task/run ID for callback and warm instructions.
+
+        Returns:
+            Prompt footer text appended after the task prompt.
+        """
         text = FOOTER(run_id)
         notes: list[str] = []
         if self.gradle:
@@ -629,16 +644,7 @@ class CodexProvider(TypedWorker):
                     "PM-approved cache-warming check."
                 )
         if self.go:
-            note = (
-                "For Go, work offline: build as-is; tests may open local sockets (127.0.0.1) when the sandbox allows it"
-            )
-            if self.opted_in("go"):
-                note += " (this mode has full network access, still do not use it for dependencies)"
-            note += (
-                f'. If a dependency is missing from the cache, run agent-ask {run_id} "warm go <dir relative to '
-                'ROOT>" and wait for the answer — never try the network.'
-            )
-            notes.append(note)
+            notes.append(go_env.go_prompt_note(run_id, full_network=self.opted_in("go")))
         if self.pnpm:
             notes.append(
                 f"For pnpm, work offline: run pnpm install --offline. If a dependency is missing from the cache, run "

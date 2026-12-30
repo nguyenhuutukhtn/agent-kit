@@ -12,6 +12,7 @@ CLI_CASES=(
     'chain ready on pass | chain reviewer argv | chain prompt carries decisions | single chain unchanged'
     'chain stops on red verify | verify fails twice needs-pm'
     'quick chain skips review'
+    'coder go flag validation'
     'chain stops on coder failure'
     'wait --all prints every chain | wait --all includes a chain launched after the wait started | wait --all wakes on a fast-READY later launch'
     'chain case selector'
@@ -34,6 +35,17 @@ reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.qu
 "$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task prompt >/dev/null 2>&1; code=$?
 name='quick chain skips review'; check test "$code" -eq 0; check count_is agent-deepseek 0; check contains build/logs/task.chain.md 'State: READY (no review)'; check contains build/logs/task.chain.md 'review: skipped (Lane: quick)'; check test "$(head -n 1 build/logs/task.chain.md)" = '# Chain task'; check grep -q '"reviewer": "none"' "$AGENT_RUNS_DIR/chains/task.json"
 "$SOURCE/bin/agent-chain" --wait task >/dev/null 2>&1; check test "$?" -eq 0
+fi
+if case_wanted 'coder go flag validation'; then
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task --go prompt >/dev/null 2>&1; agy_code=$?
+name='agent-chain accepts agent-agy --go'; check test "$agy_code" -eq 0; check contains "$T/calls" $'agent-agy\ttask\t--go\tprompt'
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-codex task --go prompt >/dev/null 2>&1; codex_code=$?
+name='agent-chain accepts agent-codex --go'; check test "$codex_code" -eq 0; check contains "$T/calls" $'agent-codex\ttask\t--go\tprompt'
+reset_case; { printf 'Lane: quick\n'; cat brief.md; } > brief.quick; mv brief.quick brief.md
+"$SOURCE/bin/agent-chain" task --brief brief.md --no-review -- agent-agy task --go >"$T/go-no-prompt" 2>&1; no_prompt_code=$?
+name='agent-chain agy --go still requires a prompt'; check test "$no_prompt_code" -eq 2; check contains "$T/go-no-prompt" 'coder command has no prompt'; check count_is agent-agy 0
 fi
 if case_wanted 'no review excludes review options | no review excludes --review-effort | no review excludes --review-minutes | no review excludes --review-target | no review requires quick | none is not a reviewer | coder command without prompt refused | chain rejects bad coder command'; then
 reset_case

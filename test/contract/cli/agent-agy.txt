@@ -1,10 +1,10 @@
 $ agent-agy --help
 exit 0
-usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME
+usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--go] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME
 
 $ agent-agy no arguments
 exit 1
-bin/agent-agy: line N: 1: usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME
+bin/agent-agy: line N: 1: usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] [--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] [--min-quota N] [--preset worktree] [--go] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota [--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME
 
 $ agent-agy unknown flag
 exit 2

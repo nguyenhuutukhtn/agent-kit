@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -14,6 +15,7 @@ from agentkit.adapters.workers.agy_args import AgyArgs
 from agentkit.adapters.workers.base import Exit
 from agentkit.adapters.workers.contract import Runner
 from agentkit.ports.worker import CAPTURE, DEVNULL, INHERIT, ProcessResult
+from agentkit.shared import go_env
 
 DEFAULT_ACCOUNT = "default"
 QUOTA_CACHE_SECONDS = 600
@@ -23,6 +25,43 @@ RESERVED = ("default", "auto", "all")
 
 class ProcRunner(Runner, Protocol):
     def spawn(self, argv: Sequence[str], *, env: dict[str, str]) -> None: ...
+
+
+@dataclass(frozen=True)
+class WorkerLaunch:
+    """Parameters for building the agy worker argv prefix and environment."""
+
+    account: str
+    root: str
+    options: AgyArgs
+    jailed: bool = False
+
+
+def _prepend_path(directory: str, path_value: str) -> str:
+    """Prepend directory to a colon-separated PATH unless already first."""
+    if not directory:
+        return path_value
+    parts = [item for item in path_value.split(os.pathsep) if item]
+    if parts and parts[0] == directory:
+        return path_value
+    return directory + os.pathsep + path_value if path_value else directory
+
+
+def _go_unset_args(spec: go_env.GoEnvSpec | None) -> list[str]:
+    """Return ``-u <VAR>`` pairs for variables that must be unset before invoking agy."""
+    if spec is None:
+        return []
+    result: list[str] = []
+    for name in spec.unset_vars:
+        result.extend(["-u", name])
+    return result
+
+
+def _go_set_args(spec: go_env.GoEnvSpec | None) -> list[str]:
+    """Return ``VAR=VALUE`` pairs for Go variables set on the agy worker command."""
+    if spec is None:
+        return []
+    return [f"{name}={value}" for name, value in spec.set_vars.items()]
 
 
 class _WatchTimeoutError(Exception):
@@ -121,19 +160,43 @@ class Accounts:
             self._path = os.pathsep.join(items)
         return self._path
 
-    def env_pairs(self, account: str) -> list[str]:
+    def env_pairs(self, account: str, *, include_git_config: bool = True, prepend_path: str = "") -> list[str]:
+        """Return ``KEY=VALUE`` environment pairs for an extra agy account.
+
+        Args:
+            account: Extra agy account name.
+            include_git_config: True to pass host ``GIT_CONFIG_GLOBAL`` (omitted inside the jail).
+            prepend_path: Optional binary directory placed ahead of ``PATH``.
+
+        Returns:
+            Ordered list of ``KEY=VALUE`` strings for ``env``.
+        """
         ssh = self.env.get("SSH_CONNECTION") or "127.0.0.1 0 127.0.0.1 22"
-        return [
+        pairs = [
             "HOME=" + self.dir(account),
             "SSH_CONNECTION=" + ssh,
             "AGENT_RUNS_DIR=" + self.runs_dir,
             "AGENT_KIT_LIB=" + self.kit_lib,
-            "GIT_CONFIG_GLOBAL=" + os.path.join(self.real_home, ".gitconfig"),
-            "AGENT_REAL_HOME=" + self.real_home,
-            "PATH=" + self.account_path(),
         ]
+        if include_git_config:
+            pairs.append("GIT_CONFIG_GLOBAL=" + os.path.join(self.real_home, ".gitconfig"))
+        pairs.extend(
+            [
+                "AGENT_REAL_HOME=" + self.real_home,
+                "PATH=" + _prepend_path(prepend_path, self.account_path()),
+            ]
+        )
+        return pairs
 
     def env_for(self, account: str) -> dict[str, str]:
+        """Return the process environment dictionary for invoking ``agy`` under an account.
+
+        Args:
+            account: Selected agy account name.
+
+        Returns:
+            Environment mapping suitable for host-side quota, model, and login calls.
+        """
         env = dict(self.env)
         if account == DEFAULT_ACCOUNT:
             for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK"):
@@ -144,9 +207,79 @@ class Accounts:
             env[key] = value
         return env
 
-    def worker_command(self, account: str, edit_only: bool, run_id: str) -> list[str]:
-        ask = ["AGENT_KIT_ASK_ID=" + run_id] if edit_only else []
-        if account == DEFAULT_ACCOUNT:
+    def _resolve_go_binary(self, root: str) -> str:
+        """Resolve the host Go executable via mise in sandbox.mise_dir or PATH."""
+        mise_result = self.runner.run(["agent-kit", "config", "sandbox.mise_dir"], env=self.env, stdout=CAPTURE)
+        mise_dir = mise_result.text.rstrip("\n") if mise_result.code == 0 else "."
+        target = os.path.join(root, mise_dir or ".")
+        host_env = dict(self.env)
+        host_env["HOME"] = self.real_home
+        script = 'cd "$1" 2>/dev/null && mise which go </dev/null 2>/dev/null || true'
+        found = self.runner.run(["bash", "-c", script, "bash", target], env=host_env, stdout=CAPTURE, stderr=DEVNULL)
+        binary = found.text.rstrip("\n")
+        if not binary:
+            binary = shutil.which("go", path=self.account_path()) or ""
+        if not binary:
+            self.cfg.err(f"agent-agy: go not found (PATH or mise in {target})")
+            raise Exit(2)
+        return binary
+
+    def _read_host_go(self, go_binary: str) -> go_env.HostGoConfig:
+        """Read host Go cache and private patterns through the adapter's runner."""
+        host_env = dict(self.env)
+        host_env["HOME"] = self.real_home
+
+        def _run_go(argv: Sequence[str], env: Mapping[str, str], cwd: str | None) -> go_env.CommandOutput:
+            del cwd
+            result = self.runner.run(list(argv), env=dict(env), stdout=CAPTURE, stderr=DEVNULL)
+            return result.code, result.text, ""
+
+        return go_env.read_host_go_config(go_binary, host_env, runner=_run_go)
+
+    def resolve_go_env(self, root: str, jailed: bool) -> tuple[go_env.GoEnvSpec, str]:
+        """Build the Go environment and toolchain bin directory for ``agent-agy --go``.
+
+        Args:
+            root: Repository or workspace root directory.
+            jailed: True when the run executes inside the Linux worker jail.
+
+        Returns:
+            Tuple of ``(GoEnvSpec, go_bin_dir)`` for the worker launch command.
+        """
+        go_binary = self._resolve_go_binary(root)
+        host_config = self._read_host_go(go_binary)
+        if jailed:
+            spec = go_env.build_go_env(
+                go_env.JAIL_GO_MOD_CACHE,
+                go_env.file_proxy_url(go_env.JAIL_GO_MOD_CACHE),
+                go_env.GoEnvOptions(gonosumdb=host_config.private_patterns),
+            )
+        else:
+            spec = go_env.build_go_env(
+                host_config.modcache,
+                "off",
+                go_env.GoEnvOptions(gosumdb="off", gotoolchain="local"),
+            )
+        return spec, os.path.dirname(go_binary)
+
+    def worker_command_for(self, launch: WorkerLaunch) -> list[str]:
+        """Assemble the ``env ... agy`` command prefix for a worker launch.
+
+        Args:
+            launch: Selected account, root, parsed options, and jail state.
+
+        Returns:
+            Command prefix ending with ``"agy"``.
+        """
+        go_spec: go_env.GoEnvSpec | None = None
+        go_bin_dir = ""
+        if launch.options.go and not launch.options.edit_only:
+            go_spec, go_bin_dir = self.resolve_go_env(launch.root, launch.jailed)
+        unset_args = _go_unset_args(go_spec)
+        set_args = _go_set_args(go_spec)
+        ask = ["AGENT_KIT_ASK_ID=" + launch.options.id] if launch.options.edit_only else []
+        if launch.account == DEFAULT_ACCOUNT:
+            path_args = ["PATH=" + _prepend_path(go_bin_dir, self.account_path())] if go_bin_dir else []
             return [
                 "env",
                 "-u",
@@ -157,10 +290,29 @@ class Accounts:
                 "SSH_TTY",
                 "-u",
                 "SSH_AUTH_SOCK",
+                *unset_args,
+                *path_args,
+                *set_args,
                 *ask,
                 "agy",
             ]
-        return ["env", *self.env_pairs(account), *ask, "agy"]
+        pairs = self.env_pairs(launch.account, include_git_config=not launch.jailed, prepend_path=go_bin_dir)
+        return ["env", *unset_args, *pairs, *set_args, *ask, "agy"]
+
+    def worker_command(self, account: str, edit_only: bool, run_id: str) -> list[str]:
+        """Assemble the default (unjailed, non-Go) ``env ... agy`` command prefix.
+
+        Args:
+            account: Selected agy account name.
+            edit_only: True when running in edit-only MCP mode.
+            run_id: Worker task/run ID.
+
+        Returns:
+            Command prefix ending with ``"agy"``.
+        """
+        return self.worker_command_for(
+            WorkerLaunch(account=account, root="", options=AgyArgs(id=run_id, edit_only=edit_only))
+        )
 
     def call(self, account: str, args: list[str]) -> ProcessResult:
         return self.runner.run(["agy", *args], env=self.env_for(account))

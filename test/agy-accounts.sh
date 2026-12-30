@@ -43,7 +43,8 @@ try:
 except (OSError, ValueError):
     records = []
 keys = ("HOME", "PATH", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSH_AUTH_SOCK",
-        "AGENT_RUNS_DIR", "AGENT_KIT_LIB", "GIT_CONFIG_GLOBAL", "AGENT_REAL_HOME")
+        "AGENT_RUNS_DIR", "AGENT_KIT_LIB", "GIT_CONFIG_GLOBAL", "AGENT_REAL_HOME",
+        "GOMODCACHE", "GOPROXY", "GOFLAGS", "GONOPROXY", "GOPRIVATE")
 records.append({"argv": sys.argv[1:], "env": {key: os.environ.get(key) for key in keys}})
 with open(state_path, "w", encoding="utf-8") as handle:
     json.dump(records, handle)
@@ -795,5 +796,34 @@ printf '[agents]\nallowed = ["codex"]\n' >"$REPO_NOAGY/.agent-kit.toml"
 (cd "$REPO_NOAGY" && PATH="$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" --models >"$T/m-noagy.out" 2>"$T/m-noagy.err"); m_noagy=$?
 ok "disallowed repo quota exits 3" "$q_noagy|$(grep -c 'not in agents.allowed' "$T/q-noagy.err")" "3|1"
 ok "disallowed repo models exits 3" "$m_noagy|$(grep -c 'not in agents.allowed' "$T/m-noagy.err")" "3|1"
+
+# ---- agent-agy --go default account and --help ----
+case_reset
+help_out="$("/bin/bash" "$HERE/bin/agent-agy" --help)"
+ok "agy help lists --go" "$([[ "$help_out" == *'[--go]'* ]] && echo yes || echo no)" yes
+GO_FAKE_BIN="$T/go-fake-bin"; mkdir -p "$GO_FAKE_BIN"
+cat >"$GO_FAKE_BIN/go" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == env && "\$2" == GOMODCACHE ]]; then echo "$T/host-gomod"; fi
+SH
+chmod +x "$GO_FAKE_BIN/go"
+(cd "$REPO" && env GOPRIVATE="private.invalid/*" PATH="$GO_FAKE_BIN:$AGY_BIN:$PATH" /bin/bash "$HERE/bin/agent-agy" AGY-GO-DEF --go --model gemini-3-pro --auto-resume 0 "go task" >"$T/go-def.out" 2>"$T/go-def.err"); go_def=$?
+go_def_check="$(python3 - "$AGY_STATE" "$T/host-gomod" <<'PYGODEF'
+import json, sys
+calls = json.load(open(sys.argv[1], encoding="utf-8"))
+host_mod = sys.argv[2]
+call = calls[-1]
+argv, env = call["argv"], call["env"]
+settings = json.loads(argv[argv.index("--settings") + 1])
+allow = settings["permissions"]["allow"]
+print("|".join([
+    "allow=" + ("yes" if "command(go)" in allow else "no"),
+    "mod=" + ("yes" if env.get("GOMODCACHE") == host_mod else str(env.get("GOMODCACHE"))),
+    "proxy=" + str(env.get("GOPROXY")),
+    "goprivate=" + ("unset" if env.get("GOPRIVATE") is None else str(env.get("GOPRIVATE"))),
+]))
+PYGODEF
+)"
+ok "default account agy --go allows go with host cache and GOPROXY=off" "$go_def|$go_def_check" "0|allow=yes|mod=yes|proxy=off|goprivate=unset"
 
 exit "$FAIL"

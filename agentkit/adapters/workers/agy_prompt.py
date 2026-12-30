@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from agentkit.shared import go_env
+
 PREAMBLE_BASE = (
     "Edit with file tools, not sed or python. Explore with read_file and grep. If a command is denied, do not retry "
     "it: use another tool or run `agent-ask`.\n"
@@ -40,6 +42,7 @@ BASE_ALLOW = [
     "bash test/gitlab.sh",
 ]
 PRESET_ALLOW = ["git branch --show-current", "git rev-parse", "find", "grep -rn", "pwd"]
+GO_ALLOW = ["go"]
 PNPM_ALLOW = [
     "pnpm run verify",
     "pnpm run test",
@@ -71,7 +74,17 @@ BAD_ALLOW = set("*\r\n&;|$`><")
 EDIT_SETTINGS = '{"permissions":{"allow":["mcp(agentkit/ask_pm)"]}}'
 
 
-def footer(run_id: str, has_brief: bool) -> str:
+def footer(run_id: str, has_brief: bool, *, go: bool = False) -> str:
+    """Build the agy worker prompt footer with callback, verify, and optional Go rules.
+
+    Args:
+        run_id: Worker task/run ID for callback and verify instructions.
+        has_brief: True when a task brief exists for ``run_id``.
+        go: True when ``--go`` is enabled so offline Go instructions are included.
+
+    Returns:
+        Prompt footer string beginning with two newlines.
+    """
     text = (
         f"\n\nRun at most one agent-ask {run_id} --inbox per major step (new notes = instructions); if a question "
         f'is open, end the run.\nMissing information? Run: agent-ask {run_id} --no-wait "<question>", then end the '
@@ -83,6 +96,8 @@ def footer(run_id: str, has_brief: bool) -> str:
             f"\nRun Verify only with `agent-brief verify {run_id}` (all) or `agent-brief verify {run_id} <n>` (one "
             "command); never cd, --dir or -C."
         )
+    if go:
+        text += "\n" + go_env.go_prompt_note(run_id)
     text += (
         "\nLarge output (JSON, logs, long lists): filter it with a short python3 or jq command that prints only what "
         "you need; never read it raw."
@@ -113,6 +128,27 @@ def combined_warnings(values: list[str]) -> list[str]:
 
 def unsafe(value: str) -> bool:
     return not value.strip() or any(ch in BAD_ALLOW for ch in value)
+
+
+def policy_allows(*, preset: str, go: bool, pnpm: bool) -> list[str]:
+    """Return built-in allow-list prefixes enabled by agy CLI policy flags.
+
+    Args:
+        preset: Preset name (for example ``"worktree"``) or empty string.
+        go: True when ``--go`` is enabled.
+        pnpm: True when ``--pnpm`` is enabled.
+
+    Returns:
+        Combined list of command prefixes to append to ``extra_allow``.
+    """
+    rules: list[str] = []
+    if preset == "worktree":
+        rules.extend(PRESET_ALLOW)
+    if go:
+        rules.extend(GO_ALLOW)
+    if pnpm:
+        rules.extend(PNPM_ALLOW)
+    return rules
 
 
 def settings_json(extra: list[str]) -> str:
