@@ -53,8 +53,11 @@ agentkit/chain/questions.py         unit chain-flow
 agentkit/tests/chain/*              unit
 agentkit/brief/*                    unit brief-lint chain-cli chain-flow chain-fix-scope chain-peak chain-ready chain-owns-soft chain-reviewers chain-opencode chain-workspace chain-admission chain-admission-2 chain-replace-pm chain-replace-verify chain-replace-verify-2 bugbrief contract installed-smoke
 agentkit/snapshot/*                 unit snapshot agy-status run contract detach installed-smoke
+agentkit/public/*                   unit public-sync contract installed-smoke
 agentkit/tests/brief/*              unit
 agentkit/tests/snapshot/*           unit
+agentkit/tests/public/*             unit
+private/public-sync/*               unit public-sync
 agentkit/*                          unit contract installed-smoke
 test/*.test.js                      node
 test/brief-lint-scope.sh          brief-lint
@@ -82,7 +85,7 @@ bin/agent-codex                     addendum cache codex-proxy jail-wrappers pro
 bin/agent-deepseek                  addendum jail-wrappers provider-failover run tokencap worker-consumers contract installed-smoke
 bin/agent-fake                      forge contract installed-smoke
 bin/agent-glm                       run worker-consumers contract installed-smoke
-bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover run snapshot task-ws tokencap tracker static contract detach installed-smoke
+bin/agent-kit                       cache check-reuse check-reuse-2 ci close forge gitlab init-block models node orient provider-failover public-sync run snapshot task-ws tokencap tracker static contract detach installed-smoke
 bin/agent-netcheck                  run contract installed-smoke
 bin/agent-notify                    run contract installed-smoke
 bin/agent-opencode opencode chain-guard-metadata contract installed-smoke
