@@ -116,6 +116,7 @@ DEFAULT_SUITES: tuple[tuple[str, str], ...] = (
     ("check-reuse", "bash test/check-reuse.sh"),
     ("check-reuse-2", "bash test/check-reuse-2.sh"),
     ("check-scope", "bash test/check-scope.sh"),
+    ("public-sync", "bash test/public-sync.sh"),
     ("all-selftest", "bash test/all-selftest.sh"),
     ("all-yield", "bash test/all-yield.sh"),
 )

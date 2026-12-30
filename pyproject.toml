@@ -25,6 +25,7 @@ dev = [
     "import-linter>=2.0",
     "shellcheck-py>=0.10",
     "shfmt-py>=3.8",
+    "git-filter-repo==2.47.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -387,7 +388,7 @@ exhaustive_ignores = ["adapters", "tests", "chain_watch", "drift"]
 layers = [
     "cli",
     "gate",
-    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot",
+    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot | public",
     "ports",
     "shared",
 ]
@@ -407,7 +408,7 @@ name = "features are independent"
 type = "layers"
 containers = ["agentkit"]
 layers = [
-    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot",
+    "chain | routing | (task) | (review) | (workers) | supervisor | brief | snapshot | public",
 ]
 
 [[tool.importlinter.contracts]]
