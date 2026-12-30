@@ -144,6 +144,7 @@ esac
                 "AGENT_KIT_JAIL": "off",
                 "AGENT_NOTIFY": "0",
                 "AGENT_KIT_NO_ADDENDUM": "1",
+                "AGENT_KIT_NOW": "2026-11-26T11:00:00Z",
                 "AGENT_KIT_PYTHON": sys.executable,
                 "AGENT_CHAIN_POLL_SECONDS": "0.05",
                 "AGENT_CHAIN_HELD_POLL_SECONDS": "0.05",
