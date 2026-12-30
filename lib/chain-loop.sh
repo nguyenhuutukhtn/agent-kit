@@ -229,13 +229,7 @@ PYQRESTORE
         fi
         CUR_FINDINGS_COUNT=0
         if [[ $VERDICT == FIX || ( $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX ) ]]; then
-            : > "$FINDINGS"
-            if [[ $VERDICT == FIX ]]; then
-                cp "$RLDIR/rl.block" "$FINDINGS" 2>/dev/null || : > "$FINDINGS"
-            fi
-            if [[ $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX && -s $QUALITY_BLOCK_FILE ]]; then
-                cat "$QUALITY_BLOCK_FILE" >> "$FINDINGS"
-            fi
+            pick_fix_findings
             if [[ -s $FINDINGS ]]; then VERDICT=FIX; fi
             safe_write "$ID.chain-findings.txt" < "$FINDINGS" || { p_stage join fail --ended now --edge route-error; STATE='NEEDS-PM: route failed'; finish; }
             if grep -q '^MISSING:' "$OUT" || "$AGENT_KIT_PYTHON" - "$FINDINGS" "$ID-review.diff" <<'PYMISSING'
@@ -258,7 +252,6 @@ PYMISSING
                 p_stage join fail --ended now --edge imprecise-fix
                 STATE='NEEDS-PM: FIX without precise findings'; finish
             fi
-            CUR_FINDINGS_COUNT=$(wc -l < "$FINDINGS" | tr -d ' ')
         fi
 
         if [[ $TEST_VERDICT == none ]]; then
@@ -464,75 +457,7 @@ PYTFIX
             RUN_JOIN_STAGE=1
             continue
         else
-            # Fix round 2 (MAX_FIX_ROUNDS == 2, FIX_ROUNDS == 1)
-            if [[ $TEST_VERDICT != FAIL ]]; then
-                if (( PREV_FINDINGS_COUNT > 0 && CUR_FINDINGS_COUNT >= PREV_FINDINGS_COUNT )); then
-                    STATE="NEEDS-PM: FIX findings did not decrease ($CUR_FINDINGS_COUNT vs $PREV_FINDINGS_COUNT)"
-                    finish
-                fi
-            fi
-            ESC_ERR="$PRIVATE/esc.err"
-            ESC_ASK=0 ESC_NOTE="" ESC_ACCOUNT="" ESC_FAMILY=""
-            if [[ $AUTO_CODER == 1 ]]; then
-                ESC_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$ESC_ERR"); ESC_RC=$?
-            else
-                ESC_JSON=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$ESC_ERR"); ESC_RC=$?
-            fi
-            if [[ $ESC_RC -ne 0 || -z $ESC_JSON ]]; then
-                STATE='NEEDS-PM: no higher coder available for round 2'
-                finish
-            fi
-            eval "$("$AGENT_KIT_PYTHON" - "$ESC_JSON" <<'PYESCINFO'
-import json, shlex, sys
-d = json.loads(sys.argv[1])
-print('ESC_TOOL=' + shlex.quote(d.get('tool') or ''))
-print('ESC_MODEL=' + shlex.quote(d.get('id') or ''))
-print('ESC_NAME=' + shlex.quote(d.get('name') or ''))
-print('ESC_ACCOUNT=' + shlex.quote(d.get('account') or ''))
-print('ESC_FAMILY=' + shlex.quote(d.get('family') or ''))
-print('ESC_ASK=' + ('1' if d.get('ask') else '0'))
-print('ESC_NOTE=' + shlex.quote(d.get('note') or ''))
-PYESCINFO
-)"
-            if [[ $ESC_ASK == 1 ]]; then
-                if ! wait_for_ask_approval code "$ESC_TOOL" "$ESC_MODEL" "$ESC_ACCOUNT" "$ESC_NAME" "$ESC_NOTE"; then
-                    p_stage code fail --ended now --edge ask-declined
-                    STATE='NEEDS-PM: route pick declined for code'
-                    finish
-                fi
-            fi
-            FIX_ROUNDS=2
-            PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
-            CUR_CODER_TOOL=$ESC_TOOL
-            CUR_CODER_MODEL=$ESC_MODEL
-            CUR_CODER_NAME=$ESC_NAME
-            [[ -z $ESC_ACCOUNT ]] || ACCOUNT=$ESC_ACCOUNT
-            [[ -z $ESC_FAMILY ]] || CUR_CODER_FAMILY=$ESC_FAMILY
-            echo "Escalating round 2 coder to $ESC_NAME ($ESC_TOOL/$ESC_MODEL)" >> "$LOG"
-            prepare_fix_snapshot
-            mark_entry_fix_started
-            if [[ $TEST_VERDICT == FAIL ]]; then FORCE_RETEST=1; fi
-            "$AGENT_KIT_PYTHON" - "$ESC_JSON" "$PRIVATE/fix.prompt" "$PRIVATE/fix2.cmd.json" <<'PYESCCMD'
-import json, sys
-data = json.loads(sys.argv[1])
-prompt = open(sys.argv[2], encoding='utf-8').read()
-argv = list(data["argv"]) + [prompt]
-with open(sys.argv[3], "w", encoding="utf-8") as f:
-    json.dump(argv, f)
-PYESCCMD
-            run_coder_with_held "$PRIVATE/fix2.cmd.json" fix fix-round-2-escalated 0
-            if [[ $CODER_EXIT -ne 0 ]]; then
-                p_stage code fail --ended now --edge fix-round-2-failed
-                STATE="NEEDS-PM: escalated coder exit $CODER_EXIT"; finish
-            fi
-            run_acceptance_gate
-            p_stage code pass --ended now --edge fix-round-2-escalated
-            finish_fix_snapshot
-            VERIFY_EDGE=fix-round-2
-            run_verify_stage verify-fix "$PRIVATE/postfix.json"
-            cp "$PRIVATE/postfix.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
-            RUN_FORK_STAGE=1
-            RUN_JOIN_STAGE=1
+            run_escalated_fix_round
             continue
         fi
     done

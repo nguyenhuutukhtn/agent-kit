@@ -50,6 +50,7 @@ EXPECTED_DEFAULT_DUMP = (
     "review.cap_minutes = 0\n"
     "review.shell = True\n"
     "chain.max_fix_rounds = 1\n"
+    "chain.fix_scope = in-scope\n"
     "chain.catch_up = auto\n"
     "verify.max_suites = 4\n"
     "verify.parallel = 3\n"
@@ -246,6 +247,30 @@ class ConfigSchemaTest(unittest.TestCase):
             copy.write_bytes(CONFIG_PATH.read_bytes())
             result = self._run("pm.max_workers", script=copy)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "4\n", ""))
+
+    def test_max_fix_rounds_and_fix_scope_validation(self) -> None:
+        """chain.max_fix_rounds accepts 1..3 and rejects 4; chain.fix_scope accepts block and in-scope."""
+        self._write_config("[chain]\nmax_fix_rounds = 3\n")
+        accepted = self._run("chain.max_fix_rounds")
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "3\n", ""))
+
+        self._write_config("[chain]\nmax_fix_rounds = 4\n")
+        rejected = self._run("chain.max_fix_rounds")
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("chain.max_fix_rounds: expected 1..3", rejected.stderr)
+
+        self._write_config("")
+        default_scope = self._run("chain.fix_scope")
+        self.assertEqual((default_scope.returncode, default_scope.stdout, default_scope.stderr), (0, "in-scope\n", ""))
+
+        self._write_config('[chain]\nfix_scope = "block"\n')
+        block_scope = self._run("chain.fix_scope")
+        self.assertEqual((block_scope.returncode, block_scope.stdout, block_scope.stderr), (0, "block\n", ""))
+
+        self._write_config('[chain]\nfix_scope = "all"\n')
+        bad_scope = self._run("chain.fix_scope")
+        self.assertEqual(bad_scope.returncode, 2)
+        self.assertIn("chain.fix_scope: expected one of block, in-scope", bad_scope.stderr)
 
     def test_dump_snapshot_for_defaults_and_repo_config(self) -> None:
         """--dump output matches the captured snapshots byte for byte."""

@@ -162,7 +162,7 @@ printf '[workspace]\nrepos = ["apps/*"]\n[pm]\nbogus_key = "nope"\n' >"$WS/.agen
 ok "workspace unknown key ignored on plain lookup" "$wsunk_rc|$(cat "$T/wsunk.out")" "0|0"
 ok "workspace unknown key warns once" "$(cat "$T/wsunk.err")" "config: $WS_REAL/.agent-kit.toml:4: unknown key pm.bogus_key (ignored; newer agent-kit?)"
 
-# ---- 4. chain.max_fix_rounds defaults, valid values (1..2), and rejections ----
+# ---- 4. chain.max_fix_rounds defaults, valid values (1..3), and rejections ----
 RCHAIN=$(new_repo chain-cfg)
 RCHAIN_REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RCHAIN")
 ok "chain.max_fix_rounds default is 1" "$(cd "$RCHAIN" && agent-kit config chain.max_fix_rounds)" "1"
@@ -173,10 +173,13 @@ ok "chain.max_fix_rounds = 1 valid" "$(cd "$RCHAIN" && agent-kit config chain.ma
 printf '[chain]\nmax_fix_rounds = 2\n' >"$RCHAIN/.agent-kit.toml"
 ok "chain.max_fix_rounds = 2 valid" "$(cd "$RCHAIN" && agent-kit config chain.max_fix_rounds)" "2"
 
-for bad in '0' '3' '"x"' 'x'; do
+printf '[chain]\nmax_fix_rounds = 3\n' >"$RCHAIN/.agent-kit.toml"
+ok "chain.max_fix_rounds = 3 valid" "$(cd "$RCHAIN" && agent-kit config chain.max_fix_rounds)" "3"
+
+for bad in '0' '4' '"x"' 'x'; do
     printf '[chain]\nmax_fix_rounds = %s\n' "$bad" >"$RCHAIN/.agent-kit.toml"
     (cd "$RCHAIN" && agent-kit config chain.max_fix_rounds >"$T/cm.out" 2>"$T/cm.err"); rc=$?
-    check_contains "chain.max_fix_rounds = $bad rejected" "$rc" "$T/cm.err" "$RCHAIN_REAL/.agent-kit.toml:2: chain.max_fix_rounds: expected 1..2"
+    check_contains "chain.max_fix_rounds = $bad rejected" "$rc" "$T/cm.err" "$RCHAIN_REAL/.agent-kit.toml:2: chain.max_fix_rounds: expected 1..3"
 done
 
 # ---- 5. invalid values name file, key, bad value and allowed values; non-repo keeps old message ----

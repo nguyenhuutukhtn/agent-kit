@@ -213,6 +213,9 @@ for i,r in enumerate(repos):
  subprocess.run(['git','read-tree','HEAD'],cwd=r['worktree'],env=dict(os.environ,GIT_INDEX_FILE=index),check=True)
  subprocess.run(['git','add','-A'],cwd=r['worktree'],env=dict(os.environ,GIT_INDEX_FILE=index),check=True)
 PYFIX
+    if [[ -n ${RLDIR:-} && -s ${FINDINGS:-} ]]; then
+        "$AGENT_KIT_PYTHON" "$LIB/review_levels.py" drop-picked "$RLDIR" "$FINDINGS" || true
+    fi
 }
 
 finish_fix_snapshot() {
@@ -243,4 +246,93 @@ try:
 finally:
     if os.path.exists(temp): os.unlink(temp)
 PYFIXENTRY
+}
+
+# Populate $FINDINGS using fix triage (in-scope SHOULD/NOTE or PM override) and record CUR_FINDINGS_COUNT.
+pick_fix_findings() {
+    local include_review=0 triage_counts picked_count block_count owns_json="[]"
+    local -a quality_flags=()
+    [[ $VERDICT == FIX ]] && include_review=1
+    if [[ $QUALITY_MODE != off && ${QUALITY_VERDICT:-} == FIX ]]; then
+        [[ ! -s $QUALITY_BLOCK_FILE ]] || quality_flags+=(--quality-block "$QUALITY_BLOCK_FILE")
+        [[ ! -s $QUALITY_FINDINGS ]] || quality_flags+=(--quality-findings "$QUALITY_FINDINGS")
+    fi
+    if [[ -n ${BRIEF:-} && -f ${BRIEF:-} ]]; then
+        owns_json=$("$AGENT_KIT_PYTHON" -c 'import json,sys; sys.path.insert(0,sys.argv[1]); from agentkit.brief.markdown import header_segment; from agentkit.brief.owns import owns_paths; text=open(sys.argv[2],encoding="utf-8",errors="replace").read(); print(json.dumps(owns_paths(header_segment(text,"Owns") or "")))' "$(dirname "$LIB")" "$BRIEF" 2>/dev/null) || owns_json="[]"
+    fi
+    : > "$FINDINGS"
+    if ! triage_counts=$(chain_py fix_triage pick "$ROOT" "$ID" "$RLDIR" "$PRIVATE/repos.json" "$WORKTREE" "$(resolve_base_branch)" "${FIX_SCOPE:-in-scope}" "$FINDINGS" --include-review "$include_review" --owns-json "$owns_json" "${quality_flags[@]+"${quality_flags[@]}"}" 2>>"$LOG"); then
+        p_stage join fail --ended now --edge route-error
+        STATE='NEEDS-PM: fix-pick triage failed'; finish
+    fi
+    read -r picked_count block_count <<<"$triage_counts"
+    CUR_FINDINGS_COUNT=${block_count:-0}
+}
+
+# Run escalated fix round 2 or 3 (round 3 escalates if a higher tier exists, else reuses round 2 coder).
+run_escalated_fix_round() {
+    local next_round=$((FIX_ROUNDS + 1)) esc_stderr="$PRIVATE/esc.err" esc_json="" esc_rc=1
+    local cmd_file="$PRIVATE/fix${next_round}.cmd.json"
+    if [[ $TEST_VERDICT != FAIL ]]; then
+        if (( PREV_FINDINGS_COUNT > 0 && CUR_FINDINGS_COUNT >= PREV_FINDINGS_COUNT )); then
+            STATE="NEEDS-PM: FIX findings did not decrease ($CUR_FINDINGS_COUNT vs $PREV_FINDINGS_COUNT)"
+            finish
+        fi
+    fi
+    ESC_ASK=0 ESC_NOTE="" ESC_ACCOUNT="" ESC_FAMILY="" ESC_TOOL="" ESC_MODEL="" ESC_NAME=""
+    if [[ $AUTO_CODER == 1 ]]; then
+        esc_json=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$esc_stderr"); esc_rc=$?
+    else
+        esc_json=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$esc_stderr"); esc_rc=$?
+    fi
+    if [[ $esc_rc -eq 0 && -n $esc_json ]]; then
+        eval "$(chain_py fix_triage escalation-vars "$esc_json")" || { STATE='NEEDS-PM: invalid escalation pick'; finish; }
+        if [[ $ESC_ASK == 1 ]]; then
+            if ! wait_for_ask_approval code "$ESC_TOOL" "$ESC_MODEL" "$ESC_ACCOUNT" "$ESC_NAME" "$ESC_NOTE"; then
+                p_stage code fail --ended now --edge ask-declined
+                STATE='NEEDS-PM: route pick declined for code'
+                finish
+            fi
+        fi
+        CUR_CODER_TOOL=$ESC_TOOL
+        CUR_CODER_MODEL=$ESC_MODEL
+        CUR_CODER_NAME=$ESC_NAME
+        [[ -z $ESC_ACCOUNT ]] || ACCOUNT=$ESC_ACCOUNT
+        [[ -z $ESC_FAMILY ]] || CUR_CODER_FAMILY=$ESC_FAMILY
+        echo "Escalating round $next_round coder to $ESC_NAME ($ESC_TOOL/$ESC_MODEL)" >> "$LOG"
+        chain_py fix_triage build-fix-command "$esc_json" "$PRIVATE/fix.prompt" "$cmd_file" --save-base "$PRIVATE/esc.argv.json" || { STATE='NEEDS-PM: cannot build escalated fix command'; finish; }
+    elif (( next_round <= 2 )); then
+        STATE='NEEDS-PM: no higher coder available for round 2'
+        finish
+    else
+        echo "Continuing round $next_round with current coder ($CUR_CODER_TOOL/$CUR_CODER_MODEL)" >> "$LOG"
+        if [[ -f $PRIVATE/esc.argv.json ]]; then
+            chain_py fix_triage build-fix-command "$PRIVATE/esc.argv.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+        elif [[ -f $PRIVATE/coder.base.json ]]; then
+            chain_py fix_triage build-fix-command "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+        elif [[ -f $PRIVATE/coder.cmd.json ]]; then
+            chain_py fix_triage build-fix-command "$PRIVATE/coder.cmd.json" "$PRIVATE/fix.prompt" "$cmd_file" --resume "$ROOT" "$ID" || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+        else
+            STATE="NEEDS-PM: no coder available for round $next_round"
+            finish
+        fi
+    fi
+    FIX_ROUNDS=$next_round
+    PREV_FINDINGS_COUNT=$CUR_FINDINGS_COUNT
+    prepare_fix_snapshot
+    mark_entry_fix_started
+    if [[ $TEST_VERDICT == FAIL ]]; then FORCE_RETEST=1; fi
+    run_coder_with_held "$cmd_file" fix "fix-round-${next_round}-escalated" 0
+    if [[ $CODER_EXIT -ne 0 ]]; then
+        p_stage code fail --ended now --edge "fix-round-${next_round}-failed"
+        STATE="NEEDS-PM: escalated coder exit $CODER_EXIT"; finish
+    fi
+    run_acceptance_gate
+    p_stage code pass --ended now --edge "fix-round-${next_round}-escalated"
+    finish_fix_snapshot
+    VERIFY_EDGE="fix-round-${next_round}"
+    run_verify_stage verify-fix "$PRIVATE/postfix.json"
+    cp "$PRIVATE/postfix.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
+    RUN_FORK_STAGE=1
+    RUN_JOIN_STAGE=1
 }
