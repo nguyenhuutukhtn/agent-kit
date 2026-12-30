@@ -8,6 +8,16 @@ make_task_worktree_writable() {
     chmod -R u+w "$cache" 2>/dev/null || true
 }
 
+# External PM hub layout: the report is ignored by git, so keep it for close before the worktree goes.
+# Globals: id (read)
+# Arguments: $1 = task tree, $2 = main checkout
+keep_task_report() {
+    local tree=$1 main_checkout=$2
+    [[ -f $tree/build/reports/$id.md && ! -L $tree/build/reports/$id.md && ! -L $tree/build && ! -L $tree/build/reports ]] || return 0
+    mkdir -p "$main_checkout/build/reports"
+    cp "$tree/build/reports/$id.md" "$main_checkout/build/reports/$id.md"
+}
+
 workspace_done_task() {
     local tip merged forge_head other i repo_rel repo_abs worktree branch_exists worktree_exists issue=false
     local tips=() cleaned=()
@@ -166,6 +176,7 @@ done_task() {
             target_dir="$main_checkout/build/logs/$(basename "$source_file")"
             cp "$source_file" "$target_dir"
         done
+        keep_task_report "$worktree_path" "$main_checkout"
         make_task_worktree_writable "$worktree_path"
         git -C "$main_checkout" worktree remove "$worktree_path" || { echo "refusing: failed to remove worktree" >&2; exit 1; }
         git -C "$main_checkout" branch -D "$branch" || { echo "refusing: failed to remove branch $branch after worktree removal" >&2; exit 1; }

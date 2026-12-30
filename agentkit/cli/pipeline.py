@@ -26,6 +26,7 @@ from agentkit.chain.resume import build_resume_cmd, escalate_coder
 from agentkit.chain.stage_plan import (
     PromptTemplateError,
     render_prompt,
+    report_rel,
     should_run_test,
     stage_plan,
 )
@@ -304,10 +305,12 @@ def _cmd_stage_plan(argv: list[str]) -> int:
 
 
 def _cmd_render_prompt(argv: list[str]) -> int:
+    """render-prompt STAGE ROOT OUT CTX."""
     stage, root, out_file, ctx_file = argv[1], argv[2], argv[3], argv[4]
     try:
         with open(ctx_file, encoding="utf-8") as handle:
             ctx = json.load(handle)
+        ctx["report"] = report_rel(root, str(ctx.get("id") or ""))
         rendered, _tpl_path = render_prompt(stage, root, ctx)
         with open(out_file, "w", encoding="utf-8") as handle:
             handle.write(rendered)
@@ -420,15 +423,18 @@ def _cmd_outside_owns(argv: list[str]) -> int:
 
 
 def _cmd_acceptance_gate(argv: list[str]) -> int:
+    """acceptance-gate BRIEF ROOT ID [WORKTREE] [REPORT_ROOT]."""
     brief_path, root, ident = argv[1], argv[2], argv[3]
     with open(brief_path, encoding="utf-8") as handle:
         brief_text = handle.read()
     outside = outside_owns_files(brief_text, argv[4], ident, brief_path, root) if len(argv) > 4 and argv[4] else []
+    # The worker writes its report inside the task tree, which is not the root in every layout.
+    report_root = argv[5] if len(argv) > 5 else ""
     mass = mass_edit_refusal(brief_text, outside, mass_edit_limit(root)) if outside else None
     if mass:
         print("acceptance gate: " + mass)
         return 1
-    files = acceptance_report_files(brief_text, root, ident)
+    files = acceptance_report_files(brief_text, root, ident, report_root)
     read_names: list[str] = []
     best_missing: list[str] | None = None
     outside_reason = ""
@@ -441,7 +447,7 @@ def _cmd_acceptance_gate(argv: list[str]) -> int:
         if full is None:
             text = latest_run_text(_safe_read_text(root, ident + ".out", 262144) or "")
         else:
-            text = _safe_read_repo_file(root, full, 262144) or ""
+            text = _safe_read_repo_file(report_root or root, full, 262144) or ""
         passed, missing = check_acceptance_gate(brief_text, text)
         if passed and outside and outside_owns_report_line(text) is None:
             passed, missing = False, []

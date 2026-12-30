@@ -22,7 +22,7 @@ run_acceptance_gate() {
     local reason GATE_WORKTREE=$WORKTREE
     # Workspace Owns are workspace-relative; the outside-Owns check only applies to a single repo.
     [[ $("$AGENT_KIT_PYTHON" -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$PRIVATE/repos.json" 2>/dev/null || echo 0) -eq 0 ]] || GATE_WORKTREE=""
-    reason=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" "$GATE_WORKTREE" 2>>"$LOG")
+    reason=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" acceptance-gate "$BRIEF" "$ROOT" "$ID" "$GATE_WORKTREE" "${GATE_WORKTREE:-$ROOT}" 2>>"$LOG")
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         [[ -n $reason ]] || reason="acceptance gate error. Rule: Map report items 1-to-1 to brief Output items by ID/number or in order (wording may differ), each with concrete evidence (file path, line reference, or code span) and none marked not done."

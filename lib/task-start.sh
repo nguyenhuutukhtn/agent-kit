@@ -155,6 +155,18 @@ sync_worktree_venv() {
     return 0
 }
 
+# External PM hub: the worker's report lives in the tree's build/reports and must not count as a change.
+# Globals: id (read)
+# Arguments: $1 = task tree
+ignore_build_reports() {
+    local tree=$1 pm_dir exclude
+    pm_dir=$(config pm.pm_dir) || return $?
+    [[ $(inside_repo "$pm_dir") == no ]] || return 0
+    ! git -C "$tree" check-ignore -q "build/reports/$id.md" || return 0
+    exclude=$(git -C "$tree" rev-parse --path-format=absolute --git-path info/exclude) || return $?
+    mkdir -p "$(dirname "$exclude")" && printf '\nbuild/reports/\n' >>"$exclude"
+}
+
 start_task() {
     local rel current
     if [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
@@ -208,6 +220,7 @@ start_task() {
                 (cd "$worktree_path" && commit_with_attribution "$id: brief" -- "$rel")
             fi
         fi
+        ignore_build_reports "$worktree_path"
         printf 'worktree: %s\n' "$worktree_path"
         sync_worktree_venv "$worktree_path"
         return
@@ -244,6 +257,7 @@ start_task() {
     if ! git pull --ff-only; then echo "warning: git pull skipped (no network or remote)" >&2; fi
     brief_lint
     git switch -c "$branch"
+    ignore_build_reports "$root"
     if [[ $(inside_repo "$brief_path") == yes ]]; then
         rel=${brief_path#"$root"/}
         git add -- "$rel"

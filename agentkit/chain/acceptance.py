@@ -8,7 +8,7 @@ from typing import Any
 
 from agentkit.shared import deps
 from agentkit.shared.paths import covers
-from agentkit.chain.stage_plan import resolve_pm_dir
+from agentkit.chain.stage_plan import report_rel, resolve_pm_dir
 
 
 STOPWORDS = {
@@ -556,14 +556,20 @@ def _named_report_paths(brief_text: str, ident: str, pm_dir: str) -> list[str]:
     return found
 
 
-def acceptance_report_files(brief_text: str, root: str, ident: str) -> list[tuple[str, str | None]]:
-    """Return (display path, full path) candidates for the acceptance gate."""
-    root_real = os.path.realpath(root)
-    pm_dir = resolve_pm_dir(root)
-    default_report = os.path.join(pm_dir, "reports", ident + ".md")
+def acceptance_report_files(brief_text: str, root: str, ident: str, report_root: str = "") -> list[tuple[str, str | None]]:
+    """Return (display path, full path) candidates for the acceptance gate.
+
+    Args:
+        brief_text: full brief.
+        root: root whose config names ``pm.pm_dir``.
+        ident: task identifier.
+        report_root: task tree holding the report; defaults to ``root``.
+    """
+    base = report_root or root
+    root_real = os.path.realpath(base)
     candidates: list[tuple[str, str]] = []
-    for raw in [default_report] + _named_report_paths(brief_text, ident, pm_dir):
-        full = raw if os.path.isabs(raw) else os.path.join(root, raw)
+    for raw in [report_rel(root, ident)] + _named_report_paths(brief_text, ident, resolve_pm_dir(root)):
+        full = raw if os.path.isabs(raw) else os.path.join(base, raw)
         candidates.append((full, raw))
 
     def display(path: str) -> str:
@@ -587,7 +593,15 @@ def acceptance_report_files(brief_text: str, root: str, ident: str) -> list[tupl
 
 
 def outside_owns_files(brief_text: str, worktree: str, ident: str, brief_path: str = "", root: str = "") -> list[str]:
-    """Changed paths in the worktree (vs HEAD, plus untracked) that lie outside the brief's Owns."""
+    """Changed paths in the worktree (vs HEAD, plus untracked) that lie outside the brief's Owns.
+
+    Args:
+        brief_text: full brief.
+        worktree: task tree whose diff is checked.
+        ident: task identifier.
+        brief_path: brief file, never listed.
+        root: root whose config names ``pm.pm_dir``; defaults to ``worktree``.
+    """
     owns = [re.sub(r"^(?:\./)+", "", p).rstrip("/") for p in deps.brief.owns_paths(deps.brief.header_segment(brief_text, "Owns") or "")]
     if not owns:
         return []
@@ -607,9 +621,9 @@ def outside_owns_files(brief_text: str, worktree: str, ident: str, brief_path: s
             if i < len(out):
                 paths.append(os.fsdecode(out[i]))
                 i += 1
-    skip = ("build/logs/", "docs/STATUS.md", "docs/token_log.md")
+    skip = ("build/logs/", "build/reports/", "docs/STATUS.md", "docs/token_log.md")
     report_rels = set()
-    for _label, full in acceptance_report_files(brief_text, root or worktree, ident):
+    for _label, full in acceptance_report_files(brief_text, root or worktree, ident, worktree):
         if full:
             report_rels.add(os.path.relpath(os.path.realpath(full), os.path.realpath(worktree)))
     brief_rel = os.path.relpath(os.path.realpath(brief_path), os.path.realpath(worktree)) if brief_path else ""

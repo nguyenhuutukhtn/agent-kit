@@ -9,6 +9,23 @@ unknown key or section back into an error (exit 2). Run agent-kit config --dump 
 value, or agent-kit config repo.base_branch to print one value. Array items print one per line;
 pm.pm_dir and pm.briefs_dir print as absolute paths.
 
+## Private PM hub (`repos.toml`)
+
+`~/.config/agent-kit/repos.toml` keeps PM state outside a public repo. It is keyed by the `origin` remote URL exactly
+as `git remote get-url origin` prints it; a repo without `origin` matches no entry.
+
+```toml
+["git@github.com:owner/repo.git"]
+pm.pm_dir = "~/pm-hub/repo"        # absolute or ~/ path
+pm.briefs_dir = "~/pm-hub/repo/tasks"  # optional
+```
+
+Only these two keys are allowed, and here they override `.agent-kit.toml`. A malformed file is an error.
+
+Report rule: workers write `<pm_dir>/reports/<ID>.md` for an in-repo `pm_dir` (default `docs/reports/<ID>.md`), and
+`build/reports/<ID>.md` in the task tree for an external one. `agent-task done` keeps that file, and
+`agent-task close` copies it to `<pm_dir>/reports/<ID>.md`.
+
 ## Keys and defaults
 
 | Key | Default | Meaning |

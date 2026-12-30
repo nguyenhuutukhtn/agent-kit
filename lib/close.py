@@ -159,6 +159,54 @@ def matching_ids(logs_dir, task_id):
     return found
 
 
+def task_records(roots, task_id, run_ids):
+    """Ledger records and run ids from the first root whose build/logs has any.
+
+    Args:
+        roots: trees to search, in order.
+        task_id: task identifier.
+        run_ids: explicit run ids; empty matches by task identifier.
+    """
+    for root in roots:
+        logs_dir = os.path.join(root, "build", "logs")
+        ids = run_ids or matching_ids(logs_dir, task_id)
+        records = read_records(logs_dir, ids)
+        if records:
+            return ids, records
+    return run_ids, []
+
+
+def copy_report(trees, pm_dir, pm_cwd, task_id):
+    """Copy the worker's build/reports/<ID>.md into an external PM hub; an in-repo pm_dir keeps its committed report.
+
+    Args:
+        trees: trees that may hold the report, in order.
+        pm_dir: PM directory receiving it.
+        pm_cwd: main checkout, deciding whether pm_dir is external.
+        task_id: task identifier.
+    """
+    repo = os.path.realpath(pm_cwd)
+    if os.path.commonpath((repo, os.path.realpath(pm_dir))) == repo or not safe_run_id(task_id):
+        return
+    target = os.path.join(pm_dir, "reports", task_id + ".md")
+    for tree in trees:
+        source = os.path.join(os.path.realpath(tree), "build", "reports", task_id + ".md")
+        # A symlink anywhere below the tree could publish any host file into the hub.
+        if os.path.realpath(source) != source or not os.path.isfile(source):
+            continue
+        with open(source, "rb") as handle:
+            data = handle.read()
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".report-")
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, target)
+        print("report: " + target)
+        return
+    if not os.path.isfile(target):
+        print("warning: no report found in build/reports for " + task_id, file=sys.stderr)
+
+
 def totals_of(records):
     totals = {"requests": 0, "prompt": 0, "cached": 0, "output": 0, "by_provider": {}}
     for entry in records:
@@ -546,6 +594,11 @@ def status_line(task_id, result, records, totals, date, pm):
 
 
 def main(argv=None):
+    """Record one task as closed.
+
+    Args:
+        argv: command line without the program name.
+    """
     parser = argparse.ArgumentParser(prog="close.py")
     parser.add_argument("--root", required=True)
     parser.add_argument("--pm-dir", required=True)
@@ -557,13 +610,13 @@ def main(argv=None):
     parser.add_argument("--note", default="")
     parser.add_argument("--runs", default="")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--task-tree", action="append", default=[])
     args = parser.parse_args(argv)
     if args.size and args.size not in SIZES:
         return fail("bad size: %s" % args.size)
     if args.result not in RESULTS:
         return fail("bad result: %s" % args.result)
 
-    logs_dir = os.path.join(args.root, "build", "logs")
     token_log = os.path.join(args.pm_dir, "token_log.md")
     scorecard_path = os.path.join(args.pm_dir, "scorecard.jsonl")
 
@@ -573,12 +626,17 @@ def main(argv=None):
         if bad:
             return fail("bad run id: %s" % bad[0])
     else:
-        run_ids = matching_ids(logs_dir, args.id)
-    records = read_records(logs_dir, run_ids)
+        run_ids = []
+    run_ids, records = task_records([args.root] + args.task_tree, args.id, run_ids)
     if not records:
         return fail("no runs recorded for %s" % args.id)
     if not args.force and already_closed(scorecard_path, args.id):
         return fail("already closed: %s; use --force" % args.id)
+
+    try:
+        copy_report(args.task_tree, args.pm_dir, args.pm_cwd, args.id)
+    except OSError:
+        return fail("cannot copy the report into " + args.pm_dir)
 
     date = today()
     stamp = now_iso()
