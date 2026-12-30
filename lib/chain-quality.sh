@@ -77,13 +77,11 @@ run_quality() { # $1 = measured changed lines
         if [[ -n $q_exclude ]]; then q_pick_cmd+=(--exclude "$q_exclude"); fi
         q_pick_json=$("${q_pick_cmd[@]}" 2>>"$LOG") || q_pick_json=""
         if [[ -z $q_pick_json ]]; then
-            if [[ $q_retry == 1 ]]; then
-                QUALITY_ERROR="NEEDS-PM: quality produced no verdict (build/logs/$ID-quality.log)"
-                p_stage quality fail --ended now --edge no-verdict --diff-lines "$q_diff"
-            else
-                QUALITY_ERROR='NEEDS-PM: no quality route available'
-                p_stage quality fail --ended now --edge no-route --diff-lines "$q_diff"
-            fi
+            local q_cause=no-route
+            [[ $q_retry == 1 ]] && q_cause=no-verdict
+            chain_transition "$(printf '{"stage":"quality","event":"error","cause":%s,"id":%s}' "$(json_string "$q_cause")" "$(json_string "$ID")")"
+            QUALITY_ERROR=$TR_STATE
+            p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"
             return 1
         fi
         eval "$("$AGENT_KIT_PYTHON" - "$q_pick_json" "$PRIVATE/quality.argv.json" <<'PYPICKQ'
@@ -102,8 +100,9 @@ PYPICKQ
 )"
         if [[ $Q_ASK == 1 ]]; then
             if ! wait_for_ask_approval quality "$Q_TOOL" "$Q_MODEL" "$Q_ACCOUNT" "$Q_NAME" "$Q_NOTE"; then
-                QUALITY_ERROR='NEEDS-PM: route pick declined for quality'
-                p_stage quality fail --ended now --edge ask-declined --diff-lines "$q_diff"
+                chain_transition '{"stage":"quality","event":"error","cause":"ask-declined"}'
+                QUALITY_ERROR=$TR_STATE
+                p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"
                 return 1
             fi
         fi
@@ -113,11 +112,12 @@ PYPICKQ
         elif [[ -n $WORKSPACE_BASE ]]; then q_base_branch=$WORKSPACE_BASE
         else q_base_branch=$ENTRY_BASE; fi
         [[ -n $q_base_branch ]] || q_base_branch=$(resolve_base_branch)
-        q_checklist=$(mktemp "${TMPDIR:-/tmp}/agent-chain.qcheck.XXXXXX") || { QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'; p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"; return 1; }
+        q_checklist=$(mktemp "${TMPDIR:-/tmp}/agent-chain.qcheck.XXXXXX") || { chain_transition '{"stage":"quality","event":"error","cause":"checklist-error"}'; QUALITY_ERROR=$TR_STATE; p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"; return 1; }
         if ! "$AGENT_KIT_PYTHON" "$LIB/quality.py" checklist "$ROOT" > "$q_checklist" 2>>"$LOG"; then
             rm -f "$q_checklist"
-            QUALITY_ERROR='NEEDS-PM: cannot read quality checklist'
-            p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"
+            chain_transition '{"stage":"quality","event":"error","cause":"checklist-error"}'
+            QUALITY_ERROR=$TR_STATE
+            p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"
             return 1
         fi
         "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
@@ -131,8 +131,9 @@ with open(sys.argv[6], 'w', encoding='utf-8') as f:
 PYQCTX
         rm -f "$q_checklist"
         if ! render_and_save_prompt quality "$PRIVATE/quality.prompt" "$PRIVATE/quality.ctx.json"; then
-            QUALITY_ERROR="NEEDS-PM: $TPL_ERR"
-            p_stage quality fail --ended now --edge template-error --diff-lines "$q_diff"
+            chain_transition "$(printf '{"stage":"quality","event":"error","cause":"template-error","detail":%s}' "$(json_string "$TPL_ERR")")"
+            QUALITY_ERROR=$TR_STATE
+            p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"
             return 1
         fi
         if [[ -e $ROOT/$QUALITY_OUT || -L $ROOT/$QUALITY_OUT ]]; then
@@ -143,8 +144,9 @@ PYQCTX
         QUALITY_ARGS=("$AGENT_KIT_PYTHON" -c 'import json,os,sys; argv=json.load(open(sys.argv[1],encoding="utf-8"))+[open(sys.argv[2],encoding="utf-8").read()]; os.execvp(argv[0], argv)' "$PRIVATE/quality.argv.json" "$PRIVATE/quality.prompt")
         "${QUALITY_ARGS[@]}" >>"$LOG" 2>&1 || true
         if ! check_tree; then
-            QUALITY_ERROR='NEEDS-PM: quality reviewer changed the tree'
-            p_stage quality fail --ended now --edge tree-changed --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+            chain_transition '{"stage":"quality","event":"error","cause":"tree-changed"}'
+            QUALITY_ERROR=$TR_STATE
+            p_stage quality fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
             return 1
         fi
         q_no_verdict=0
@@ -156,19 +158,21 @@ PYQCTX
                 printf 'Quality route %s produced no verdict; retrying with next route\n' "$Q_NAME" >>"$LOG"
                 continue
             fi
-            QUALITY_ERROR="NEEDS-PM: quality produced no verdict (build/logs/$ID-quality.log)"
-            p_stage quality fail --ended now --edge no-verdict --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+            chain_transition "$(printf '{"stage":"quality","event":"error","cause":"no-verdict","id":%s}' "$(json_string "$ID")")"
+            QUALITY_ERROR=$TR_STATE
+            p_stage quality fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
             return 1
         fi
         if [[ -s $PRIVATE/quality-lines ]]; then cat "$PRIVATE/quality-lines" >> "$QUALITY_FINDINGS"; fi
         q_block_count=$(wc -l < "$QUALITY_BLOCK_FILE" | tr -d ' ')
-        if [[ $q_block_count -gt 0 || $q_verdict == FIX ]]; then
+        chain_transition "$(printf '{"stage":"quality","event":"result","verdict":%s,"block_count":%s}' "$(json_string "$q_verdict")" "$q_block_count")"
+        if [[ $TR_EDGE == quality-block ]]; then
             QUALITY_VERDICT=FIX
-            p_stage quality fail --ended now --edge quality-block --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+            p_stage quality fail --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
         else
             QUALITY_VERDICT=PASS
             record_stage_tree quality "$PRIVATE/verified.json" >/dev/null || true
-            p_stage quality pass --ended now --edge verdict-pass --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
+            p_stage quality pass --ended now --edge "$TR_EDGE" --tree "${CURRENT_TREE_HASH:-__NULL__}" --diff-lines "$q_diff"
         fi
         return 0
     done

@@ -233,4 +233,5 @@ unit test; do not start the slice's move inside an unrelated task.
 
 ## Refactor state
 
+- V7a-1a done: all chain stage transition decisions, edge names, READY variants, and NEEDS-PM reason texts moved from `lib/chain-*.sh` into the pure `agentkit/chain/transitions.py` module (`TRANSITION_ROWS`, `NEEDS_PM_REASONS`, `next_stage`) via `agentkit/cli/pipeline.py transition <event.json>`; `chain_flow_start` and `chain_flow_loop` shrank below the 120-line limit and bash modules branch only on returned `edge`, `next`, and `terminal`.
 - V8b done: all Python heredocs moved out of `bin/agent-run` (heredocs in `bin/agent-run` = 0) into `agentkit/supervisor/` (`bootstrap.py`, `launch.py`, `netcheck.py`) via `agentkit/cli/supervisor.py`, and the heredoc ratchet in `agentkit/tests/arch_guard.py` counts both `python3` and `AGENT_KIT_PYTHON` heredocs.

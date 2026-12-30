@@ -24,16 +24,18 @@ rebase_timing_done() {
 rebase_fail() { # $1 = reason
     REBASE_TIMING_NOTE=conflict
     rebase_undo
-    p_stage code fail --ended now --edge rebase-conflict
-    STATE="NEEDS-PM: rebase conflict: ${REBASE_FILES:-unknown} ($1; branch left as before the rebase)"
+    chain_transition "$(printf '{"stage":"rebase","event":"conflict","files":%s,"reason":%s}' "$(json_string "${REBASE_FILES:-unknown}")" "$(json_string "$1")")"
+    p_stage code fail --ended now --edge "$TR_EDGE"
+    STATE=$TR_STATE
     finish
 }
 
 rebase_block() { # $1 = reason; the base cannot be checked, so the chain must not report READY
     REBASE_TIMING_NOTE=blocked
     rebase_undo
-    p_stage code fail --ended now --edge rebase-blocked
-    STATE="NEEDS-PM: rebase blocked: $1"
+    chain_transition "$(printf '{"stage":"rebase","event":"blocked","reason":%s}' "$(json_string "$1")")"
+    p_stage code fail --ended now --edge "$TR_EDGE"
+    STATE=$TR_STATE
     finish
 }
 
@@ -140,7 +142,11 @@ CATCHUP_PENDING=0 CATCHUP_NOTE= CATCHUP_PATHS=()
 precode_catch_up() {
     local wd=${WORKTREE:-$ROOT} ref base f
     local -a unmerged=()
-    if merge_in_progress "$wd"; then STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
+    if merge_in_progress "$wd"; then
+        chain_transition "$(printf '{"stage":"rebase","event":"merge-in-progress","worktree":%s}' "$(json_string "$wd")")"
+        STATE=$TR_STATE
+        finish
+    fi
     chain_py rebase precode-merge "$CATCH_UP" "$BRIEF" || return 0
     rebase_probe; [[ $? -eq 0 ]] || return 0
     ref=$REBASE_REF; [[ $REBASE_BEHIND -gt 0 ]] || return 0
@@ -149,14 +155,14 @@ precode_catch_up() {
     if git -C "$wd" merge -q --no-edit -m "Merge origin/$base into $(git -C "$wd" branch --show-current)" "$ref" >>"$LOG" 2>&1; then
         REBASE_NOTE="merged: clean"; return 0
     fi
-    git -C "$wd" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || { STATE='NEEDS-PM: catch-up merge failed (see chain log)'; finish; }
+    git -C "$wd" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || { chain_transition '{"stage":"rebase","event":"catchup-failed"}'; STATE=$TR_STATE; finish; }
     while IFS= read -r -d '' f; do unmerged+=("$f"); done < <(git -C "$wd" diff --name-only --diff-filter=U -z)
     CATCHUP_PENDING=1 CATCHUP_PATHS=(${unmerged[@]+"${unmerged[@]}"})
     echo "Catch-up conflicts: ${unmerged[*]-}" >> "$LOG"
     CATCHUP_NOTE=$'\nCatch-up merge of '"$ref"$' is in progress in the worktree with conflicts in: '"${unmerged[*]-}"$'\nResolve every conflict marker keeping both sides'"'"' intent, then do the task; run no git merge/commit/add yourself, the chain commits the merge after Verify passes.\n'
     REBASE_NOTE="merged: resolved ${unmerged[*]-}"
     if [[ $AUTO_CODER != 1 ]]; then # explicit coder command: the prompt is its last argument
-        "$AGENT_KIT_PYTHON" -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { STATE='NEEDS-PM: cannot add the catch-up note to the coder prompt'; finish; }
+        "$AGENT_KIT_PYTHON" -c 'import json,sys; p=sys.argv[1]; a=json.load(open(p)); a[-1:]=[a[-1]+sys.argv[2]] if a else []; json.dump(a,open(p,"w"))' "$PRIVATE/coder.cmd.json" "$CATCHUP_NOTE" || { chain_transition '{"stage":"rebase","event":"catchup-note-failed"}'; STATE=$TR_STATE; finish; }
     fi
 }
 
@@ -166,9 +172,14 @@ commit_catchup_merge() { # after Verify passed
     while IFS= read -r -d '' f; do # files the merge left unmerged must be free of conflict markers
         if [[ -f $wd/$f ]] && chain_py rebase conflict-markers "$wd/$f" strict; then left+="${left:+,}$f"; fi
     done < <(printf '%s\0' ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"})
-    if [[ -n $left ]]; then p_stage code fail --ended now --edge rebase-conflict; STATE="NEEDS-PM: rebase conflict: $left (catch-up merge left in progress in $wd; resolve and commit it)"; finish; fi
+    if [[ -n $left ]]; then
+        chain_transition "$(printf '{"stage":"rebase","event":"catchup-conflict","files":%s,"worktree":%s}' "$(json_string "$left")" "$(json_string "$wd")")"
+        p_stage code fail --ended now --edge "$TR_EDGE"
+        STATE=$TR_STATE
+        finish
+    fi
     git -C "$wd" add -- ${CATCHUP_PATHS[@]+"${CATCHUP_PATHS[@]}"} >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify --no-edit >>"$LOG" 2>&1 \
-        || { STATE='NEEDS-PM: cannot commit the catch-up merge'; finish; }
+        || { chain_transition '{"stage":"rebase","event":"catchup-commit-failed"}'; STATE=$TR_STATE; finish; }
     CATCHUP_PENDING=0
 }
 
@@ -190,7 +201,12 @@ run_rebase_stage() {
     local -a unmerged=()
     REBASE_TIMING_START=$(timing_now) REBASE_TIMING_NOTE=
     if [[ $CATCHUP_PENDING == 1 ]]; then rebase_timing_done "catch-up merged" 1; return 0; fi
-    if merge_in_progress "$wd"; then REBASE_TIMING_NOTE=blocked; STATE="NEEDS-PM: merge in progress in $wd; commit or abort it"; finish; fi
+    if merge_in_progress "$wd"; then
+        REBASE_TIMING_NOTE=blocked
+        chain_transition "$(printf '{"stage":"rebase","event":"merge-in-progress","worktree":%s}' "$(json_string "$wd")")"
+        STATE=$TR_STATE
+        finish
+    fi
     if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; rebase_timing_done "off" 1; return 0; fi
     rebase_probe; rc=$?
     if [[ $rc -eq 2 ]]; then rebase_timing_done "skipped (workspace)" 1; return 0; fi
@@ -205,7 +221,7 @@ run_rebase_stage() {
     REBASE_OTHERS_TEXT=$(rebase_others_text "$wd" "$ref" $REBASE_OTHERS)
     REBASE_INDEX=$(git -C "$wd" write-tree 2>>"$LOG") || rebase_block 'cannot save the index'
     if [[ -n $(git -C "$wd" status --porcelain 2>/dev/null) ]]; then
-        if ! { git -C "$wd" add -A >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify -m "$REBASE_WIP_MSG" >>"$LOG" 2>&1; }; then
+        if ! { git -C "$wd" add -A >>"$LOG" 2>&1 && git -C "$wd" -c user.name=agent-chain -c user.email=agent-chain@localhost commit -q --no-verify -m "$REBASE_WIP_MESSAGE" >>"$LOG" 2>&1; }; then
             git -C "$wd" reset -q --mixed "$REBASE_ORIG" >/dev/null 2>&1; git -C "$wd" read-tree "$REBASE_INDEX" >/dev/null 2>&1
             REBASE_ORIG=; rebase_block 'cannot save the working tree'
         fi
@@ -234,7 +250,7 @@ run_rebase_stage() {
         git -C "$wd" merge-base --is-ancestor "$ref" HEAD 2>/dev/null || rebase_fail 'git rebase did not complete'
         REBASE_NOTE="resolved $REBASE_FILES"
     fi
-    if [[ $REBASE_NOTE != merged:* && $REBASE_WIP != "$REBASE_ORIG" && $(git -C "$wd" log -1 --format=%s) == "$REBASE_WIP_MSG" ]]; then
+    if [[ $REBASE_NOTE != merged:* && $REBASE_WIP != "$REBASE_ORIG" && $(git -C "$wd" log -1 --format=%s) == "$REBASE_WIP_MESSAGE" ]]; then
         git -C "$wd" reset -q --mixed HEAD~1 >>"$LOG" 2>&1 || rebase_fail 'cannot restore the working tree'
     fi
     echo "Rebase: $REBASE_NOTE" >> "$LOG"

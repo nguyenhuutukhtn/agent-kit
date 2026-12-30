@@ -59,13 +59,15 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
                 poll_question_state
                 if [[ $QS_UNANSWERED == 1 && $is_held == 0 ]]; then
                     is_held=1
-                    p_stage code held --edge question --question "$QS_QUESTION" --state held
+                    chain_transition '{"stage":"code","event":"question"}'
+                    p_stage code held --edge "$TR_EDGE" --question "$QS_QUESTION" --state held
                     "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
                 elif [[ $QS_UNANSWERED == 0 && $is_held == 1 ]]; then
                     is_held=0
                     pre_answer_mtime=$QS_ANSWER_MTIME
                     pre_inbox_lines=$QS_INBOX_LINES
-                    p_stage code running --edge resumed-answer --question __NULL__ --state running
+                    chain_transition '{"stage":"code","event":"resumed-answer"}'
+                    p_stage code running --edge "$TR_EDGE" --question __NULL__ --state running
                     "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
                 fi
             fi
@@ -86,12 +88,14 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
             wait_ask_mtime=$QS_ASK_MTIME
             answer_inbox=$pre_inbox_lines
             if [[ $QS_UNANSWERED == 1 && $is_held == 0 ]]; then
-                p_stage code held --edge question --question "$QS_QUESTION" --state held
+                chain_transition '{"stage":"code","event":"question"}'
+                p_stage code held --edge "$TR_EDGE" --question "$QS_QUESTION" --state held
                 "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" held "$QS_QUESTION" || true
             fi
             if (( question_resumes >= 1 )); then
-                p_stage code fail --ended now --edge open-question --question "$QS_QUESTION"
-                STATE='NEEDS-PM: worker ended with an open question'
+                chain_transition '{"stage":"code","event":"open-question"}'
+                p_stage code fail --ended now --edge "$TR_EDGE" --question "$QS_QUESTION"
+                STATE=$TR_STATE
                 finish
             fi
             if [[ $QS_UNANSWERED == 1 ]]; then
@@ -104,8 +108,9 @@ run_coder_with_held() { # $1 = cmd json path, $2 = phase name (coding|fix), $3 =
                         break
                     fi
                     if (( $(date +%s) - wait_started >= cap_seconds )); then
-                        p_stage code fail --ended now --edge open-question --question "$QS_QUESTION"
-                        STATE='NEEDS-PM: worker ended with an open question'
+                        chain_transition '{"stage":"code","event":"open-question"}'
+                        p_stage code fail --ended now --edge "$TR_EDGE" --question "$QS_QUESTION"
+                        STATE=$TR_STATE
                         finish
                     fi
                 done
@@ -132,7 +137,8 @@ with open(sys.argv[5], 'w', encoding='utf-8') as f:
     json.dump(resumed, f)
 PYRES
             question_resumes=$((question_resumes + 1))
-            p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --ended __NULL__ --inc-attempt --edge resumed-answer --question __NULL__ --state running
+            chain_transition '{"stage":"code","event":"resumed-answer"}'
+            p_stage code running --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --ended __NULL__ --inc-attempt --edge "$TR_EDGE" --question __NULL__ --state running
             "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" phase "$ID" "$phase_name" || true
             continue
         fi
@@ -141,6 +147,33 @@ PYRES
     # A worker killed by its wall-clock cap after editing still gets judged by Verify; an unchanged tree stays a failure.
     if [[ $CODER_EXIT -eq 124 ]] && cap_continue "$fp_before"; then CODER_EXIT=0; fi
     return "$CODER_EXIT"
+}
+
+# Finish a fix round's transition result: halt on terminal, else run the acceptance gate and pass code.
+# Globals: TR_TERMINAL, TR_EDGE, TR_STATE, STATE (read/write)
+# Arguments: None
+finish_fix_stage_result() {
+    if [[ $TR_TERMINAL == 1 ]]; then
+        p_stage code fail --ended now --edge "$TR_EDGE"
+        STATE=$TR_STATE
+        finish
+    fi
+    run_acceptance_gate
+    p_stage code pass --ended now --edge "$TR_EDGE"
+}
+
+# Run Verify after a fix round and enter the fork/join; halt when the tree copy fails.
+# Globals: PRIVATE, RUN_FORK_STAGE, RUN_JOIN_STAGE, TR_STATE, STATE (read/write)
+# Arguments: None
+finish_fix_verify() {
+    run_verify_stage verify-fix "$PRIVATE/postfix.json"
+    if ! cp "$PRIVATE/postfix.json" "$PRIVATE/verified.json"; then
+        chain_transition '{"stage":"join","event":"evaluate","join_tree_status":2}'
+        STATE=$TR_STATE
+        finish
+    fi
+    RUN_FORK_STAGE=1
+    RUN_JOIN_STAGE=1
 }
 
 
@@ -202,10 +235,10 @@ route_reason() {
 }
 
 prepare_fix_snapshot() {
-    FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-    FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-    rm -f "$FIX_INDEX" || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
-    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_INDEX" <<'PYFIX' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+    FIX_STAT=$(mktemp "${TMPDIR:-/tmp}/agent-chain.stat.XXXXXX") || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"snapshot"}'; STATE=$TR_STATE; finish; }
+    FIX_INDEX=$(mktemp "${TMPDIR:-/tmp}/agent-chain.index.XXXXXX") || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"snapshot"}'; STATE=$TR_STATE; finish; }
+    rm -f "$FIX_INDEX" || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"snapshot"}'; STATE=$TR_STATE; finish; }
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_INDEX" <<'PYFIX' || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"snapshot"}'; STATE=$TR_STATE; finish; }
 import json,os,subprocess,sys
 repos=json.load(open(sys.argv[1])); repos=repos or [{'worktree':sys.argv[2]}]
 for i,r in enumerate(repos):
@@ -219,7 +252,7 @@ PYFIX
 }
 
 finish_fix_snapshot() {
-    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_STAT" "$FIX_INDEX" <<'PYSTAT' || { STATE='NEEDS-PM: fix snapshot failed'; finish; }
+    "$AGENT_KIT_PYTHON" - "$PRIVATE/repos.json" "$WORKTREE" "$FIX_STAT" "$FIX_INDEX" <<'PYSTAT' || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"snapshot"}'; STATE=$TR_STATE; finish; }
 import json,os,subprocess,sys
 repos=json.load(open(sys.argv[1])); repos=repos or [{'worktree':sys.argv[2]}]
 with open(sys.argv[3],'w') as out:
@@ -231,7 +264,7 @@ PYSTAT
 }
 
 mark_entry_fix_started() {
-    "$AGENT_KIT_PYTHON" - "$ID" "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT" <<'PYFIXENTRY' || { STATE='NEEDS-PM: cannot save fix state'; finish; }
+    "$AGENT_KIT_PYTHON" - "$ID" "$FIX_ROUNDS" "$PREV_FINDINGS_COUNT" <<'PYFIXENTRY' || { chain_transition '{"stage":"fix","event":"prepare-error","kind":"save-state"}'; STATE=$TR_STATE; finish; }
 import json, os, sys, tempfile
 directory = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
 path = os.path.join(directory, sys.argv[1] + '.entry')
@@ -249,6 +282,8 @@ PYFIXENTRY
 }
 
 # Populate $FINDINGS using fix triage (in-scope SHOULD/NOTE or PM override) and record CUR_FINDINGS_COUNT.
+# Globals: VERDICT, QUALITY_MODE, QUALITY_VERDICT, QUALITY_BLOCK_FILE, QUALITY_FINDINGS, BRIEF, ROOT, ID, RLDIR, PRIVATE, WORKTREE, LIB, LOG, FIX_SCOPE, FINDINGS, STATE, AGENT_KIT_PYTHON (read/write)
+# Arguments: None
 pick_fix_findings() {
     local include_review=0 triage_counts picked_count block_count owns_json="[]"
     local -a quality_flags=()
@@ -260,25 +295,23 @@ pick_fix_findings() {
     if [[ -n ${BRIEF:-} && -f ${BRIEF:-} ]]; then
         owns_json=$("$AGENT_KIT_PYTHON" -c 'import json,sys; sys.path.insert(0,sys.argv[1]); from agentkit.brief.markdown import header_segment; from agentkit.brief.owns import owns_paths; text=open(sys.argv[2],encoding="utf-8",errors="replace").read(); print(json.dumps(owns_paths(header_segment(text,"Owns") or "")))' "$(dirname "$LIB")" "$BRIEF" 2>/dev/null) || owns_json="[]"
     fi
-    : > "$FINDINGS"
+    : >"$FINDINGS"
     if ! triage_counts=$(chain_py fix_triage pick "$ROOT" "$ID" "$RLDIR" "$PRIVATE/repos.json" "$WORKTREE" "$(resolve_base_branch)" "${FIX_SCOPE:-in-scope}" "$FINDINGS" --include-review "$include_review" --owns-json "$owns_json" "${quality_flags[@]+"${quality_flags[@]}"}" 2>>"$LOG"); then
-        p_stage join fail --ended now --edge route-error
-        STATE='NEEDS-PM: fix-pick triage failed'; finish
+        chain_transition '{"stage":"join","event":"triage-error"}'
+        p_stage join fail --ended now --edge "$TR_EDGE"
+        STATE=$TR_STATE
+        finish
     fi
     read -r picked_count block_count <<<"$triage_counts"
     CUR_FINDINGS_COUNT=${block_count:-0}
 }
 
 # Run escalated fix round 2 or 3 (round 3 escalates if a higher tier exists, else reuses round 2 coder).
+# Globals: FIX_ROUNDS, PREV_FINDINGS_COUNT, CUR_FINDINGS_COUNT, TEST_VERDICT, PRIVATE, AUTO_CODER, BRIEF_SIZE, ID, LIB, CUR_CODER_TOOL, CUR_CODER_MODEL, CUR_CODER_NAME, CUR_CODER_FAMILY, ACCOUNT, PROVIDER, FIX_MIN, LOG, ROOT, STATE, AGENT_KIT_PYTHON (read/write)
+# Arguments: None
 run_escalated_fix_round() {
     local next_round=$((FIX_ROUNDS + 1)) esc_stderr="$PRIVATE/esc.err" esc_json="" esc_rc=1
     local cmd_file="$PRIVATE/fix${next_round}.cmd.json"
-    if [[ $TEST_VERDICT != FAIL ]]; then
-        if (( PREV_FINDINGS_COUNT > 0 && CUR_FINDINGS_COUNT >= PREV_FINDINGS_COUNT )); then
-            STATE="NEEDS-PM: FIX findings did not decrease ($CUR_FINDINGS_COUNT vs $PREV_FINDINGS_COUNT)"
-            finish
-        fi
-    fi
     ESC_ASK=0 ESC_NOTE="" ESC_ACCOUNT="" ESC_FAMILY="" ESC_TOOL="" ESC_MODEL="" ESC_NAME=""
     if [[ $AUTO_CODER == 1 ]]; then
         esc_json=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" high "$ID" --escalate-tool "$CUR_CODER_TOOL" --escalate-model "$CUR_CODER_MODEL" --escalate-name "${CUR_CODER_NAME:-}" 2>"$esc_stderr"); esc_rc=$?
@@ -286,11 +319,16 @@ run_escalated_fix_round() {
         esc_json=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" escalate "$CUR_CODER_TOOL" "$CUR_CODER_MODEL" "$PROVIDER" "$FIX_MIN" "$ID" 2>"$esc_stderr"); esc_rc=$?
     fi
     if [[ $esc_rc -eq 0 && -n $esc_json ]]; then
-        eval "$(chain_py fix_triage escalation-vars "$esc_json")" || { STATE='NEEDS-PM: invalid escalation pick'; finish; }
+        if ! eval "$(chain_py fix_triage escalation-vars "$esc_json")"; then
+            chain_transition '{"stage":"fix","event":"escalation-error","cause":"invalid-pick"}'
+            STATE=$TR_STATE
+            finish
+        fi
         if [[ $ESC_ASK == 1 ]]; then
             if ! wait_for_ask_approval code "$ESC_TOOL" "$ESC_MODEL" "$ESC_ACCOUNT" "$ESC_NAME" "$ESC_NOTE"; then
-                p_stage code fail --ended now --edge ask-declined
-                STATE='NEEDS-PM: route pick declined for code'
+                chain_transition '{"stage":"fix","event":"ask-declined"}'
+                p_stage code fail --ended now --edge "$TR_EDGE"
+                STATE=$TR_STATE
                 finish
             fi
         fi
@@ -299,21 +337,39 @@ run_escalated_fix_round() {
         CUR_CODER_NAME=$ESC_NAME
         [[ -z $ESC_ACCOUNT ]] || ACCOUNT=$ESC_ACCOUNT
         [[ -z $ESC_FAMILY ]] || CUR_CODER_FAMILY=$ESC_FAMILY
-        echo "Escalating round $next_round coder to $ESC_NAME ($ESC_TOOL/$ESC_MODEL)" >> "$LOG"
-        chain_py fix_triage build-fix-command "$esc_json" "$PRIVATE/fix.prompt" "$cmd_file" --save-base "$PRIVATE/esc.argv.json" || { STATE='NEEDS-PM: cannot build escalated fix command'; finish; }
+        echo "Escalating round $next_round coder to $ESC_NAME ($ESC_TOOL/$ESC_MODEL)" >>"$LOG"
+        if ! chain_py fix_triage build-fix-command "$esc_json" "$PRIVATE/fix.prompt" "$cmd_file" --save-base "$PRIVATE/esc.argv.json"; then
+            chain_transition '{"stage":"fix","event":"escalation-error","cause":"build-escalated"}'
+            STATE=$TR_STATE
+            finish
+        fi
     elif (( next_round <= 2 )); then
-        STATE='NEEDS-PM: no higher coder available for round 2'
+        chain_transition '{"stage":"fix","event":"no-higher-coder"}'
+        STATE=$TR_STATE
         finish
     else
-        echo "Continuing round $next_round with current coder ($CUR_CODER_TOOL/$CUR_CODER_MODEL)" >> "$LOG"
+        echo "Continuing round $next_round with current coder ($CUR_CODER_TOOL/$CUR_CODER_MODEL)" >>"$LOG"
         if [[ -f $PRIVATE/esc.argv.json ]]; then
-            chain_py fix_triage build-fix-command "$PRIVATE/esc.argv.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+            if ! chain_py fix_triage build-fix-command "$PRIVATE/esc.argv.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv; then
+                chain_transition '{"stage":"fix","event":"escalation-error","cause":"build-round-3"}'
+                STATE=$TR_STATE
+                finish
+            fi
         elif [[ -f $PRIVATE/coder.base.json ]]; then
-            chain_py fix_triage build-fix-command "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+            if ! chain_py fix_triage build-fix-command "$PRIVATE/coder.base.json" "$PRIVATE/fix.prompt" "$cmd_file" --from-argv; then
+                chain_transition '{"stage":"fix","event":"escalation-error","cause":"build-round-3"}'
+                STATE=$TR_STATE
+                finish
+            fi
         elif [[ -f $PRIVATE/coder.cmd.json ]]; then
-            chain_py fix_triage build-fix-command "$PRIVATE/coder.cmd.json" "$PRIVATE/fix.prompt" "$cmd_file" --resume "$ROOT" "$ID" || { STATE='NEEDS-PM: cannot build round 3 fix command'; finish; }
+            if ! chain_py fix_triage build-fix-command "$PRIVATE/coder.cmd.json" "$PRIVATE/fix.prompt" "$cmd_file" --resume "$ROOT" "$ID"; then
+                chain_transition '{"stage":"fix","event":"escalation-error","cause":"build-round-3"}'
+                STATE=$TR_STATE
+                finish
+            fi
         else
-            STATE="NEEDS-PM: no coder available for round $next_round"
+            chain_transition "$(printf '{"stage":"fix","event":"escalation-error","cause":"no-coder","round":%s}' "$next_round")"
+            STATE=$TR_STATE
             finish
         fi
     fi
@@ -323,16 +379,9 @@ run_escalated_fix_round() {
     mark_entry_fix_started
     if [[ $TEST_VERDICT == FAIL ]]; then FORCE_RETEST=1; fi
     run_coder_with_held "$cmd_file" fix "fix-round-${next_round}-escalated" 0
-    if [[ $CODER_EXIT -ne 0 ]]; then
-        p_stage code fail --ended now --edge "fix-round-${next_round}-failed"
-        STATE="NEEDS-PM: escalated coder exit $CODER_EXIT"; finish
-    fi
-    run_acceptance_gate
-    p_stage code pass --ended now --edge "fix-round-${next_round}-escalated"
+    chain_transition "$(printf '{"stage":"fix","event":"result","round":%s,"exit_code":%s,"test_verdict":%s}' "$next_round" "$CODER_EXIT" "$(json_string "$TEST_VERDICT")")"
+    finish_fix_stage_result
     finish_fix_snapshot
     VERIFY_EDGE="fix-round-${next_round}"
-    run_verify_stage verify-fix "$PRIVATE/postfix.json"
-    cp "$PRIVATE/postfix.json" "$PRIVATE/verified.json" || { STATE='NEEDS-PM: cannot read tree'; finish; }
-    RUN_FORK_STAGE=1
-    RUN_JOIN_STAGE=1
+    finish_fix_verify
 }
