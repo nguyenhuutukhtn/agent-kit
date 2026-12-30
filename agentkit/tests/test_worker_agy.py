@@ -419,6 +419,61 @@ class RunFlow(Case):
         self.assertEqual(self.h.launch("agy", "ID2", "--auto-resume", "0", "p"), 2)
         self.assertEqual(self.h.err.getvalue(), "agent-agy: bad jail\n")
 
+    def test_go_flag_jailed_and_default_account(self) -> None:
+        tool_bin = os.path.join(self.h.tmp, "gobin")
+        os.makedirs(tool_bin, exist_ok=True)
+        go_path = os.path.join(tool_bin, "go")
+        write_text(go_path, "#!/bin/sh\n")
+        os.chmod(go_path, 0o755)
+        self.h.env["PATH"] = tool_bin + os.pathsep + self.h.env.get("PATH", "")
+        self.h.runner.on(("agent-kit", "config", "sandbox.mise_dir"), out=".\n")
+        self.h.runner.on(("bash",), out="")
+
+        def go_hook(argv: list[str], env: dict[str, str]) -> ProcessResult:
+            if argv[1:] == ["env", "GOMODCACHE"]:
+                return ProcessResult(0, b"/host/go/pkg/mod\n")
+            if argv[1:] == ["env", "GOPRIVATE"]:
+                return ProcessResult(0, b"private.invalid/*\n")
+            if argv[1:] == ["env", "GONOSUMDB"]:
+                return ProcessResult(0, b"\n")
+            return ProcessResult(0)
+
+        self.h.runner.on(("go",), hook=go_hook)
+        self.run_log(RESULT + "\n")
+
+        # Default (unjailed) account with --go: go on allow-list + host cache + GOPROXY=off.
+        self.assertEqual(self.h.launch("agy", "ID-DEF", "--go", "--auto-resume", "0", "p"), 0)
+        default_argv = self.launches()[-1]
+        self.assertEqual(default_argv[default_argv.index("--flags") + 1], "go")
+        settings = json.loads(default_argv[default_argv.index("--settings") + 1])
+        self.assertIn("command(go)", settings["permissions"]["allow"])
+        env_slice = default_argv[default_argv.index("--") + 1 : default_argv.index("agy")]
+        self.assertIn("GOMODCACHE=/host/go/pkg/mod", env_slice)
+        self.assertIn("GOPROXY=off", env_slice)
+        self.assertIn("GOFLAGS=-mod=mod", env_slice)
+        self.assertIn("-u", env_slice)
+        self.assertEqual(env_slice[env_slice.index("GOPRIVATE") - 1], "-u")
+        prompt = default_argv[default_argv.index("-p") + 1]
+        self.assertIn("For Go, work offline:", prompt)
+        self.assertIn('agent-ask ID-DEF "warm go <dir relative to ROOT>"', prompt)
+
+        # Jailed extra account with --go: exact jailed Go env, no host GIT_CONFIG_GLOBAL.
+        self.h.env["AGENT_KIT_JAIL"] = "auto"
+        self.h.env["AGENT_AGY_ACCOUNTS_DIR"] = os.path.join(self.h.tmp, "accounts")
+        token(self.h, "acc1")
+        self.assertEqual(self.h.launch("agy", "ID-JAIL", "--account", "acc1", "--go", "--auto-resume", "0", "p"), 0)
+        jailed_argv = self.launches()[-1]
+        self.assertIn("--jail", jailed_argv)
+        self.assertIn("--dangerously-skip-permissions", jailed_argv)
+        jailed_slice = jailed_argv[jailed_argv.index("--") + 1 : jailed_argv.index("agy")]
+        self.assertIn("GOMODCACHE=/tmp/agent-kit-cache/go-mod", jailed_slice)
+        self.assertIn("GOPROXY=file:///tmp/agent-kit-cache/go-mod/cache/download", jailed_slice)
+        self.assertIn("GONOSUMDB=private.invalid/*", jailed_slice)
+        self.assertIn("GONOPROXY=", jailed_slice)
+        self.assertIn("GOFLAGS=-mod=mod", jailed_slice)
+        self.assertEqual(jailed_slice[jailed_slice.index("GOPRIVATE") - 1], "-u")
+        self.assertFalse(any(item.startswith("GIT_CONFIG_GLOBAL=") for item in jailed_slice))
+
     def test_claude_gate_and_model_check(self) -> None:
         quota_row = b"Claude and GPT models\tWeekly Limit Remaining\t15%\tz\n"
         self.h.runner.on(

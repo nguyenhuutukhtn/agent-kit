@@ -33,6 +33,26 @@ def record_text(record: dict[str, Any], key: str) -> str:
     return ""
 
 
+def carry_policy_flags(record: dict[str, Any], root: str, options: Any) -> None:
+    """Carry unset pnpm, go, and preset flags from a same-checkout run record.
+
+    Args:
+        record: Loaded run registry dictionary.
+        root: Resolved repository or workspace root.
+        options: Mutable parsed AgyArgs instance.
+    """
+    cwd = record.get("cwd")
+    if cwd and (not isinstance(cwd, str) or os.path.realpath(cwd) != os.path.realpath(root)):
+        return
+    if not options.pnpm_set:
+        options.pnpm = record.get("pnpm") is True
+    if not options.go_set:
+        options.go = "go" in str(record.get("flags") or "").split(",")
+    if not options.preset_set:
+        preset = record.get("preset")
+        options.preset = preset if isinstance(preset, str) and preset == "worktree" else ""
+
+
 def load_record(store: StateStore | None, path: str, run_id: str) -> tuple[dict[str, Any], bool]:
     if store is not None:
         try:

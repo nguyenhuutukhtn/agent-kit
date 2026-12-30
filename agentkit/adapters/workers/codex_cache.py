@@ -15,6 +15,7 @@ from agentkit.adapters.workers.codex_state import (
     seed_gradle,
 )
 from agentkit.ports.worker import CAPTURE, DEVNULL, ProcessResult
+from agentkit.shared import go_env
 
 
 class CacheHost(Protocol):
@@ -34,6 +35,15 @@ def _escape(value: str) -> str:
 
 def _setting(name: str, value: str) -> list[str]:
     return ["-c", f'shell_environment_policy.set.{name}="{_escape(value)}"']
+
+
+def shell_env_policy_args() -> list[str]:
+    """Return Codex -c arguments excluding credential-shaped variables from the worker shell.
+
+    Returns:
+        Two-element Codex config override list for ``shell_environment_policy.exclude``.
+    """
+    return go_env.codex_shell_env_exclude()
 
 
 def gradle_args(host: CacheHost, sandbox: str) -> list[str]:
@@ -152,15 +162,21 @@ def _pnpm_store(host: CacheHost, pnpm_bin: str, major: str) -> str:
 
 
 def _tool_args(host: CacheHost, flags: dict[str, bool], modcache: str, store: str, path_value: str) -> list[str]:
+    """Build Codex shell_environment_policy.set overrides for active cache flags."""
     root = host.root or ""
     args = _setting("PATH", path_value)
     if flags["go"]:
-        args += _setting("GOMODCACHE", modcache)
-        args += ["-c", 'shell_environment_policy.set.GOPROXY="off"']
-        args += ["-c", 'shell_environment_policy.set.GOFLAGS="-mod=mod"']
-        args += ["-c", 'shell_environment_policy.set.GOSUMDB="off"']
-        args += ["-c", 'shell_environment_policy.set.GOTOOLCHAIN="local"']
-        args += _setting("GOCACHE", os.path.join(root, "build", "go-cache"))
+        go_spec = go_env.build_go_env(
+            modcache,
+            "off",
+            go_env.GoEnvOptions(
+                gocache=os.path.join(root, "build", "go-cache"),
+                gosumdb="off",
+                gotoolchain="local",
+            ),
+        )
+        for key, value in go_spec.set_vars.items():
+            args += _setting(key, value)
     if flags["pnpm"]:
         args += _setting("npm_config_store_dir", store)
         args += ["-c", 'shell_environment_policy.set.npm_config_offline="true"']

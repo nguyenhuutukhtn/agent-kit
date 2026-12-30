@@ -358,9 +358,9 @@ PY
             [[ -z "$warm_node" ]] || warm_env+=(PATH="$(dirname "$warm_node"):$PATH")
         fi
     else
-        warm_args=(mod download); warm_env=(GOFLAGS=-mod=readonly GOPRIVATE="${GOPRIVATE:-git.company-a.example}")
+        agentkit_module "$KIT_ROOT" agentkit.shared.go_env warm "$warm_target" "$warm_path"; exit $?
     fi
-    if [[ -n "$warm_tmp" ]]; then warm_run_dir=$warm_tmp; else warm_run_dir=$warm_target; fi
+    warm_run_dir=$warm_tmp
     cd "$warm_run_dir" || exit 1
     if [[ "$warm_tool" == flutter ]]; then
         printf 'running in %s: %s --version\n' "$warm_run_dir" "$FLUTTER_SDK_COPY/bin/flutter"

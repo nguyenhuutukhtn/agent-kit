@@ -18,7 +18,16 @@ import tempfile
 from collections.abc import Callable
 from typing import Any, cast
 
-from agentkit.adapters.workers import agy_args, agy_mcp, agy_prompt, agy_quota, agy_record, agy_state, base
+from agentkit.adapters.workers import (
+    agy_accounts,
+    agy_args,
+    agy_mcp,
+    agy_prompt,
+    agy_quota,
+    agy_record,
+    agy_state,
+    base,
+)
 from agentkit.adapters.workers.agy_accounts import AccountConfig, Accounts, ProcRunner, resolve_account_min
 from agentkit.adapters.workers.agy_args import USAGE, AgyArgs
 from agentkit.adapters.workers.agy_commands import CommandConfig, Commands
@@ -213,14 +222,12 @@ class AgyProvider(TypedWorker):
             raise Exit(3)
 
     def _apply_policies(self, o: AgyArgs) -> None:
+        """Apply preset, Go/pnpm, brief verify, config allow-list, and resume policies."""
         self._resume_allow(o)
         if o.preset and o.preset != "worktree":
             self.err(f"agent-agy: invalid preset: {o.preset}")
             raise Exit(2)
-        if o.preset == "worktree":
-            o.extra_allow.extend(agy_prompt.PRESET_ALLOW)
-        if o.pnpm:
-            o.extra_allow.extend(agy_prompt.PNPM_ALLOW)
+        o.extra_allow.extend(agy_prompt.policy_allows(preset=o.preset, go=o.go, pnpm=o.pnpm))
         briefs = self._config_value("pm.briefs_dir")
         self.task_brief = os.path.isfile(briefs + "/" + o.id + ".md")
         if self.task_brief:
@@ -245,17 +252,8 @@ class AgyProvider(TypedWorker):
         if not o.resume:
             return
         record, present = self._record_dict(o.id)
-        cwd = record.get("cwd")
-        valid = present and (
-            not cwd or (isinstance(cwd, str) and os.path.realpath(cwd) == os.path.realpath(self.root or ""))
-        )
-        if not valid:
-            return
-        if not o.pnpm_set:
-            o.pnpm = record.get("pnpm") is True
-        if not o.preset_set:
-            preset = record.get("preset")
-            o.preset = preset if isinstance(preset, str) and preset == "worktree" else ""
+        if present:
+            agy_record.carry_policy_flags(record, self.root or "", o)
 
     def _resume_record(self, o: AgyArgs) -> None:
         record, present = self._record_dict(o.id)
@@ -382,8 +380,8 @@ class AgyProvider(TypedWorker):
             if agy_prompt.unsafe(value):
                 self.err("agent-agy: unsafe --allow value")
                 raise Exit(2)
-        if o.user_allow_set or o.pnpm or self.cfg_allow:
-            self.err("agent-agy: edit-only ignores --allow, agy.allow, and --pnpm")
+        if o.user_allow_set or o.pnpm or o.go or self.cfg_allow:
+            self.err("agent-agy: edit-only ignores --allow, agy.allow, --go, and --pnpm")
 
     def _install_signals(self) -> None:
         def on_term(_signum: int, _frame: object) -> None:
@@ -445,12 +443,13 @@ class AgyProvider(TypedWorker):
             self.settings_ready = True
 
     def _build_agy_args(self, o: AgyArgs, ls: agy_state.LoopState) -> list[str]:
+        """Build the agy CLI arguments for one attempt."""
         prompt = ls.current_prompt
         if not ls.current_conversation:
             addendum = self._registry_addendum(o)
             if addendum:
                 prompt += "\n\n" + addendum
-        footer_text = "" if o.edit_only else agy_prompt.footer(o.id, self.task_brief)
+        footer_text = "" if o.edit_only else agy_prompt.footer(o.id, self.task_brief, go=o.go)
         preamble = agy_prompt.PREAMBLE_EDIT if o.edit_only else agy_prompt.PREAMBLE_NORMAL
         args = ["-p", preamble + "\n\n" + prompt + footer_text, "--model", o.model]
         if o.edit_only:
@@ -477,6 +476,7 @@ class AgyProvider(TypedWorker):
         return args
 
     def _build_agent_run_args(self, o: AgyArgs, ls: agy_state.LoopState, agy_list: list[str]) -> list[str]:
+        """Build the agent-run supervisor arguments wrapping the agy worker command."""
         args = [o.id]
         if ls.is_resume:
             args.append("--append")
@@ -485,9 +485,14 @@ class AgyProvider(TypedWorker):
         args.extend(["--minutes", str(ls.current_min), "--model", o.model, "--launcher", LABEL])
         if o.effort:
             args.extend(["--effort", o.effort])
+        if o.go:
+            args.extend(["--flags", "go"])
         if self.jail_active:
             args.append("--jail")
-        args.extend(["--", *self.accounts.worker_command(self.account, o.edit_only, o.id), *agy_list])
+        launch = agy_accounts.WorkerLaunch(
+            account=self.account, root=self.root or "", options=o, jailed=self.jail_active
+        )
+        args.extend(["--", *self.accounts.worker_command_for(launch), *agy_list])
         return args
 
     def _agent_run_env(self, o: AgyArgs) -> dict[str, str]:
@@ -766,30 +771,23 @@ class AgyProvider(TypedWorker):
         agy_record.update_extras(self._run_path(o.id), self.account, bool(o.edit_only), bool(o.pnpm), o.preset)
 
     def _cleanup(self, final_code: int) -> None:
+        """Record final verdict, append ledger usage, and remove the private temp dir."""
         if not self.cleanup_armed:
             return
         with contextlib.suppress(OSError, ValueError, TypeError):
-            agy_record.set_verdict(
-                self._run_path(self.run_id),
-                agy_record.Verdict(
-                    self._context.pid,
-                    final_code,
-                    self.markers.blocked,
-                    self.markers.interrupted,
-                    self.resumes_used,
-                    self.minutes_initial,
-                ),
+            verdict = agy_record.Verdict(
+                self._context.pid,
+                final_code,
+                self.markers.blocked,
+                self.markers.interrupted,
+                self.resumes_used,
+                self.minutes_initial,
             )
+            agy_record.set_verdict(self._run_path(self.run_id), verdict)
         if self.write_ledger and os.path.isfile(self.lib("ledger.py")):
             line = self.usage_line or "usage: unavailable (no usage line)"
             with contextlib.suppress(OSError):
-                self._py(
-                    "ledger.py",
-                    "append",
-                    os.path.join(self.root or "", "build/logs"),
-                    self.run_id,
-                    line,
-                    self._run_path(self.run_id),
-                )
+                log_dir = os.path.join(self.root or "", "build/logs")
+                self._py("ledger.py", "append", log_dir, self.run_id, line, self._run_path(self.run_id))
         if self.private_dir:
             shutil.rmtree(self.private_dir, ignore_errors=True)

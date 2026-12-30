@@ -171,6 +171,16 @@ class CacheFlags(Case):
         self.assertNotIn("full network access", prompt)
         self.assertNotIn("sandbox_workspace_write.network_access=true", joined)
 
+    def test_shell_environment_policy_excludes_credentials(self) -> None:
+        self.assertEqual(self.h.launch("codex", "ID1", "p"), 0)
+        argv = self.launches()[0]
+        joined = " ".join(argv)
+        expected = (
+            'shell_environment_policy.exclude=["*TOKEN*","*SECRET*","*PASSWORD*","*_KEY",'
+            '"SSH_AUTH_SOCK","SSH_ASKPASS","GIT_ASKPASS","GH_*","GITLAB_*"]'
+        )
+        self.assertIn(expected, joined)
+
     def test_pnpm_major_version_store_and_npm_ordering(self) -> None:
         self.cache_harness(self.h)
 

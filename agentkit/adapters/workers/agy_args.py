@@ -11,7 +11,7 @@ from agentkit.adapters.workers.base import Exit
 USAGE = (
     "usage: agent-agy <ID> [--account NAME|auto] [--account-min N] [--model M] [--effort E] [--minutes N] "
     '[--role R] [--resume last|<conversation-id>] [--auto-resume N] [--allow "<words>"] [--allow-claude] '
-    '[--min-quota N] [--preset worktree] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota '
+    '[--min-quota N] [--preset worktree] [--go] [--pnpm] [--edit-only] "<prompt>" | agent-agy --quota '
     "[--account NAME|all] | agent-agy --models [--account NAME] | agent-agy --account-add NAME"
 )
 DEFAULT_MODEL = "gemini-4-hydrogen-high"
@@ -59,6 +59,8 @@ class AgyArgs:
     account_min_set: bool = False
     allow_claude: bool = False
     edit_only: bool = False
+    go: bool = False
+    go_set: bool = False
     pnpm: bool = False
     pnpm_set: bool = False
     preset: str = ""
@@ -86,7 +88,12 @@ def parse_args(args: list[str], err: Callable[[str], None]) -> AgyArgs:
     return o
 
 
-BOOL_FLAGS = {"--allow-claude": "allow_claude", "--edit-only": "edit_only", "--pnpm": "pnpm"}
+BOOL_FLAGS = {
+    "--allow-claude": ("allow_claude", None),
+    "--edit-only": ("edit_only", None),
+    "--go": ("go", "go_set"),
+    "--pnpm": ("pnpm", "pnpm_set"),
+}
 VALUE_FLAGS = {
     "--model": ("model", "model_set"),
     "--effort": ("effort", "effort_set"),
@@ -103,9 +110,10 @@ def _parse_flag(o: AgyArgs, rest: list[str], err: Callable[[str], None]) -> list
     """Consume one flag from rest into o and return the remaining arguments."""
     flag = rest[0]
     if flag in BOOL_FLAGS:
-        setattr(o, BOOL_FLAGS[flag], True)
-        if flag == "--pnpm":
-            o.pnpm_set = True
+        field_name, set_name = BOOL_FLAGS[flag]
+        setattr(o, field_name, True)
+        if set_name is not None:
+            setattr(o, set_name, True)
         return rest[1:]
     if flag in ("--account", "--account-min"):
         value = rest[1] if len(rest) >= 2 else ""
