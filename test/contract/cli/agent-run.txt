@@ -22,6 +22,10 @@ $ agent-run (repo) no command
 exit 2
 no command given
 
+$ agent-run (repo) missing option value
+exit 2
+usage: agent-run <ID> [--append] [--jail] [--role coding|review|qc|research] [--minutes N] [--model M] [--effort E] [--sandbox S] [--flags F] [--provider P] [--launcher L] [--brief FILE] -- <command...>
+
 $ agent-run (repo) exit passthrough
 exit 3
 EXIT3: pid <PID>, cap 20m, log <HOME>/agent-run-repo/build/logs/EXIT3.log
@@ -33,3 +37,11 @@ exit 124
 CAP: pid <PID>, cap 1m, log <HOME>/agent-run-repo/build/logs/CAP.log
 CAP: KILLED — wall-clock cap 1m reached
 run.json pid==worker: True, runner==agent-run: True, worker_ppid==runner: True, pid!=runner: True, status: killed: wall-clock cap 1m reached
+
+$ agent-run (repo) live resume 75
+exit 75
+agent-run: LIVE is still running (pid <PID>)
+
+$ agent-run (repo) SIGTERM 143
+exit 143
+TERM: pid <PID>, cap 20m, log <HOME>/agent-run-repo/build/logs/TERM.log
