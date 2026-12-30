@@ -80,8 +80,8 @@ class ScanOptions:
 
 
 @dataclass(frozen=True)
-class _ScanContext:
-    """Compiled rules and allowlists shared across scan checks."""
+class ScanContext:
+    """Compiled rules and allowlists shared across public-sync and guard checks."""
 
     config: SyncConfig
     patterns: tuple[CompiledPattern, ...]
@@ -92,6 +92,43 @@ class _ScanContext:
     public_name_regex: re.Pattern[str] | None
     public_email: str
     allowed_identities: frozenset[tuple[str, str]]
+    allowed_text_emails: frozenset[str] = frozenset()
+
+
+def build_scan_context(config: SyncConfig, allow_identity_emails_in_text: bool = False) -> ScanContext:
+    """Compile patterns and allowlists into a shared ``ScanContext``.
+
+    Args:
+        config: Loaded ``SyncConfig``.
+        allow_identity_emails_in_text: When True (guard mode), emails belonging to
+            ``config.identity.commit_identities()`` are permitted in text surfaces.
+
+    Returns:
+        Compiled ``ScanContext`` for whole-repo or guard scanning.
+
+    Raises:
+        ConfigError: If the compiled private pattern list is empty.
+    """
+    patterns = compile_private_patterns(config)
+    public_name = config.identity.name if config.identity else ""
+    allowed_identities: frozenset[tuple[str, str]] = (
+        frozenset(config.identity.commit_identities()) if config.identity else frozenset()
+    )
+    allowed_text_emails: frozenset[str] = (
+        frozenset(email.lower() for _, email in allowed_identities) if allow_identity_emails_in_text else frozenset()
+    )
+    return ScanContext(
+        config=config,
+        patterns=patterns,
+        allowed_home_names=frozenset(name.lower() for name in config.allowed_home_names),
+        allowed_email_domains=frozenset(domain.lower() for domain in config.allowed_email_domains),
+        allowed_gitleaks=frozenset(config.allowed_gitleaks_secrets),
+        public_name=public_name,
+        public_name_regex=_compile_public_name_regex(public_name),
+        public_email=config.identity.email if config.identity else "",
+        allowed_identities=allowed_identities,
+        allowed_text_emails=allowed_text_emails,
+    )
 
 
 def _run_git_text(repo_dir: Path, arguments: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -108,6 +145,32 @@ def _sha256_file(path: Path) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_gitleaks_binary(
+    candidate: Path,
+    expected_sha256: str = GITLEAKS_SHA256,
+    missing_hint: str = "(set AGENT_KIT_GITLEAKS or place it at build/public-sync/gitleaks)",
+) -> Path:
+    """Verify that ``candidate`` is an executable gitleaks binary matching ``expected_sha256``.
+
+    Args:
+        candidate: Filesystem path to the gitleaks binary.
+        expected_sha256: Expected lowercase 64-character hex SHA-256 digest.
+        missing_hint: Guidance appended when the binary is absent or not executable.
+
+    Returns:
+        The verified ``candidate`` path.
+
+    Raises:
+        ScanError: If ``candidate`` is missing, not executable, or fails the SHA-256 check.
+    """
+    if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        raise ScanError(f"gitleaks v8.24.3 binary missing or not executable: {candidate} {missing_hint}")
+    actual_hash = _sha256_file(candidate)
+    if actual_hash != expected_sha256.lower():
+        raise ScanError(f"gitleaks sha256 mismatch for {candidate}: got {actual_hash}, expected {expected_sha256}")
+    return candidate
 
 
 def find_and_verify_gitleaks(explicit_path: Path | None = None, repo_root: Path | None = None) -> Path:
@@ -127,15 +190,7 @@ def find_and_verify_gitleaks(explicit_path: Path | None = None, repo_root: Path 
         ScanError: If gitleaks is missing, not executable, or has a mismatched SHA-256.
     """
     candidate = _resolve_gitleaks_candidate(explicit_path, repo_root)
-    if not candidate.is_file() or not os.access(candidate, os.X_OK):
-        raise ScanError(
-            f"gitleaks v8.24.3 binary missing or not executable: {candidate} "
-            "(set AGENT_KIT_GITLEAKS or place it at build/public-sync/gitleaks)"
-        )
-    actual_hash = _sha256_file(candidate)
-    if actual_hash != GITLEAKS_SHA256:
-        raise ScanError(f"gitleaks sha256 mismatch for {candidate}: got {actual_hash}, expected {GITLEAKS_SHA256}")
-    return candidate
+    return verify_gitleaks_binary(candidate)
 
 
 def _resolve_gitleaks_candidate(explicit_path: Path | None, repo_root: Path | None) -> Path:
@@ -297,11 +352,15 @@ def _scan_noreply_and_generic(
     text: str,
     location: str,
     path: str,
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> None:
     """Check text or path against disallowed noreply email and generic home/email patterns."""
-    if context.public_email and context.public_email.lower() in text.lower():
+    if (
+        context.public_email
+        and context.public_email.lower() not in context.allowed_text_emails
+        and context.public_email.lower() in text.lower()
+    ):
         findings.append(
             Finding(kind="noreply-email-leak", location=location, path=path, masked=mask_value(context.public_email))
         )
@@ -312,7 +371,7 @@ def _scan_text_patterns(
     text: str,
     location: str,
     path: str,
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> None:
     """Scan text against private patterns, disallowed noreply email, and generic patterns."""
@@ -326,11 +385,31 @@ def _scan_text_patterns(
     _scan_noreply_and_generic(text, location, path, context, findings)
 
 
+def scan_text_lines(
+    text: str,
+    location: str,
+    path: str,
+    context: ScanContext,
+    findings: list[Finding],
+) -> None:
+    """Scan text line by line using the shared matcher, recording ``path:line`` per finding.
+
+    Args:
+        text: Text content to scan.
+        location: Surface or commit short hash label.
+        path: File path or surface name prefixed before ``:<line>``.
+        context: Shared ``ScanContext`` with compiled patterns and allowlists.
+        findings: Mutable list where findings are appended.
+    """
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        _scan_text_patterns(line, location, f"{path}:{line_number}", context, findings)
+
+
 def _scan_generic_patterns(
     text: str,
     location: str,
     path: str,
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> None:
     """Flag unallowlisted ``/home/<name>``, ``/Users/<name>``, and email addresses."""
@@ -344,6 +423,8 @@ def _scan_generic_patterns(
         break
     for match in _EMAIL_REGEX.finditer(text):
         full_email = match.group(1)
+        if full_email.lower() in context.allowed_text_emails:
+            continue
         domain = match.group(2).lower()
         if domain in context.allowed_email_domains:
             continue
@@ -351,13 +432,22 @@ def _scan_generic_patterns(
         break
 
 
-def _scan_commit_object(
+def scan_commit_object(
     commit_hash: str,
     payload: bytes,
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
+    line_numbered: bool = False,
 ) -> None:
-    """Validate commit author/committer headers and scan message body including trailers."""
+    """Validate commit author/committer headers and scan message body including trailers.
+
+    Args:
+        commit_hash: Full 40-character commit SHA.
+        payload: Raw commit object bytes from ``git cat-file``.
+        context: Shared ``ScanContext`` with compiled patterns and allowlists.
+        findings: Mutable list where findings are appended.
+        line_numbered: When True, emit ``<commit message>:<line>`` per matching line.
+    """
     decoded = payload.decode(TEXT_ENCODING, errors=DECODE_ERRORS)
     header_block, _, body = decoded.partition("\n\n")
     short_hash = commit_hash[:12]
@@ -367,13 +457,16 @@ def _scan_commit_object(
             continue
         role, person_name, person_email = header_match.group(1), header_match.group(2), header_match.group(3)
         _check_commit_identity((short_hash, role), (person_name, person_email), context, findings)
-    _scan_text_patterns(body, short_hash, "<commit message>", context, findings)
+    if line_numbered:
+        scan_text_lines(body, short_hash, "<commit message>", context, findings)
+    else:
+        _scan_text_patterns(body, short_hash, "<commit message>", context, findings)
 
 
 def _check_commit_identity(
     target: tuple[str, str],
     person: tuple[str, str],
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> None:
     """Check one commit author or committer identity against allowlists or patterns."""
@@ -397,7 +490,7 @@ def _check_commit_identity(
 def _scan_tree_entries(
     tree_hash: str,
     payload: bytes,
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> None:
     """Parse raw git tree entries so even unreachable tree objects cannot hide leaked filenames."""
@@ -427,7 +520,7 @@ def _scan_single_object(
     header: tuple[str, str],
     payload: bytes,
     blob_locations: dict[str, tuple[str, str]],
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> tuple[int, int]:
     """Dispatch one git object to its type-specific scanner; returns (commits, blobs) delta."""
@@ -437,7 +530,7 @@ def _scan_single_object(
         _scan_text_patterns(payload.decode(TEXT_ENCODING, errors=DECODE_ERRORS), location, path, context, findings)
         return 0, 1
     if object_type == "commit":
-        _scan_commit_object(object_hash, payload, context, findings)
+        scan_commit_object(object_hash, payload, context, findings)
         return 1, 0
     if object_type == "tree":
         _scan_tree_entries(object_hash, payload, context, findings)
@@ -452,7 +545,7 @@ def _scan_all_objects(
     repo_dir: Path,
     reachable: set[str],
     blob_locations: dict[str, tuple[str, str]],
-    context: _ScanContext,
+    context: ScanContext,
     findings: list[Finding],
 ) -> tuple[int, int, int]:
     """Stream every object in the git object store, including unreachable and binary objects."""
@@ -508,29 +601,49 @@ def _scan_all_objects(
     return objects_scanned, commits_scanned, blobs_scanned
 
 
-def _scan_paths(all_paths: list[tuple[str, str]], context: _ScanContext, findings: list[Finding]) -> None:
+def scan_single_path(commit_location: str, path: str, context: ScanContext, findings: list[Finding]) -> None:
+    """Check one repository path against dropped paths, private patterns, and generic checks.
+
+    Args:
+        commit_location: Surface or commit short hash label.
+        path: Repo-relative file path to inspect.
+        context: Shared ``ScanContext`` with compiled patterns and allowlists.
+        findings: Mutable list where findings are appended.
+    """
+    if _matches_dropped_path(path, context.config.dropped_paths):
+        findings.append(Finding(kind="dropped-path", location=commit_location, path=path, masked=mask_value(path)))
+    sanitized = _mask_public_name(path, context.public_name_regex)
+    for compiled in context.patterns:
+        match = compiled.regex.search(sanitized)
+        if match:
+            findings.append(
+                Finding(kind="path-pattern", location=commit_location, path=path, masked=mask_value(match.group(0)))
+            )
+            break
+    _scan_noreply_and_generic(f"/{path.lstrip('/')}", commit_location, path, context, findings)
+
+
+def _scan_paths(all_paths: list[tuple[str, str]], context: ScanContext, findings: list[Finding]) -> None:
     """Verify no historical path matches a dropped path, private pattern, noreply email, or generic pattern."""
-    dropped_paths = context.config.dropped_paths
     for commit_location, path in all_paths:
-        if _matches_dropped_path(path, dropped_paths):
-            findings.append(Finding(kind="dropped-path", location=commit_location, path=path, masked=mask_value(path)))
-        sanitized = _mask_public_name(path, context.public_name_regex)
-        for compiled in context.patterns:
-            match = compiled.regex.search(sanitized)
-            if match:
-                findings.append(
-                    Finding(kind="path-pattern", location=commit_location, path=path, masked=mask_value(match.group(0)))
-                )
-                break
-        _scan_noreply_and_generic(f"/{path.lstrip('/')}", commit_location, path, context, findings)
+        scan_single_path(commit_location, path, context, findings)
 
 
-def _parse_gitleaks_report(
+def parse_gitleaks_report(
     report_path: Path,
     allowed_secrets: frozenset[str],
     findings: list[Finding],
 ) -> None:
-    """Parse gitleaks JSON output and append any finding outside the exact secret allowlist."""
+    """Parse gitleaks JSON output and append any finding outside the exact secret allowlist.
+
+    Args:
+        report_path: Path to the JSON report emitted by gitleaks.
+        allowed_secrets: Exact secret strings allowed to pass without a finding.
+        findings: Mutable list where findings are appended.
+
+    Raises:
+        ScanError: If ``report_path`` contains invalid JSON.
+    """
     if not report_path.is_file():
         return
     raw_text = report_path.read_text(encoding=TEXT_ENCODING).strip()
@@ -594,7 +707,7 @@ def _run_gitleaks(
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
             raise ScanError(f"gitleaks failed (exit {result.returncode}): {detail}")
-        _parse_gitleaks_report(report_path, allowed_secrets, findings)
+        parse_gitleaks_report(report_path, allowed_secrets, findings)
 
 
 def scan_public_repo(
@@ -621,20 +734,8 @@ def scan_public_repo(
     resolved_repo = repo_dir.resolve()
     if not (resolved_repo / ".git").exists():
         raise ScanError(f"not a git repository: {resolved_repo}")
-    patterns = compile_private_patterns(config)
+    context = build_scan_context(config)
     gitleaks_bin = find_and_verify_gitleaks(explicit_path=opts.gitleaks_path, repo_root=opts.source_root)
-    public_name = config.identity.name if config.identity else ""
-    context = _ScanContext(
-        config=config,
-        patterns=patterns,
-        allowed_home_names=frozenset(name.lower() for name in config.allowed_home_names),
-        allowed_email_domains=frozenset(domain.lower() for domain in config.allowed_email_domains),
-        allowed_gitleaks=frozenset(config.allowed_gitleaks_secrets),
-        public_name=public_name,
-        public_name_regex=_compile_public_name_regex(public_name),
-        public_email=config.identity.email if config.identity else "",
-        allowed_identities=frozenset(config.identity.commit_identities()) if config.identity else frozenset(),
-    )
 
     findings: list[Finding] = []
     _check_refs_and_hygiene(resolved_repo, opts.branch, findings, allow_clone_refs=opts.allow_clone_refs)

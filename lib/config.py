@@ -79,10 +79,9 @@ KEYS = {
     "quality.duplicate_lines": ("int", 8, 1, None, "expected positive integer"),
     "quality.literal_count": ("int", 5, 1, None, "expected positive integer"),
     "quality.exclude_paths": ("array", [
-        "build/*", "docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jsonl",
-        "docs/HISTORY.md", "docs/tasks/*", "docs/reports/*", "test/fixtures/*",
-        "**/fixtures/*", "**/__snapshots__/*", "**/package-lock.json",
-        "**/pnpm-lock.yaml", "**/yarn.lock", "*.min.js", "*.min.css", "*.snap", "*.lock",
+        "build/*", "docs/STATUS.md", "docs/token_log.md", "docs/scorecard.jsonl", "docs/HISTORY.md",
+        "docs/tasks/*", "docs/reports/*", "test/fixtures/*", "**/fixtures/*", "**/__snapshots__/*",
+        "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock", "*.min.js", "*.min.css", "*.snap", "*.lock",
     ]),
     "quality.checklist": ("str", ""),
     "caps.token_hard": ("bool", False),
@@ -100,6 +99,7 @@ KEYS = {
     "tracker.retest_transition": ("str", ""),
     "tracker.deploy_check": ("str", ""),
     "tracker.deploy_env": ("str", ""),
+    "public.guard": ("bool", False),
 }
 DEFAULTS = {key: spec[1][:] if isinstance(spec[1], list) else spec[1] for key, spec in KEYS.items()}
 # Cache-flag modes of agent-codex (--go, --pnpm, --npm, --flutter, --gradle); sandbox.loopback_modes names a subset.

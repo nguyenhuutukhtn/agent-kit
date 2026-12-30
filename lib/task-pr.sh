@@ -1,7 +1,7 @@
 # Task pr functions.
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python.sh"
 workspace_pr_task() {
-    local body_file pr_state title_text title url i
+    local body_file pr_state title url i
     local push_output participant_count=0
     local pr_repos=() pr_worktrees=() pr_states=() pr_urls=() body_files=()
     trap 'rm -f ${body_files[@]+"${body_files[@]}"}' EXIT
@@ -10,29 +10,33 @@ workspace_pr_task() {
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2
     brief=$(cat "$brief_path")
     load_forge || return $?
-    # Nothing may be pushed until every repository passes the shared preflight.
+    # Nothing may be queried on the forge or pushed until every repo passes local preflight and public-guard.
     for ((i=0; i<${#ws_repos[@]}; i++)); do
         workspace_worktree_matches "${ws_repo_abss[i]}" "${ws_worktrees[i]}" "$ws_branch" || { echo "missing worktree for ${ws_repos[i]}: ${ws_worktrees[i]}" >&2; return 1; }
         check_tracked_clean "${ws_worktrees[i]}" all || { echo "refusing: working tree is dirty: ${ws_repos[i]}" >&2; return 1; }
-        pr_state=$(cd "${ws_worktrees[i]}" && forge_pr_state "$ws_branch" || true)
-        [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: MR for ${ws_repos[i]} is $pr_state" >&2; return 1; }
-        pr_states+=("$pr_state")
     done
     workspace_select_participants || return $?
     pr_repos=("${ws_participant_repos[@]}"); pr_worktrees=("${ws_participant_worktrees[@]}")
     participant_count=${#pr_repos[@]}
 
-    heading=${brief%%$'\n'*}; title_text=${heading#* — }; [[ $title_text != "$heading" ]] || title_text=${heading#* - }
-    title="$id — $title_text"
+    title=$(pr_build_title)
     for ((i=0; i<participant_count; i++)); do
         body_file=$(mktemp)
         body_files+=("$body_file")
         workspace_body_write "$body_file" no "${pr_repos[i]}" "${pr_worktrees[i]}"
+        (cd "${pr_worktrees[i]}" && pr_guard_check "$title" "$body_file") || return $?
+    done
+    for ((i=0; i<${#ws_repos[@]}; i++)); do
+        pr_state=$(cd "${ws_worktrees[i]}" && forge_pr_state "$ws_branch" || true)
+        [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: MR for ${ws_repos[i]} is $pr_state" >&2; return 1; }
+        pr_states+=("$pr_state")
+    done
+    for ((i=0; i<participant_count; i++)); do
         if ! push_output=$(git -C "${pr_worktrees[i]}" push --quiet -u origin "$ws_branch" 2>&1); then printf '%s\n' "$push_output" >&2; return 1; fi
         if (cd "${pr_worktrees[i]}" && forge_pr_url "$ws_branch" >/dev/null 2>&1); then
-            url=$(cd "${pr_worktrees[i]}" && forge_pr_edit "$ws_branch" "$title" "$body_file")
+            url=$(cd "${pr_worktrees[i]}" && _FORGE_PR_GUARDED="${body_files[i]}:$title" forge_pr_edit "$ws_branch" "$title" "${body_files[i]}")
         else
-            url=$(cd "${pr_worktrees[i]}" && forge_pr_create "$ws_base" "$ws_branch" "$title" "$body_file")
+            url=$(cd "${pr_worktrees[i]}" && _FORGE_PR_GUARDED="${body_files[i]}:$title" forge_pr_create "$ws_base" "$ws_branch" "$title" "${body_files[i]}")
         fi
         pr_urls+=("$url")
     done
@@ -85,6 +89,26 @@ pr_check_behind() { # $1 branch $2 base $3 id $4 catch_up
     return 0
 }
 
+# Build the PR title string from the brief heading and task ID.
+# Globals: id (read), brief (read)
+# Outputs: PR title on stdout
+pr_build_title() {
+    local heading title_text
+    heading=${brief%%$'\n'*}
+    title_text=${heading#* — }
+    [[ $title_text != "$heading" ]] || title_text=${heading#* - }
+    printf '%s — %s' "$id" "$title_text"
+}
+
+# Run public-guard on the composed GitHub PR title and body before any forge call or push.
+# Arguments: $1 PR title, $2 body file path
+pr_guard_check() {
+    if declare -F forge_github_guard_text >/dev/null 2>&1; then
+        forge_github_guard_text "$_FORGE_PR_SURFACE" "$2" "$1" || return $?
+    fi
+}
+
+# Create or update the single-repo PR (running public-guard before forge calls on GitHub).
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
@@ -130,8 +154,6 @@ pr_task() {
     fi
 
     load_forge || return $?
-    pr_state=$(forge_pr_state "$branch" || true)
-    [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
 
     # Snapshot already-dirty paths before building the body or removing the brief,
     # so a brief with uncommitted edits is not removed.
@@ -204,6 +226,11 @@ pr_task() {
             "$report_arg" "$chain_arg" "$attribution" >"$body_file"
     fi
     forge_body_cap body "$body_file"
+    title=$(pr_build_title)
+    pr_guard_check "$title" "$body_file" || exit $?
+    _FORGE_PR_GUARDED="$body_file:$title"
+    pr_state=$(forge_pr_state "$branch" || true)
+    [[ $pr_state != MERGED && $pr_state != CLOSED ]] || { echo "refusing: PR for $branch is $pr_state" >&2; exit 1; }
     # Keep the historical, inspectable PR body in build/logs when it is safe;
     # the private file remains the forge input if a worker planted a link.
     "$AGENT_KIT_PYTHON" "$safe_file" --root "$root" write "$id.pr.md" <"$body_file" >/dev/null 2>&1 || true
@@ -222,9 +249,6 @@ pr_task() {
 
     if ! push_output=$(git push --quiet -u origin "$branch" 2>&1); then printf '%s\n' "$push_output" >&2; exit 1; fi
 
-    heading=${brief%%$'\n'*}
-    title_text=${heading#* — }; [[ $title_text != "$heading" ]] || title_text=${heading#* - }
-    title="$id — $title_text"
     if forge_pr_url "$branch" >/dev/null 2>&1; then
         url=$(forge_pr_edit "$branch" "$title" "$body_file")
     else

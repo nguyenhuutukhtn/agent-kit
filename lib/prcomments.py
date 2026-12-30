@@ -12,6 +12,81 @@ import time
 import safefile
 
 
+class _GuardBlockedError(Exception):
+    """Raised when public-guard rejects or errors on an outward GitHub reply."""
+
+    def __init__(self, exit_code):
+        super().__init__(exit_code)
+        self.exit_code = exit_code
+
+
+def _resolve_agent_kit_bin():
+    """Locate the sibling ``bin/agent-kit`` executable or fall back to PATH."""
+    sibling = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'agent-kit')
+    return sibling if os.path.isfile(sibling) and os.access(sibling, os.X_OK) else 'agent-kit'
+
+
+def _public_guard_enabled(repo_root):
+    """Return True when ``public.guard`` is enabled for ``repo_root``; raise on config error."""
+    agent_kit = _resolve_agent_kit_bin()
+    result = subprocess.run([agent_kit, 'config', 'public.guard'], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        if result.stderr:
+            sys.stderr.buffer.write(result.stderr)
+            sys.stderr.buffer.flush()
+        raise _GuardBlockedError(result.returncode)
+    return result.stdout.decode('utf-8', 'replace').strip() == 'true'
+
+
+_GUARD_REPLY_CMD = ('public-guard', 'check', '--text', '-', '--surface', 'pr-comment-reply')
+_GIT_BIN = 'git'
+
+
+def guard_github_reply(body, repo_root, guard_enabled=None):
+    """Check one GitHub PR comment reply body through ``agent-kit public-guard`` when opted in.
+
+    Args:
+        body: Final comment reply text destined for GitHub.
+        repo_root: Repository root where ``public.guard`` is resolved.
+        guard_enabled: Optional pre-queried ``public.guard`` boolean to skip redundant config calls.
+
+    Raises:
+        _GuardBlockedError: If public-guard blocks the reply or fails due to missing config/gitleaks.
+    """
+    enabled = _public_guard_enabled(repo_root) if guard_enabled is None else guard_enabled
+    if not enabled:
+        return
+    agent_kit = _resolve_agent_kit_bin()
+    result = subprocess.run(
+        [agent_kit, *_GUARD_REPLY_CMD],
+        cwd=repo_root,
+        input=body.encode('utf-8'),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.stderr:
+        sys.stderr.buffer.write(result.stderr)
+        sys.stderr.buffer.flush()
+    if result.returncode:
+        raise _GuardBlockedError(result.returncode)
+
+
+def _precheck_github_guard(command, run_id, repo_root):
+    """Guard the composed GitHub reply before the first ``gh`` call; return ``(enabled, checked_body)``."""
+    if command not in ('fix', 'done'):
+        return False, None
+    enabled = _public_guard_enabled(repo_root)
+    if not enabled:
+        return False, None
+    if command == 'fix':
+        body = '[agent-kit] routed to worker run %s; PM reviews and pushes' % run_id
+    else:
+        head = checked(_GIT_BIN, 'rev-parse', 'HEAD').decode().strip()
+        body = '[agent-kit] fixed in ' + head[:12]
+    guard_github_reply(body, repo_root, guard_enabled=True)
+    return True, body
+
+
 def call(*args, data=None):
     try:
         return subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -49,7 +124,21 @@ def write(directory, name, data):
     safefile.atomic_write(directory, name, io.BytesIO(data).read)
 
 
+def _load_ledger(directory, ledger_name):
+    """Load and validate the per-task comments ledger from ``directory``."""
+    try:
+        fd = safefile.open_file(directory, ledger_name, os.O_RDONLY)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, 'r', encoding='utf-8') as handle:
+        ledger = json.load(handle)
+    if not isinstance(ledger, dict) or any(not isinstance(v, dict) or v.get('state') not in ('routed', 'done') for v in ledger.values()):
+        raise ValueError('invalid ledger')
+    return ledger
+
+
 def main():
+    """Run the ``prcomments`` CLI for listing, routing, or marking PR comments done."""
     p = argparse.ArgumentParser()
     p.add_argument('command', nargs='?', choices=['list', 'fix', 'done'], default='list')
     p.add_argument('--forge', required=True, choices=['github', 'gitlab'])
@@ -66,18 +155,12 @@ def main():
     if os.path.basename(logs) != 'logs' or os.path.basename(os.path.dirname(logs)) != 'build':
         p.error('logs directory must be build/logs')
     run = a.run or a.id
-    directory = safefile.logs_fd(os.path.dirname(os.path.dirname(logs)))
+    repo_root = os.path.dirname(os.path.dirname(logs))
+    directory = safefile.logs_fd(repo_root)
     ledger_name = a.id + '.comments.json'
     try:
-        try:
-            fd = safefile.open_file(directory, ledger_name, os.O_RDONLY)
-        except FileNotFoundError:
-            ledger = {}
-        else:
-            with os.fdopen(fd, 'r', encoding='utf-8') as handle:
-                ledger = json.load(handle)
-            if not isinstance(ledger, dict) or any(not isinstance(v, dict) or v.get('state') not in ('routed', 'done') for v in ledger.values()):
-                raise ValueError('invalid ledger')
+        ledger = _load_ledger(directory, ledger_name)
+        guard_enabled, guarded_body = _precheck_github_guard(a.command, run, repo_root) if a.forge == 'github' else (False, None)
         if a.forge == 'github':
             login = checked('gh', 'api', 'user', '--jq', '.login').decode().strip()
             number = checked('gh', 'pr', 'view', a.branch, '--json', 'number', '--jq', '.number').decode().strip()
@@ -128,7 +211,8 @@ def main():
             x['status'] = (ledger[x['key']]['state'] if x['key'] in ledger else 'outdated' if x['outdated'] else 'fix' if fix else 'pm')
             counts[x['status']] += 1
         summary = 'comments %s: %s' % (a.id, ' '.join('%s=%s' % (k, v) for k, v in counts.items()))
-        def reply(x, body):
+        def _reply(x, body):
+            if a.forge == 'github' and guard_enabled and body != guarded_body: guard_github_reply(body, repo_root, guard_enabled=True)
             url = (endpoint + '/' + x['thread'] + '/replies' if a.forge == 'github' else endpoint + '/' + x['thread'] + '/notes')
             result = call('gh' if a.forge == 'github' else 'glab', 'api', '--method', 'POST', url, '--input', '-', data=json.dumps({'body': body}).encode())
             if result.returncode:
@@ -161,7 +245,7 @@ def main():
                 return 4
             for x in selected: ledger[x['key']] = dict(state='routed', routed_at=now, sha='')
             save()
-            for x in selected: reply(x, '[agent-kit] routed to worker run %s; PM reviews and pushes' % run)
+            for x in selected: _reply(x, '[agent-kit] routed to worker run %s; PM reviews and pushes' % run)
             print('routed %s to %s' % (len(selected), run))
         else:
             selected = [x for x in items if ledger.get(x['key'], {}).get('state') == 'routed']
@@ -173,12 +257,14 @@ def main():
                 print('refusing: HEAD not pushed'); return 5
             count = 0
             for x in selected:
-                if reply(x, '[agent-kit] fixed in ' + head[:12]):
+                if _reply(x, '[agent-kit] fixed in ' + head[:12]):
                     ledger[x['key']]['state'] = 'done'
                     ledger[x['key']]['sha'] = head
                     save(); count += 1
             print('done %s at %s' % (count, head[:12]))
         return 0
+    except _GuardBlockedError as exc:
+        return exc.exit_code
     finally:
         os.close(directory)
 
