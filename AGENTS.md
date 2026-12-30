@@ -15,8 +15,8 @@ A PM session (pm-core loaded) follows pm-core; of these notes only the test, bas
 - A new `test/*.sh` suite needs a line exactly `export AGENT_KIT_JAIL=off` (enforced by `test/jail-wrappers.sh`).
 - Do not use `timeout` (absent on macOS); use the existing patterns in `bin/agent-run` and `test/run.sh`.
 - Never edit `~/.claude`, `~/.codex`, `~/.deepcode`, or other files outside this repo.
-- Leave changes uncommitted and write the brief's report at task end. Do not edit `docs/STATUS.md` or
-  `docs/token_log.md`: the PM runs `agent-task close <ID>`, which records usage and prints the STATUS line.
+- Leave changes uncommitted and write the brief's report at task end. Do not edit PM state (STATUS, token_log,
+  scorecard): the PM runs `agent-task close <ID>`, which records usage and prints the STATUS line.
 
 <!-- agent-kit -->
 ## Worker callback channel (agent-kit)

@@ -32,8 +32,8 @@
 - Run independent tasks in parallel, but at most 2 test-heavy chains per host at once until a queued test gate exists
   (user 2026-12-25); overlapping `Owns` or a dependency serializes tasks. Review at dependency/contract checkpoints and
   wave end.
-- Each task gets one review plus at most the repo's `chain.max_fix_rounds` fix rounds; after that the PM triages: only BLOCK findings (wrong
-  behaviour, security, contract, brief Output unmet) get another round, the rest are deferred (user 2026-12-25).
+- A review with a BLOCK gets a fix round that also fixes its SHOULD and NOTE findings; a review without a BLOCK
+  passes and its SHOULD/NOTE go to follow-ups for later. Long runs that end bug-free are fine (user 2026-12-30).
 - S/M low-risk tasks use the quick lane: one Sonnet session (ask first) implements and self-tests, then one review; the full chain
   is for high-risk tasks (user 2026-12-25).
 - Main flow for every agent-kit repo (user 2026-12-21): the PM spends tokens on clarifying input with the user and on

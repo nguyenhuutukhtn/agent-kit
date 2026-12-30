@@ -23,10 +23,12 @@
 
 # Size before drafting
 
-- Before writing a brief, estimate it from the spec: split for parallel disjoint Owns, a contract the user must check
-  first, or the 150 min time cap, and not by size alone. Check the `agent-brief lint` thresholds: more than 8 numbered
-  Do items or more than 10 Owns paths (paths under `docs/`, test paths and locale paths are not counted). If any applies, split first (contract/port task,
-  then UI task) and draft each part; do not draft an oversized brief and split after lint warns.
+- Before writing a brief, estimate it from the spec. Split only for (a) parallel disjoint Owns that save wall time,
+  (b) a contract the user must check first, or (c) the 150 min time cap; never by size or path count alone. One
+  coherent flow stays one task: a larger task plus 1-2 fix rounds finishes sooner than several full chains, each with
+  its own review, tester, rebase and dependency wait, and workers re-reading the same context (user 2026-12-30).
+  `agent-brief lint` warns `split before launch` above 8 Do items or 10 code Owns paths; treat it as a hint, note in
+  the brief header why the task stays whole, and launch.
 - `agent-brief lint` also warns when `Size: S` owns more than 4 files or `Size: M` more than 10 (same
   exclusions: `docs/`, tests, locale); it prints one count line per brief, merged with the split warning: raise the size to M or split.
 - Haiku brief review: before launching an M/L or high-risk brief, run a Haiku subagent (no approval needed) with the brief
