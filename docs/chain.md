@@ -112,6 +112,7 @@ non-usage line, and a verdict word outside the stage's set counts as none.
   ends `NEEDS-PM: no reviewer: quota (<routes tried>)`), `nostart` for a non-zero launcher exit with no output
   file, no new session id and only stderr (redacted `build/logs/<ID>-<stage>.launch.log`, named in the state and
   attempt row, never resumed; the tester follows the same rule), and `cap` for a started run hitting its limit.
+  At review start the previous `build/logs/<ID>-review.log` is rotated (existing helper) and `review_log_offset` reads the rotated state, so a run that produced no review cannot serve an older file's verdict.
 - Round 2 on review `FIX` after a review-`FIX` round 1 (when `chain.max_fix_rounds = 2`) runs only if:
   1. findings are precise with no `DESIGN:` finding,
   2. the finding count is strictly fewer than round 1, and
@@ -150,7 +151,8 @@ chain. The measured changed-line count is recorded as `diff_lines` on the `quali
 
 ### Tier 2 (`quality`)
 
-Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an Impact section (plain `Impact:`, bold `**Impact:**` / `**Impact**:`, or markdown heading `## Impact`); otherwise the verdict is `MISSING` and the chain ends in `NEEDS-PM`.
+Tier 2 passes only when the reviewer output ends with a `VERDICT: PASS|FIX` line and has an Impact section (plain `Impact:`, bold `**Impact:**` / `**Impact**:`, or markdown heading `## Impact`).
+A `MISSING` verdict (or no output) retries the next `review` route once, still `--not-family <coder-family>`, then ends in `NEEDS-PM: quality produced no verdict (build/logs/<ID>-quality.log)`; it never passes silently.
 
 When `quality.enabled = true` and `review` ran, the changed-line count (projected from the measured diff) selects the
 stage:
