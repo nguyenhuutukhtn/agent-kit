@@ -120,7 +120,7 @@ PYPICKQ
             p_stage quality fail --ended now --edge "$TR_EDGE" --diff-lines "$q_diff"
             return 1
         fi
-        "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
+        "$AGENT_KIT_PYTHON" - "${ID}" "$BRIEF_PROMPT" "$q_base_branch" "$WORKTREE" "$q_checklist" "$PRIVATE/quality.ctx.json" <<'PYQCTX'
 import json, sys
 with open(sys.argv[5], encoding='utf-8') as f:
     checklist = f.read()

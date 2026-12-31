@@ -264,7 +264,7 @@ workspace_body_write() {
         } >"$body_file"
     else
         printf '%s\n' "$brief" >"$brief_tmp"
-        brief_display=$brief_path
+        brief_display="$id (${brief_path##*/})"
         if [[ $(inside_repo "$brief_path") == yes ]]; then brief_display=${brief_path#"$root"/}; fi
         report_arg=""
         report=$(ls -t "$root/build/logs/$id.out" "$root/build/logs/$id"-fix*.out 2>/dev/null | head -1 || true)

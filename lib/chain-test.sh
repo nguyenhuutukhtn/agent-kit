@@ -46,7 +46,7 @@ PYPICKTEST
     fi
     t_base=$(resolve_base_branch)
     acc_text=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" acceptance-text "$BRIEF" 2>/dev/null) || acc_text=""
-    "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
+    "$AGENT_KIT_PYTHON" - "$ID" "$BRIEF_PROMPT" "$t_base" "$WORKTREE" "$acc_text" "$PRIVATE/test.ctx.json" <<'PYTESTCTX'
 import json, sys
 ctx = {'id': sys.argv[1], 'brief': sys.argv[2], 'base': sys.argv[3], 'worktree': sys.argv[4], 'acceptance': sys.argv[5]}
 with open(sys.argv[6], 'w', encoding='utf-8') as f:

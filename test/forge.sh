@@ -1027,6 +1027,39 @@ short_fail_ok() {
 result "short PR body skips failing check, attribution none, symlink report omitted" short_fail_ok
 }
 
+# Check the short PR body for a brief outside the repo.
+part_short_pr_hub_body() {
+RS3=$(new_repo short-hub)
+HUB3="$T/hub3/tasks"; mkdir -p "$HUB3"
+cat >"$RS3/.agent-kit.toml" <<TOML
+[pm]
+pm_dir = "$T/hub3"
+briefs_dir = "$HUB3"
+attribution = "none"
+TOML
+(cd "$RS3" && git add .agent-kit.toml && git commit -qm config && git push -q)
+cat >"$HUB3/SH3.md" <<'MD'
+# SH3 — Hub brief short body
+
+## Goal
+Short body names a hub brief without a path.
+MD
+(cd "$RS3" && agent-task start SH3 >/dev/null 2>"$T/sh3-start.err")
+printf 'changed3\n' >>"$RS3/file.txt"
+git -C "$RS3" commit -qam work3
+: >"$GH_BODY_LOG"; unset GH_STATE GH_URL
+(cd "$RS3" && agent-task pr SH3 >"$T/sh3-pr.out" 2>"$T/sh3-pr.err"); sh3_pr=$?
+# Check that the short body names the hub brief by task ID and file name only, with no path.
+short_hub_ok() {
+    local body="$RS3/build/logs/SH3.pr.md"
+    [[ $sh3_pr == 0 && -f $body ]] &&
+    grep -Fq 'Brief: SH3 (SH3.md) · logs: build/logs/SH3.*' "$body" &&
+    ! grep -Fq "$T/hub3" "$body" &&
+    ! grep -Eq '/[^ ]*/SH3\.md' "$body"
+}
+result "short PR body names a hub brief by task ID and file name only" short_hub_ok
+}
+
 # Part 6d: short PR body trimming on update and forge_pr_body helpers.
 part_short_pr_update_and_forge_body() {
 # Short body trims long worker text to <= 200 chars, omits none risks, and still skips check on update.
@@ -1088,6 +1121,7 @@ group_pr_and_install() {
     part_pr_lifecycle
     part_symlinks_and_unignored
     part_short_pr_body
+    part_short_pr_hub_body
     part_short_pr_update_and_forge_body
 }
 

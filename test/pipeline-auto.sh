@@ -108,7 +108,8 @@ auto1_wait_rc=$?
 python3 - "$AGENT_RUNS_DIR/chains/AUTO1.pipeline.json" "$T/brief-m.md" "$T/repo/build/logs" <<'PY' && auto1_ok=1 || auto1_ok=0
 import json, os, re, sys
 p = json.load(open(sys.argv[1]))
-brief, logs = sys.argv[2], sys.argv[3]
+brief, logs = os.path.join(sys.argv[3], 'AUTO1.brief.md'), sys.argv[3]
+outside_brief = sys.argv[2]
 assert p['state'] == 'READY', p
 s = {x['name']: x for x in p['stages']}
 for name in ('code', 'verify', 'test', 'review', 'join', 'check'):
@@ -121,6 +122,7 @@ for stage in ('code', 'test', 'review'):
     assert os.path.isfile(path), path
     txt = open(path, encoding='utf-8').read()
     assert brief in txt, (stage, txt)
+    assert outside_brief not in txt, (stage, txt)
     assert not re.search(r'\{\{[^}]+\}\}', txt), (stage, txt)
 PY
 ok "brief-alone --detach auto-route runs code/verify/test/review/check -> READY with saved prompts and recorded picks" "$([[ $auto1_det_rc -eq 0 && $auto1_wait_rc -eq 0 && $auto1_ok -eq 1 ]] && echo 1 || echo 0)"

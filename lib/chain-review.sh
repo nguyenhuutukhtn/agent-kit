@@ -219,7 +219,7 @@ fi
 if [[ $MULTI == True ]]; then REVIEW_SOURCE="$REVIEW_SOURCE"$'\n''Findings use paths relative to the workspace root: wt/<repo>@<branch>/path:line.'; fi
 # Pass the impact prompt via file path (sys.argv[10]) rather than raw text to avoid ARG_MAX
 # limits on large diffs; fail open if the file is missing or blank so template rendering succeeds.
-"$AGENT_KIT_PYTHON" - "$ID" "$BRIEF" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" "$IMPACT_PROMPT_FILE" <<'PYREVCTX'
+"$AGENT_KIT_PYTHON" - "$ID" "$BRIEF_PROMPT" "$BASE_BRANCH" "$WORKTREE" "$REVIEW_SOURCE" "$REVIEW_TARGET" "$DECISIONS_TEXT" "$PRIVATE/review.ctx.json" "$OUTSIDE_TEXT" "$IMPACT_PROMPT_FILE" <<'PYREVCTX'
 import json, sys
 # Read the impact prompt file the shell wrote here so missing/empty artifacts degrade to a clear unavailable line.
 try:

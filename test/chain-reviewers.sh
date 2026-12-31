@@ -7,6 +7,8 @@ REVIEWER_CASES=(
     'chain codex reviewer resume'
     'chain tester files reach reviewer without tree-changed'
     'chain reviewer edit after tester still caught'
+    'chain hub brief reviewer and tester prompts use snapshot'
+    'chain repo brief prompts keep passed path'
     'chain opencode reviewer diff file'
     'chain agy reviewer diff write failure'
     'chain agy coder passthrough'
@@ -49,6 +51,25 @@ reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.
 fi
 if case_wanted 'chain reviewer edit after tester still caught'; then
 reset_case; { printf 'Size: M\n'; cat brief.md; } > brief.m && mv brief.m brief.md; TEST_WRITE=tester-test.txt; export TEST_WRITE; CHANGE_TREE=1; export CHANGE_TREE; REVIEWER=agy:gemini-4-argon-medium; EXTRA=(--tester codex:gpt-6-luna); run_chain; name='chain reviewer edit after tester still caught'; check test "$code" -ne 0; check contains build/logs/task.chain.md 'reviewer changed the tree'; rm -f tester-test.txt; unset TEST_WRITE CHANGE_TREE; git checkout -- tracked
+fi
+if case_wanted 'chain hub brief reviewer and tester prompts use snapshot'; then
+reset_case; mkdir -p "$T/hub/tasks"; { printf 'Size: M\n'; cat brief.md; } > "$T/hub/tasks/task.md"
+"$SOURCE/bin/agent-chain" task --brief "$T/hub/tasks/task.md" --reviewer deepseek -- agent-agy task prompt >/dev/null 2>&1; code=$?
+name='chain hub brief reviewer and tester prompts use snapshot'
+check test "$code" -eq 0
+check contains build/logs/task.review.prompt "Brief: $(pwd -P)/build/logs/task.brief.md"
+check contains build/logs/task.test.prompt "Brief: $(pwd -P)/build/logs/task.brief.md"
+check not_contains build/logs/task.review.prompt "$T/hub"
+check not_contains build/logs/task.test.prompt "$T/hub"
+check not_contains "$T/calls" "$T/hub"
+fi
+if case_wanted 'chain repo brief prompts keep passed path'; then
+reset_case; EXTRA=(--tester codex:gpt-6-luna); run_chain; name='chain repo brief prompts keep passed path'
+check test "$code" -eq 0
+check contains build/logs/task.review.prompt "Brief: $(pwd -P)/brief.md"
+check contains build/logs/task.test.prompt "Brief: $(pwd -P)/brief.md"
+check not_contains build/logs/task.review.prompt "Brief: $(pwd -P)/build/logs/task.brief.md"
+check not_contains build/logs/task.test.prompt "Brief: $(pwd -P)/build/logs/task.brief.md"
 fi
 # write route pick stub for the chain reviewer cases.
 write_route_pick_stub() {
