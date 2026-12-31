@@ -280,6 +280,7 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertEqual(default_dump.stdout, EXPECTED_DEFAULT_DUMP.replace("{root}", self.root))
         expected_repo = EXPECTED_DEFAULT_DUMP.replace("{root}", str(REPO_ROOT))
         for old, new in (
+            ("public.guard = False\n", "public.guard = True\n"),
             ("repo.check = \n", "repo.check = bash test/all.sh\n"),
             (
                 "repo.check_ignore_paths = []\n",

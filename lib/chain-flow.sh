@@ -264,8 +264,7 @@ PYPICKCODE
             fi
         fi
         code_base=$(resolve_base_branch)
-        printf '{"id":%s,"brief":%s,"base":%s,"worktree":%s}\n' \
-            "$(json_string "$ID")" "$(json_string "$BRIEF")" "$(json_string "$code_base")" "$(json_string "$WORKTREE")" >"$PRIVATE/code.ctx.json"
+        "$AGENT_KIT_PYTHON" -c 'import json,sys; json.dump({"id":sys.argv[1],"brief":sys.argv[2],"base":sys.argv[3],"worktree":sys.argv[4]}, open(sys.argv[5],"w"))' "${ID}" "$BRIEF_PROMPT" "$code_base" "$WORKTREE" "$PRIVATE/code.ctx.json"
         if ! render_and_save_prompt code "$PRIVATE/code.prompt" "$PRIVATE/code.ctx.json" || ! printf '%s' "$CATCHUP_NOTE" >>"$PRIVATE/code.prompt"; then
             chain_transition "$(printf '{"stage":"code","event":"template-error","detail":%s}' "$(json_string "$TPL_ERR")")"
             p_stage code fail --ended now --edge "$TR_EDGE"

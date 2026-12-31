@@ -358,7 +358,7 @@ build_fix_prompt() {
     fi
     verify_lines=$("$AGENT_KIT_PYTHON" -c 'import json,sys; print("\n".join(l for l,_ in json.load(open(sys.argv[1])) if l.strip() and not l.lstrip().startswith("#")))' "$VERIFY_PAIRS" 2>/dev/null) || verify_lines=
     printf '{"id":%s,"brief":%s,"base":%s,"worktree":%s,"findings_file":%s,"result_file":%s,"fix_instructions":%s,"verify_lines":%s}\n' \
-        "$(json_string "$ID")" "$(json_string "$BRIEF")" "$(json_string "$fix_base")" "$(json_string "$WORKTREE")" \
+        "$(json_string "$ID")" "$(json_string "$BRIEF_PROMPT")" "$(json_string "$fix_base")" "$(json_string "$WORKTREE")" \
         "$(json_string "$fix_findings_file")" "$(json_string "$fix_result_file")" \
         "$(json_string "$fix_instructions")" "$(json_string "$verify_lines")" >"$PRIVATE/fix.ctx.json"
     if ! render_and_save_prompt fix "$PRIVATE/fix.prompt" "$PRIVATE/fix.ctx.json"; then

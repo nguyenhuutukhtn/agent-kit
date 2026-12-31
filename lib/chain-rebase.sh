@@ -58,7 +58,7 @@ rebase_resolve() { # $1 = worktree, $2 = base ref, $3... = conflicted files; one
     files=$(printf '%s ' "$@")
     REBASE_FILES=$(printf '%s\n' "${REBASE_FILES//,/$'\n'}" "$@" | sed '/^$/d' | sort -u | paste -sd,)
     printf 'Rebase conflict for %s: %s was rebased onto %s and stopped on conflicts.\nConflicted files (resolve every conflict marker, keep both sides'"'"' intent): %s\nThis task brief: %s\nBriefs that landed on the base meanwhile (the other side): %s\n%s\nEdit only to resolve conflicts, run no git rebase/commit/add yourself, leave changes uncommitted, and keep your report (build/logs/%s.out) current.\n' \
-        "$ID" "$ID" "$ref" "$files" "$BRIEF" "${REBASE_OTHERS:-none}" "$REBASE_OTHERS_TEXT" "$ID" >"$PRIVATE/rebase.prompt"
+        "$ID" "$ID" "$ref" "$files" "$BRIEF_PROMPT" "${REBASE_OTHERS:-none}" "$REBASE_OTHERS_TEXT" "$ID" >"$PRIVATE/rebase.prompt"
     if [[ $AUTO_CODER == 1 ]]; then
         if [[ ! -s $PRIVATE/coder.base.json ]]; then
             local pj; pj=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" pick-route coding "$BRIEF_SIZE" "$BRIEF_RISK" "$ID" 2>>"$LOG") || pj=""

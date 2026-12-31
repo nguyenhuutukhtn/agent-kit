@@ -271,8 +271,13 @@ SAFEFILE="$LIB/safefile.py"
 RECORDED_BRIEF=$BRIEF
 RERUN_BRIEF_NOTE=
 RERUN_BRIEF_SNAPSHOT=0
+SNAPSHOT_BRIEF="$ROOT/build/logs/$ID.brief.md"
+BRIEF_PROMPT=$BRIEF
+if ! "$AGENT_KIT_PYTHON" -c 'import os,sys; root,brief=map(os.path.realpath,sys.argv[1:]); sys.exit(0 if os.path.commonpath((root,brief)) == root else 1)' "$ROOT" "$BRIEF"
+then
+    BRIEF_PROMPT=$SNAPSHOT_BRIEF
+fi
 if [[ $RERUN == 1 ]]; then
-    SNAPSHOT_BRIEF="$ROOT/build/logs/$ID.brief.md"
     BRIEF_STATE=$("$AGENT_KIT_PYTHON" "$LIB/pipeline.py" brief-snapshot "$BRIEF" "$SNAPSHOT_BRIEF" 2>/dev/null) || BRIEF_STATE=missing
     if [[ $BRIEF_STATE == changed ]]; then
         RERUN_BRIEF_SNAPSHOT=1
