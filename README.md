@@ -8,10 +8,9 @@
 | :---: | :---: | :---: | :---: | :---: |
 | commits since 2026-10-27 | merged pull requests | tasks closed through the loop | first-pass review success | worker adapters |
 
-<p align="center">
-  <img src="docs/assets/demo.gif" alt="A task launched from the terminal and followed on a phone" width="800"><br>
-  <em>A real task: launched from the terminal, followed and answered from a phone.</em>
-</p>
+https://github.com/user-attachments/assets/ab0954ab-8c7b-47b0-a2bf-2c3489b15719
+
+*A real task: launched from the terminal, followed and answered from a phone (41 s).*
 
 Measured on 2026-12-30. Full table: [results](docs/results.md).
 
