@@ -24,3 +24,6 @@ max_fix_rounds = 3 # user 2026-12-29/30: up to 3 rounds while the BLOCK count dr
 
 [static]
 readability = true
+
+[public]
+guard = true
