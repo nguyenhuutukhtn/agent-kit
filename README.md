@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/00325a24-2717-4344-b11e-b389c9779e17
 
 
 
-*A real task: launched from the terminal, followed and answered from a phone (41 s).*
+*A real task: started in chat, followed and answered in the Paseo desktop app (60 s, waits cut).*
 
 Measured on 2026-12-30. Full table: [results](docs/results.md).
 
