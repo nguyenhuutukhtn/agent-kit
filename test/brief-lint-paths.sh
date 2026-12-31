@@ -1,6 +1,9 @@
 . "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
-# Sourced by test/brief-lint.sh (shares its fixtures and helpers); not run on its own.
+# Sourced by test/brief-lint.sh (shares its fixtures and helpers); run that suite on its own.
 export AGENT_KIT_JAIL=off
+if [[ -z ${R:-} ]]; then
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/brief-lint.sh"
+fi
 # ---- brief paths resolve against the started task's worktree ----
 git -C "$R" worktree add -q -b task/WT1 "$T/repo-WT1" main
 mkdir -p "$T/repo-WT1/src"; printf 'only in worktree\n' >"$T/repo-WT1/src/wt-only.ts"

@@ -499,6 +499,60 @@ base_brief KEYWORDS 'Owns: `src/app.ts`' '## Verify
 out=$(lint_repo KEYWORDS)
 ok "lint verify bash grouping forms" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
 
+base_brief PIPEFAILOK 'Owns: `src/app.ts`' '## Verify
+
+```sh
+(set -o pipefail; bash test/ok.sh | tail -n 40)
+```
+'
+out=$(lint_repo PIPEFAILOK)
+ok "lint verify pipefail wrapper accepted" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief PIPEFAILPIPE 'Owns: `src/app.ts`' '## Verify
+
+```sh
+(set -o pipefail; bash test/ok.sh | grep ok | tail -n 5)
+```
+'
+out=$(lint_repo PIPEFAILPIPE)
+ok "lint verify pipefail wrapper accepts any pipeline" "$(summary_of "$out")|$(status_of "$out")" "lint: 0 errors, 0 warnings|0"
+
+base_brief PIPEFAILBAD 'Owns: `src/app.ts`' '## Verify
+
+```sh
+(set -o pipefail; frobnicate | tail -n 40)
+```
+'
+out=$(lint_repo PIPEFAILBAD)
+ok "lint verify pipefail wrapper still rejects bad command" "$(has "$out" 'error: Verify: unknown command frobnicate')|$(status_of "$out")" "yes|1"
+
+base_brief PIPEFAILSTAGE 'Owns: `src/app.ts`' '## Verify
+
+```sh
+(set -o pipefail; bash test/ok.sh | frobnicate)
+```
+'
+out=$(lint_repo PIPEFAILSTAGE)
+ok "lint verify pipefail wrapper checks every pipeline command" "$(has "$out" 'error: Verify: unknown command frobnicate')|$(status_of "$out")" "yes|1"
+
+base_brief PIPEFAILFILE 'Owns: `src/app.ts`' '## Verify
+
+```sh
+(set -o pipefail; bash test/ghost.sh | tail -n 40)
+```
+'
+out=$(lint_repo PIPEFAILFILE)
+ok "lint verify pipefail wrapper still rejects missing file" "$(has "$out" 'error: Verify: test/ghost.sh does not exist')|$(status_of "$out")" "yes|1"
+
+base_brief PIPEFAILPLAIN 'Owns: `src/app.ts`' '## Verify
+
+```sh
+bash test/ok.sh | frobnicate
+```
+'
+out=$(lint_repo PIPEFAILPLAIN)
+ok "lint verify unwrapped pipeline stays rejected" "$(has "$out" 'error: Verify: unknown command frobnicate')|$(status_of "$out")" "yes|1"
+
 base_brief NODEABSOLUTE 'Owns: `src/app.ts`' "## Verify
 
 \`\`\`sh

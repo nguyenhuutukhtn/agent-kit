@@ -29,6 +29,12 @@ class TestShellHelpers(unittest.TestCase):
         command = "echo \"a && b\" && bash test/a.sh | grep ok; echo 'x;y'"
         self.assertEqual(split_segments(command), ['echo "a && b"', "bash test/a.sh", "grep ok", "echo 'x;y'"])
 
+    def test_split_segments_unwraps_pipefail_subshell(self) -> None:
+        command = "(set -o pipefail; bash test/a.sh | grep ok | tail -n 5)"
+        self.assertEqual(split_segments(command), ["bash test/a.sh", "grep ok", "tail -n 5"])
+        compound = "cd sub && (set -o pipefail; pnpm test | tail -n 40)"
+        self.assertEqual(split_segments(compound), ["cd sub", "pnpm test", "tail -n 40"])
+
     def test_tokenize_segment_returns_empty_on_unclosed_quote(self) -> None:
         self.assertEqual(tokenize_segment("bash 'unterminated"), [])
         self.assertEqual(tokenize_segment("bash test/unit.sh"), ["bash", "test/unit.sh"])

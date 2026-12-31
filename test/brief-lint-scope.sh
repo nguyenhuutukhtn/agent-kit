@@ -1,5 +1,8 @@
 . "$(dirname "${BASH_SOURCE[0]}")/quiet.sh"
 export AGENT_KIT_JAIL=off
+if [[ -z ${R:-} ]]; then
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/brief-lint.sh"
+fi
 # Sourced by test/brief-lint.sh: Verify runs feature tests only; the whole suite is the PR gate.
 scope_brief() { # name verify-command [extra header line]
     printf '# %s\nOwns: `lib/`\n%s\n\n## Verify\n\n```sh\n%s\n```\n' "$1" "${3:-}" "$2" >"$R/docs/tasks/$1.md"
