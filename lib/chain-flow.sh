@@ -120,6 +120,7 @@ import os, signal, subprocess, sys, time
 lib, ident, log, cwd, script, *args = sys.argv[1:]
 sys.path.insert(0, lib)
 import chain_registry as registry
+import pipeline
 # Remove only the launch option; coder arguments after -- are untouched.
 try:
     stop = args.index('--')
@@ -136,7 +137,7 @@ try:
             env=dict(os.environ, AGENT_CHAIN_DETACHED='1'), stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
     with registry.record_lock(ident):
-        record = registry.read(path, check_live=False)
+        record = registry.read(path, check_live=False, project=False)
         record['pid'] = child.pid
         record['pid_start'] = registry.process_start(child.pid)
         if not record['pid_start']:
@@ -144,7 +145,7 @@ try:
         registry.write(record)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        current = registry.read(path, check_live=False)
+        current = registry.read(path, check_live=False, project=False)
         if current and current.get('pid') == child.pid:
             print('agent-chain: %s detached pid %s log %s' % (ident, child.pid, log))
             sys.exit(0)
@@ -153,15 +154,19 @@ try:
     raise RuntimeError('detached chain did not register within 10 seconds')
 except (OSError, RuntimeError, TypeError) as exc:
     if 'child' in locals():
-        current = registry.read(path, check_live=False)
+        current = registry.read(path, check_live=False, project=False)
         if current and current.get('pid') == child.pid:
             print('agent-chain: %s detached pid %s log %s' % (ident, child.pid, log))
             sys.exit(0)
         try: os.killpg(child.pid, signal.SIGTERM)
         except OSError: pass
-    record = registry.read(path, check_live=False)
+    record = registry.read(path, check_live=False, project=False)
     if record and record.get('state') == 'running':
-        record['state'] = 'NEEDS-PM: chain died'
+        try:
+            pipeline.mark_dead(ident, registry.chain_state.CHAIN_DIED, directory=registry.DIRECTORY, create=True)
+        except OSError as error:
+            print('agent-chain: pipeline mark_dead failed for %s: %s' % (ident, error), file=sys.stderr)
+        record[registry.chain_state.STATE_FIELD] = registry.chain_state.LIFECYCLE_DONE
         registry.write(record)
     print('agent-chain: detach failed: %s' % exc, file=sys.stderr)
     sys.exit(2)
@@ -177,7 +182,7 @@ ident, pid = sys.argv[2], int(sys.argv[3])
 path = os.path.join(registry.DIRECTORY, ident + '.json')
 deadline = time.monotonic() + 10
 while time.monotonic() < deadline:
-    record = registry.read(path, check_live=False)
+    record = registry.read(path, check_live=False, project=False)
     if record and record.get('state') == 'running' and record.get('pid') == pid:
         sys.exit(0)
     time.sleep(.05)
@@ -411,7 +416,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as f:
     json.dump(sys.argv[2:], f)
 PYCMD
     if [[ $RERUN == 1 ]]; then
-        "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" reset-from "$ID" "$FROM_STAGE" "$RERUN_ALSO_RESET" || true
+        p_reset "$FROM_STAGE" "$RERUN_ALSO_RESET" || exit $?
         CODER_EXIT=$RESTORED_EXIT
     elif [[ $REPLACE == 1 ]]; then
         if [[ ! -f "${AGENT_RUNS_DIR:-$HOME/.agent-runs}/chains/$ID.pipeline.json" ]]; then
@@ -419,7 +424,7 @@ PYCMD
             p_stage code pass --agent "$CUR_CODER_TOOL" --model "${CUR_CODER_MODEL:-__NULL__}" --account "${ACCOUNT:-__NULL__}" --inc-attempt
             p_stage verify pass --inc-attempt
         else
-            "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" reset-from "$ID" review || true
+            p_reset review || exit $?
         fi
     fi
     RUN_CODE_STAGE=0 RUN_VERIFY_STAGE=0 RUN_FORK_STAGE=1 RUN_JOIN_STAGE=1

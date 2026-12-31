@@ -21,6 +21,7 @@ LIB = Path(__file__).resolve().parents[2] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 chain_registry = importlib.import_module("chain_registry")
+chain_state = chain_registry.chain_state
 
 
 class ChainRegistryLivenessTest(unittest.TestCase):
@@ -86,7 +87,9 @@ class ChainRegistryLivenessTest(unittest.TestCase):
             write.assert_not_called()
             persisted = chain_registry.read(path, persist_dead=True)
             self.assertEqual(persisted["state"], "NEEDS-PM: chain died")
-            self.assertEqual(self._disk(path)["state"], "NEEDS-PM: chain died")
+            self.assertEqual(self._disk(path)[chain_state.STATE_FIELD], chain_state.LIFECYCLE_DONE)
+            pipeline = self._disk(os.path.join(self.dir, "dead.pipeline.json"))
+            self.assertEqual(pipeline[chain_state.STATE_FIELD], chain_state.CHAIN_DIED)
             self.assertFalse(chain_registry.persist_dead("dead", path))
             self.assertEqual(write.call_count, 1)
 
@@ -95,7 +98,8 @@ class ChainRegistryLivenessTest(unittest.TestCase):
         record = chain_registry.read(path)
         self.assertEqual(record["state"], "NEEDS-PM: chain died")
         self.assertTrue(chain_registry.persist_dead("reused", path))
-        self.assertEqual(self._disk(path)["state"], "NEEDS-PM: chain died")
+        self.assertEqual(self._disk(path)[chain_state.STATE_FIELD], chain_state.LIFECYCLE_DONE)
+        self.assertEqual(chain_registry.read(path, check_live=False)[chain_state.STATE_FIELD], chain_state.CHAIN_DIED)
 
     def test_concurrent_chain_write_wins_over_persist(self) -> None:
         path = self._write("race", pid=os.getpid(), pid_start="stale-start")
@@ -236,7 +240,7 @@ class ChainRegistryPolicyTest(unittest.TestCase):
         entry_path = os.path.join(self.dir, "legacy.entry")
         with open(entry_path, "w", encoding="utf-8") as handle:
             json.dump({"id": "legacy", "fix_ran": False}, handle)
-        self.assertEqual(chain_registry.entry_flags("legacy"), (False, True, False))
+        self.assertEqual(chain_registry.entry_flags("legacy", chain_registry.DIRECTORY), (False, True, False))
         self.assertTrue(chain_registry.replaceable("READY (no review)", fix_ran=False, verify_passed=True))
         self.assertTrue(chain_registry.replaceable("NEEDS-PM: verify failed: cmd", fix_ran=False, verify_passed=False))
         self.assertFalse(chain_registry.replaceable("NEEDS-PM: verify failed: cmd", fix_ran=False, verify_passed=True))
@@ -520,7 +524,10 @@ class ChainRegistryPolicyTest(unittest.TestCase):
         code, stdout, _ = self._run_wait(["dead", "--minutes", "1"])
         self.assertEqual(code, 6)
         self.assertIn("dead NEEDS-PM: chain died", stdout)
-        self.assertEqual(self._read_json(dead_path)["state"], "NEEDS-PM: chain died")
+        self.assertEqual(self._read_json(dead_path)[chain_state.STATE_FIELD], chain_state.LIFECYCLE_DONE)
+        self.assertEqual(
+            chain_registry.read(dead_path, check_live=False)[chain_state.STATE_FIELD], chain_state.CHAIN_DIED
+        )
 
         self._state("dead", "running", pid=99999999)
         with mock.patch.object(chain_registry, "write", side_effect=OSError("disk full")):
@@ -531,7 +538,10 @@ class ChainRegistryPolicyTest(unittest.TestCase):
         reused_path = self._state("reused", "running", pid_start="recycled")
         code, _, _ = self._run_wait(["reused", "--minutes", "1"])
         self.assertEqual(code, 6)
-        self.assertEqual(self._read_json(reused_path)["state"], "NEEDS-PM: chain died")
+        self.assertEqual(self._read_json(reused_path)[chain_state.STATE_FIELD], chain_state.LIFECYCLE_DONE)
+        self.assertEqual(
+            chain_registry.read(reused_path, check_live=False)[chain_state.STATE_FIELD], chain_state.CHAIN_DIED
+        )
 
         for value, expected in (("60s", 60), ("", 60), ("nan", 60), ("inf", 60), ("-5", 0)):
             stdout_stream, stderr_stream = io.StringIO(), io.StringIO()

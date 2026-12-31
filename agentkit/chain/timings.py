@@ -430,12 +430,23 @@ def format_json(summary: dict[str, Any]) -> str:
     return json.dumps(summary, indent=2) + "\n"
 
 
+def cmd_timing_now(_argv: list[str]) -> int:
+    """Print the current UTC timestamp used for timing rows.
+
+    Args:
+        _argv: Pipeline CLI arguments (unused).
+    """
+    print(now_iso())
+    return 0
+
+
 __all__ = [
     "GROUP_COLUMNS",
     "STAGE_GROUPS",
     "SUMMARY_COLUMNS",
     "append_timing",
     "chains_dir",
+    "cmd_timing_now",
     "format_json",
     "format_text",
     "make_row",

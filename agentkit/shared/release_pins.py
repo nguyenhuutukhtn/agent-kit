@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+from agentkit.shared import chain_state
+
 CLAUDE_ID_RE = re.compile(r"^claude-[A-Za-z0-9._-]+\Z")
 GHOST_IDLE_SECONDS = 30 * 60
 _TERMINAL_STATES = frozenset(
@@ -82,9 +84,17 @@ def run_is_live(record: dict[str, Any], directory: Path | None = None) -> bool:
     return status == "running"
 
 
-def chain_is_live(record: dict[str, Any]) -> bool:
-    """True when a chain record is not in a terminal state."""
+def chain_is_live(record: dict[str, Any], directory: str | Path | None = None) -> bool:
+    """Return True when a chain record is not in a terminal state.
+
+    Args:
+        record: Parsed chain registry record.
+        directory: Optional directory holding chain records, used to read the pipeline state.
+    """
     state = record.get("state")
+    ident = record.get("id")
+    if directory is not None and isinstance(ident, str) and ident:
+        state = chain_state.effective_state(ident, str(directory), state)
     if not isinstance(state, str) or not state:
         return False
     return not (state in _TERMINAL_STATES or state.startswith(_TERMINAL_PREFIXES))
@@ -126,6 +136,14 @@ def _is_chain_record(name: str) -> bool:
 
 
 def _live_chain_pins(directory: Path) -> set[str]:
+    """Return release names pinned by live chain records.
+
+    Args:
+        directory: Runs directory containing the chains subdirectory.
+
+    Returns:
+        Release names pinned by non-terminal chain records.
+    """
     pins: set[str] = set()
     chains = directory / "chains"
     try:
@@ -136,7 +154,7 @@ def _live_chain_pins(directory: Path) -> set[str]:
         if not _is_chain_record(entry.name) or not entry.is_file():
             continue
         record = _read_record(entry)
-        if record is not None and chain_is_live(record):
+        if record is not None and chain_is_live(record, chains):
             release = _release_of(record)
             if release:
                 pins.add(release)

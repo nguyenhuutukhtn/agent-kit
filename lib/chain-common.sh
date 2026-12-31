@@ -148,8 +148,36 @@ parse_spec_agent_model() {
     esac
 }
 
-p_stage() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" stage "$ID" "$@" || true; }
-p_top() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" top "$ID" "$@" || true; }
+# Run one pipeline helper command for this chain.
+# Globals: ID, LIB, AGENT_KIT_PYTHON (read)
+# Arguments: $1 pipeline.py subcommand, then its arguments
+p_pipeline() {
+    local rc=0 subcommand=$1
+    shift
+    "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" "$subcommand" "$ID" "$@" || rc=$?
+    return "$rc"
+}
+# Update one pipeline stage; state/reason write failures abort the chain.
+# Arguments: pipeline.py stage arguments
+p_stage() {
+    local has_state=0 rc=0 flag
+    for flag in "$@"; do
+        case $flag in --state|--reason|--verdict) has_state=1 ;; esac
+    done
+    p_pipeline stage "$@" || rc=$?
+    [[ $rc -eq 0 || $has_state == 0 ]] || exit "$rc"
+    return 0
+}
+# Write final pipeline state/reason; a failed write aborts the chain.
+# Arguments: pipeline.py top arguments
+p_top() {
+    p_pipeline top "$@" || exit $?
+}
+# Reset pipeline stages for a rerun or replacement.
+# Arguments: from stage and reset flags passed to pipeline.py reset-from
+p_reset() {
+    p_pipeline reset-from "$@" || exit $?
+}
 
 # Format one string as a JSON string literal (bash 3.2 safe).
 # Arguments: $1 raw string
@@ -186,9 +214,13 @@ chain_transition() {
 timing_add() { "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" timing-add "$ID" "$@" || true; }
 # Print the current UTC timestamp for timing starts.
 timing_now() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true; }
+# Initialize the pipeline record; a failed write aborts the chain.
+# Globals: ID, QUALITY_ENABLED, LIB, AGENT_KIT_PYTHON (read)
 p_init() {
-    if [[ $QUALITY_ENABLED == 1 ]]; then "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" init "$ID" --quality || true
-    else "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" init "$ID" || true; fi
+    local rc=0
+    if [[ $QUALITY_ENABLED == 1 ]]; then p_pipeline init --quality || rc=$?
+    else p_pipeline init || rc=$?; fi
+    [[ $rc -eq 0 ]] || exit "$rc"
 }
 
 resolve_base_branch() {
@@ -276,17 +308,18 @@ finish() {
     fi
     if [[ -n ${REBASE_TIMING_START:-} ]]; then rebase_timing_done "${REBASE_TIMING_NOTE:-failed}"; fi
     local state_reason=$STATE; [[ $is_ready == 1 ]] && state_reason=__NULL__
-    local test_label=${TEST_VERDICT:-}
-    case ${TEST_ERROR:-} in *"(nostart:"*) test_label=nostart ;; esac
-    p_top --state "$STATE" --reason "$state_reason" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}" --head "$(git -C "${WORKTREE:-$ROOT}" rev-parse HEAD 2>/dev/null || echo __NULL__)"
     safe_write "$ID.chain.log" < "$LOG" || true
     safe_write "$ID.chain-findings.txt" < "$FINDINGS" || true
-    { printf '# Chain %s\n\nState: %s\nCoder: `%s`\nCoder exit: %s\nReviewer: `%s`\nVerdict: %s\n' "$ID" "$STATE" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT"; if [[ -n $REBASE_NOTE ]]; then printf 'Rebase: %s\n' "$REBASE_NOTE"; fi; if [[ $NO_REVIEW == 1 ]]; then printf 'review: skipped (Lane: quick)\n'; fi; if [[ ${TEST_VERDICT:-} == skipped ]]; then if [[ ${PLAN_TEST_SKIP_EDGE:-} == size-S ]]; then printf 'tester: skipped (Size S, Risk low)\n'; else printf 'test: skipped (%s)\n' "${PLAN_TEST_SKIP_EDGE:-skipped}"; fi; elif [[ -n ${TEST_VERDICT:-} ]]; then printf 'Tester: `%s`\nTest verdict: %s\n' "${TEST_CMD:-none}" "$test_label"; fi; if [[ -n ${TESTER_ADDED:-} ]]; then printf 'Tester added: %s\n' "$TESTER_ADDED"; fi; if [[ $QUALITY_ENABLED == 1 ]]; then if [[ ${QUALITY_VERDICT:-} == skipped ]]; then printf 'quality: skipped (%s, %s changed lines)\n' "${QUALITY_SKIP_EDGE:-skipped}" "${QUALITY_DIFF:-0}"; elif [[ -n ${QUALITY_VERDICT:-} && ${QUALITY_VERDICT:-} != none ]]; then printf 'Quality verdict: %s\n' "$QUALITY_VERDICT"; fi; fi; printf '\n'; if [[ -s $PRIVATE/flaky ]]; then printf 'Flaky: '; paste -sd, "$PRIVATE/flaky" | sed 's/,/, /g'; fi; cat "$LOG"; "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" attempt-summary "$ID"; if [[ $QUALITY_ENABLED == 1 && -s $QUALITY_FINDINGS ]]; then printf '\nQuality findings:\n'; cat "$QUALITY_FINDINGS"; fi; printf '\nFindings:\n'; cat "$FINDINGS"; "$AGENT_KIT_PYTHON" "$LIB/review_levels.py" summary "$RLDIR" "$STATE"; printf '\nReviewer output:\n'; "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID-review.out" 2>/dev/null || true; if [[ -n ${TEST_VERDICT:-} && ${TEST_VERDICT:-} != skipped ]]; then printf '\nTester output:\n'; "$AGENT_KIT_PYTHON" "$SAFEFILE" --root "$ROOT" read "$ID-test.out" 2>/dev/null || true; fi; printf '\nFix round diff stat:\n'; cat "${FIX_STAT:-/dev/null}"; "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" timing-table "$ID"; } | safe_write "$ID.chain.md" || true
+    local no_review_flag=0 quality_flag=0
+    [[ $NO_REVIEW != 1 ]] || no_review_flag=1
+    [[ $QUALITY_ENABLED != 1 ]] || quality_flag=1
+    chain_py report "$ID" "$STATE" "$ROOT/build/logs" "$PRIVATE" "$RLDIR" "${FIX_STAT:-}" "$CODER_CMD" "$CODER_EXIT" "$REVIEW_CMD" "$VERDICT" "${REBASE_NOTE:-}" "$no_review_flag" "${TEST_VERDICT:-}" "${TEST_CMD:-none}" "${TEST_ERROR:-}" "${PLAN_TEST_SKIP_EDGE:-}" "${TESTER_ADDED:-}" "$quality_flag" "${QUALITY_VERDICT:-}" "${QUALITY_SKIP_EDGE:-}" "${QUALITY_DIFF:-0}" "$LIB" | safe_write "$ID.chain.md" || true
     printf '%s chain %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$STATE" | safe_append "$ID.pm" || true
     level=warn; [[ $is_ready == 1 ]] && level=ok
     agent-notify "$ID chain $STATE" agent-chain --level "$level" >>"$LOG" 2>&1 || true
     safe_write "$ID.chain.log" < "$LOG" || true
-    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" finish "$ID" "$STATE"
+    p_top --state "$STATE" --reason "$state_reason" --fix-rounds "${FIX_ROUNDS:-0}" --tree "${CURRENT_TREE_HASH:-__NULL__}" --head "$(git -C "${WORKTREE:-$ROOT}" rev-parse HEAD 2>/dev/null || echo __NULL__)"
+    "$AGENT_KIT_PYTHON" "$LIB/chain_registry.py" finish "$ID"
     [[ $is_ready == 1 ]] && exit 0
     exit 6
 }

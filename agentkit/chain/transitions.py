@@ -5,19 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
+from agentkit.chain.policy import review_verdict_state
 from agentkit.chain.transition_table import NEEDS_PM_REASONS, STAGES, STAGES_WITH_QUALITY, TRANSITION_ROWS
-
-_REVIEW_VERDICT_PREFIXES = (
-    "NEEDS-PM: design finding",
-    "NEEDS-PM: FIX without precise findings",
-    "NEEDS-PM: FIX after one fix round",
-    "NEEDS-PM: FIX after 2 fix rounds",
-    "NEEDS-PM: BLOCK after ",
-    "NEEDS-PM: fix rounds diverging",
-    "NEEDS-PM: FIX findings did not decrease",
-    "NEEDS-PM: no higher coder available for round 2",
-    "NEEDS-PM: tester FAIL after ",
-)
 
 _VERIFY_FAIL_PREFIXES = (
     "NEEDS-PM: verify failed: ",
@@ -110,7 +99,7 @@ def _handle_replace(_record: dict[str, Any] | None, event: dict[str, Any]) -> di
     coder_exit = str(event.get("coder_exit") or "")
     verify_passed = event.get("verify_passed", True) is not False
 
-    is_pm_candidate = state_text.startswith(_REVIEW_VERDICT_PREFIXES) or state_text.startswith(_VERIFY_FAIL_PREFIXES)
+    is_pm_candidate = review_verdict_state(state_text) or state_text.startswith(_VERIFY_FAIL_PREFIXES)
     is_pm_fix = bool(is_pm_candidate) and not (
         state_text.startswith(_VERIFY_FAIL_PREFIXES) and (tree_matches or coder_failed)
     )

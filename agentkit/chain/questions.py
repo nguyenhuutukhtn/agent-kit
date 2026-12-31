@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 DEFAULT_OPEN_QUESTION_SECONDS = 1800
@@ -58,4 +59,20 @@ def answer_ready(state: dict[str, Any], wait_inbox: int, wait_ask_mtime: float) 
     return answer_mtime >= float(wait_ask_mtime) and answer_mtime > 0
 
 
-__all__ = ["DEFAULT_OPEN_QUESTION_SECONDS", "answer_ready", "open_question_expired", "question_wait_cap"]
+def cmd_question_wait_cap(_argv: list[str]) -> int:
+    """Print the configured open-question wait cap in seconds.
+
+    Args:
+        _argv: Pipeline CLI arguments (unused).
+    """
+    print(question_wait_cap(os.environ.get("AGENT_CHAIN_OPEN_QUESTION_SECONDS")))
+    return 0
+
+
+__all__ = [
+    "DEFAULT_OPEN_QUESTION_SECONDS",
+    "answer_ready",
+    "cmd_question_wait_cap",
+    "open_question_expired",
+    "question_wait_cap",
+]

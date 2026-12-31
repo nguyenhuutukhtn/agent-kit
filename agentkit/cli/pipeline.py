@@ -213,11 +213,6 @@ def _cmd_timing_add(argv: list[str]) -> int:
     return 0
 
 
-def _cmd_timing_now(_argv: list[str]) -> int:
-    print(timings.now_iso())
-    return 0
-
-
 def _cmd_timing_table(argv: list[str]) -> int:
     ident = argv[1]
     end = argv[3] if len(argv) > 3 and argv[2] == "--end" else None
@@ -739,18 +734,12 @@ def _cmd_diff_base(argv: list[str]) -> int:
     return 0
 
 
-def _cmd_question_wait_cap(_argv: list[str]) -> int:
-    """Print the configured open-question wait cap in seconds."""
-    print(questions.question_wait_cap(os.environ.get("AGENT_CHAIN_OPEN_QUESTION_SECONDS")))
-    return 0
-
-
 _HANDLERS = {
     "init": _cmd_init,
     "stage": _cmd_stage,
     "top": _cmd_top,
     "timing-add": _cmd_timing_add,
-    "timing-now": _cmd_timing_now,
+    "timing-now": timings.cmd_timing_now,
     "timing-table": _cmd_timing_table,
     "pr-start": _cmd_pr_start,
     "pr-result": _cmd_pr_result,
@@ -786,15 +775,24 @@ _HANDLERS = {
     "tester-refusal": _cmd_tester_refusal,
     "tester-edits": _cmd_tester_edits,
     "diff-base": _cmd_diff_base,
-    "question-wait-cap": _cmd_question_wait_cap,
+    "question-wait-cap": questions.cmd_question_wait_cap,
     "transition": transition_cli.cmd_transition,
 }
 
 
 def main(argv: list[str]) -> int:
+    """Run one pipeline helper command.
+
+    Args:
+        argv: Command name and positional arguments.
+    """
     if not argv:
         return 2
     handler = _HANDLERS.get(argv[0])
     if handler is None:
         return 2
-    return handler(argv)
+    try:
+        return handler(argv)
+    except OSError as exc:
+        print(f"agent-chain: pipeline {argv[0]} failed for {argv[1] if len(argv) > 1 else ''}: {exc}", file=sys.stderr)
+        return 1

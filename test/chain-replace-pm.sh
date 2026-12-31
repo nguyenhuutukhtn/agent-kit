@@ -41,7 +41,7 @@ ready=dict(base,state='READY',phase='done',review_over_target=True)
 missing=dict(id='x',state='running',phase='review',root='.',review_over_target=True)
 for record, expected in [(ready,0),(missing,5)]:
  out=io.StringIO()
- with mock.patch.object(c,'read',side_effect=[base,record]), mock.patch.object(c.runstatus,'read_record',return_value=None), contextlib.redirect_stdout(out):
+ with mock.patch.object(c,'read',return_value=base), mock.patch.object(c,'_read_wait',return_value=(record,record.get(c.chain_state.STATE_FIELD)==c.chain_state.LIFECYCLE_RUNNING)), mock.patch.object(c.runstatus,'read_record',return_value=None), contextlib.redirect_stdout(out):
   result=c.wait(['x'])
  assert result==expected, (result,out.getvalue())
  if expected==5: assert 'reviewer unknown' in out.getvalue() and 'cap unknown' in out.getvalue()
@@ -71,6 +71,7 @@ python3 - "$SOURCE/lib" "$T" <<'PYACTIVITY' || failed=$((failed+1))
 import datetime, hashlib, json, os, sys, time
 from unittest import mock
 sys.path.insert(0,sys.argv[1]); import chain_registry as c
+from agentkit.chain.registry_activity import chain_activity
 root=sys.argv[2]; cwd=os.path.join(root,'repo'); project=os.path.join(root,'.deepcode','projects')
 name=os.path.basename(cwd)+'-'+hashlib.sha256(cwd.encode()).hexdigest()[:16]
 os.makedirs(os.path.join(project,name),exist_ok=True)
@@ -79,7 +80,7 @@ with open(p,'w') as f: f.write(json.dumps({'createTime':datetime.datetime.now(da
 run=dict(agent='deepcode',cwd=cwd,started=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=10)).isoformat())
 record=dict(id='other',root=cwd,logs_root=cwd,review_started=run['started'])
 with mock.patch.object(c.runstatus,'read_record',return_value=run), mock.patch.object(c.os.path,'expanduser',return_value=root):
- assert c.activity(record).endswith('s ago')
+ assert chain_activity(record,c.runstatus).endswith('s ago')
 print('ok   review activity reads Monitor session')
 PYACTIVITY
 fi
