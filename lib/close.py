@@ -198,9 +198,16 @@ def copy_report(trees, pm_dir, pm_cwd, task_id):
             data = handle.read()
         os.makedirs(os.path.dirname(target), exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".report-")
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-        os.replace(temporary, target)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+            os.replace(temporary, target)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
         print("report: " + target)
         return
     if not os.path.isfile(target):
