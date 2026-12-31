@@ -15,6 +15,7 @@ test/fake_agent.sh                  all
 test/lib-installed.sh              all
 test/fixtures/*                     all
 test/suite-map.txt                  all-selftest
+test/close-copy.inc                 close
 test/jail.sh                        jail-wrappers
 test/hostlock.sh                    hostlock
 agentkit/cli/static_check.py               static static-full

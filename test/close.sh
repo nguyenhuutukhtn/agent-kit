@@ -181,6 +181,8 @@ result "close without runs fails" sh -c 'test "$1" = 1 && test "$2" = "no runs r
     "$(cd "$REPO" && agent-task close NOPE >/dev/null 2>&1; echo $?)" \
     "$(cd "$REPO" && agent-task close NOPE 2>&1)"
 
+. "$HERE/test/close-copy.inc"
+
 # -- unsafe ids, write order, symlinked scorecard ---------------------------
 new_repo_fixture() {
     local dir=$1
