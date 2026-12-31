@@ -187,6 +187,7 @@ USER.md                             run
 skill/pm-core/templates/brief.md    task-ws
 skill/*.md                          none
 docs/*.md                           none
+docs/assets/*                       none
 AGENTS.md                           none
 README.md                           none
 LICENSE                             none
