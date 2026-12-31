@@ -19,11 +19,13 @@ pipeline.init_pipeline("QC1")
 pipeline.update_stage("QC1", "code", status="running")
 path = os.path.join(chain_registry.DIRECTORY, "QC1.json")
 rec = chain_registry.read(path, persist_dead=True)
-assert rec and rec["state"] == "NEEDS-PM: chain died in code", rec
+expected = "NEEDS-PM: chain died in code"
+assert rec and rec[chain_registry.chain_state.STATE_FIELD] == expected, rec
 chain = json.load(open(path))
-assert chain["state"] == "NEEDS-PM: chain died in code", chain
+assert chain[chain_registry.chain_state.STATE_FIELD] == chain_registry.chain_state.LIFECYCLE_DONE, chain
+assert chain_registry.read(path, check_live=False)[chain_registry.chain_state.STATE_FIELD] == expected
 pipe = json.load(open(os.path.join(chain_registry.DIRECTORY, "QC1.pipeline.json")))
-assert pipe["state"] == "NEEDS-PM: chain died in code", pipe
+assert pipe[chain_registry.chain_state.STATE_FIELD] == expected, pipe
 stage = {s["name"]: s for s in pipe["stages"]}["code"]
 assert stage["status"] == "fail" and stage["edge"] == "chain-died", stage
 PY

@@ -429,14 +429,29 @@ def held_question(ident: str, directory: str | None = None) -> str | None:
     return None
 
 
-def mark_dead(ident: str, state_message: str | None = None, directory: str | None = None) -> str | None:
+def mark_dead(
+    ident: str, state_message: str | None = None, directory: str | None = None, create: bool = False
+) -> str | None:
+    """Mark a pipeline record dead or stopped, optionally creating a minimal record.
+
+    Args:
+        ident: Task identifier.
+        state_message: Explicit state text; computed from active stages when omitted.
+        directory: Optional directory holding the pipeline record.
+        create: Whether to create a minimal record when the pipeline file is missing.
+
+    Returns:
+        Recorded state text, or None when no record exists and create is false.
+    """
     path = pipeline_path(ident, directory=directory)
-    if not os.path.exists(path):
+    if not os.path.exists(path) and not create:
         return None
     with record_lock(ident, directory=directory):
         record = read_pipeline(ident, directory=directory)
         if not record:
-            return None
+            if not create:
+                return None
+            record = cast(dict[str, Any], make_record(ident))
         _ensure_stages(record)
         active = [s for s in record["stages"] if s.get("status") in ("running", "held")]
         active = [s for s in cast(list[dict[str, Any]], active) if s.get("name") != FULL_GATE_STAGE]

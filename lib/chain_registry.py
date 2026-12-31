@@ -2,8 +2,6 @@
 """Admission and batch waiting for chain records (admission is externally locked)."""
 import datetime
 import contextlib
-import glob
-import hashlib
 import io
 import json
 import math
@@ -17,8 +15,14 @@ import tempfile
 import time
 from typing import Any
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from brief_lint import header_segment, owns_paths
-from agentkit.shared import records
+from agentkit import chain_watch
+from agentkit.chain.policy import replaceable, review_verdict_state
+from agentkit.chain.registry_activity import chain_activity
+from agentkit.chain.registry_support import entry_flags, is_chain_record_file, owned_run_ids, record_account, registry_elapsed as elapsed, registry_now as now, reset_admitted_pipeline
+from agentkit.shared import chain_state, records
 from agentkit.shared.paths import overlap
 from agentkit.shared.verdict import parse as parse_verdict
 import models
@@ -26,9 +30,6 @@ import pipeline
 import quality
 import runstatus
 import safefile
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentkit import chain_watch  # noqa: E402
 
 DIRECTORY = os.path.join(os.environ.get('AGENT_RUNS_DIR') or os.path.expanduser('~/.agent-runs'), 'chains')
 _pipeline: Any = pipeline
@@ -62,10 +63,6 @@ def live_replacement(ident):
         return False
 
 
-def is_chain_record_file(name):
-    return name.endswith('.json') and not name.endswith(('.pipeline.json', '.check.json'))
-
-
 def probe(pid, started):
     if not started:
         return False
@@ -89,21 +86,27 @@ def dead_state(record, path):
 
 
 def persist_dead(ident, path):
-    """Persist a definite dead probe under the record lock after re-reading and re-probing."""
+    """Persist a definite dead probe under the record lock after re-reading and re-probing.
+
+    Args:
+        ident: Chain identifier.
+        path: Chain registry record path.
+    """
     with record_lock(ident):
         try:
-            with open(path, encoding='utf-8') as f:
+            with open(path, encoding=chain_state.TEXT_ENCODING) as f:
                 record = records.parse_data(records.ChainRecord, f.read())
-            if not record or record.get('state') != 'running' or probe(record['pid'], record.get('pid_start')) is not False:
+            if not record or record.get(chain_state.STATE_FIELD) != chain_state.RUNNING or probe(record['pid'], record.get('pid_start')) is not False:
                 return False
             state = dead_state(record, path)
-            record['state'] = state
+            try:
+                _pipeline.mark_dead(ident, state, directory=os.path.dirname(path) or DIRECTORY, create=True)
+            except OSError as exc:
+                print('agent-chain: pipeline mark_dead failed for %s: %s' % (ident, exc), file=sys.stderr)
+                return False
+            record[chain_state.STATE_FIELD] = chain_state.LIFECYCLE_DONE
             try:
                 write(record)
-            except OSError:
-                pass
-            try:
-                _pipeline.mark_dead(ident, state, directory=os.path.dirname(path) or DIRECTORY)
             except OSError:
                 pass
             return True
@@ -113,26 +116,68 @@ def persist_dead(ident, path):
 
 def _read_persist(path: str) -> Any:
     record = read(path)
-    if record and record.get('state', '').startswith('NEEDS-PM: chain died'):
+    if record and record.get(chain_state.STATE_FIELD, '').startswith(chain_state.CHAIN_DIED):
         persist_dead(record['id'], path)
     return record
 
 
-def read(path: str, check_live: bool = True, persist_dead: bool = False) -> Any:
-    return _read(path, check_live, persist_dead)
+def _load(path: str, check_live: bool = True, persist_dead: bool = False) -> Any:
+    """Load a record and apply the live-process probe.
 
-
-def _read(path: str, check_live: bool = True, persist: bool = False) -> Any:
+    Returns:
+        Tuple of record and dead flag, or None when unreadable.
+    """
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding=chain_state.TEXT_ENCODING) as f:
             record = records.parse_data(records.ChainRecord, f.read())
-        if record is not None and check_live and record['state'] == 'running' and probe(record['pid'], record.get('pid_start')) is False:
-            record['state'] = dead_state(record, path)
-            if persist:
-                persist_dead(record['id'], path)
-        return record
+        if record is None:
+            return None
+        if check_live and chain_state.STATE_FIELD not in record:
+            return None
+        directory = os.path.dirname(path) or DIRECTORY
+        ident = record.get('id')
+        pipeline_state = chain_state.pipeline_state(ident, directory) if isinstance(ident, str) else None
+        effective = pipeline_state if pipeline_state is not None else record.get(chain_state.STATE_FIELD)
+        if check_live and record.get(chain_state.STATE_FIELD) == chain_state.RUNNING and not chain_state.terminal_state(effective) and probe(record['pid'], record.get('pid_start')) is False:
+            state = dead_state(record, path)
+            if persist_dead:
+                globals()['persist_dead'](ident, path)
+            return dict(record, state=state), True
+        return record, False
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def read(path: str, check_live: bool = True, persist_dead: bool = False, project: bool = True) -> Any:
+    """Read one chain record with the pipeline state projected over the legacy field.
+
+    Args:
+        path: Chain registry record path.
+        check_live: Probe the recorded process and report dead chains as died.
+        persist_dead: Persist a definite dead probe and pipeline state update.
+        project: Overlay the effective pipeline state instead of returning raw fields.
+
+    """
+    loaded = _load(path, check_live, persist_dead)
+    if loaded is None:
+        return None
+    record, dead = loaded
+    if not project or dead:
+        return record
+    return chain_state.project_record(record, os.path.dirname(path) or DIRECTORY)
+
+
+def _read_wait(path: str) -> tuple[Any, bool]:
+    """Read one record for --wait, returning it projected and whether its registry lifecycle is running."""
+    loaded = _load(path)
+    if loaded is None:
+        return None, False
+    record, dead = loaded
+    directory = os.path.dirname(path) or DIRECTORY
+    projected = record if dead else chain_state.project_record(record, directory)
+    if projected and projected.get(chain_state.STATE_FIELD, '').startswith(chain_state.CHAIN_DIED):
+        persist_dead(projected['id'], path)
+    return projected, record.get(chain_state.STATE_FIELD) == chain_state.RUNNING
 
 
 def write(record):
@@ -148,63 +193,6 @@ def write(record):
             os.unlink(temp)
 
 
-def review_verdict_state(state):
-    state = state or ''
-    return state.startswith((
-        'NEEDS-PM: design finding',
-        'NEEDS-PM: FIX without precise findings',
-        'NEEDS-PM: FIX after one fix round',
-        'NEEDS-PM: FIX after 2 fix rounds',
-        'NEEDS-PM: BLOCK after ',
-        'NEEDS-PM: fix rounds diverging',
-        'NEEDS-PM: FIX findings did not decrease',
-        'NEEDS-PM: no higher coder available for round 2',
-        'NEEDS-PM: tester FAIL after ',
-    ))
-
-
-def replaceable(state, fix_ran=False, verify_passed=True, coder_failed=False):
-    """Terminal states a reviewer replacement may start from (a live chain must be in review)."""
-    state = state or ''
-    if coder_failed and (state.startswith('NEEDS-PM: coder exit ') or state == 'NEEDS-PM: coder interrupted (resume)'):
-        return True
-    if state.startswith(('NEEDS-PM: verify failed:', 'NEEDS-PM: verify timeout:', 'NEEDS-PM: verify env:')) and verify_passed is False:
-        return True
-    if review_verdict_state(state) or state in ('READY (no review)', 'READY', 'READY (1 fix round)', 'READY (2 fix rounds)', 'NEEDS-PM: review input missing'):
-        return True
-    if state.startswith(('NEEDS-PM: stopped by agent-stop', 'NEEDS-PM: no reviewer verdict',
-                         'NEEDS-PM: no tester verdict', 'NEEDS-PM: chain died')):
-        return True
-    # Only a chain that already ran its fix round may be replaced after a failed fix, route or
-    # post-fix Verify: the replacement reruns Verify on the post-fix tree and reviews it.
-    return bool(fix_ran) and (state == 'NEEDS-PM: fix failed' or state.startswith('NEEDS-PM: route failed')
-                              or state.startswith(('NEEDS-PM: verify failed after fix:', 'NEEDS-PM: verify timeout after fix:', 'NEEDS-PM: verify env after fix:')))
-
-
-def entry_flags(ident):
-    try:
-        with open(os.path.join(DIRECTORY, ident + '.entry'), encoding='utf-8') as f:
-            entry = json.load(f)
-            return entry.get('fix_ran') is True, entry.get('verify_passed', True) is not False, entry.get('coder_failed') is True
-    except (OSError, ValueError, AttributeError):
-        return False, True, False
-
-
-def owned_run_ids(ident):
-    """Run IDs that agent-chain itself launches for a chain ID."""
-    return (ident, ident + '-review', ident + '-test')
-
-
-def record_account(record):
-    account = record.get('account')
-    if isinstance(account, str) and account:
-        return account
-    run = runstatus.read_record(record['id'])
-    if isinstance(run, dict) and runstatus.derive(run) == 'running' and isinstance(run.get('account'), str):
-        return run['account']
-    return ''
-
-
 def admit(args):
     """Admit a chain process and write its initial record.
 
@@ -218,11 +206,11 @@ def admit(args):
     if account == 'auto':
         account = ''
     try:
-        with open(brief, encoding='utf-8') as f:
+        with open(brief, encoding=chain_state.TEXT_ENCODING) as f:
             segment = header_segment(f.read(), 'Owns') or ''
     except OSError:
         # A rerun whose brief vanished keeps the Owns of the previous record.
-        previous = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) or {}
+        previous = read(os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX), check_live=False) or {}
         segment = ', '.join(previous.get('owns_raw') or previous.get('owns') or [])
     owns = []
     raw_owns = [re.sub(r'^(?:\./)+', '', p).rstrip('/') for p in owns_paths(segment)]
@@ -232,7 +220,7 @@ def admit(args):
         parts = parts[:next((i for i, part in enumerate(parts) if re.search(r'[*?\[]', part)), len(parts))]
         owns.append('/'.join(parts))
     os.makedirs(DIRECTORY, exist_ok=True)
-    all_live = [r for name in sorted(os.listdir(DIRECTORY)) if is_chain_record_file(name) for r in [read(os.path.join(DIRECTORY, name))] if r and r.get('state') == 'running']
+    all_live = [r for name in sorted(os.listdir(DIRECTORY)) if is_chain_record_file(name) for r in [read(os.path.join(DIRECTORY, name), project=False)] if r and r.get(chain_state.STATE_FIELD) == chain_state.RUNNING]
     repo_live = [r for r in all_live if r.get('repo') == repo]
     same = [r for r in all_live if r['id'] == ident]
     def refuse(message):
@@ -264,7 +252,7 @@ def admit(args):
             except models.RegistryError as exc:
                 return refuse(str(exc))
             if account:
-                same_account = [r for r in same_pool if record_account(r) == account]
+                same_account = [r for r in same_pool if record_account(r, runstatus) == account]
                 if same_account:
                     return refuse('pool %s account %s already in use by: %s' % (
                         pool, account, ', '.join(r['id'] for r in same_account)))
@@ -275,8 +263,8 @@ def admit(args):
     pid_start = process_start(pid)
     if not pid_start:
         return refuse('cannot determine chain process start time')
-    old = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False) if len(args) > 9 and args[9] in ('replace', 'rerun') else None
-    record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, owns_raw=raw_owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state='running', phase='starting')
+    old = read(os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX), check_live=False) if len(args) > 9 and args[9] in ('replace', 'rerun') else None
+    record = dict(id=ident, repo=repo, root=root, roots=roots, logs_root=logs_root, pid=int(pid), pid_start=pid_start, pool=pool, owns=owns, owns_raw=raw_owns, brief=brief, started=datetime.datetime.now(datetime.timezone.utc).isoformat(), state=chain_state.RUNNING, phase='starting')
     if os.environ.get('AGENT_KIT_RELEASE'):
         record['release'] = os.environ['AGENT_KIT_RELEASE']
     if account:
@@ -285,78 +273,25 @@ def admit(args):
         record['reviewer'] = 'none'
     if old:
         record['review_attempts'], record['timings'] = old.get('review_attempts', []), old.get('timings', [])
+    try:
+        reset_admitted_pipeline(ident, DIRECTORY, _pipeline.update_top)
+    except OSError as exc:
+        print('agent-chain: pipeline admit failed for %s: %s' % (ident, exc), file=sys.stderr)
+        return 2
     write(record)
     return 0
 
 
-def now():
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def elapsed(start):
-    try:
-        return max(0, int((now() - datetime.datetime.fromisoformat(start)).total_seconds()))
-    except (ValueError, TypeError):
-        return 0
-
-
-def activity(record):
-    root, ident = record.get('logs_root', record['root']), record['id'] + '-review'
-    paths = [os.path.join(root, 'build', 'logs', ident + suffix) for suffix in ('.log', '.out')]
-    # Match the Monitor's choice of a Deepcode session for this run.
-    run = runstatus.read_record(ident) or {}
-    cwd = run.get('cwd') or root
-    project = os.path.join(os.path.expanduser('~'), '.deepcode', 'projects')
-    names = [cwd.replace('/', '-'), os.path.basename(cwd) + '-' + hashlib.sha256(cwd.encode()).hexdigest()[:16]]
-    try:
-        threshold = datetime.datetime.fromisoformat(run.get('started') or record.get('review_started')).timestamp()
-    except (ValueError, TypeError):
-        threshold = time.time()
-    best = None
-    if run.get('agent') in ('deepcode', 'glm'):
-        for name in names:
-            for path in glob.glob(os.path.join(project, name, '*.jsonl')):
-                try:
-                    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-                    with os.fdopen(fd, 'rb') as f:
-                        metadata = os.fstat(f.fileno())
-                        if not stat.S_ISREG(metadata.st_mode):
-                            continue
-                        first = f.readline(65536)
-                    try:
-                        row = json.loads(first)
-                        first_time = datetime.datetime.fromisoformat((row.get('createTime') or row.get('updateTime') or '').replace('Z', '+00:00')).timestamp()
-                    except (ValueError, TypeError, AttributeError, UnicodeError, OverflowError):
-                        first_time = 0
-                    score = 2 if first_time >= threshold else 1 if metadata.st_mtime >= threshold else 0
-                    if score and (best is None or (score, metadata.st_mtime) > best[:2]):
-                        best = (score, metadata.st_mtime, path)
-                except OSError:
-                    pass
-        if best:
-            paths.append(best[2])
-    stamps = []
-    for path in paths:
-        try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-            try:
-                metadata = os.fstat(fd)
-                if stat.S_ISREG(metadata.st_mode):
-                    stamps.append(metadata.st_mtime)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
-    if not stamps:
-        return 'unknown'
-    seconds = max(0, int(time.time() - max(stamps)))
-    return '%ds ago' % seconds if seconds < 60 else '%dm ago' % (seconds // 60)
-
-
 def review_start(args):
+    """Start a reviewer attempt and return its start timestamp.
+
+    Args:
+        args: Positional ``ident reviewer target cap effort`` values.
+
+    """
     ident, reviewer, target, cap, effort = args
-    record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
-    if not record or record.get('state') != 'running':
+    record = read(os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX), check_live=False, project=False)
+    if not record or record.get(chain_state.STATE_FIELD) != chain_state.RUNNING:
         return 2
     started = now().isoformat()
     attempts = record.setdefault('review_attempts', [])
@@ -370,8 +305,14 @@ def review_start(args):
 
 
 def review_end(args):
+    """Record the end of the current reviewer attempt.
+
+    Args:
+        args: Positional ``ident reason verdict`` values.
+
+    """
     ident, reason, verdict = args
-    record = read(os.path.join(DIRECTORY, ident + '.json'), check_live=False)
+    record = read(os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX), check_live=False, project=False)
     if record and record.get('review_attempts'):
         attempt = record['review_attempts'][-1]
         if not attempt.get('end'):
@@ -396,10 +337,20 @@ def review_timer(args):
 
 
 def review_timer_fire(ident, pid, started):
-    record = read(os.path.join(DIRECTORY, ident + '.json'))
-    if not record or record.get('state') != 'running' or record.get('phase') != 'review' or str(record.get('pid')) != pid or record.get('review_started') != started or record.get('review_over_target') or not record.get('review_attempts') or record['review_attempts'][-1].get('end'):
+    """Fire the review over-target warning when the attempt still matches.
+
+    Args:
+        ident: Chain identifier.
+        pid: Parent chain process ID.
+        started: Review start timestamp.
+
+    Returns:
+        None when the timer conditions no longer match.
+    """
+    record = read(os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX), project=False)
+    if not record or record.get(chain_state.STATE_FIELD) != chain_state.RUNNING or record.get(chain_state.PHASE_FIELD) != 'review' or str(record.get('pid')) != pid or record.get('review_started') != started or record.get('review_over_target') or not record.get('review_attempts') or record['review_attempts'][-1].get('end'):
         return None
-    age = activity(record)
+    age = chain_activity(record, runstatus)
     minutes = elapsed(started) // 60
     record['review_over_target'] = True
     record['review_activity'] = age
@@ -414,9 +365,15 @@ def review_timer_fire(ident, pid, started):
 
 
 def archive(args):
+    """Archive the last reviewer output and close its attempt record.
+
+    Args:
+        args: Positional ``ident reason`` values.
+
+    """
     ident, reason = args
-    path = os.path.join(DIRECTORY, ident + '.json')
-    record = read(path, check_live=False)
+    path = os.path.join(DIRECTORY, ident + chain_state.JSON_SUFFIX)
+    record = read(path, check_live=False, project=False)
     if not record:
         return 2
     if not record.get('review_attempts'):
@@ -435,7 +392,7 @@ def archive(args):
             except FileNotFoundError:
                 data = b''
             if suffix == 'out':
-                archived_verdict = parse_verdict(data.decode('utf-8', 'replace'), ('PASS', 'FIX'))
+                archived_verdict = parse_verdict(data.decode(chain_state.TEXT_ENCODING, 'replace'), ('PASS', 'FIX'))
             if suffix == 'log':
                 data = b''.join(data.splitlines(keepends=True)[-200:])
             safefile.atomic_write(directory, '%s-review.attempt-%d.%s' % (ident, n, suffix), io.BytesIO(data).read)
@@ -452,17 +409,56 @@ def attempt_summary(ident):
         print('- %s · %ss · %s · verdict %s · archive %s' % (attempt.get('reviewer'), attempt.get('elapsed') if attempt.get('elapsed') is not None else elapsed(attempt['start']), attempt.get('end_reason') or 'running', attempt.get('verdict') or 'none', attempt.get('archive') or 'none'))
 
 def phase(args):
+    """Update the process phase facts of a live chain record.
+
+    Args:
+        args: Positional ``ident phase [detail]`` values.
+
+    """
     if len(args) < 2:
         return 2
-    record = read(os.path.join(DIRECTORY, args[0] + '.json'), check_live=False)
-    if record and record['state'] == 'running':
+    record = read(os.path.join(DIRECTORY, args[0] + chain_state.JSON_SUFFIX), check_live=False, project=False)
+    if record and record[chain_state.STATE_FIELD] == chain_state.RUNNING:
         detail = args[2] if len(args) > 2 else ''
         record.update(phase=args[1], phase_detail=re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', detail)[:200],
                       phase_started=datetime.datetime.now(datetime.timezone.utc).isoformat())
         write(record)
     return 0
 
+def _stale(ident, record, live, context):
+    """Return True when a --new wait treats the record as an old terminal run."""
+    if not context['new'] or ident in context['exempt']:
+        return False
+    if live or live_replacement(ident):
+        context['exempt'].add(ident)
+        return False
+    started = record.get('started')
+    if ident not in context['first_terminal']:
+        moment = chain_watch.parse_time(started)
+        if moment is None:
+            context['first_terminal'][ident] = None
+            return True
+        if moment >= context['fresh_cutoff']:
+            context['exempt'].add(ident)
+            return False
+        context['first_terminal'][ident] = started
+        return True
+    if context['first_terminal'][ident] == started:
+        return True
+    # A changed `started` means the chain was relaunched: no longer the previous run.
+    context['exempt'].add(ident)
+    return False
+
+
 def wait(args):
+    """Wait for chain records to reach terminal states and print their states.
+
+    Args:
+        args: Wait CLI arguments (IDs, ``--all``, ``--new``, ``--minutes``, count).
+
+    Returns:
+        The wait exit code.
+    """
     def usage():
         print('usage: agent-chain --wait ID [ID...] | --all [--minutes N] [--new]', file=sys.stderr)
         return 2
@@ -487,35 +483,12 @@ def wait(args):
     # running or fresh when the wait began and goes terminal later is still the chain this wait is
     # about (the PM reruns `--wait --new` after a question on a long chain). Only a record that
     # stays terminal with the `started` seen at first sight stays stale for the whole wait.
-    first_terminal = {}
-    exempt = set()
-    def stale(ident, record):
-        if not new or ident in exempt:
-            return False
-        if record.get('state') == 'running' or live_replacement(ident):
-            exempt.add(ident)
-            return False
-        started = record.get('started')
-        if ident not in first_terminal:
-            moment = chain_watch.parse_time(started)
-            if moment is None:
-                first_terminal[ident] = None
-                return True
-            if moment >= fresh_cutoff:
-                exempt.add(ident)
-                return False
-            first_terminal[ident] = started
-            return True
-        if first_terminal[ident] == started:
-            return True
-        # A changed `started` means the chain was relaunched: no longer the previous run.
-        exempt.add(ident)
-        return False
+    stale_context = {'new': new, 'exempt': set(), 'first_terminal': {}, 'fresh_cutoff': fresh_cutoff}
     deadline = time.monotonic() + minutes * 60
     register_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_REGISTER_SECONDS'), 60)
     poll_seconds = chain_watch.env_seconds(os.environ.get('AGENT_CHAIN_WAIT_POLL_SECONDS'), 2, positive=True)
     register_deadline = time.monotonic() + max(0, register_seconds)
-    initial = repo_chains() if every else [read(os.path.join(DIRECTORY, x + '.json')) for x in args]
+    initial = repo_chains() if every else [read(os.path.join(DIRECTORY, x + chain_state.JSON_SUFFIX)) for x in args]
     seen_over = {r['id']: r.get('review_started') for r in initial if r and r.get('review_over_target')}
     while True:
         if every:
@@ -527,8 +500,10 @@ def wait(args):
                     return 2
                 time.sleep(poll_seconds)
                 continue
-        records = [_read_persist(os.path.join(DIRECTORY, x + '.json')) for x in args]
-        missing = [ident for ident, record in zip(args, records) if record is None or stale(ident, record)]
+        pairs = [_read_wait(os.path.join(DIRECTORY, x + chain_state.JSON_SUFFIX)) for x in args]
+        records = [record for record, _live in pairs]
+        alive = [live for _record, live in pairs]
+        missing = [ident for ident, record, live in zip(args, records, alive) if record is None or _stale(ident, record, live, stale_context)]
         if missing:
             if time.monotonic() >= register_deadline:
                 unknown = False
@@ -543,34 +518,34 @@ def wait(args):
                             print('no new chain ' + ident, file=sys.stderr)
                     elif record is not None:
                         # The other IDs still report their own state before we exit on the stale one.
-                        print(record['id'], record['state'])
-                        if record['state'] != 'running':
+                        print(record['id'], record[chain_state.STATE_FIELD])
+                        if record[chain_state.STATE_FIELD] != chain_state.RUNNING:
                             print('chain: ' + os.path.join(record.get('logs_root', record['root']), 'build/logs', record['id'] + '.chain.md'))
                 return 7 if unknown else 2
             time.sleep(min(poll_seconds, max(0, register_deadline - time.monotonic())))
             continue
-        crossed = [r for r in records if r.get('state') == 'running' and r.get('phase') == 'review' and r.get('review_over_target') and (r['id'] not in seen_over or seen_over[r['id']] != r.get('review_started'))]
+        crossed = [r for r, live in zip(records, alive) if live and r.get(chain_state.PHASE_FIELD) == 'review' and r.get('review_over_target') and (r['id'] not in seen_over or seen_over[r['id']] != r.get('review_started'))]
         held_questions = {}
-        for ident, rec in zip(args, records):
-            if rec and rec.get('state') == 'running':
+        for ident, rec, live in zip(args, records, alive):
+            if rec and live:
                 q = pipeline.held_question(ident, directory=DIRECTORY)
                 if q is not None:
                     held_questions[ident] = q
         asking = [x for x in args if x in held_questions or ((r := runstatus.read_record(x)) and runstatus.line(r).endswith(' asking'))]
-        states = [r['state'] for r in records]
+        states = [r[chain_state.STATE_FIELD] for r in records]
         # A replacement owns this marker from before stopping until readmission. Avoid
         # reporting the intentional stopped state in the handoff window.
         for index, record in enumerate(records):
             if not states[index].startswith('NEEDS-PM'):
                 continue
             if live_replacement(record['id']):
-                states[index] = 'running'
+                states[index] = chain_state.RUNNING
         done = any(s.startswith('READY') for s in states) if every else all(s.startswith('READY') for s in states)
         code = 6 if any(s.startswith('NEEDS-PM') for s in states) else 4 if asking else 5 if crossed else 0 if done else 3 if time.monotonic() >= deadline else None
         if code is not None:
             for r in records:
-                print(r['id'], r['state'])
-                if r['state'] != 'running':
+                print(r['id'], r[chain_state.STATE_FIELD])
+                if r[chain_state.STATE_FIELD] != chain_state.RUNNING:
                     print('chain: ' + os.path.join(r.get('logs_root', r['root']), 'build/logs', r['id'] + '.chain.md'))
             if code == 4:
                 if asking[0] in held_questions:
@@ -582,7 +557,7 @@ def wait(args):
                         try:
                             fd = safefile.open_file(directory, asking[0] + '.ask', os.O_RDONLY)
                             with os.fdopen(fd, 'rb') as f:
-                                question = f.read(4096).decode('utf-8', 'replace')
+                                question = f.read(4096).decode(chain_state.TEXT_ENCODING, 'replace')
                         finally:
                             os.close(directory)
                         question = ''.join(' ' if c == '\n' else c for c in question if c in '\n\t' or 32 <= ord(c) < 127 or ord(c) > 127).strip()[:300]
@@ -592,7 +567,7 @@ def wait(args):
             if code == 5:
                 r = crossed[0]
                 reviewer, cap, started = r.get('reviewer') or 'unknown', r.get('review_cap') or 'unknown', r.get('review_started')
-                print('review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: agent-chain --replace-reviewer %s --reviewer %s' % (r['id'], reviewer, elapsed(started) // 60, cap, activity(r), r['id'], reviewer))
+                print('review over target: %s reviewer %s elapsed %sm cap %sm last activity %s; replace: agent-chain --replace-reviewer %s --reviewer %s' % (r['id'], reviewer, elapsed(started) // 60, cap, chain_activity(r, runstatus), r['id'], reviewer))
             return code
         time.sleep(poll_seconds)
 
@@ -613,13 +588,13 @@ def repo_chains(persist_dead=False):
     return [r for r in recs if chain_watch.in_repo(r, here, common)]
 
 def live_records():
+    """Return records whose registry lifecycle state is running."""
     try:
         names = sorted(os.listdir(DIRECTORY))
     except FileNotFoundError:
         return []
-    return [r for name in names if is_chain_record_file(name)
-            for r in [read(os.path.join(DIRECTORY, name))]
-            if r and r.get('state') == 'running']
+    records = [read(os.path.join(DIRECTORY, name), project=False) for name in names if is_chain_record_file(name)]
+    return [r for r in records if r and r.get(chain_state.STATE_FIELD) == chain_state.RUNNING]
 
 
 def owner(args):
@@ -636,25 +611,36 @@ def owner(args):
 
 
 def stop_review(args):
+    """Stop a live review if in review phase, else check replaceable.
+
+    Args:
+        args: Chain identifier list.
+    """
     if len(args) != 1:
         return 2
-    record = read(os.path.join(DIRECTORY, args[0] + '.json'))
+    record = read(os.path.join(DIRECTORY, args[0] + chain_state.JSON_SUFFIX))
     if not record:
         print('agent-chain: unknown ID ' + args[0], file=sys.stderr)
         return 2
-    state = record.get('state', '')
-    if state == 'running':
-        if record.get('phase') != 'review':
-            print('agent-chain: cannot replace reviewer during phase ' + str(record.get('phase')), file=sys.stderr)
+    state = record.get(chain_state.STATE_FIELD, '')
+    if state == chain_state.RUNNING:
+        if record.get(chain_state.PHASE_FIELD) != 'review':
+            print('agent-chain: cannot replace reviewer during phase ' + str(record.get(chain_state.PHASE_FIELD)), file=sys.stderr)
             return 2
         return stop(args)
-    if not replaceable(state, *entry_flags(args[0])):
+    if not replaceable(state, *entry_flags(args[0], DIRECTORY)):
         print('agent-chain: cannot replace reviewer in state ' + state, file=sys.stderr)
         return 2
     return 0
 
 
 def stop(args):
+    """Stop matching live chains, mark their pipeline state stopped, and update reports.
+
+    Args:
+        args: Optional chain identifier to stop.
+
+    """
     if len(args) > 1:
         return 2
     if not args:
@@ -698,7 +684,7 @@ def stop(args):
                 if run_id not in owned_run_ids(ident):
                     continue
                 run = runstatus.read_record(run_id)
-                if run and runstatus.derive(run) == 'running':
+                if run and runstatus.derive(run) == chain_state.RUNNING:
                     try:
                         for key in ('pid', 'runner'):
                             run_pid = int(run[key])
@@ -721,19 +707,20 @@ def stop(args):
                         pass
             state = 'NEEDS-PM: stopped by agent-stop'
             attempts = record.get('review_attempts') or []
-            if record.get('phase') == 'review' and attempts and not attempts[-1].get('end'):
+            if record.get(chain_state.PHASE_FIELD) == 'review' and attempts and not attempts[-1].get('end'):
                 attempts[-1].update(end=now().isoformat(), elapsed=elapsed(attempts[-1].get('start')), end_reason='stopped')
-            record.update(state=state, phase='done')
-            write(record)
             try:
-                pipeline.mark_dead(ident, state, directory=DIRECTORY)
-            except OSError:
-                pass
+                pipeline.mark_dead(ident, state, directory=DIRECTORY, create=True)
+            except OSError as exc:
+                print('agent-stop: pipeline stop failed for %s: %s' % (ident, exc), file=sys.stderr)
+                failures = 1
+            record.update(state=chain_state.LIFECYCLE_DONE, phase=chain_state.LIFECYCLE_DONE)
+            write(record)
             directory = safefile.logs_fd(os.path.abspath(record.get('logs_root', record['root'])))
             try:
                 name = ident + '.chain.md'
                 try:
-                    with os.fdopen(safefile.open_file(directory, name, os.O_RDONLY), 'r', encoding='utf-8') as f:
+                    with os.fdopen(safefile.open_file(directory, name, os.O_RDONLY), 'r', encoding=chain_state.TEXT_ENCODING) as f:
                         content = f.read()
                 except FileNotFoundError:
                     content = ''
@@ -766,6 +753,12 @@ def main(args):
 
 
 def dispatch(args):
+    """Dispatch one chain registry command.
+
+    Args:
+        args: Command name and positional arguments.
+
+    """
     if args[0] == 'owner':
         return owner(args[1:])
     if args[0] == 'stop':
@@ -775,11 +768,11 @@ def dispatch(args):
     if args[0] == 'admit':
         return admit(args[1:])
     if args[0] == 'finish':
-        record = read(os.path.join(DIRECTORY, args[1] + '.json'))
+        record = read(os.path.join(DIRECTORY, args[1] + chain_state.JSON_SUFFIX), project=False)
         if record:
-            record['state'] = args[2]; record['phase'] = 'done'; record['ended'] = now().isoformat(); write(record)
+            record[chain_state.STATE_FIELD] = chain_state.LIFECYCLE_DONE; record[chain_state.PHASE_FIELD] = chain_state.LIFECYCLE_DONE; record['ended'] = now().isoformat(); write(record)
         return 0
-    if args[0] == 'phase':
+    if args[0] == chain_state.PHASE_FIELD:
         return phase(args[1:])
     if args[0] == 'review-start':
         return review_start(args[1:])

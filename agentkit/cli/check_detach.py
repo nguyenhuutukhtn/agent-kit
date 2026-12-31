@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 from agentkit.gate import core as gate_core
-from agentkit.shared import procs, records
+from agentkit.shared import chain_state, procs, records
 
 Record = dict[str, Any]
 
@@ -193,6 +193,7 @@ def _chain_path(ident: str) -> str:
 
 
 def _chain_state(ident: str) -> str | None:
+    """Return one chain's effective state from pipeline or legacy registry, or None."""
     try:
         with open(_chain_path(ident)) as f:
             parsed = records.ChainRecord.parse(f.read())
@@ -201,7 +202,8 @@ def _chain_state(ident: str) -> str | None:
     if parsed is None:
         return None
     state = parsed.data.get("state")
-    return state if isinstance(state, str) else None
+    legacy = state if isinstance(state, str) else None
+    return chain_state.effective_state(ident, os.path.dirname(_chain_path(ident)), legacy)
 
 
 def _to_chain(ident: str, known: dict[str, Record], recent: datetime.datetime) -> bool:

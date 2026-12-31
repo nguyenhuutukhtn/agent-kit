@@ -109,6 +109,11 @@ def chain_record(ident, state, **fields):
     record = dict(id=ident, state=state, root=str(root), logs_root=str(root), pid=os.getpid(), pid_start=pid_start)
     record.update(fields)
     chain_registry.write(record)
+    pipeline_path = chains / (ident + chain_registry.chain_state.PIPELINE_SUFFIX)
+    if pipeline_path.exists():
+        pipeline_record = json.loads(pipeline_path.read_text())
+        pipeline_record[chain_registry.chain_state.STATE_FIELD] = state
+        pipeline_path.write_text(json.dumps(pipeline_record))
 
 def update_chain(ident, **fields):
     path = chains / (ident + '.json')
