@@ -8,6 +8,7 @@ SOURCE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pm-external.XXXXXX")" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" AGENT_RUNS_DIR="$T/runs" AGENT_KIT_CACHE="$T/cache" AGENT_KIT_MODELS="$T/no-models.toml"
+unset AGENT_KIT_REPOS
 export AGENT_KIT_NO_ADDENDUM=1 AGENT_CLAUDE_PROJECTS="$T/none" AGENT_CODEX_SESSIONS="$T/none"
 export AGENT_AGY_ACCOUNTS_DIR="$T/none" AGENT_CHAIN_POLL_SECONDS=0.1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com

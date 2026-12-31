@@ -510,7 +510,7 @@ def effective_paths(values: dict, root: str) -> dict:
         values: config values, updated in place.
         root: repository or workspace root.
     """
-    if os.path.lexists(os.path.expanduser("~/.config/agent-kit/repos.toml")):
+    if os.path.lexists(os.environ.get("AGENT_KIT_REPOS") or os.path.expanduser("~/.config/agent-kit/repos.toml")):
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         from agentkit.shared import user_config
         user_config.apply(values, root, ConfigError)
