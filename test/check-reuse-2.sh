@@ -224,4 +224,16 @@ before=$(git -C "$REPO" rev-parse HEAD)
 (cd "$REPO" && agent-task pr R1 >/dev/null 2>"$T/plainrefuse.err"); pr=$?
 result "plain pr keeps the behind-base refusal" test "$pr|$(grep -c 'refusing: task/R1 is behind origin/main by 1 commit(s)' "$T/plainrefuse.err")|$(git -C "$REPO" rev-parse HEAD)|$(line_count "$T/plainrefuse.count")" = "1|1|$before|0"
 
+setup_catchup_repo detachskip "echo run >> $T/detachskip.count; echo CHECK-OK"
+repo_dir=$REPO
+printf 'doc\n' >"$repo_dir/docs/guide.md"
+(cd "$repo_dir" && git add docs/guide.md && git commit -qm docs-only)
+: >"$GH_LOG"
+rm -f "$AGENT_RUNS_DIR/checks/R1.json"
+(cd "$repo_dir" && agent-task check R1 --detach --pr >"$T/detachskip.start" 2>&1); ds=$?
+detach_wait
+skipped=$(grep -c '^check skipped: no code change' "$repo_dir/build/logs/R1.detach.txt")
+got="$ds|$(detach_state)|$(detach_value pr_url)|$(line_count "$T/detachskip.count")|$(grep -c '^pr create ' "$GH_LOG")|$skipped"
+result "detached check --pr skips repo.check on docs-only diff and still opens the PR" test "$got" = "0|pass|https://example.test/pr/1|0|1|1"
+
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse-2"; else exit 1; fi

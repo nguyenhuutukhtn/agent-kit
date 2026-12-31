@@ -122,6 +122,7 @@ check_fixture() {
     printf '[repo]\ncheck = "%s"\n\n[pm]\npm_dir = "%s"\nattribution = "%s"\n\n[pr]\nbody = "full"\n' "$command" "$CHECK_PM" "$attribution_setting" >"$CHECK_REPO/.agent-kit.toml"
     git -C "$CHECK_REPO" add .agent-kit.toml; git -C "$CHECK_REPO" commit -qm config; git -C "$CHECK_REPO" push -q
     git -C "$CHECK_REPO" switch -qc task/C1
+    printf 'code change\n' >"$CHECK_REPO/code.txt"; git -C "$CHECK_REPO" add code.txt; git -C "$CHECK_REPO" commit -qm code
 }
 
 # Create absolute or relative symlinks for install layout checks.
@@ -166,6 +167,7 @@ printf 'busy main\n' >>"$RWT/file.txt"
 WT_PATH="$(dirname "$RWT")/$(basename "$RWT")-W1"
 wt_start_ok() { [[ $wt_start_status == 0 && $(tail -n 1 "$T/wt-start.out") == "worktree: $WT_PATH" && $(git -C "$RWT" branch --show-current) == task/OTHER && $(git -C "$RWT" rev-parse HEAD) == $(git -C "$RWT" rev-parse task/OTHER) && -n $(git -C "$RWT" status --porcelain) && $(git -C "$WT_PATH" branch --show-current) == task/W1 && $(git -C "$WT_PATH" log -1 --format=%s | grep -F "W1: brief") ]]; }
 result "start worktree creates sibling" wt_start_ok
+printf 'worktree code\n' >"$WT_PATH/code.txt"; git -C "$WT_PATH" add code.txt; git -C "$WT_PATH" commit -qm code
 (cd "$WT_PATH" && agent-task check W1 >"$T/wt-check.out" 2>"$T/wt-check.err"); wt_check_status=$?
 result "check runs inside worktree" test "$wt_check_status:$(grep -c '^CHECK PASS W1' "$T/wt-check.out")" = "0:1"
 
@@ -504,6 +506,7 @@ git -C "$T/external-base" add base-advance.txt; git -C "$T/external-base" commit
 git -C "$R4" worktree remove "$T/external-base"; git -C "$R4" fetch -q origin main
 origin_tip=$(git -C "$R4" rev-parse origin/main)
 after=$(git -C "$R4" rev-parse HEAD)
+printf 'task code\n' >>"$R4/file.txt"; git -C "$R4" add file.txt; git -C "$R4" commit -qm 'task code'
 : >"$GH_BODY_LOG"; unset GH_STATE GH_URL
 (cd "$R4" && agent-task pr E1 >"$T/external-pr.out"); pr_external=$?
 pr_ran_check=no; [[ -e "$T/r4-check-ran" ]] && pr_ran_check=yes

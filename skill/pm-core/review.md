@@ -54,7 +54,7 @@ The chain reviewer grades each finding `BLOCK`, `SHOULD` or `NOTE`; only BLOCK f
 
 ## Detached checks and PM hygiene
 
-- Start every full check with `agent-task check <ID> --detach [--pr]` (survives a session reset; status via `agent-chain --wait --all`, exit 0 pass, 8 fail, 9 died). Never write ad-hoc wait loops; use `agent-chain --wait`.
+- Start every full check with `agent-task check <ID> --detach [--pr]` (survives a session reset; status via `agent-chain --wait --all`, exit 0 pass, 8 fail, 9 died). A no-code-change task (docs `*.md`, image/video assets or `repo.check_ignore_paths` only against the merge-base) skips `repo.check` itself with one `check skipped: no code change` line (exit 0, no record, PR still opens); do not run a full check for it. Never write ad-hoc wait loops; use `agent-chain --wait`.
 - On session start, reconcile every "running" item in the handoff with its live status and rerun the dead ones.
 - Resolve merge conflicts per hunk, never by taking a whole file side.
 - Briefs keep extra report rows (measurements) out of the Output|Evidence table; the acceptance gate counts rows.

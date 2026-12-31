@@ -448,6 +448,23 @@ MD
     (cd "$workspace_dir" && agent-task check W1 >"$T/ws.c2" 2>&1); w2=$?
     (cd "$workspace_dir" && agent-task pr W1 >/dev/null 2>"$T/ws.c3"); w3=$?
     result "workspace check and pr never record or reuse" test "$w1|$w2|$w3|$(cnt "$T/ws.count")|$(cat "$T/ws.c1" "$T/ws.c2" "$T/ws.c3" | grep -c 'check reused')" = "0|0|0|2|0"
+
+    cat >"$workspace_dir/docs/tasks/W2.md" <<'MD'
+# W2 — Workspace docs-only check skip
+Repo: repos/app · Base: main
+
+## Goal
+G
+
+## Acceptance
+A
+MD
+    w2_wt=$(cd "$workspace_dir" && agent-task start W2 2>/dev/null)
+    printf 'guide\n' >"$w2_wt/docs/guide.md"
+    git -C "$w2_wt" add docs/guide.md
+    git -C "$w2_wt" commit -qm docs-only
+    (cd "$workspace_dir" && agent-task check W2 >"$T/ws.skip" 2>&1); w2_skip=$?
+    result "workspace check skip line names the participant repo" test "$w2_skip|$(grep -c '^check skipped: no code change.* repos/app$' "$T/ws.skip")|$(cnt "$T/ws.count")" = "0|1|2"
 }
 
 # Group 5: chain consumer reuse with outside-Owns edits and later invalidation.
