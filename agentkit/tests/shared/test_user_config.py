@@ -35,7 +35,7 @@ class UserConfigTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(CONFIG), key],
             cwd=self.repo,
-            env=dict(os.environ, HOME=self.home),
+            env={**{k: v for k, v in os.environ.items() if k != "AGENT_KIT_REPOS"}, "HOME": self.home},
             capture_output=True,
             text=True,
             check=False,

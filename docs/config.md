@@ -20,7 +20,8 @@ pm.pm_dir = "~/pm-hub/repo"        # absolute or ~/ path
 pm.briefs_dir = "~/pm-hub/repo/tasks"  # optional
 ```
 
-Only these two keys are allowed, and here they override `.agent-kit.toml`. A malformed file is an error.
+Only these two keys are allowed, and here they override `.agent-kit.toml`. A malformed file is an error. `AGENT_KIT_REPOS=<path>` reads another file instead;
+test suites point it at a missing file so the host entry never applies to them.
 
 Report rule: workers write `<pm_dir>/reports/<ID>.md` for an in-repo `pm_dir` (default `docs/reports/<ID>.md`), and
 `build/reports/<ID>.md` in the task tree for an external one. `agent-task done` keeps that file, and

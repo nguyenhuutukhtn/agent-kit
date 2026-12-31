@@ -29,7 +29,8 @@ def apply(values: dict[str, Any], root: str, error: type[Exception]) -> None:
     Raises:
         Exception: ``error``, naming the file, for unreadable TOML, unknown keys or relative paths.
     """
-    path = os.path.expanduser("~/.config/agent-kit/repos.toml")
+    # AGENT_KIT_REPOS overrides the location so test suites never read the host file.
+    path = os.environ.get("AGENT_KIT_REPOS") or os.path.expanduser("~/.config/agent-kit/repos.toml")
     try:
         with open(path, "rb") as handle:
             entries = tomllib.load(handle)

@@ -24,6 +24,8 @@ INSTALL_ENV_VARS = (
 
 for _name in INSTALL_ENV_VARS:
     os.environ.pop(_name, None)
+# Never read the host repos.toml (it moves this checkout's PM state to a private hub).
+os.environ["AGENT_KIT_REPOS"] = "/nonexistent/agent-kit-repos.toml"
 
 
 def pytest_ignore_collect(collection_path: Path, config: Any) -> bool | None:
