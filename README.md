@@ -12,7 +12,7 @@ Measured on 2026-12-30:
 
 | Measure | Result |
 | --- | ---: |
-| Commits since 2026-10-27 | 1,635 |
+| Commits since 2026-10-27 | 868 |
 | Merged pull requests | 308 |
 | Tasks closed through the loop | 201 |
 | Tasks closed from 2026-11-10 to 2026-12-28 | 182 |
