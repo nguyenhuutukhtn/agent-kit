@@ -8,7 +8,10 @@
 | :---: | :---: | :---: | :---: | :---: |
 | commits since 2026-10-27 | merged pull requests | tasks closed through the loop | first-pass review success | worker adapters |
 
-https://github.com/user-attachments/assets/ab0954ab-8c7b-47b0-a2bf-2c3489b15719
+
+https://github.com/user-attachments/assets/00325a24-2717-4344-b11e-b389c9779e17
+
+
 
 *A real task: launched from the terminal, followed and answered from a phone (41 s).*
 
