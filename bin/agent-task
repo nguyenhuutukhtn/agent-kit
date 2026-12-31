@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] [--detach [--pr]] | gate <ID> [--force] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr|done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2; exit 2; }
+# Print the agent-task usage line and exit with a usage error.
+usage() {
+    echo "usage: agent-task start <ID> [--worktree|--no-worktree] [--dry-run] [--bug <url>] | check <ID> [--verbose] [--force] [--full] [--detach [--pr]] | gate <ID> [--force] | ci <ID> [--verbose] [--route [--run RUN-ID]] | comments <ID> [--fix|--done] [--run RUN-ID] [--verbose] | pr <ID> [--base <branch>] [--catch-up] | done|report <ID> [--base <branch>] | close <ID> [--size S|M|L] [--result pass|fix|fail] [--note <text>] [--runs <ids>] [--pm-since <ISO>] [--force]" >&2
+    echo "check merges origin/<base> first when the branch is behind and chain.catch_up is not off; pr --catch-up merges it under any chain.catch_up" >&2
+    exit 2
+}
 # --help is never a task ID: print usage on stdout and succeed.
 for arg in "$@"; do
     [[ $arg == --help || $arg == -h ]] || continue

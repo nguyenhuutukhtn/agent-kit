@@ -385,7 +385,7 @@ group_clean_merge() {
     advance_main_and_merge 'printf "main\n" >> other.txt; printf "main py\n" > main.py'
     (cd "$REPO" && agent-task check R1 >"$T/mergeok.out" 2>&1); mergeok_check=$?
     mergeok_records=$(ls "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check" | wc -l | tr -d ' ')
-    result "clean merge reuses P1's pass and records HEAD when a, b, c hold" test "$mergeok_prepare|$mergeok_check|$(cnt "$T/mergeok.count")|$(grep -c "^check reused after clean merge ($mergeok_p1, [0-9-]*)$" "$T/mergeok.out")|$mergeok_records" = "0|0|1|1|2"
+    result "clean merge reuses P1's pass and records HEAD when a and b hold" test "$mergeok_prepare|$mergeok_check|$(cnt "$T/mergeok.count")|$(grep -c "^check reused after clean merge ($mergeok_p1, [0-9-]*)$" "$T/mergeok.out")|$mergeok_records" = "0|0|1|1|2"
     (cd "$REPO" && agent-task check R1 --force >"$T/mergeok.force" 2>&1); mergeok_force=$?
     result "check --force after a clean merge reruns instead of reusing" test "$mergeok_force|$(cnt "$T/mergeok.count")|$(grep -c 'reused' "$T/mergeok.force")" = "0|2|0"
     (cd "$REPO" && agent-task check R1 --full >"$T/mergeok.full" 2>&1); mergeok_full=$?

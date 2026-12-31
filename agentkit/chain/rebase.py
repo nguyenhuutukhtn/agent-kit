@@ -16,7 +16,7 @@ def rebase_method(catch_up: str, pushed: bool) -> str:
     """Choose merge or rebase for the configured catch-up mode.
 
     Args:
-        catch_up: Configured chain.catch_up value: auto, merge, rebase or off.
+        catch_up: Configured chain.catch_up value: auto, merge, rebase, off or at-check.
         pushed: True when the task branch is already on the remote or has an upstream.
 
     Returns:
@@ -24,6 +24,8 @@ def rebase_method(catch_up: str, pushed: bool) -> str:
     """
     if catch_up in ("merge", "rebase"):
         return catch_up
+    if catch_up == "at-check":
+        return "merge"
     return "merge" if pushed else "rebase"
 
 

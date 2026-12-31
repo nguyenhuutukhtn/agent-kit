@@ -40,7 +40,7 @@ rebase_block() { # $1 = reason; the base cannot be checked, so the chain must no
 }
 
 rebase_probe() { # sets REBASE_REF and REBASE_BEHIND; returns 1 when the base cannot be checked, 2 when not applicable
-    [[ -z $WORKSPACE_BASE ]] || return 2
+    [[ $CATCH_UP != at-check && -z $WORKSPACE_BASE ]] || return 2
     local wd=${WORKTREE:-$ROOT} base fetch_source
     base=$(resolve_base_branch)
     if git -C "$wd" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null 2>&1 || git -C "$wd" remote get-url origin >/dev/null 2>&1; then
@@ -232,7 +232,7 @@ run_rebase_stage() {
         STATE=$TR_STATE
         finish
     fi
-    if [[ $CATCH_UP == off ]]; then echo "catch-up off (chain.catch_up)" >> "$LOG"; rebase_timing_done "off" 1; return 0; fi
+    if [[ $CATCH_UP == off || $CATCH_UP == at-check ]]; then echo "catch-up $CATCH_UP (chain.catch_up)" >> "$LOG"; rebase_timing_done "$CATCH_UP" 1; return 0; fi
     rebase_probe; rc=$?
     if [[ $rc -eq 2 ]]; then rebase_timing_done "skipped (workspace)" 1; return 0; fi
     [[ $rc -eq 0 ]] || rebase_block "$REBASE_ERR"

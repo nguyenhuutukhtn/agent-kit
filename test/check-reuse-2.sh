@@ -236,4 +236,73 @@ skipped=$(grep -c '^check skipped: no code change' "$repo_dir/build/logs/R1.deta
 got="$ds|$(detach_state)|$(detach_value pr_url)|$(line_count "$T/detachskip.count")|$(grep -c '^pr create ' "$GH_LOG")|$skipped"
 result "detached check --pr skips repo.check on docs-only diff and still opens the PR" test "$got" = "0|pass|https://example.test/pr/1|0|1|1"
 
+# 8. check catches up a clean behind branch before checking: clean disjoint merge reuses the P1 pass;
+# a path changed on both sides runs the full suite; a git conflict aborts and restores HEAD and worktree.
+setup_catchup_repo catchupadd "echo run >> $T/catchupadd.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+(cd "$REPO" && agent-task check R1 >"$T/catchupadd.first" 2>&1); ca1=$?
+advance_origin_main "$REPO" 'printf "main\n" >> other.txt' >/dev/null
+git -C "$REPO" fetch -q origin main
+(cd "$REPO" && agent-task check R1 >"$T/catchupadd.second" 2>&1); ca2=$?
+result "check catches up behind branch and reuses P1 after clean disjoint merge" test "$ca1|$ca2|$(line_count "$T/catchupadd.count")|$(git -C "$REPO" rev-list --merges --count HEAD)|$(grep -c '^check reused after clean merge' "$T/catchupadd.second")" = "0|0|1|1|1"
+
+setup_catchup_repo catchupshared "echo run >> $T/catchupshared.count; echo CHECK-OK"
+sed -i '2s/.*/task-line/' "$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1); cs1=$?
+advance_origin_main "$REPO" "sed -i '4s/.*/main-line/' file.txt" >/dev/null
+git -C "$REPO" fetch -q origin main
+(cd "$REPO" && agent-task check R1 >"$T/catchupshared.out" 2>&1); cs2=$?
+result "check runs full suite after clean catch-up with a path changed on both sides" test "$cs1|$cs2|$(line_count "$T/catchupshared.count")|$(git -C "$REPO" rev-list --merges --count HEAD)|$(grep -c '^clean-merge reuse: no (b: paths changed on both sides: file.txt)$' "$T/catchupshared.out")" = "0|0|2|1|1"
+
+setup_catchup_repo catchupconflict "echo run >> $T/catchupconflict.count; echo CHECK-OK"
+sed -i '2s/.*/task-line/' "$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+advance_origin_main "$REPO" "sed -i '2s/.*/main-line/' file.txt" >/dev/null
+git -C "$REPO" fetch -q origin main
+before=$(git -C "$REPO" rev-parse HEAD); before_status=$(git -C "$REPO" status --porcelain)
+(cd "$REPO" && agent-task check R1 >"$T/catchupconflict.out" 2>&1); cc=$?
+result "check catch-up conflict aborts, lists the path, and restores HEAD and porcelain" test "$((cc != 0))|$(git -C "$REPO" rev-parse HEAD)|$(git -C "$REPO" status --porcelain)|$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD || true)|$(line_count "$T/catchupconflict.count")|$(grep -c '^catch-up conflict: file.txt$' "$T/catchupconflict.out")" = "1|$before|$before_status||0|1"
+
+setup_catchup_repo catchupcurrent "echo run >> $T/catchupcurrent.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+(cd "$REPO" && agent-task check R1 >"$T/catchupcurrent.out" 2>&1); cu=$?
+result "check not behind creates no merge commit" test "$cu|$(git -C "$REPO" rev-list --merges --count HEAD)|$(line_count "$T/catchupcurrent.count")" = "0|0|1"
+
+setup_catchup_repo catchupdirty "echo run >> $T/catchupdirty.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+advance_origin_main "$REPO" 'printf "main\n" >> other.txt' >/dev/null
+git -C "$REPO" fetch -q origin main
+printf 'dirty\n' >>"$REPO/file.txt"
+(cd "$REPO" && agent-task check R1 >"$T/catchupdirty.out" 2>&1); cdirty=$?
+result "check on a dirty behind branch skips catch-up with one line and no merge" test "$cdirty|$(git -C "$REPO" rev-list --merges --count HEAD)|$(grep -c '^catch-up skipped: dirty tree$' "$T/catchupdirty.out")" = "0|0|1"
+
+setup_catchup_repo catchupoff "echo run >> $T/catchupoff.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+printf '[chain]\ncatch_up = "off"\n' >>"$REPO/.agent-kit.toml"
+git -C "$REPO" add -A && git -C "$REPO" commit -qm task-work
+advance_origin_main "$REPO" 'printf "main\n" >> other.txt' >/dev/null
+git -C "$REPO" fetch -q origin main
+(cd "$REPO" && agent-task check R1 >"$T/catchupoff.out" 2>&1); co=$?
+result "chain.catch_up = off keeps check from merging a behind branch" test "$co|$(git -C "$REPO" rev-list --merges --count HEAD)|$(grep -c 'catch-up' "$T/catchupoff.out")" = "0|0|0"
+
+# 9. pr after a check that caught up opens with no second merge or check; pr --catch-up after another
+# base move applies the clean-merge reuse rule.
+setup_catchup_repo catchuppr "echo run >> $T/catchuppr.count; echo CHECK-OK"
+printf 'task\n' >>"$REPO/file.txt"
+git -C "$REPO" add file.txt && git -C "$REPO" commit -qm task-work
+(cd "$REPO" && agent-task check R1 >/dev/null 2>&1); cpr1=$?
+advance_origin_main "$REPO" 'printf "main\n" >> other.txt' >/dev/null
+git -C "$REPO" fetch -q origin main
+(cd "$REPO" && agent-task check R1 >"$T/catchuppr.check" 2>&1); cpr2=$?
+: >"$GH_LOG"
+(cd "$REPO" && agent-task pr R1 >"$T/catchuppr.pr.out" 2>"$T/catchuppr.pr.err"); cpr3=$?
+result "pr after catching-up check opens with no second merge and no second check" test "$cpr1|$cpr2|$cpr3|$(line_count "$T/catchuppr.count")|$(git -C "$REPO" rev-list --merges --count HEAD)|$(grep -c '^pr create ' "$GH_LOG")|$(grep -c '^check reused (' "$T/catchuppr.pr.err")" = "0|0|0|1|1|1|1"
+advance_origin_main "$REPO" 'printf "main2\n" >> other.txt' >/dev/null
+(cd "$REPO" && agent-task pr R1 --catch-up >"$T/catchuppr.pr2.out" 2>"$T/catchuppr.pr2.err"); cpr4=$?
+result "pr --catch-up when base moved again reuses the clean merge" test "$cpr4|$(line_count "$T/catchuppr.count")|$(git -C "$REPO" rev-list --merges --count HEAD)|$(cat "$T/catchuppr.pr2.out" "$T/catchuppr.pr2.err" | grep -c '^check reused after clean merge')" = "0|1|2|1"
+
 if [[ $FAIL == 0 ]]; then echo "PASS check-reuse-2"; else exit 1; fi

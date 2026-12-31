@@ -364,7 +364,7 @@ LOCK_CLASS=other; [[ $(review_config hostlock.selftest 2>/dev/null) == true ]] &
 FIX_SCOPE=$(review_config chain.fix_scope) || exit 2
 case $FIX_SCOPE in block|in-scope) ;; *) echo "agent-chain: chain.fix_scope: expected one of block, in-scope (got $FIX_SCOPE)" >&2; exit 2 ;; esac
 CATCH_UP=$(review_config chain.catch_up) || exit 2
-case $CATCH_UP in auto|merge|rebase|off) ;; *) echo "agent-chain: chain.catch_up: expected one of auto, merge, off, rebase (got $CATCH_UP)" >&2; exit 2 ;; esac
+case $CATCH_UP in auto|merge|rebase|off|at-check) ;; *) echo "agent-chain: chain.catch_up: expected one of at-check, auto, merge, off, rebase (got $CATCH_UP)" >&2; exit 2 ;; esac
 DIVERGE_PCT=$(review_config chain.diverge_growth_pct 2>/dev/null) || DIVERGE_PCT=30
 [[ $DIVERGE_PCT =~ ^[0-9]+$ ]] || DIVERGE_PCT=30
 [[ -n $REVIEW_MIN ]] || { if [[ $CONFIG_CAP != 0 ]]; then REVIEW_MIN=$CONFIG_CAP; elif [[ $REVIEWER == opencode || $REVIEWER == opencode:* ]]; then REVIEW_MIN=75; elif [[ $REVIEWER == deepseek ]]; then REVIEW_MIN=60; else REVIEW_MIN=15; fi; }
