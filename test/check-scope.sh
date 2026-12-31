@@ -117,4 +117,115 @@ printf 'x\n' >>"$REPO/file.txt"; git -C "$REPO" commit -qam x
 (cd "$REPO" && agent-task pr R4 >"$T/pn.out" 2>&1)
 result "Parent: none -> origin/main base, pr not refused" test "$(tail -n1 "$T/pnbase.txt")|$(grep -c 'no passing full check' "$T/pn.out")" = "$main_sha|0"
 
+# 9. No code change: docs-only, assets-only, mixed, untracked code, missing merge-base, --force/--full.
+setup_clean() { # $1 name $2 check cmd [$3 extra repo toml]
+    setup "$1" "$2" "${3:-}"
+    repo_dir=$REPO
+    repo_git reset --hard -q HEAD~1
+}
+# Run agent-task inside the fixture repo.
+run_task() { (cd "$repo_dir" && agent-task "$@"); }
+# Run git inside the fixture repo.
+repo_git() { git -C "$repo_dir" "$@"; }
+# Write one line to a repo-relative fixture file, creating parent directories.
+repo_write() { mkdir -p "$(dirname "$repo_dir/$1")"; printf '%s\n' "$2" >"$repo_dir/$1"; }
+# Stage and commit the given repo-relative paths.
+repo_commit() { local message=$1; shift; repo_git add "$@"; repo_git commit -qm "$message"; }
+# Counts runs written by the fixture check command, zero when the file is missing.
+count_runs() { [[ -e $1 ]] && wc -l <"$1" | tr -d ' ' || echo 0; }
+# Counts files in the repo's check pass record directory, zero when missing.
+record_count() {
+    local dir
+    dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)/agent-kit-check"
+    [[ -d $dir ]] && ls "$dir" | wc -l | tr -d ' ' || echo 0
+}
+# Counts skip reason lines in a check output file.
+skip_hits() { grep -c '^check skipped: no code change' "$1"; }
+# Prints skip lines, check runs, and optional record count joined by pipes.
+skip_counts() { # $1 output file $2 runs counter [$3 record repo]
+    local matched runs records
+    matched=$(skip_hits "$1")
+    runs=$(count_runs "$2")
+    if [[ -z ${3:-} ]]; then printf '%s|%s' "$matched" "$runs"; return; fi
+    records=$(record_count "$3")
+    printf '%s|%s|%s' "$matched" "$runs" "$records"
+}
+# Run one check in the fixture and assert status, skip lines, runs and optional record count.
+run_skip_case() { # $1 label $2 output file $3 runs counter $4 expected [$5 record repo]
+    local label=$1 out=$2 counter=$3 expected=$4 record=${5:-} status counters
+    run_task check R1 >"$out" 2>&1
+    status=$?
+    counters=$(skip_counts "$out" "$counter" "$record")
+    result "$label" test "$status|$counters" = "$expected"
+}
+
+setup_clean skipdocs "echo run >> $T/skip-docs.count; echo CHECK-OK"
+repo_write docs/guide.md guide
+repo_commit docs docs/guide.md
+run_skip_case "docs-only diff skips repo.check with one reason line and no record" "$T/skipdocs.out" "$T/skip-docs.count" "0|1|0|0" "$repo_dir"
+
+setup_clean skipassets "echo run >> $T/skip-assets.count; echo CHECK-OK"
+repo_write docs/assets/logo.png png
+repo_write docs/assets/demo.mp4 mp4
+repo_commit assets docs/assets
+run_skip_case "assets-only diff skips repo.check" "$T/skipassets.out" "$T/skip-assets.count" "0|1|0"
+
+setup_clean skipmixed "echo run >> $T/skip-mixed.count; echo CHECK-OK"
+repo_write docs/guide.md guide
+repo_write src/app.py 'print(1)'
+repo_commit mixed docs/guide.md src/app.py
+run_task check R1 >"$T/skipmixed.out" 2>&1; status=$?
+counters=$(skip_counts "$T/skipmixed.out" "$T/skip-mixed.count")
+passes=$(grep -c '^CHECK PASS' "$T/skipmixed.out")
+result "mixed docs+code diff runs repo.check" test "$status|$counters|$passes" = "0|0|1|1"
+
+setup_clean skipuntracked "echo run >> $T/skip-untracked.count; echo CHECK-OK"
+repo_write docs/guide.md guide
+repo_commit docs docs/guide.md
+repo_write new.py 'print(2)'
+run_skip_case "untracked code file runs repo.check" "$T/skipuntracked.out" "$T/skip-untracked.count" "0|0|1"
+
+setup_clean skipbase "echo run >> $T/skip-base.count; echo CHECK-OK"
+repo_write docs/guide.md guide
+repo_commit docs docs/guide.md
+repo_git update-ref -d refs/remotes/origin/main
+run_skip_case "missing merge-base runs repo.check" "$T/skipbase.out" "$T/skip-base.count" "0|0|1"
+
+setup_clean skipforce "echo run >> $T/skip-force.count; echo CHECK-OK"
+repo_write docs/guide.md guide
+repo_commit docs docs/guide.md
+run_task check R1 --full >"$T/skipforce1.out" 2>&1; rc1=$?
+run_task check R1 --force >"$T/skipforce2.out" 2>&1; rc2=$?
+skip1=$(skip_hits "$T/skipforce1.out")
+skip2=$(skip_hits "$T/skipforce2.out")
+runs=$(count_runs "$T/skip-force.count")
+result "docs-only --force and --full still run repo.check" test "$rc1|$rc2|$skip1$skip2|$runs" = "0|0|00|2"
+
+setup_clean skipmdinput "echo run >> $T/skip-mdinput.count; echo CHECK-OK"
+repo_git checkout -q main
+repo_write test/read.sh 'cat docs/input.md'
+repo_commit test-reader test/read.sh
+repo_git push -q origin main
+repo_git checkout -q task/R1
+repo_git rebase -q main
+repo_write docs/input.md fixture
+repo_commit input docs/input.md
+run_skip_case "Markdown read by the repo tests counts as code" "$T/skipmdinput.out" "$T/skip-mdinput.count" "0|0|1"
+
+setup_clean skipignored "echo run >> $T/skip-ignored.count; echo CHECK-OK" 'check_ignore_paths = ["docs/STATUS.md", "docs/tasks/*"]'
+repo_write docs/STATUS.md updated
+repo_commit status docs/STATUS.md
+run_skip_case "ignored-path-only diff skips repo.check" "$T/skipignored.out" "$T/skip-ignored.count" "0|1|0"
+
+setup_clean skipparent "echo run >> $T/skip-parent.count; echo CHECK-OK"
+repo_write file.txt parent-code
+repo_commit parent-code file.txt
+repo_git checkout -q -b task/R2
+repo_write docs/tasks/R2.md $'# R2 — Fix\nParent: R1\n\n## Goal\nG\n\n## Acceptance\nA'
+repo_write docs/guide.md guide
+repo_commit docs-only docs/tasks/R2.md docs/guide.md
+run_task check R2 >"$T/skipparent.out" 2>&1; status=$?
+counters=$(skip_counts "$T/skipparent.out" "$T/skip-parent.count")
+result "Parent sub-task with code parent and docs-only round runs repo.check" test "$status|$counters" = "0|0|1"
+
 exit $FAIL

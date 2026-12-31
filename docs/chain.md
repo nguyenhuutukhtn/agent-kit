@@ -189,7 +189,7 @@ on `Size: M`/`L` or `Risk: high` briefs. `agent-brief lint` warns (`warn: Consum
 
 ## Check Stage & Caching
 
-- After `join` passes (or after `verify` on `--no-review`), `check` runs `agent-task check <ID>`.
+- After `join` passes (or after `verify` on `--no-review`), `check` runs `agent-task check <ID>`. When the task changed no code (only `*.md`, image/video assets or `repo.check_ignore_paths` paths against the merge-base), the check is skipped with one `check skipped: no code change` line, exit 0, and the pass is not cached (see `repo.check` in `docs/config.md`).
 - The full check runs once, at `check`, on the final tree. Fix rounds never run it: `verify-fix` runs only the brief's Verify lines (no `repo.check`).
 - Test ladder: feature tests while working (coder, chain Verify, fix rounds), the full suite once at `agent-task check` before the PR. `agent-brief lint` errors on a whole-suite Verify (a loop or glob over test files, `test/all.sh`, `AGENT_TEST_ALL=1`, the `repo.check` command, or more than `verify.max_suites` suite files, default 4); `Verify-full: yes — <reason>` allows a rare exception.
 - The fix prompt lists only the failing findings/tester output and the brief's Verify lines, tells the worker not to run other suites, and asks for a `Tests run:` report line.

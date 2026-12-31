@@ -130,6 +130,28 @@ check_reuse_py() {
         "$(dirname "$lib")" "agentkit.chain.check_reuse" "$@"
 }
 
+# Run the no-code-change skip decision from agentkit.chain.check_skip with kit root first on sys.path.
+# Arguments: $1... subcommand and arguments for agentkit.chain.check_skip
+check_skip_py() {
+    "$AGENT_KIT_PYTHON" -c 'import runpy, sys; sys.path[0] = sys.argv.pop(1); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' \
+        "$(dirname "$lib")" "agentkit.chain.check_skip" "$@"
+}
+
+# Skip repo.check and print the reason line when the task changed no code against origin/<base>.
+# Always classifies against origin/<base>, never the Parent: fix scope, so a parent's code change still counts.
+# Arguments: $1 cwd, $2 base branch, $3 optional repo label appended to the skip line
+# Returns: 0 when skipped (line printed), 1 when the check must run
+check_no_code_skip() {
+    local check_cwd=$1 check_base=$2 repo_label=${3:-} base_sha ignore_patterns line
+    [[ ${check_force:-} != yes && ${check_full:-} != yes ]] || return 1
+    base_sha=$(git -C "$check_cwd" merge-base HEAD "origin/$check_base" 2>/dev/null) || base_sha=
+    [[ -n $base_sha ]] || return 1
+    ignore_patterns=$(config repo.check_ignore_paths) || return 1
+    line=$(check_skip_py check "$check_cwd" "$base_sha" "$ignore_patterns") || return 1
+    printf '%s%s\n' "$line" "${repo_label:+ $repo_label}"
+    return 0
+}
+
 # Selects suites for both merge sides in throwaway detached worktrees; returns 0 when disjoint.
 # Prints the failed condition (c: ...) and returns 1 otherwise. Always removes both worktrees.
 check_merge_suites_disjoint() { # $1 cwd $2 merge-base $3 task commit $4 main commit
@@ -198,6 +220,7 @@ check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or 
 
 check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $6 id
     local rec rc=0
+    check_no_code_skip "$1" "$2" && return 0
     # An exact pass record for this HEAD wins first (cheap); only then try the clean-merge probe (two worktrees).
     # `--full` on a merge HEAD skips the exact record too: it may come from an earlier clean-merge reuse.
     if [[ ${check_full:-} != yes ]] || ! git -C "$1" rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
@@ -252,6 +275,7 @@ workspace_check_task() {
     for ((i=0; i<${#ws_participant_repos[@]}; i++)); do
         slug=${ws_participant_repos[i]//\//__}
         status=0
+        if check_no_code_skip "${ws_participant_worktrees[i]}" "$ws_base" "${ws_participant_repos[i]}"; then continue; fi
         run_check_log "${ws_participant_worktrees[i]}" "$ws_base" "$check_cmd" "$id.$slug.check.txt" "${ws_participant_repos[i]}" "$id" || status=$?
         ((status == 0 || first_status != 0)) || first_status=$status
     done

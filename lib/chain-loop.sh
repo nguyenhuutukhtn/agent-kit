@@ -559,7 +559,7 @@ run_check_stage() {
     fi
     # The chain cache only covers a rerun on the same uncommitted tree and HEAD; any other case asks
     # `agent-task check`, which reuses the repo record for a clean HEAD and records its own pass.
-    local check_heads="" check_short="" cache_day="" check_status reused_output=false
+    local check_heads="" check_short="" cache_day="" check_status reused_output=false check_skipped=false
     read -r check_heads check_short < <("$AGENT_KIT_PYTHON" -c 'import json,subprocess,sys
 r=json.load(open(sys.argv[1])) or [{"worktree":sys.argv[2]}]
 h=lambda e,*a: subprocess.check_output(["git","-C",e["worktree"],"rev-parse",*a,"HEAD"],text=True).strip()
@@ -576,7 +576,10 @@ print(",".join(h(e) for e in r), ",".join(h(e,"--short") for e in r))' "$PRIVATE
     agent-task check "$ID" >"$PRIVATE/check.out" 2>&1
     check_status=$?
     cat "$PRIVATE/check.out" >>"$LOG"
-    [[ $check_status -ne 0 || -z $check_heads ]] || "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" 0 "$check_heads" || true
+    if grep -q '^check skipped: no code change' "$PRIVATE/check.out"; then check_skipped=true; fi
+    if [[ $check_status -eq 0 && -n $check_heads && $check_skipped != true ]]; then
+        "$AGENT_KIT_PYTHON" "$LIB/pipeline.py" check-cache-set "$ID" "$REPO" "$CURRENT_TREE_HASH" 0 "$check_heads" || true
+    fi
     if grep -q '^check reused (' "$PRIVATE/check.out"; then reused_output=true; fi
     chain_transition "$(printf '{"stage":"check","event":"result","exit_code":%s,"reused_output":%s}' "$check_status" "$reused_output")"
     if [[ $TR_TERMINAL == 1 ]]; then
