@@ -189,8 +189,49 @@ def normalise_path(cwd: str, path: str) -> str:
     return posixpath.normpath(joined)
 
 
+_PIPEFAIL_PREFIX = re.compile(r"\(\s*set\s+-o\s+pipefail\s*;")
+
+
+def _matching_paren(command: str, start: int) -> int | None:
+    """Return the index of the ``)`` matching the ``(`` at ``start``, or ``None``.
+
+    Args:
+        command: shell command string.
+        start: index of the opening parenthesis.
+
+    Returns:
+        Index of the matching closing parenthesis, ignoring quoted text; ``None`` if unclosed.
+    """
+    depth = 0
+    quote = ""
+    index = start
+    while index < len(command):
+        char = command[index]
+        if quote:
+            if char == "\\" and quote == '"' and index + 1 < len(command):
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
 def split_segments(command: str) -> list[str]:
     """Split a shell command line on unquoted ``&&``, ``||``, ``;``, and ``|`` separators.
+
+    A ``(set -o pipefail; ...)`` subshell is unwrapped and its pipeline commands are split
+    like any other segments, so every command inside is validated.
 
     Args:
         command: shell command string.
@@ -215,6 +256,15 @@ def split_segments(command: str) -> list[str]:
         elif char == "\\" and index + 1 < length:
             chars.extend((char, command[index + 1]))
             index += 2
+        elif char == "(" and not "".join(chars).strip() and (match := _PIPEFAIL_PREFIX.match(command, index)):
+            close = _matching_paren(command, index)
+            if close is not None:
+                segments.extend(split_segments(command[match.end() : close]))
+                chars = []
+                index = close + 1
+                continue
+            chars.append(char)
+            index += 1
         elif command.startswith(("&&", "||"), index):
             segments.append("".join(chars))
             chars = []
