@@ -61,8 +61,27 @@ section() {
     '
 }
 
-# Checks whether the branch is behind origin/<base>. Plain `pr` refuses; `--catch-up` (detached
-# check --pr only) merges origin/<base> and runs the recorded check path before opening the PR.
+# Decide whether pr checks a behind branch: explicit --catch-up and chain.catch_up = at-check merge it,
+# a chain-run branch under other values refuses, and a plain branch without a chain log is left as is.
+# Arguments: $1 branch, $2 base, $3 task id
+pr_behind_gate() { # $1 branch $2 base $3 id
+    local mode=
+    git remote get-url origin >/dev/null 2>&1 || return 0
+    if [[ ${pr_catch_up:-no} == yes ]]; then
+        pr_check_behind "$1" "$2" "$3" yes
+        return
+    fi
+    mode=$(config chain.catch_up) || return 1
+    if [[ $mode == at-check ]]; then
+        pr_check_behind "$1" "$2" "$3" yes
+        return
+    fi
+    [[ -f $root/build/logs/$id.chain.md ]] || return 0
+    pr_check_behind "$1" "$2" "$3" no
+}
+
+# Checks whether the branch is behind origin/<base>. Plain `pr` refuses, except under at-check;
+# `--catch-up` (detached check --pr only) merges origin/<base> and runs the recorded check path before opening the PR.
 pr_check_behind() { # $1 branch $2 base $3 id $4 catch_up
     local pr_branch=$1 pr_base=$2 pr_id=$3 pr_catch_up=$4 behind_ref behind_n check_cmd check_status=0
     git fetch -q origin "$pr_base" || { echo "refusing: cannot fetch origin/$pr_base to check whether $pr_branch is behind" >&2; return 1; }
@@ -112,13 +131,7 @@ pr_guard_check() {
 pr_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; exit 1; }
     check_tracked_clean "$root" || { echo "refusing: working tree is dirty" >&2; exit 1; }
-    if [[ ${pr_catch_up:-no} == yes ]]; then
-        if git remote get-url origin >/dev/null 2>&1; then
-            pr_check_behind "$branch" "$base" "$id" yes || exit 1
-        fi
-    elif [[ -f $root/build/logs/$id.chain.md ]] && git remote get-url origin >/dev/null 2>&1; then
-        pr_check_behind "$branch" "$base" "$id" no || exit 1
-    fi
+    pr_behind_gate "$branch" "$base" "$id" || exit 1
     local pr_check_cmd; pr_check_cmd=$(config repo.check)
     [[ -z $pr_check_cmd ]] || check_reuse_print "$root" "$base" "$pr_check_cmd" >&2 || true
     [[ -f $root/build/logs/$id.chain.md ]] || echo "agent-task: warning: build/logs/$id.chain.md missing (task not run through agent-chain)" >&2

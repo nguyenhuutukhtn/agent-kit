@@ -223,12 +223,12 @@ ls "${TMPDIR:-/tmp}"/ak-init.* >/dev/null 2>&1 && { echo "FAIL init left predict
 # chain.catch_up config consumer: .agent-kit.toml default, valid values, and rejection
 RCHAIN2=$(new_repo chain-catchup)
 ok "chain.catch_up default is auto" "$(cd "$RCHAIN2" && agent-kit config chain.catch_up)" "auto"
-for val in auto merge rebase off; do
-    printf '[chain]\ncatch_up = "%s"\n' "$val" >"$RCHAIN2/.agent-kit.toml"
-    ok "chain.catch_up = $val valid" "$(cd "$RCHAIN2" && agent-kit config chain.catch_up)" "$val"
+for value in auto merge rebase off at-check; do
+    printf '[chain]\ncatch_up = "%s"\n' "$value" >"$RCHAIN2/.agent-kit.toml"
+    ok "chain.catch_up = $value valid" "$(cd "$RCHAIN2" && agent-kit config chain.catch_up)" "$value"
 done
 printf '[chain]\ncatch_up = "sideways"\n' >"$RCHAIN2/.agent-kit.toml"
-run_err "err: chain.catch_up=sideways names key and allowed values" "$RCHAIN2" "chain.catch_up: expected one of auto, merge, off, rebase" "not inside a git repository" agent-kit config chain.catch_up
-run_err "err: chain.catch_up invalid stops agent-chain" "$RCHAIN2" "chain.catch_up: expected one of auto, merge, off, rebase" "not inside a git repository" agent-chain T1 --brief "$BRIEF" --no-review -- agent-codex T1 prompt
+run_err "err: chain.catch_up=sideways names key and allowed values" "$RCHAIN2" "chain.catch_up: expected one of at-check, auto, merge, off, rebase" "not inside a git repository" agent-kit config chain.catch_up
+run_err "err: chain.catch_up invalid stops agent-chain" "$RCHAIN2" "chain.catch_up: expected one of at-check, auto, merge, off, rebase" "not inside a git repository" agent-chain T1 --brief "$BRIEF" --no-review -- agent-codex T1 prompt
 
 exit "$FAIL"

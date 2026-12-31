@@ -63,7 +63,7 @@ KEYS = {
     "review.shell": ("bool", True),
     "chain.max_fix_rounds": ("int", 1, 1, 3, "expected 1..3"),
     "chain.fix_scope": ("enum", "in-scope", ("block", "in-scope")),
-    "chain.catch_up": ("enum", "auto", ("auto", "merge", "rebase", "off")),
+    "chain.catch_up": ("enum", "auto", ("auto", "merge", "rebase", "off", "at-check")),
     "verify.max_suites": ("int", 4, 1, None, "expected positive integer"),
     "verify.parallel": ("int", 3, 1, None, "expected positive integer"),
     "verify.retry_max_minutes": ("int", 3, 0, None, "expected nonnegative integer"),

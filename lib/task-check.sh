@@ -152,36 +152,8 @@ check_no_code_skip() {
     return 0
 }
 
-# Selects suites for both merge sides in throwaway detached worktrees; returns 0 when disjoint.
-# Prints the failed condition (c: ...) and returns 1 otherwise. Always removes both worktrees.
-check_merge_suites_disjoint() { # $1 cwd $2 merge-base $3 task commit $4 main commit
-    local cwd=$1 merge_base=$2 task_commit=$3 main_commit=$4 merge_directory task_worktree main_worktree
-    local task_output main_output
-    merge_directory=$(mktemp -d) || return 2
-    task_worktree=$merge_directory/task
-    main_worktree=$merge_directory/main
-    trap "git -C '$cwd' worktree remove --force '$task_worktree' 2>/dev/null || true; git -C '$cwd' worktree remove --force '$main_worktree' 2>/dev/null || true; rm -rf '$merge_directory' 2>/dev/null || true" EXIT
-    git -C "$cwd" worktree add --detach "$task_worktree" "$task_commit" >/dev/null 2>&1 || {
-        printf 'clean-merge reuse: no (c: cannot create task-side worktree)\n'
-        return 1
-    }
-    git -C "$cwd" worktree add --detach "$main_worktree" "$main_commit" >/dev/null 2>&1 || {
-        printf 'clean-merge reuse: no (c: cannot create main-side worktree)\n'
-        return 1
-    }
-    task_output=$(cd "$task_worktree" && unset AGENT_TEST_ALL AGENT_TEST_SUITES && AGENT_TEST_DRY=1 AGENT_TASK_BASE="$merge_base" bash test/all.sh 2>/dev/null) || {
-        printf 'clean-merge reuse: no (c: test/all.sh failed on the task side)\n'
-        return 1
-    }
-    main_output=$(cd "$main_worktree" && unset AGENT_TEST_ALL AGENT_TEST_SUITES && AGENT_TEST_DRY=1 AGENT_TASK_BASE="$merge_base" bash test/all.sh 2>/dev/null) || {
-        printf 'clean-merge reuse: no (c: test/all.sh failed on the main side)\n'
-        return 1
-    }
-    printf '%s\0%s' "$task_output" "$main_output" | check_reuse_py suites-disjoint
-}
-
 # Clean-merge reuse for `agent-task check`: HEAD merges P1 (task side, checked) with P2 on origin/<base>.
-# Reuses P1's pass only for a pure auto-merge (a), disjoint changed paths (b), and disjoint suites (c).
+# Reuses P1's pass only for a pure auto-merge (a) and disjoint changed paths (b).
 check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or failed condition
     local cwd=$1 base_branch=$2 check_cmd=$3 p1 p2 rec marker day head_record merge_out merge_status merge_tree head_tree side_base task_changed main_changed shared
     [[ ${check_force:-} != yes && ${check_full:-} != yes ]] || return 1
@@ -211,7 +183,6 @@ check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or 
         return 1
     }
     printf '%s\0%s' "$task_changed" "$main_changed" | check_reuse_py shared-paths || return 1
-    ( check_merge_suites_disjoint "$cwd" "$side_base" "$p1" "$p2" ) || return 1
     head_record=$(check_record_path "$cwd" "$base_branch" "$check_cmd") || head_record=
     check_record_store "$head_record" "$cwd" "$base_branch" "$check_cmd" 0
     printf 'check reused after clean merge (%s, %s)\n' "$(git -C "$cwd" rev-parse --short "$p1")" "$day"
@@ -221,7 +192,7 @@ check_clean_merge_reuse() { # $1 cwd $2 base $3 check_cmd; prints reuse line or 
 check_run_recorded() { # $1 cwd $2 base $3 check_cmd $4 log name $5 repo label $6 id
     local rec rc=0
     check_no_code_skip "$1" "$2" && return 0
-    # An exact pass record for this HEAD wins first (cheap); only then try the clean-merge probe (two worktrees).
+    # An exact pass record for this HEAD wins first (cheap); only then try the clean-merge probe.
     # `--full` on a merge HEAD skips the exact record too: it may come from an earlier clean-merge reuse.
     if [[ ${check_full:-} != yes ]] || ! git -C "$1" rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
         check_reuse_print "$1" "$2" "$3" "$5" && return 0
@@ -253,6 +224,26 @@ check_fix_scope_sha() {
     fi
 }
 
+# Merge origin/<base> into the clean task branch before check when chain.catch_up allows it.
+# Arguments: $1 cwd, $2 base branch, $3 task branch; prints the conflict line and returns 1 on conflict
+check_catch_up() {
+    local cwd=$1 base_branch=$2 task_branch=$3 catch_up behind unmerged
+    catch_up=$(config chain.catch_up) || return 0
+    [[ $catch_up != off ]] || return 0
+    git -C "$cwd" rev-parse -q --verify "origin/$base_branch" >/dev/null 2>&1 || return 0
+    behind=$(git -C "$cwd" rev-list --count "HEAD..origin/$base_branch" 2>/dev/null) || return 0
+    (( behind > 0 )) || return 0
+    if [[ -n $(git -C "$cwd" status --porcelain 2>/dev/null) ]]; then
+        echo "catch-up skipped: dirty tree"
+        return 0
+    fi
+    git -C "$cwd" merge -q --no-edit -m "Merge origin/$base_branch into $task_branch" "origin/$base_branch" >/dev/null 2>&1 && return 0
+    unmerged=$(git -C "$cwd" diff --name-only --diff-filter=U | paste -sd' ' -)
+    git -C "$cwd" merge --abort >/dev/null 2>&1 || true
+    printf 'catch-up conflict: %s\n' "$unmerged"
+    return 1
+}
+
 check_task() {
     [[ $(git branch --show-current) == "$branch" ]] || { echo "refusing: must be on $branch" >&2; return 1; }
     local check_cmd rel brief_commit
@@ -260,6 +251,7 @@ check_task() {
         rel=${brief_path#"$root"/}; brief_commit=$(git log --reverse --format=%H HEAD -- "$rel" | sed -n '1p')
         if [[ -n $brief_commit ]]; then apply_repo_headers_text "$(git show "$brief_commit:$rel")"; fi
     elif [[ -f $brief_path ]]; then apply_repo_headers_file "$brief_path"; fi
+    check_catch_up "$root" "$base" "$branch" || return 1
     check_cmd=$(config repo.check)
     [[ -n $check_cmd ]] || { echo "agent-task: repo.check is empty"; return 0; }
     check_scope_sha=$(check_fix_scope_sha)

@@ -44,6 +44,7 @@ REBASE_CASES=(
     'catch-up rebase forced on a pushed branch | catch-up marker ignored when config forces rebase'
     'catch-up merge conflict unresolved needs pm'
     'catch-up brief marker merges before the coder'
+    'catch-up at-check leaves branch behind until check'
     'merge in progress stops before rebase'
     'rebase stale tracking ref'
     'rebase task-pr refuses when behind'
@@ -143,6 +144,11 @@ if case_wanted 'catch-up brief marker merges before the coder'; then
 reset_case; setup_branch clean; push_task; old=$(git rev-parse HEAD); makebrief_fast 'test -f b.txt'; printf '\nCatch-up: merge\n' >> brief.md; run_chain; name='catch-up marker: merge happens before the coder, one merge commit, READY'
 check test "$code" -eq 0; check contains build/logs/task.chain.md 'Catch-up: merging'; check test "$(git rev-list --merges --count "$old"..HEAD)" = 1; check test -f b.txt
 fi
+if case_wanted 'catch-up at-check leaves branch behind until check'; then
+reset_case; setup_branch clean; export CATCH_UP=at-check; makebrief_fast 'true'; printf '\nCatch-up: merge\n' >> brief.md; before=$(git rev-parse HEAD); run_chain
+name='catch-up at-check: chain logs at-check, merges nothing before Verify'
+check test "$code" -eq 0; check contains build/logs/task.chain.md 'catch-up at-check (chain.catch_up)'; check not_contains build/logs/task.chain.md 'Catch-up: merging'; check test "$(git rev-parse HEAD)" = "$before"; check test "$(git rev-list --merges --count main..HEAD)" = 0; unset CATCH_UP
+fi
 if case_wanted 'merge in progress stops before rebase'; then
 reset_case; setup_branch conflict; git add -A; git commit -qm work; git merge -q main >/dev/null 2>&1; makebrief 'true'; run_chain; name='merge in progress: NEEDS-PM naming the path, before any rebase attempt'
 check test "$code" -eq 6; check contains build/logs/task.chain.md 'NEEDS-PM: merge in progress in'; check contains build/logs/task.chain.md 'commit or abort it'; check test -e .git/MERGE_HEAD; check count_is agent-deepseek 0; git merge --abort 2>/dev/null; git reset -q --hard
@@ -161,8 +167,9 @@ check test "$code" -eq 0; check test "$(python3 -c 'import json,os,sys; r=json.l
 fi
 if case_wanted 'config rejects unknown catch_up value'; then
 reset_case; mkdir -p "$T/cfg"; printf '[chain]\ncatch_up = "sideways"\n' > "$T/cfg/.agent-kit.toml"; out=$(cd "$T/cfg" && git init -q . && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1); name='config: unknown chain.catch_up is an error naming key and values'
-check test -n "$(printf '%s' "$out" | grep 'chain.catch_up: expected one of auto, merge, off, rebase')"
+check test -n "$(printf '%s' "$out" | grep 'chain.catch_up: expected one of at-check, auto, merge, off, rebase')"
 printf '[chain]\ncatch_up = "off"\n' > "$T/cfg/.agent-kit.toml"; name='config: chain.catch_up = off accepted'; check test "$(cd "$T/cfg" && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1)" = off
+printf '[chain]\ncatch_up = "at-check"\n' > "$T/cfg/.agent-kit.toml"; name='config: chain.catch_up = at-check accepted'; check test "$(cd "$T/cfg" && python3 "$SOURCE/lib/config.py" chain.catch_up 2>&1)" = at-check
 fi
 if case_wanted 'rebase base moves during the chain'; then
 reset_case; setup_branch none; makebrief_fast 'true'; rm -f "$T/moved"

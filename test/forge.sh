@@ -512,7 +512,8 @@ printf 'task code\n' >>"$R4/file.txt"; git -C "$R4" add file.txt; git -C "$R4" c
 pr_ran_check=no; [[ -e "$T/r4-check-ran" ]] && pr_ran_check=yes
 (cd "$R4" && agent-task check E1 >"$T/external-check.out"); check_external=$?
 external_ok() { [[ $start_external == 0 && $before == "$after" && $pr_external == 0 && -f "$PM/tasks/E1.md" ]] && grep -q 'Outside goal text' "$GH_BODY_LOG"; }
-body_ok() { [[ $pr_ran_check == no && $check_external == 0 && -e "$T/r4-check-ran" ]] && ! grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG" && grep -q CHECK-OK "$R4/build/logs/E1.check.txt" && grep -q "BASE=$fork_point" "$R4/build/logs/E1.check.txt" && ! grep -q "BASE=$origin_tip" "$R4/build/logs/E1.check.txt"; }
+# True when PR skipped check, attribution is none, and check used the advanced base.
+body_ok() { [[ $pr_ran_check == no && $check_external == 0 && -e "$T/r4-check-ran" ]] && ! grep -q CHECK-OK "$GH_BODY_LOG" && ! grep -q '^## Check$' "$GH_BODY_LOG" && ! grep -q 'Claude Code' "$GH_BODY_LOG" && grep -q CHECK-OK "$R4/build/logs/E1.check.txt" && grep -q "BASE=$origin_tip" "$R4/build/logs/E1.check.txt" && ! grep -q "BASE=$fork_point" "$R4/build/logs/E1.check.txt" && git -C "$R4" merge-base --is-ancestor "$origin_tip" HEAD; }
 result "outside brief is neither committed nor removed and supplies Goal" external_ok
 result "PR skips check and honors attribution none while check sets AGENT_TASK_BASE" body_ok
 

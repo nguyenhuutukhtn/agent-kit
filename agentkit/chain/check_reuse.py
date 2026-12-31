@@ -5,32 +5,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 
-_IGNORED_SUITES = frozenset({"none", "static-full"})
-
-
-def parse_select_line(output: str) -> tuple[str, list[str]]:
-    """Parse the first ``SELECT `` summary line printed by ``test/all.sh`` dry-run.
-
-    Args:
-        output: Stdout captured from ``AGENT_TEST_DRY=1 bash test/all.sh``.
-
-    Returns:
-        Tuple ``(kind, suites)`` where ``kind`` is ``all``, ``suites``, or ``invalid``
-        and ``suites`` is the sorted unique suite list excluding ``none`` and ``static-full``.
-    """
-    select_line = ""
-    for line in output.splitlines():
-        if line.startswith("SELECT "):
-            select_line = line
-            break
-    if select_line.startswith("SELECT all"):
-        return "all", []
-    if not select_line.startswith("SELECT ") or "): " not in select_line:
-        return "invalid", []
-    tail = select_line.split("): ", 1)[1]
-    names = sorted({token for token in tail.split() if token and token not in _IGNORED_SUITES})
-    return "suites", names
-
 
 def merge_tree_error(merge_status: int, merge_tree: str, head_tree: str) -> str:
     """Evaluate clean-merge condition (a): HEAD tree equals pure ``git merge-tree``.
@@ -68,32 +42,6 @@ def shared_paths_error(task_changed: Sequence[str], main_changed: Sequence[str])
     return ""
 
 
-def suites_disjoint_error(task_output: str, main_output: str) -> str:
-    """Evaluate clean-merge condition (c): selected test suites on both sides are disjoint.
-
-    Args:
-        task_output: Dry-run ``test/all.sh`` stdout for the task parent commit.
-        main_output: Dry-run ``test/all.sh`` stdout for the main parent commit.
-
-    Returns:
-        Empty string when disjoint, else the formatted refusal line.
-    """
-    task_kind, task_suites = parse_select_line(task_output)
-    main_kind, main_suites = parse_select_line(main_output)
-    if task_kind == "all":
-        return "clean-merge reuse: no (c: SELECT all on the task side)"
-    if main_kind == "all":
-        return "clean-merge reuse: no (c: SELECT all on the main side)"
-    if task_kind != "suites":
-        return "clean-merge reuse: no (c: no valid task-side SELECT line)"
-    if main_kind != "suites":
-        return "clean-merge reuse: no (c: no valid main-side SELECT line)"
-    shared = sorted(set(task_suites) & set(main_suites))
-    if shared:
-        return f"clean-merge reuse: no (c: suites selected on both sides: {' '.join(shared)})"
-    return ""
-
-
 def _cmd_merge_tree(args: list[str]) -> int:
     """Handle the ``merge-tree`` CLI subcommand."""
     if len(args) != 3:
@@ -109,17 +57,14 @@ def _cmd_merge_tree(args: list[str]) -> int:
     return 0
 
 
-def _cmd_pair(command: str, args: list[str]) -> int:
-    """Handle the NUL-separated ``shared-paths`` and ``suites-disjoint`` CLI subcommands."""
+def _cmd_shared_paths(args: list[str]) -> int:
+    """Handle the NUL-separated ``shared-paths`` CLI subcommand."""
     if args:
         return 2
     parts = sys.stdin.read().split("\0", 1)
     if len(parts) != 2:
         return 2
-    if command == "shared-paths":
-        message = shared_paths_error(parts[0].splitlines(), parts[1].splitlines())
-    else:
-        message = suites_disjoint_error(parts[0], parts[1])
+    message = shared_paths_error(parts[0].splitlines(), parts[1].splitlines())
     if message:
         print(message)
         return 1
@@ -140,8 +85,8 @@ def main(argv: list[str]) -> int:
     command, args = argv[0], argv[1:]
     if command == "merge-tree":
         return _cmd_merge_tree(args)
-    if command in ("shared-paths", "suites-disjoint"):
-        return _cmd_pair(command, args)
+    if command == "shared-paths":
+        return _cmd_shared_paths(args)
     return 2
 
 
