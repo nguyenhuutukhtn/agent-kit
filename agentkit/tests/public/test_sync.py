@@ -404,7 +404,10 @@ def test_scan_does_not_mask_private_dot_suffix_attached_to_public_name(work_dir:
 
 @pytest.mark.parametrize(
     "home_uri",
-    ["/".join(["file://", "home", "secretperson", "repo"]), "/".join(["https://host.example/workspace", "home", "secretperson", "repo"])],
+    [
+        "/".join(["file://", "home", "secretperson", "repo"]),
+        "/".join(["https://host.example/workspace", "home", "secretperson", "repo"]),
+    ],
 )
 def test_scan_catches_home_path_in_file_uri_and_url(work_dir: Path, home_uri: str) -> None:
     repo, config = _make_clean_public_repo(work_dir)
