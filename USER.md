@@ -30,7 +30,7 @@
   and for the wave-end quality review.
 - Use high review effort only for security, state, or contract changes; otherwise low (the chain default).
 - Run independent tasks in parallel, but at most 2 test-heavy chains per host at once until a queued test gate exists
-  (user 2026-12-25); overlapping `Owns` or a dependency serializes tasks. Review at dependency/contract checkpoints and
+  (user 2026-12-25); only a dependency serializes tasks (user 2026-12-31: overlapping `Owns` runs in parallel; rebase resolves conflicts). Review at dependency/contract checkpoints and
   wave end.
 - A review with a BLOCK gets a fix round that also fixes its SHOULD and NOTE findings; a review without a BLOCK
   passes and its SHOULD/NOTE go to follow-ups for later. Long runs that end bug-free are fine (user 2026-12-30).
