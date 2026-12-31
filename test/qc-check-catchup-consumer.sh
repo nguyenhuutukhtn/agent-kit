@@ -5,6 +5,7 @@
 export AGENT_KIT_JAIL=off
 export AGENT_NOTIFY=0
 set -uo pipefail
+# shellcheck disable=SC2034 # read by the sourced check-reuse.sh
 CHECK_REUSE_LIB_ONLY=1
 . "$(dirname "${BASH_SOURCE[0]}")/check-reuse.sh"
 unset CHECK_REUSE_LIB_ONLY
